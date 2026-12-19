@@ -67,6 +67,7 @@ import { createDurableOutbox } from '@/session/durableOutbox';
 import { enqueueChatMessage } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
+import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -1008,6 +1009,398 @@ it('does not retry a background chat send after its window closes', async () => 
     expect(posts().length).toBeGreaterThan(1);
   } finally {
     h.backgroundBudgetMs = 25_000;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('uploads all pending attachments in a background chat window without aborting on item replacement', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const mediaIds = ['00000000-0000-4000-8000-000000000901', '00000000-0000-4000-8000-000000000902'];
+  let mediaSeq = 0;
+  let releaseFirstPut!: () => void;
+  const firstPutReady = new Promise<void>(resolve => { releaseFirstPut = resolve; });
+  let firstPutStarted!: () => void;
+  const waitFirstPutStarted = new Promise<void>(resolve => { firstPutStarted = resolve; });
+  let firstSignal: AbortSignal | undefined;
+  let putCount = 0;
+  h.put.mockImplementation(async (...args: unknown[]) => {
+    const call = ++putCount;
+    if (call === 1) {
+      firstSignal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+      firstPutStarted();
+      await firstPutReady;
+    }
+  });
+  const postedBodies: unknown[] = [];
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/media')) {
+      const idx = mediaSeq++;
+      if (idx === 1) await waitFirstPutStarted;
+      return { id: mediaIds[idx], uploadUrl: `https://upload.example.invalid/${idx + 1}` };
+    }
+    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postedBodies.push((options as any).body.content);
+      return { id: '00000000-0000-4000-8000-000000000903', seq: '2', authorId: self, author: { kind: 'human', name: 'Me' },
+        content: (options as any).body.content, createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  const clientId = 'bg-multi-attachment-send';
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await cacheChatMessages(id, {
+      version: 1,
+      page: {
+        messages: [],
+        snapshot: {
+          room: room as any,
+          members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }],
+          messages: [],
+          cursor: '1',
+        },
+        hasMore: false,
+      } as any,
+      self,
+      actors: [],
+    });
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    h.bgWorkBegin.mockClear();
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId, text: 'two photos', mentions: { all: false, botIds: [] },
+      }, 0, undefined, undefined, {
+        item: buildOutboxItem({
+          clientId, sessionId: id, text: 'two photos', permissionModeAtSend: 'default', readyAttachments: [],
+          claimedUploads: [
+            { localId: 'u0', failed: false, kind: 'image', name: 'first.jpg' },
+            { localId: 'u1', failed: false, kind: 'image', name: 'second.jpg' },
+          ],
+        }),
+        uploads: [
+          { slot: 0, fileName: 'slot-0.jpg', kind: 'image', name: 'first.jpg', size: 12, mimeType: 'image/jpeg' },
+          { slot: 1, fileName: 'slot-1.jpg', kind: 'image', name: 'second.jpg', size: 14, mimeType: 'image/jpeg' },
+        ],
+      });
+    });
+    await waitFirstPutStarted;
+    await vi.waitFor(() => {
+      const row = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === clientId);
+      expect(row?.item.attachmentSlots[1]?.id).toBe(mediaIds[1]);
+    });
+    expect(firstSignal?.aborted).toBe(false);
+    expect(h.bgWorkBegin).toHaveBeenCalledTimes(1);
+    expect(postedBodies).toHaveLength(0);
+    await act(async () => { releaseFirstPut(); });
+    await vi.waitFor(() => expect(postedBodies).toHaveLength(1));
+    expect(postedBodies[0]).toEqual([
+      { type: 'text', text: 'two photos' },
+      { type: 'media', mediaId: mediaIds[0], caption: 'first.jpg' },
+      { type: 'media', mediaId: mediaIds[1], caption: 'second.jpg' },
+    ]);
+    await vi.waitFor(() => expect(mobileDurableOutbox.getSnapshot()).toEqual([]));
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+  } finally {
+    releaseFirstPut?.();
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('completes remaining upload slots after transient canRun pause and leaves row clean when paused', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const clientId = 'transient-upload-pause';
+  const posted: unknown[] = [];
+  const client = createChatServerClient((path, method = 'GET', body) => {
+    if (path.endsWith('/messages') && method === 'POST') {
+      posted.push((body as any).content);
+      return Promise.resolve({ id: '00000000-0000-4000-8000-000000000910', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (body as any).content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null });
+    }
+    return h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} });
+  });
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId, text: 'four files', mentions: { all: false, botIds: [] },
+  }, 0, undefined, undefined, {
+    item: buildOutboxItem({
+      clientId, sessionId: id, text: 'four files', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [0, 1, 2, 3].map(slot => ({ localId: `u${slot}`, failed: false, kind: 'image' as const, name: `f${slot}.jpg` })),
+    }),
+    uploads: [0, 1, 2, 3].map(slot => ({
+      slot, fileName: `slot-${slot}.jpg`, kind: 'image' as const, name: `f${slot}.jpg`, size: 10 + slot, mimeType: 'image/jpeg',
+    })),
+  });
+  let allowRow = true;
+  let uploadedCount = 0;
+  let transientRecover = false;
+  const onRetryScheduled = vi.fn();
+  const runner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => {
+      if (!row) return false;
+      if (!allowRow && transientRecover) {
+        transientRecover = false;
+        allowRow = true;
+        return true;
+      }
+      return allowRow;
+    },
+    upload: async (_roomId, upload) => {
+      uploadedCount++;
+      if (uploadedCount === 3) allowRow = false;
+      return { id: `00000000-0000-4000-8000-00000000092${upload.slot}`, name: upload.name, size: upload.size, mimeType: 'image/jpeg', category: 'image', path: '', ext: '.jpg' };
+    },
+    onRetryScheduled,
+    accessLost: forgetChatMessages,
+  });
+  await runner.send(true);
+  expect(posted).toHaveLength(0);
+  expect(onRetryScheduled).not.toHaveBeenCalled();
+  const pausedRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === clientId);
+  expect(pausedRow?.state).toBe('queued');
+  expect(pausedRow?.error).toBeUndefined();
+  expect(pausedRow?.item.attachmentSlots.filter(Boolean)).toHaveLength(3);
+
+  allowRow = true;
+  await runner.send(true);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toEqual([
+    { type: 'text', text: 'four files' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000920', caption: 'f0.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000921', caption: 'f1.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000922', caption: 'f2.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000923', caption: 'f3.jpg' },
+  ]);
+
+  const transientClientId = 'transient-flicker-upload';
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: transientClientId, text: 'flicker four files', mentions: { all: false, botIds: [] },
+  }, 1, undefined, undefined, {
+    item: buildOutboxItem({
+      clientId: transientClientId, sessionId: id, text: 'flicker four files', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [0, 1, 2, 3].map(slot => ({ localId: `t${slot}`, failed: false, kind: 'image' as const, name: `t${slot}.jpg` })),
+    }),
+    uploads: [0, 1, 2, 3].map(slot => ({
+      slot, fileName: `slot-${slot}.jpg`, kind: 'image' as const, name: `t${slot}.jpg`, size: 20 + slot, mimeType: 'image/jpeg',
+    })),
+  });
+  let workerFalseCalls = 0;
+  let flickerUploaded = 0;
+  const flickerRunner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => {
+      if (!row) return false;
+      if (flickerUploaded === 3 && workerFalseCalls < 3) {
+        workerFalseCalls++;
+        return false;
+      }
+      return true;
+    },
+    upload: async (_roomId, upload) => {
+      flickerUploaded++;
+      return { id: `00000000-0000-4000-8000-00000000095${upload.slot}`, name: upload.name, size: upload.size, mimeType: 'image/jpeg', category: 'image', path: '', ext: '.jpg' };
+    },
+    accessLost: forgetChatMessages,
+  });
+  await flickerRunner.send(true);
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual([
+    { type: 'text', text: 'flicker four files' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000950', caption: 't0.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000951', caption: 't1.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000952', caption: 't2.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000953', caption: 't3.jpg' },
+  ]);
+});
+
+it('does not spin in pump when a room head lacks a background window while a later row has one', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const roomB = '00000000-0000-4000-8000-000000000099';
+  const postedOrder: string[] = [];
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.startsWith('/v1/conversations?')) return [room, { ...room, id: roomB, name: 'Other' }];
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postedOrder.push((options as any).body.operationId);
+      return { id: `msg-${(options as any).body.operationId}`, seq: String(postedOrder.length + 1), authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: 'room-a-head-no-grant', text: 'first', mentions: { all: false, botIds: [] },
+  }, 0);
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: 'room-a-tail-with-grant', text: 'second', mentions: { all: false, botIds: [] },
+  }, 1);
+  await enqueueChatMessage(mobileDurableOutbox, account, roomB, {
+    clientId: 'room-b-with-grant', text: 'other room', mentions: { all: false, botIds: [] },
+  }, 0);
+  let foreground = false;
+  const granted = new Set(['room-a-tail-with-grant', 'room-b-with-grant']);
+  const client = createChatServerClient((path, method = 'GET', body) =>
+    h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => foreground || (row !== undefined && granted.has(row.item.clientId)),
+    accessLost: forgetChatMessages,
+  });
+  await runner.send(true);
+  expect(postedOrder).toEqual(['room-b-with-grant']);
+
+  foreground = true;
+  await runner.send(true);
+  expect(postedOrder).toEqual(['room-b-with-grant', 'room-a-head-no-grant', 'room-a-tail-with-grant']);
+});
+
+it('releases per-row background grants on refusal, unmount, and isolates chat aborts from session grants', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  let releaseHold!: () => void;
+  let holdSignal: AbortSignal | undefined;
+  let holdMode: 'refuse' | 'hold' = 'refuse';
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      if (holdMode === 'refuse') throw Object.assign(new Error('TOPIC_LOCKED'), { status: 400 });
+      holdSignal = (options as any).signal;
+      await new Promise<void>(resolve => { releaseHold = resolve; });
+      return { id: '00000000-0000-4000-8000-000000000930', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  const sessionRecord = {
+    version: 1 as const,
+    accountId: account,
+    deviceId: 'peer-device',
+    createdAt: Date.now(),
+    state: 'queued' as const,
+    uploads: [],
+    enqueueStarted: false,
+    item: buildOutboxItem({
+      clientId: 'non-chat-session-grant', sessionId: 'session-1', text: 'desktop msg',
+      permissionModeAtSend: 'default', readyAttachments: [], claimedUploads: [],
+    }),
+  };
+  let endSessionGrant: (() => void) | undefined;
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    h.bgWorkBegin.mockClear();
+    h.bgWorkEnd.mockClear();
+
+    const refusedRow = await enqueueChatMessage(mobileDurableOutbox, account, id, {
+      clientId: 'refused-releases-grant', text: 'locked', mentions: { all: false, botIds: [] },
+    }, 0);
+    await vi.waitFor(() => {
+      const latest = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'refused-releases-grant');
+      expect(latest?.state).toBe('failed');
+    });
+    expect(hasOutboxBackgroundSend(refusedRow)).toBe(false);
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+    await mobileDurableOutbox.remove(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'refused-releases-grant')!);
+
+    await mobileDurableOutbox.add(sessionRecord);
+    endSessionGrant = beginOutboxBackgroundSend(sessionRecord, () => () => {}, async maxMs => ({ budgetMs: maxMs, end: () => {} }));
+    expect(hasOutboxBackgroundSend(sessionRecord)).toBe(true);
+
+    holdMode = 'hold';
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'chat-isolated-from-session', text: 'in flight', mentions: { all: false, botIds: [] },
+      }, 1);
+    });
+    await vi.waitFor(() => expect(holdSignal).toBeDefined());
+    expect(holdSignal?.aborted).toBe(false);
+    const inFlightRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'chat-isolated-from-session')!;
+    expect(hasOutboxBackgroundSend(inFlightRow)).toBe(true);
+
+    endOutboxBackgroundSend(inFlightRow);
+    expect(holdSignal?.aborted).toBe(true);
+    releaseHold?.();
+    await mobileDurableOutbox.remove(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'chat-isolated-from-session')!);
+
+    holdSignal = undefined;
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'unmount-releases-grant', text: 'before unmount', mentions: { all: false, botIds: [] },
+      }, 2);
+    });
+    await vi.waitFor(() => expect(holdSignal).toBeDefined());
+    const unmountRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'unmount-releases-grant')!;
+    expect(hasOutboxBackgroundSend(unmountRow)).toBe(true);
+
+    await act(async () => { root?.unmount(); root = undefined; });
+    expect(hasOutboxBackgroundSend(unmountRow)).toBe(false);
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+  } finally {
+    releaseHold?.();
+    endSessionGrant?.();
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('opens a background window when retrying a failed chat message right after backgrounding', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  let shouldRefuse = true;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      if (shouldRefuse) throw Object.assign(new Error('TOPIC_LOCKED'), { status: 400 });
+      return { id: '00000000-0000-4000-8000-000000000940', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'retry-after-bg', text: 'retry me', mentions: { all: false, botIds: [] },
+      }, 0);
+    });
+    await vi.waitFor(() => {
+      expect(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg')?.state).toBe('failed');
+    });
+    expect(posts()).toHaveLength(1);
+
+    shouldRefuse = false;
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    const failedRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg')!;
+    await act(async () => {
+      await mobileDurableOutbox.update(failedRow, { state: 'queued', error: undefined });
+    });
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    await vi.waitFor(() => {
+      const confirming = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg');
+      expect(confirming?.state).toBe('confirming');
+      expect(confirming?.chat?.messageId).toBe('00000000-0000-4000-8000-000000000940');
+    });
+  } finally {
     h.appState = 'active';
     await act(async () => h.foreground.forEach(fn => fn('active')));
   }
