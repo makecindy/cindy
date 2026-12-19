@@ -36,6 +36,16 @@ export type ApprovedUserDataRootResolution =
   }
   | { status: 'invalidated' };
 
+export type ApprovedUserDataDirectoryResolution =
+  | { status: 'not-approved' }
+  | { status: 'invalidated' }
+  | {
+    status: 'approved';
+    physicalPath: string;
+    physicalIdentity: string;
+    existingPhysicalPath: string;
+  };
+
 let recordedRootDecision: RecordedUserDataRootDecision | null = null;
 
 function samePath(a: string, b: string): boolean {
@@ -122,6 +132,31 @@ export function recordApprovedUserDataRoot(dir: string): void {
     configuredPath,
     approved: captureApprovedUserDataRoot(configuredPath),
   };
+}
+
+export function resolveApprovedUserDataDirectory(dir: string): ApprovedUserDataDirectoryResolution {
+  if (!recordedRootDecision?.approved) return { status: 'not-approved' };
+  const configuredPath = recordedRootDecision.configuredPath;
+  const logicalPath = path.resolve(dir);
+  if (relativeWithin(configuredPath, logicalPath) === null) return { status: 'not-approved' };
+  let current = logicalPath;
+  let tail: string[] = [];
+  for (;;) {
+    const resolution = resolveApprovedUserDataRoot(current);
+    if (resolution.status === 'approved') {
+      return {
+        status: 'approved',
+        physicalPath: tail.length ? path.join(resolution.physicalPath, ...tail) : resolution.physicalPath,
+        physicalIdentity: resolution.physicalStat.dev + ':' + resolution.physicalStat.ino,
+        existingPhysicalPath: resolution.physicalPath,
+      };
+    }
+    if (resolution.status !== 'missing') return { status: resolution.status };
+    const parent = path.dirname(current);
+    if (parent === current || relativeWithin(configuredPath, parent) === null) return { status: 'not-approved' };
+    tail = [path.basename(current), ...tail];
+    current = parent;
+  }
 }
 
 export function resolveApprovedUserDataRoot(dir: string): ApprovedUserDataRootResolution {
