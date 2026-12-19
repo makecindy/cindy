@@ -157,7 +157,7 @@ export function useOrcaWorkerCreationDialog({
     onBackground: background,
     onClose: background,
     onEscape: background,
-    onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, viewId); },
+    onDone: async () => run ? orcaTeamEnableRuns.complete(run, viewId) : false,
     onSwitchToSingle: () => {
       if (!run || isTeamEnableRunBlocking(run)) return;
       background();
