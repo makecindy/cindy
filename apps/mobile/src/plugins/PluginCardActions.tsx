@@ -30,6 +30,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   View,
@@ -944,12 +945,14 @@ function CardControls({
       {onDismissShortcut ? (!previewIntent && !confirm && !modelRequest ? (
         <Modal transparent visible={focused && foreground} onRequestClose={onDismissShortcut}>
           <View style={styles.scrim}>
-            <View style={styles.dialog} accessibilityViewIsModal>
-              <Text style={styles.title}>{shortcutLabel}</Text>
-              {unknown || actionFailed || status !== 'online' ? (
-                <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
-              ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
-                <ActivityIndicator color={colors.textPrimary} />}
+            <View style={[styles.dialog, styles.shortcutDialog]} accessibilityViewIsModal>
+              <ScrollView style={styles.shortcutScroll} contentContainerStyle={styles.shortcutContent}>
+                <Text style={styles.title}>{shortcutLabel}</Text>
+                {unknown || actionFailed || status !== 'online' ? (
+                  <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
+                ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
+                  <ActivityIndicator color={colors.textPrimary} />}
+              </ScrollView>
               <Pressable accessibilityRole="button" style={styles.button} onPress={onDismissShortcut}>
                 <Text style={styles.label}>{t('plugins.cancel')}</Text>
               </Pressable>
@@ -1868,6 +1871,9 @@ const makeStyles = (c: ThemeColors) =>
       backgroundColor: c.surface,
     },
     danger: { color: c.destructive },
+    shortcutDialog: { maxHeight: '90%' },
+    shortcutScroll: { flexGrow: 0, flexShrink: 1 },
+    shortcutContent: { gap: spacing.md },
     scrim: {
       flex: 1,
       alignItems: "center",

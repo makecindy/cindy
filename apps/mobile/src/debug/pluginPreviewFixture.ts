@@ -3,6 +3,7 @@ import type { PluginNativeIntent } from '@cindy/device-link';
 export const PREVIEW_FIXTURE_PLUGIN = 'qa-card-preview';
 const shortcutSession = 'ui-mock-my-questions';
 const unavailablePlugin = 'qa-unavailable-preview';
+const noticePlugin = 'qa-notice-preview';
 let intent: PluginNativeIntent | undefined;
 let sequence = 0;
 export function pluginPreviewFixture(channel: string, args: unknown[]): unknown {
@@ -17,12 +18,21 @@ export function pluginPreviewFixture(channel: string, args: unknown[]): unknown 
         shortcut('wait', 'Pending preview', 'gamepad'),
         shortcut('fail', 'Unavailable preview', 'panel', unavailablePlugin),
         shortcut('canvas', 'Local canvas', 'globe'),
+        shortcut('notice', 'Long notice', 'panel', noticePlugin),
       ] };
     }
   }
   if (channel !== 'maker:remote-resources:invoke') return undefined;
   const request = args[0] as { resourceRef?: { id: string }; collectionId?: string; actionId?: string; input?: Record<string, unknown> };
   if (request.resourceRef?.id === unavailablePlugin) throw new Error('PREVIEW_UNAVAILABLE');
+  if (request.resourceRef?.id === noticePlugin) {
+    if (request.actionId === 'open-interaction') return { result: { pageId: 'notice-page' } };
+    if (request.actionId === 'poll') return { result: { confirms: [], notifications: [
+      { id: 'progress', text: Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n') },
+    ] } };
+    return { effects: [] };
+  }
+  if (request.collectionId === 'plugin-results' && request.resourceRef?.id === JSON.stringify([shortcutSession, 'notice'])) return { effects: [] };
   if (request.collectionId === 'plugin-results' && request.resourceRef?.id === JSON.stringify([shortcutSession, 'wait'])) return { effects: [] };
   if (request.collectionId === 'plugin-results' && (request.resourceRef?.id === JSON.stringify(['qa-preview', 'qa-preview-card']) ||
       request.resourceRef?.id === JSON.stringify([shortcutSession, 'canvas']))) {

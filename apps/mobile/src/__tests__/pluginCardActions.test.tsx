@@ -43,6 +43,7 @@ vi.mock("react-native", () => {
     createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
   return {
     View,
+    ScrollView: ({ children }: { children: ReactNode }) => createElement('div', { 'data-scroll': true }, children),
     KeyboardAvoidingView: View,
     ActivityIndicator: () => createElement("span", { role: "progressbar" }),
     Pressable: ({
@@ -1783,7 +1784,24 @@ function ShortcutTask({ id }: { id: string }) {
   return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
 }
 
-it.each(['waiting', 'failed', 'unconfirmed', 'offline'])('cancels a %s shortcut without replaying it or showing a late preview', async state => {
+it('keeps cancel outside the scrolling shortcut title and multi-line notice', async () => {
+  vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
+  h.invoke.mockImplementation(async (_device, channel, args) => pluginPreviewFixture(channel, args));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await act(async () => root.render(<ShortcutTask id="ui-mock-my-questions" />));
+  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Long notice')!.click());
+  const dialog = container.querySelector('[role="dialog"]')!;
+  const scroll = dialog.querySelector('[data-scroll]')!;
+  expect(scroll.textContent).toContain('Long notice');
+  expect(scroll.textContent).toContain('59\n60');
+  const cancel = dialog.querySelector('button')!;
+  expect(scroll.contains(cancel)).toBe(false);
+  await act(async () => cancel.click());
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each(['waiting', 'failed', 'unconfirmed', 'offline'])('cancels the shortcut while %s without replaying it or showing a late preview', async state => {
   vi.useFakeTimers();
   vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
   const container = document.createElement('div'), root = createRoot(container);
