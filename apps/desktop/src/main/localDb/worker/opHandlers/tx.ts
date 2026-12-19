@@ -253,7 +253,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return { changed: result.changes > 0 };
     }
     case 'bots.deleteProfile':
-      return botsDeleteProfile(db, txArgs);
+      return botsDeleteProfile(db, txArgs, assertCommit);
     case 'bots.prepareProfileDeletion':
       expectString(asRecord(txArgs, 'args').botId, 'botId');
       return undefined;
@@ -1895,6 +1895,7 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
+  assertCommit?: () => void,
 ): {
   sessionIds: string[];
   status: 'archived' | 'deleted';
@@ -1917,7 +1918,8 @@ function botsDeleteProfile(
   const oldProjectDir = typeof p.oldProjectDir === 'string' && p.oldProjectDir.trim() ? p.oldProjectDir : undefined;
   const retainedProjectDir = typeof p.retainedProjectDir === 'string' && p.retainedProjectDir.trim() ? p.retainedProjectDir : undefined;
   const status: 'archived' | 'deleted' = keepTaskHistory ? 'archived' : 'deleted';
-  return db.transaction(() => {
+  const transaction = db.transaction(() => {
+    assertCommit?.();
     const profile = db.prepare('SELECT status FROM bot_profiles WHERE id = ?').get(botId) as
       { status: string }
       | undefined;
@@ -2045,8 +2047,9 @@ function botsDeleteProfile(
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-avatar' AND ref_id = ?")
         .run(botId);
     }
-    const deleted = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'")
-      .run(botId);
+    const removeProfile = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'");
+    assertCommit?.();
+    const deleted = removeProfile.run(botId);
     if (deleted.changes !== 1) throw Object.assign(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
@@ -2064,7 +2067,8 @@ function botsDeleteProfile(
       .map((id) => stateById.get(id))
       .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
     return { sessionIds: changed, status, sessionStates };
-  })();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
 }
 
 function skillUsageApplyMutation(db: Database.Database, args: unknown): void {

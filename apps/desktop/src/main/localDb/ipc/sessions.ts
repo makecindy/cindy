@@ -64,6 +64,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-sh
 
 import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
+import { isDbTransportOutcomeUnknown } from '../client/DbTransport.js';
 import { retainDbClient } from '../client/pendingOperations.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../appSessionState.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
@@ -2151,8 +2152,10 @@ export async function deleteBotProfileAndDetachSessionsInDb(
       throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
     }
   };
+  let deletionStarted = false;
   const commitDeletion = () => {
     assertCurrent();
+    deletionStarted = true;
     return commitBotProfileDeletion({
       botId,
       sessionIds: [...new Set(sessionIds)],
@@ -2178,7 +2181,7 @@ export async function deleteBotProfileAndDetachSessionsInDb(
     committed = await withSessionRouteLocks(ids, commitDeletion, controller.signal);
     for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
   } catch (error) {
-    if (!committed) {
+    if (!committed && !(deletionStarted && isDbTransportOutcomeUnknown(error))) {
       for (const closure of prepared) await rollbackSharedTaskClosure(dbClient, closure);
     }
     throw error;
