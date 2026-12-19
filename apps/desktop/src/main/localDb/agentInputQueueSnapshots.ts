@@ -605,7 +605,7 @@ export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recov
     value.createOpts.agentKind === 'claude-code' ||
     value.createOpts.agentKind === 'codex' ||
     value.createOpts.agentKind === 'pi' ||
-    (scope === 'network-recovery' && value.createOpts.agentKind === 'acp')
+    (value.createOpts.agentKind === 'acp' && (scope === undefined || scope === 'network-recovery'))
   );
 }
 
