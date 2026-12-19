@@ -233,6 +233,7 @@ const permissions = new RemoteDesktopPermissionsService({
     void standbyGuide.open(permission, resolvePreferredSystemLocale(permissionLanguages()),
       () => readMacStandbyPermissions(service),
       () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+      next => void permissions.open(next).catch(() => log.warn('remote desktop next permission unavailable')),
     ).catch(() => log.warn('remote desktop permission guide unavailable'));
   },
   showGuide: () => {
