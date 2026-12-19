@@ -1,5 +1,5 @@
 import { createPrivacyDispatch } from './privacyConsentCore.js';
-import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
+import { stripWindowMetadata, nativeWindowPublicKeySpki, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
   isMarketShareGuardedChannel,
@@ -26,6 +26,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
+  HOST_WINDOW_KEY_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_FOCUS_CHANNEL,
@@ -203,7 +204,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
-          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
+          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.streamId ? { [MODEL_CONNECTION_HEADER]: options.streamId } : {}),
           ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
@@ -1042,6 +1043,7 @@ export function registerHostIpcProxies(input: {
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
+  readonly aliases?: readonly HostIpcChannelAlias[];
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -1156,13 +1158,13 @@ export function registerHostIpcProxies(input: {
       continue;
     }
     input.ipcMain.removeHandler(entry.channel);
-    rawHandle(entry.channel, async (event, ...args) => {
+    const handle = async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       admit(event);
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
       }
       const current = currentDocument(event.sender);
-      input.proxy.captureWindow?.(event, current);
+      input.proxy.captureWindow?.(event, current, entry.channel === 'setup-migration:first-run-guide');
       if (entry === outboxCommand) {
         const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
         if (command?.action === 'claim') current.outboxOwner = command.owner;
@@ -1204,8 +1206,24 @@ export function registerHostIpcProxies(input: {
         });
       }
       return privacyDispatch(entry.channel, args, dispatch);
-    });
+    };
+    rawHandle(entry.channel, handle);
     registered.push(entry.channel);
+    for (const alias of input.aliases ?? []) {
+      if (alias.entry !== entry.channel) continue;
+      input.ipcMain.removeHandler(alias.channel);
+      rawHandle(alias.channel, async (event, ...args) => {
+        admit(event);
+        return handle(event, ...alias.map(args));
+      });
+      registered.push(alias.channel);
+    }
   }
   return registered;
+}
+
+export interface HostIpcChannelAlias {
+  readonly channel: string;
+  readonly entry: string;
+  readonly map: (args: readonly unknown[]) => unknown[];
 }

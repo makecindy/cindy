@@ -577,6 +577,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -726,7 +727,7 @@ import {
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import { observeSendDiagnostic, sendDiagnosticPowerContext } from './remote-agent/sendDiagnostics.js';
-import { getPowerSleepTime, installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
+import { getPowerSleepTime, installSleepAware, REMOTE_AGENT_WAKE_GATE, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -801,6 +802,8 @@ import {
 } from './remote-desktop/linuxClipboardNative';
 import { initHeartbeatService } from './heartbeatService';
 import { markStartupMilestone } from './startupTimeline';
+import { launchUnattendedAssistant } from './unattendedAssistant.js';
+import { usesDefaultDesktop } from './unattendedHostCore.js';
 import { getInstanceConfig } from './instance-runtime/config.js';
 import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from './instance-runtime/host.js';
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
@@ -894,6 +897,7 @@ import {
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
+  hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
   onRemotePushChannel,
@@ -1138,6 +1142,7 @@ import {
   snapshotPendingAutoResumesForQuit,
   notifyNetworkRecoveryConnectivityChange,
   notifyNetworkRecoverySleepHeld,
+  notifyNetworkRecoveryRemoteWake,
   notifyNetworkRecoveryRemoteDeviceOnline,
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
@@ -1184,6 +1189,7 @@ import {
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
 import { createSshProjectWindow, isSshProjectDirectory } from './host-window-adapters/sshProjectWindow.desktop.js';
+import { createSshKeyActionWindow, isSshKeyAction } from './host-window-adapters/sshKeyActionWindow.desktop.js';
 import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
@@ -1450,7 +1456,9 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
-import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
 import { registerChatDisplayCacheIpc } from './maker-ipc/chatDisplayCacheIpc.js';
 import { registerClientDesktopCommands } from './commands/clientIpc.js';
@@ -1665,6 +1673,10 @@ import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
+import {
+  createMaintenanceWindowPickerBridge,
+  isMaintenanceDirectoryPickerChannel,
+} from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
 let makerProviderRefreshConfigured = false;
@@ -1688,6 +1700,11 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+const serviceAttached = hostClientMode && getActiveAttachedClientData()?.unattendedService === true;
+const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefaultDesktop({
+  packaged: app.isPackaged, customInstance: !!getInstanceConfig(), platform: process.platform,
+  region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
+}));
 announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeHost: LocalModeHost & {
@@ -1949,6 +1966,19 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+  });
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2049,6 +2079,10 @@ function installHostClientMode(): boolean {
     owner: readMemberOwner, connection: () => modelConnection,
     invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
   });
+  const sshKeyActionWindow = createSshKeyActionWindow({
+    owner: readMemberOwner, connection: () => modelConnection, auth: () => authManager.getAuthState(),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
   const memberRefresh = createOrcaMemberRefresh(readMemberOwner, (leads, owner) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
@@ -2071,9 +2105,27 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  const maintenanceDirectoryPicker = createMaintenanceWindowPickerBridge<BrowserWindow>({
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId
+        ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration }
+        : null;
+    },
+    isBoundaryPending: () =>
+      isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    resolveMainWindow: () => mainWindowRef,
+    isSecondaryWindow: isSecondaryAppWindow,
+    isTrustedWindow: isTrustedAppRendererWindow,
+    isMainShellUrl: isMainShellWindowUrl,
+    windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+  });
   attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
+    aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -2090,6 +2142,12 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
+      if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
+        return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
+          ipcProxy.invoke(entry, args, document),
+        );
+      }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {
           instance: delegation.instanceId,
@@ -2540,7 +2598,14 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults, applySessionPreference); platformOwner = owner;
+        platformClient = connectHostPlatformClient(
+          delegation,
+          () => mainWindowRef,
+          imTaskDefaults,
+          applySessionPreference,
+          (request, ownerStamp, signal) =>
+            maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+        ); platformOwner = owner;
       }
     });
     return platformTransition;
@@ -2632,6 +2697,7 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
@@ -5739,6 +5805,9 @@ const createWindow = () => {
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
         ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
+        ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
       ],
       spellcheck: false,
       backgroundThrottling: true,
@@ -7388,6 +7457,13 @@ const registerIpcHandlers = () => {
       wc.stopFindInPage(action);
     },
   );
+
+  ipcMain.handle('window:open-unattended-assistant', event => {
+    assertTrustedAppRendererEvent(event);
+    if (!serviceSetupAvailable || !mainWindowRef?.isFocused() || event.sender !== mainWindowRef.webContents ||
+        event.senderFrame !== event.sender.mainFrame) return 'unavailable';
+    return launchUnattendedAssistant(CURRENT_CINDY_REGION, app.getVersion(), serviceAttached);
+  });
 
   ipcMain.handle('get-device-id', () => authManager.getDeviceId());
 
@@ -10630,7 +10706,8 @@ async function initializeReadyDesktop(): Promise<void> {
       notifyGoalConnectivityRecovered();
     }
   });
-  onQuit('sleep-aware', () => { stopSleepWake(); stopSleepAware(); }, 'sync');
+  const stopRemoteWake = REMOTE_AGENT_WAKE_GATE.subscribeAwake(notifyNetworkRecoveryRemoteWake);
+  onQuit('sleep-aware', () => { stopRemoteWake(); stopSleepWake(); stopSleepAware(); }, 'sync');
 
   configureRsbBrowserWebAuthn();
 
@@ -11444,6 +11521,7 @@ async function initializeReadyDesktop(): Promise<void> {
     isGlobalVoiceInputOverlaySender,
     {
       name: getControllerName,
+      directFiles: hasDirectDesktopFilePath,
       revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,

@@ -1202,6 +1202,7 @@ function usageBreakdowns(entries: readonly UsageChartEntry[], dayCount: number):
 
 const SERIES_MODELS = 5;
 const SERIES_DAYS = 30;
+const MAX_OTHER_MODEL_TOTALS = 100;
 
 function modelSeries(
   payload: UsageHistoryPayload,
@@ -1215,8 +1216,7 @@ function modelSeries(
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
     const name = label(row);
-    const model = usageModelIdentity(row.model);
-    const key = row.agentKind === 'acp' ? JSON.stringify([usageEngineKey('acp', row.providerId), model]) : model;
+    const key = usageModelIdentity(row.model);
     const entry = byModel.get(key)
       ?? { name, harness: row.agentKind === 'auxiliary' ? 'auxiliary' : harnessOf(row.agentKind), money: new Array<number>(dayCount).fill(0), tokens: new Array<number>(dayCount).fill(0), recent: 0 };
     const tokens = finite(row.tokens);
@@ -1234,6 +1234,7 @@ function modelSeries(
   ]);
   return {
     models: top.map(({ name, harness }) => ({ name, harness })),
+    otherModelTokens: rest.slice(0, MAX_OTHER_MODEL_TOTALS).map(({ name, recent }) => ({ name, tokens: recent })),
     daily: split((entry) => entry.money),
     tokens: split((entry) => entry.tokens),
   };

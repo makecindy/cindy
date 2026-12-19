@@ -695,6 +695,47 @@ it('tells the picture when the controller keyboard follows macOS Command rules',
   }
 });
 
+it('uses the file bridge once per gesture and only replays plain paste when no files were offered', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } });
+  try {
+    const files = vi.fn<NonNullable<RemoteDesktopViewerApi['files']>>().mockResolvedValue(true);
+    const clipboardSync = vi.fn(async () => idle);
+    await fixture(undefined, false, { caps: { desktopFiles: true, clipboardSync: true },
+      api: { files, clipboardSync } });
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      desktopFiles: true, fileClipboard: true,
+    });
+    runtime.post?.({ type: 'fileIntent', action: 'copy', pasteId: 1, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(files).toHaveBeenCalledWith(1, 'copy');
+    expect(snapshot.fileNotice?.key).toBe('fileCopied');
+    expect(clipboardSync).not.toHaveBeenCalled();
+    files.mockResolvedValueOnce(false);
+    runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 2, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 2, pasteText: true });
+    files.mockResolvedValueOnce('cancelled');
+    runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 3, pasteText: false });
+    expect(clipboardSync).toHaveBeenCalledOnce();
+    files.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_CLIPBOARD_COPY_FAILED'));
+    runtime.post?.({ type: 'fileIntent', action: 'copy', pasteId: 4, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot.fileNotice?.key).toBe('clipboardCopyFailed');
+    files.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_FILE_TRANSFER_FAILED'));
+    runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 5, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 5, pasteText: false });
+    expect(clipboardSync).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('drops queued clipboard work after host control is lost', async () => {
   const current = await fixture();
   present();

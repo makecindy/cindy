@@ -142,11 +142,24 @@ test('Node history provider reads the current owner database and refuses a stale
     workspaceKind: 'project', model: 'fixture', status: 'active', source: 'desktop',
     orcaRole: null, parentSessionId: null, createdAt: 1, updatedAt: 1, userSendAt: null,
     hiddenAt: null, lastActivityAt: 1, companionJson: null }];
+  let rewoundInDatabase = 1;
+  const countReads = [];
+  const countResults = {
+    totalCount: () => [{ sessionId: rows[0].id, totalCount: 3 }],
+    rows: () => [{ rows: rewoundInDatabase }],
+    rewoundCount: () => [{ sessionId: rows[0].id, rewoundCount: 1 }],
+    activeCount: () => [{ sessionId: rows[0].id, activeCount: 2 }],
+  };
   const database = { drizzle: { select(fields) {
-    const result = fields.cnt ? [{ sessionId: rows[0].id, cnt: 2 }] : rows;
-    const all = () => { afterRead(); return result; };
+    const countKind = Object.keys(countResults).find(key => key in fields);
+    const all = () => {
+      afterRead();
+      if (!countKind) return rows;
+      countReads.push(countKind);
+      return countResults[countKind]();
+    };
     const query = { all, then: resolve => resolve(all()) };
-    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit']) query[key] = () => query;
+    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit', 'as']) query[key] = () => query;
     return query;
   } } };
   setCurrentDbClient(database, 'owner');
@@ -165,6 +178,10 @@ test('Node history provider reads the current owner database and refuses a stale
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.sessions[0].id, 'existing-task');
     assert.equal(result.sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'rewoundCount']);
+    rewoundInDatabase = 4;
+    assert.equal(body(await call()).sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'activeCount']);
     afterRead = () => { ownerCurrent = false; };
     assert.equal(body(await call()).ok, false, 'an owner change during the read never returns the old account data');
     assert.equal(body(await call()).ok, false);

@@ -2386,6 +2386,31 @@ it('splits daily value and tokens by the five busiest models and sums the rest',
   expect(series.tokens[1]).toEqual([60_000, 50_000, 40_000, 30_000, 20_000, 10_000]);
 });
 
+it('ranks a model across plugin providers once and sends only the period totals hidden by the widget', () => {
+  const days = dayKeysEndingAt('2026-10-11', 31);
+  const row = (model: string, tokens: number, providerId = 'first', day = days[30]) => ({
+    day, model, tokens, providerId, agentKind: 'acp', money: { amount: 0 },
+  });
+  const payload = { modelDaily: [
+    row('shared', 35), row('shared', 30, 'second'), row('shared', 10, 'second', days[1]),
+    row('a', 70), row('b', 60), row('c', 50), row('d', 40), row('e', 22), row('f', 10),
+    row('e', 5, 'second', days[1]), row('f', 100, 'first', days[0]),
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, days, []);
+  const raw = (key: string) => rawMainString(key, 'en');
+  const view = buildMenubarView({
+    sources: [], tasks: [], updatedAtMs: NOW, usage: { days, scopes: { all: scope, local: scope } },
+    nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  const widget = buildUsageWidgetSnapshot(view, NOW, raw, scope.modelSeries)!.usage;
+  expect(widget.models?.map(model => model.name)).toEqual(['shared', 'a', 'b', 'c', 'd']);
+  expect(widget.daily.at(-1)?.modelTokens).toEqual([65, 70, 60, 50, 40, 22 + 10]);
+  expect(widget.otherModelTokens).toEqual([{ name: 'e', tokens: 27 }, { name: 'f', tokens: 10 }]);
+  expect(buildUsageWidgetSnapshot(view, NOW, raw, scope.modelSeries, 'desktop')!.usage.otherModelTokens).toBeUndefined();
+});
+
 it('labels usage with catalog display names and folds route variants together', () => {
   const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
   const days = dayKeysEndingAt('2026-10-11', 1);

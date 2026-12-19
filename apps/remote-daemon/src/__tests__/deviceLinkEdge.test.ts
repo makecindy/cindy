@@ -603,6 +603,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       payload: { controllerName: 'Legacy Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
     });
     expect((await legAccept).dst).toBe('legacy-phone');
+    expect(edge.hasDirectDesktopFilePath('agentnet-peer')).toBe(true);
+    expect(edge.hasDirectDesktopFilePath('legacy-phone')).toBe(false);
+    expect(edge.hasDirectDesktopFilePath('unknown')).toBe(false);
 
     const legReply = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-leg');
     relay.sendToDaemon({
