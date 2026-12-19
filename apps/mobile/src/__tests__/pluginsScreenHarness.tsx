@@ -124,8 +124,11 @@ export function noticeElement(p: any) {
 vi.mock("@/plugins/PluginNotice", () => ({ PluginNotice: (p: any) => noticeElement(p) }));
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID }: any) =>
-    React.createElement("div", { "data-testid": testID }, children);
+  const view = ({ children, testID, style }: any) => {
+    const { width, marginEnd, alignSelf } = Object.assign({}, ...[style].flat());
+    return React.createElement("div", { "data-testid": testID, "data-width": width,
+      "data-gap": marginEnd, "data-align": alignSelf }, children);
+  };
   return {
     AppState: { currentState: "active", addEventListener: (_event: string, listener: (state: string) => void) => {
       fixture.appStateListeners.add(listener); return { remove: () => fixture.appStateListeners.delete(listener) };
@@ -142,6 +145,7 @@ vi.mock("react-native", async () => {
     RefreshControl: view,
     ScrollView: view,
     View: view,
+    I18nManager: { isRTL: false },
     Platform: {
       get OS() {
         return fixture.platform;

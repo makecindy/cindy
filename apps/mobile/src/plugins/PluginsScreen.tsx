@@ -12,7 +12,6 @@ import {
   ScrollView,
   StyleSheet,
   View,
-  useWindowDimensions,
 } from "react-native";
 import {
   Stack,
@@ -104,6 +103,7 @@ import { PluginComputerPicker } from "./PluginComputerPicker";
 import { PluginPage } from "./PluginPage";
 import { invokePlugin } from "./pluginClient";
 import { sortPluginItems } from "./pluginListOrder";
+import { usePluginPanes } from "./usePluginPanes";
 
 export default function PluginsScreen() {
   const auth = useAuth();
@@ -123,8 +123,7 @@ function PluginDirectory() {
   const { invoke, connectionEpoch } = useDeviceLink();
   const { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
-  const { width } = useWindowDimensions();
-  const wide = width >= 768;
+  const { wide, sidebar, layout } = usePluginPanes();
   const devices = useDeviceManagement(auth.apiFetch, focused);
   const targets = useMemo(
     () =>
@@ -756,7 +755,7 @@ function PluginDirectory() {
         />
       </View>
     ) : (
-      <View style={[styles.directory, wide && styles.sidebar]}>
+      <View style={[styles.directory, wide && styles.sidebar, sidebar]}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
@@ -1345,7 +1344,7 @@ function PluginDirectory() {
         listed={knownTarget} onDecide={decide}
         onClose={() => setChecksOpen(false)}
         onShowInstalled={showInstalledOf} />
-      <View style={styles.layout}>
+      <View style={[styles.layout, layout]}>
         {wide || (!selected && !marketDetail) ? directory : null}
         {wide || selected || marketDetail ? (
           <View style={styles.main}>
