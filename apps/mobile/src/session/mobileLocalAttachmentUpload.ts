@@ -3,6 +3,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
+import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
 
 export type MobileLocalAttachmentKind = 'image' | 'file';
 
@@ -49,7 +50,7 @@ export interface PendingLocalAttachmentUpload {
 }
 
 export interface MobileLocalAttachmentUploadDeps {
-  preprocess(input: MobileImagePreprocessInput): Promise<MobileImagePreprocessOutput>;
+  preprocess(input: MobileImagePreprocessInput, options: { signal?: AbortSignal }): Promise<MobileImagePreprocessOutput>;
   statSize(uri: string): Promise<number>;
   assertSize(size: number, candidate: MobileLocalAttachmentUploadCandidate): void;
   upload(
@@ -221,6 +222,14 @@ export function createMobileLocalAttachmentUploadController(
 
   function prepareTaskSource(task: UploadTask): Promise<MobileLocalAttachmentUploadCandidate> {
     if (task.prepared) return task.prepared;
+    const taskSignal = task.abort.signal;
+    const preparationAbort = process.env.EXPO_OS === 'android' ? new AbortController() : undefined;
+    const cancelPreparation = () => preparationAbort?.abort();
+    if (preparationAbort) {
+      if (taskSignal.aborted) cancelPreparation();
+      else taskSignal.addEventListener('abort', cancelPreparation, { once: true });
+    }
+    const signal = preparationAbort?.signal ?? taskSignal;
     let expired = false;
     let preparation!: Promise<MobileLocalAttachmentUploadCandidate>;
     let rejectTimeout!: (error: Error) => void;
@@ -228,6 +237,7 @@ export function createMobileLocalAttachmentUploadController(
     const timer = setTimeout(() => {
       expired = true;
       rejectTimeout(new Error(i18n.t('composer.upload.timeout')));
+      cancelPreparation();
     }, 180_000);
     const step = <T>(value: Promise<T>): Promise<T> => Promise.race([
       value.then((result) => {
@@ -243,7 +253,7 @@ export function createMobileLocalAttachmentUploadController(
     try {
     let source = task.candidate;
     if (source.resolve) {
-      source = { ...source, ...(await step(source.resolve(task.abort.signal))) };
+      source = { ...source, ...(await step(source.resolve(signal))) };
     }
     task.resolvedSource = source;
     task.localUris.add(source.uri);
@@ -259,7 +269,7 @@ export function createMobileLocalAttachmentUploadController(
         size: sourceSize,
         width: source.width,
         height: source.height,
-      }))
+      }, { signal }))
       : {
         uri: source.uri,
         name: source.name,
@@ -274,7 +284,15 @@ export function createMobileLocalAttachmentUploadController(
         : await step(deps.statSize(prepared.uri));
     deps.assertSize(size, task.candidate);
     return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
-    } finally { clearTimeout(timer); }
+    } catch (error) {
+      if (error instanceof MobileImageWorkCancelledError) {
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (preparationAbort) taskSignal.removeEventListener('abort', cancelPreparation);
+    }
     })();
     task.prepared = preparation;
     return preparation;
@@ -455,6 +473,8 @@ export function createMobileLocalAttachmentUploadController(
                 task.resolveOutcome('discarded');
               }
             }
+          } else if (process.env.EXPO_OS === 'android' && task.discarded && task.state !== 'running') {
+            task.abort.abort();
           }
           task.handoff = undefined;
           handoff?.resolve();
