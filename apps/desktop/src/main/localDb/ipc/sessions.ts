@@ -696,12 +696,13 @@ function notifyGhostSessionStatusChange(
   sessionId: string,
   status: unknown,
   workingDir?: string | null,
+  isCurrent?: () => boolean,
 ): void {
   if (status === 'active' || status === 'archived') requestSessionArchiveSync();
   if (status !== 'archived') return;
   void import('../../cindy-brain/index.js')
     .then((m) =>
-      m.notifyGhostSessionEvent('archived', {
+      isCurrent?.() === false ? undefined : m.notifyGhostSessionEvent('archived', {
         sessionId,
         ...(workingDir ? { workdir: workingDir } : {}),
       }),
@@ -2145,12 +2146,12 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const owner = activeOwnerScopeKey();
   const snapshot = currentDb.getCurrentDbClientSnapshot();
   const controller = new AbortController();
+  const isCurrent = () => !controller.signal.aborted && !isAppSessionBoundaryPending() &&
+    activeOwnerScopeKey() === owner && snapshot === currentDb.getCurrentDbClientSnapshot() &&
+    getDbClient() === dbClient;
   const assertCurrent = () => {
     controller.signal.throwIfAborted();
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner ||
-        snapshot !== currentDb.getCurrentDbClientSnapshot() || getDbClient() !== dbClient) {
-      throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
-    }
+    if (!isCurrent()) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
   };
   let deletionStarted = false;
   const commitDeletion = () => {
@@ -2197,30 +2198,40 @@ export async function deleteBotProfileAndDetachSessionsInDb(
 
   if (committedSessionIds.length > 0) {
     const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
-    for (const id of committedSessionIds) await closeSharedTaskForTask(id, dbClient);
+    for (const id of committedSessionIds) {
+      if (!isCurrent()) return;
+      try {
+        await closeSharedTaskForTask(id, dbClient);
+      } catch (error) {
+        if (!isCurrent()) return;
+        throw error;
+      }
+    }
   }
 
   for (const id of committedSessionIds) {
+    if (!isCurrent() || !isOwnerScopeCurrent(ownerScope)) return;
     const final = finalStates.get(id);
     const sessionStatus = final?.status ?? status;
     const sessionSource = final?.source ?? 'desktop';
-    if (sessionStatus === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
-      clearSessionAttention(id, 'explicit');
-    }
-    notifyAgentIslandSessionPatch(id, { status: sessionStatus });
+    if (sessionStatus === 'deleted') clearSessionAttention(id, 'explicit');
+    notifyAgentIslandSessionPatch(id, { status: sessionStatus }, isCurrent);
     broadcastSessionPatched(id, { status: sessionStatus, source: sessionSource }, ownerScope);
-    notifyGhostSessionStatusChange(id, sessionStatus, null);
-    removeHookAttachmentDir(id, sessionStatus);
+    notifyGhostSessionStatusChange(id, sessionStatus, null, isCurrent);
+    const releaseFiles = retainDbClient(dbClient);
+    void removeHookAttachmentDir(id, sessionStatus, isCurrent).catch((error) => {
+      log.warn('Bot task file cleanup failed', { sessionId: id, error: String(error) });
+    }).finally(releaseFiles);
     if (sessionStatus === 'deleted') {
       if (options?.recycleWorktrees !== false) {
-        void recycleSessionWorktreeForStatusChange(id, 'deleted').catch((error) => {
+        void recycleSessionWorktreeForStatusChange(id, 'deleted', { ownerScope, mediaDb: db, guard: assertCurrent }).catch((error) => {
           log.warn('Bot task worktree cleanup failed', { sessionId: id, error: String(error) });
         });
       }
-      void imageCacheStore.removeSession(id).catch((error) => {
+      void imageCacheStore.removeSession(id, assertCurrent).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });
-      void removeImAttachmentsIfStillDeleted(id).catch((error) => {
+      void removeImAttachmentsIfStillDeleted(id, isCurrent).catch((error) => {
         log.warn('Bot task attachment cleanup failed', { sessionId: id, error: String(error) });
       });
       void removeDeletedSessionMediaRefs(id, db).catch((error) => {
@@ -2230,21 +2241,22 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   }
 }
 
-function removeHookAttachmentDir(sessionId: string, status: unknown): void {
+async function removeHookAttachmentDir(sessionId: string, status: unknown, isCurrent: () => boolean): Promise<void> {
   if (status === 'deleted') void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
   if (status !== 'deleted' && status !== 'archived') return;
   if (status === 'deleted') {
-    void removeTurnChangeSetsForSession(sessionId).catch((err) => {
+    await removeTurnChangeSetsForSession(sessionId).catch((err) => {
       log.warn('turn change-set cleanup failed', {
         sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
     });
   }
+  if (!isCurrent()) return;
   const attachRoot = path.join(app.getPath('userData'), 'hook-attachments');
   const attachDir = path.join(attachRoot, sessionId);
   if (!attachDir.startsWith(attachRoot + path.sep)) return;
-  void fs.rm(attachDir, { recursive: true, force: true }).catch((err) => {
+  await fs.rm(attachDir, { recursive: true, force: true }).catch((err) => {
     log.warn('hook attachment dir cleanup failed', {
       sessionId,
       err: err instanceof Error ? err.message : String(err),
@@ -2383,10 +2395,11 @@ export async function resumeDeletedPiSubagentCleanup(): Promise<void> {
   for (const id of ids) scheduleDeletedPiSubagentCleanup(id);
 }
 
-function removeImAttachmentsIfStillDeleted(sessionId: string): Promise<void> {
+function removeImAttachmentsIfStillDeleted(sessionId: string, isCurrent?: () => boolean): Promise<void> {
   const ownerScope = captureOwnerScope();
   const root = imAttachmentsRoot();
   return withSessionRouteLock(sessionId, async () => {
+    if (isCurrent?.() === false) return;
     if (isOwnerScopeCurrent(ownerScope)) {
       let row: SessionRowSnapshot | null;
       try {
@@ -2396,6 +2409,7 @@ function removeImAttachmentsIfStillDeleted(sessionId: string): Promise<void> {
       }
       if (row && row.status !== 'deleted') return;
     }
+    if (isCurrent?.() === false) return;
     await removeImSessionAttachmentDirs(sessionId, root);
   });
 }
