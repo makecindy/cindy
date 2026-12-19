@@ -551,6 +551,24 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('distinguishes a closing Bash backtick from a substitution appended to a quoted path', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localRoot = agentStyle(workingDir);
+    const localPrefix = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`item=\`probe "${SHADOW}"\``, 'bash'))
+        .toBe(`item=\`probe "${localRoot}"\``);
+      expect(workspace.mapCommand(`item=\`probe '${SHADOW}'\`; collect "${SHADOW}"\`tailpart\``))
+        .toBe(`item=\`probe '${localRoot}'\`; collect "${localPrefix}"\`tailpart\``);
+      expect(workspace.mapCommand(`collect \\\` "${SHADOW}"\`tailpart\``))
+        .toBe(`collect \\\` "${localPrefix}"\`tailpart\``);
+      expect(workspace.mapCommand(`collect '\`' "${SHADOW}"\`tailpart\``))
+        .toBe(`collect '\`' "${localPrefix}"\`tailpart\``);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('maps a quoted virtual path followed by a variable suffix to the sibling the file tools resolve', async () => {
     const { parent, workspace, executor } = setup();
     const localSibling = agentStyle(path.join(parent, 'p'));
