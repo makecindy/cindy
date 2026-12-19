@@ -81,7 +81,7 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
     {!threadRootId ? <Stack.Screen options={{ gestureEnabled: drawer.stackGestureEnabled && nativeBackMatchesHome }} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}
-        open={persistent || drawer.sessionListDrawerOpen}
+        open={(persistent && !paneLayout.sidebarCollapsed) || drawer.sessionListDrawerOpen}
         width={persistent ? paneLayout.sidebarWidth : drawer.sessionListDrawerWidthRef.current}
         topInset={drawerTop}
         aboveSystemBar={Platform.OS === 'ios' && !persistent}

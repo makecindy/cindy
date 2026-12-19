@@ -82,8 +82,8 @@ it.each([
   expect(layout.detail.x).toBe(17 + sidebar);
   expect(layout.detail.width).toBeCloseTo(width - sidebar);
   if (sidebar) expect(layout.detail.width).toBeGreaterThanOrEqual(400);
-  if (sidebar <= 300) expect(layout.resizeBounds).toBeNull();
-  else expect(layout.resizeBounds).toEqual({ min: 300, max: sidebar });
+  if (sidebar <= 240) expect(layout.resizeBounds).toBeNull();
+  else expect(layout.resizeBounds).toEqual({ min: 240, max: sidebar });
 });
 
 it('keeps a separating fold fixed and falls back to ordinary panes on a flat Android screen', () => {
@@ -92,7 +92,7 @@ it('keeps a separating fold fixed and falls back to ordinary panes on a flat And
   emit({ ...fixture.size, regions: [{ kind: 'division', x: 340, y: 0, width: 12, height: 900 }] });
   expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 340, sidebarGap: 12, resizeBounds: null });
   emit({ ...fixture.size, regions: [] });
-  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 300, sidebarGap: 0, resizeBounds: null });
+  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 280, sidebarGap: 0, resizeBounds: { min: 240, max: 300 } });
   expect(sessionPaneLayout({ ...latest, regularWidth: false }).persistent).toBe(false);
   fixture.size = { width: 390, height: 800 };
   render();

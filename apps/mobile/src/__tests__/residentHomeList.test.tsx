@@ -184,7 +184,7 @@ it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hide
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
 });
 
-it('keeps the Android task and list mounted without advertising an immovable divider', () => {
+it('resizes the narrow Android dual-pane column down to 240dp while keeping task and list mounted', () => {
   vi.stubEnv('EXPO_OS', 'android');
   state.segments = ['sessions', '[sessionId]'];
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
@@ -199,16 +199,19 @@ it('keeps the Android task and list mounted without advertising an immovable div
   for (const width of [700, 680, 660, 659, 390, 660]) {
     render(width);
     expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe(width >= 660 ? 'box-none' : 'none');
-    expect(host.querySelector('[data-testid="session.paneDivider"]')).toBeNull();
-    expect(state.pan.config.enabled).toBe(false);
+    expect(!!host.querySelector('[data-testid="session.paneDivider"]')).toBe(width >= 660);
+    expect(state.pan.config.enabled).toBe(width >= 660);
+    if (width >= 660) {
+      expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: width - 400 });
+    }
     expect(host.querySelector('[data-select]')).toBe(list);
     expect(list?.textContent).toBe('240');
   }
   render(701);
   expect(state.pan.config.enabled).toBe(true);
-  expect(state.divider.accessibilityValue).toMatchObject({ min: 300, max: 301, now: 301 });
+  expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: 301, now: 280 });
   act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));
-  expect(state.divider.accessibilityValue.now).toBe(300);
+  expect(state.divider.accessibilityValue.now).toBe(256);
   expect(state.unmounts).toBe(0);
 });
 
@@ -249,7 +252,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   state.width = 1000; render('task-b'); expect(layout!.sidebarWidth).toBe(420);
   act(() => state.pan.handlers.onStart());
   act(() => state.pan.handlers.onUpdate({ translationX: -1000 }));
-  expect(layout!.sidebarWidth).toBe(300);
+  expect(layout!.sidebarWidth).toBe(240);
   act(() => state.pan.handlers.onFinalize({}, false));
   expect(layout!.sidebarWidth).toBe(420);
   act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));

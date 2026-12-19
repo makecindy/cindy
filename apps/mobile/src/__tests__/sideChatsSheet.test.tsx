@@ -88,6 +88,8 @@ const headerBindings = {
   compactSessionHeaderNotice: () => null, useDoubleTap: () => undefined,
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
+  SessionSidebarToggleButton: ({ collapsed, onPress, testID }: any) =>
+    <button data-testid={testID} data-collapsed={String(collapsed)} onClick={onPress} />,
   SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
   SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,

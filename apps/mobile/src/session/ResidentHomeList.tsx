@@ -1,5 +1,5 @@
 import type { ViewInstance } from 'react-native';
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSegments } from 'expo-router';
@@ -11,15 +11,35 @@ import { GestureDetector } from '@/platform/gestureHandler';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { sessionPaneLayout } from './sessionPaneLayout';
 import { isPaneDetailRoute } from './taskListNavigationPolicy';
+import { SIDEBAR_COLLAPSE_THRESHOLD } from './taskListWidth';
+import { readSessionSidebarPreferences, writeSessionSidebarPreferences } from './sessionSidebarPreferences';
 import { PaneEdgeInsetProvider, useSessionPaneDivider } from './SessionPaneDivider';
 
 const PaneLayoutContext = createContext<ReturnType<typeof sessionPaneLayout> | null>(null);
 type SidebarWidthPreference = { width: number | null; setWidth(width: number): void };
 const SidebarWidthContext = createContext<SidebarWidthPreference | null>(null);
+type SidebarToggleSetter = (collapsed: boolean) => void;
+const SidebarToggleContext = createContext<SidebarToggleSetter | undefined>(undefined);
 
 export function useSessionPaneLayout() {
   const geometry = useAdaptiveWindow();
   return useContext(PaneLayoutContext) ?? sessionPaneLayout(geometry);
+}
+
+export function useSessionSidebarToggle() {
+  return useContext(SidebarToggleContext);
+}
+
+export function useSessionSidebarToggleControl() {
+  const paneLayout = useSessionPaneLayout();
+  const setCollapsed = useSessionSidebarToggle();
+  return useMemo(() => {
+    if (!paneLayout.canCollapseSidebar || !setCollapsed) return undefined;
+    return {
+      collapsed: paneLayout.sidebarCollapsed,
+      onToggle: () => setCollapsed(!paneLayout.sidebarCollapsed),
+    };
+  }, [paneLayout.canCollapseSidebar, paneLayout.sidebarCollapsed, setCollapsed]);
 }
 
 type Frame = { left: number; top: number; width: number; height: number };
@@ -57,15 +77,69 @@ export function useSessionSidebarWidthPreference(): SidebarWidthPreference {
 
 export function ResidentHomeListProvider({ children }: { children: ReactNode }) {
   const geometry = useAdaptiveWindow();
-  const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
-  const paneLayout = useMemo(() => sessionPaneLayout(geometry, sidebarWidth), [geometry, sidebarWidth]);
-  const { persistent } = paneLayout;
+  const [sidebarWidth, setSidebarWidthState] = useState<number | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState(false);
+  const sidebarWidthRef = useRef<number | null>(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const sidebarCollapsedRef = useRef(sidebarCollapsed);
+  sidebarCollapsedRef.current = sidebarCollapsed;
+  const touchedWidthRef = useRef(false);
+  const touchedCollapsedRef = useRef(false);
+  const preDragWidthRef = useRef<number | null>(null);
+  const hasPreDragWidthRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void readSessionSidebarPreferences().then(stored => {
+      if (!active || !stored) return;
+      if (!touchedWidthRef.current && stored.width !== null) setSidebarWidthState(stored.width);
+      if (!touchedCollapsedRef.current && stored.collapsed) setSidebarCollapsedState(true);
+    });
+    return () => { active = false; };
+  }, []);
   const segments = useSegments() as string[];
+  const detailRoute = isPaneDetailRoute(segments);
+  const paneLayout = useMemo(
+    () => sessionPaneLayout(geometry, sidebarWidth, detailRoute && sidebarCollapsed),
+    [geometry, sidebarWidth, detailRoute, sidebarCollapsed],
+  );
+  const { persistent, canCollapseSidebar, sidebarCollapsed: collapsed } = paneLayout;
+  const commitSidebarWidth = useCallback((width: number) => {
+    touchedWidthRef.current = true;
+    setSidebarWidthState(width);
+    void writeSessionSidebarPreferences({ width, collapsed: sidebarCollapsedRef.current });
+  }, []);
+  const handleDividerStart = useCallback(() => {
+    preDragWidthRef.current = sidebarWidthRef.current;
+    hasPreDragWidthRef.current = true;
+  }, []);
+  const handleDividerResize = useCallback((width: number) => {
+    touchedWidthRef.current = true;
+    setSidebarWidthState(width);
+  }, []);
+  const handleDividerEnd = useCallback((width: number) => {
+    hasPreDragWidthRef.current = false;
+    commitSidebarWidth(width);
+  }, [commitSidebarWidth]);
+  const handleDividerCollapse = useCallback((restoreWidth: number) => {
+    const restored = hasPreDragWidthRef.current ? preDragWidthRef.current : restoreWidth;
+    hasPreDragWidthRef.current = false;
+    touchedWidthRef.current = true;
+    touchedCollapsedRef.current = true;
+    setSidebarWidthState(restored);
+    setSidebarCollapsedState(true);
+    void writeSessionSidebarPreferences({ width: restored, collapsed: true });
+  }, []);
+  const setSidebarCollapsed = useCallback((nextCollapsed: boolean) => {
+    if (!canCollapseSidebar) return;
+    touchedCollapsedRef.current = true;
+    setSidebarCollapsedState(nextCollapsed);
+    void writeSessionSidebarPreferences({ width: sidebarWidthRef.current, collapsed: nextCollapsed });
+  }, [canCollapseSidebar]);
   const homeRoute = segments.length === 0 || segments[0] === 'index'
     || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));
   const rootHome = Platform.OS !== 'ios';
   const visible = (rootHome && homeRoute)
-    || (persistent && isPaneDetailRoute(segments));
+    || (persistent && !collapsed && detailRoute);
   const host = useRef<ViewInstance>(null);
   const mounted = useRef(false);
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -75,15 +149,25 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     setEntry(current => current?.owner === owner ? null : current);
   }, []);
   const context = useMemo(() => ({ persistent, mounted, publish, unpublish, host }), [persistent, publish, unpublish]);
-  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: setSidebarWidth }), [sidebarWidth]);
+  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: commitSidebarWidth }), [sidebarWidth, commitSidebarWidth]);
   useLayoutEffect(() => {
     mounted.current = !!entry;
   }, [entry]);
   const divider = useSessionPaneDivider({
-    enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
-    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
+    enabled: visible && !homeRoute,
+    width: paneLayout.sidebarWidth,
+    bounds: paneLayout.resizeBounds ?? null,
+    left: paneLayout.detail.x,
+    top: geometry.insets.top,
+    bottom: geometry.insets.bottom,
+    onResize: handleDividerResize,
+    onResizeStart: handleDividerStart,
+    onResizeEnd: handleDividerEnd,
+    onCollapse: canCollapseSidebar ? handleDividerCollapse : undefined,
+    collapseThreshold: SIDEBAR_COLLAPSE_THRESHOLD,
   });
-  return <SidebarWidthContext.Provider value={widthPreference}>
+  return <SidebarToggleContext.Provider value={detailRoute && canCollapseSidebar ? setSidebarCollapsed : undefined}>
+    <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>
     <PaneEdgeInsetProvider value={divider.rowInset}>
     <GestureDetector gesture={divider.gesture}>
@@ -105,7 +189,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     </GestureDetector>
     </PaneEdgeInsetProvider>
   </Context.Provider></PaneLayoutContext.Provider>
-  </SidebarWidthContext.Provider>;
+  </SidebarWidthContext.Provider></SidebarToggleContext.Provider>;
 }
 
 export function ResidentHomeList({ children, focused, top, left, right }: {

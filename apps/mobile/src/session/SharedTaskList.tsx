@@ -31,9 +31,9 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const surfaceId = `shared-task-list:${useId()}`;
   const [entry, setEntry] = useState<Entry | null>(null);
   const geometry = useAdaptiveWindow();
-  const { persistent } = useSessionPaneLayout();
+  const { persistent, sidebarCollapsed = false } = useSessionPaneLayout();
   const segments = useSegments() as string[];
-  const column = persistent && isPaneDetailRoute(segments);
+  const column = persistent && !sidebarCollapsed && isPaneDetailRoute(segments);
   const { colors } = useTheme();
   const { selected } = useWallpaper();
   const publish = useCallback((next: Entry) => setEntry(previous => (

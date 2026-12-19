@@ -133,7 +133,7 @@ export default function SettingsScreen() {
   const [classicalPickerSnap, setClassicalPickerSnap] = useState<ContextSheetSnap>('half');
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const paneLayout = useSessionPaneLayout();
-  const split = paneLayout.persistent;
+  const split = paneLayout.persistent && !paneLayout.sidebarCollapsed;
   const windowGeometry = useAdaptiveWindow();
   const controls = windowGeometry.windowControls;
   const sidebarRow = split && controls
