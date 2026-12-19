@@ -89,6 +89,46 @@ describe('downloadChatEntry', () => {
     expect(await fsp.readFile(path.join(downloads, 'report (1).txt'), 'utf8')).toBe('data');
   });
 
+  it.each([
+    ['报'.repeat(83) + '.pdf', '报'.repeat(82) + ' (1).pdf'],
+    ['文'.repeat(84) + '.md', '文'.repeat(82) + ' (1).md'],
+    ['文'.repeat(83) + '📄', '文'.repeat(83) + ' (1)'],
+    ['a.' + '文'.repeat(84), 'download (1)'],
+  ])('重复下载长文件名时保留完整编号且不覆盖旧文件 %#', async (name, copyName) => {
+    const cache = path.join(tmp, 'cache.bin');
+    const deps = makeDeps({
+      fetchFile: vi.fn().mockResolvedValue({ ok: true, cachePath: cache, stale: false, size: 3 }),
+    });
+    const args = { origin: device, workdir: '/w', absPath: '/w/' + name };
+    await fsp.writeFile(cache, 'old');
+    const first = await downloadChatEntry(args, () => undefined, deps);
+    expect(first).toMatchObject({ ok: true, path: path.join(downloads, name) });
+    await fsp.writeFile(cache, 'new');
+    const second = await downloadChatEntry(args, () => undefined, deps);
+    const copy = path.join(downloads, copyName);
+    expect(second).toMatchObject({ ok: true, path: copy });
+    expect(await fsp.readFile(path.join(downloads, name), 'utf8')).toBe('old');
+    expect(await fsp.readFile(copy, 'utf8')).toBe('new');
+  });
+
+  it('下载目录已有多个同名文件时，按实际编号长度给扩展名留出空间', async () => {
+    const name = '文'.repeat(82) + 'a.pdf';
+    const cache = path.join(tmp, 'cache.bin');
+    await fsp.writeFile(cache, 'new');
+    await fsp.mkdir(downloads);
+    await fsp.writeFile(path.join(downloads, name), 'old');
+    for (let n = 1; n <= 9; n++) {
+      await fsp.writeFile(path.join(downloads, '文'.repeat(82) + `a (${n}).pdf`), 'old');
+    }
+    const deps = makeDeps({
+      fetchFile: vi.fn().mockResolvedValue({ ok: true, cachePath: cache, stale: false, size: 3 }),
+    });
+    const result = await downloadChatEntry({ origin: ssh, workdir: '/w', absPath: '/w/' + name }, () => undefined, deps);
+    const copy = path.join(downloads, '文'.repeat(82) + ' (10).pdf');
+    expect(result).toMatchObject({ ok: true, path: copy });
+    expect(await fsp.readFile(copy, 'utf8')).toBe('new');
+  });
+
   it('文件:取回链路的失败 code 原样返回', async () => {
     const deps = makeDeps({
       deviceStat: vi.fn().mockRejectedValue(new Error('ENOENT')),

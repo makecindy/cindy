@@ -62,6 +62,7 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
 
 const POLL_MS = 1500;
 const MAX_TRANSIENT_POLL_FAILURES = 20;
+const MAX_DOWNLOAD_NAME_BYTES = 255;
 
 function errorCode(err: unknown): Exclude<ChatDownloadResult, { ok: true }>['code'] {
   if (isForbiddenError(err)) return 'FORBIDDEN';
@@ -81,9 +82,15 @@ function splitParentAndBase(absPath: string): { parent: string; base: string } |
 }
 
 function candidateName(name: string, n: number): string {
-  if (n === 0) return name;
+  const counter = n === 0 ? '' : ` (${n})`;
   const ext = path.extname(name);
-  return `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
+  const stem = name.slice(0, name.length - ext.length);
+  const suffix = counter + ext;
+  const maxStemBytes = MAX_DOWNLOAD_NAME_BYTES - Buffer.byteLength(suffix);
+  if (Buffer.byteLength(stem) <= maxStemBytes) return stem + suffix;
+
+  const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(Math.max(0, maxStemBytes)));
+  return read ? stem.slice(0, read).trimEnd() + suffix : 'download' + counter;
 }
 
 const pendingWindowsDownloads = new Set<string>();
