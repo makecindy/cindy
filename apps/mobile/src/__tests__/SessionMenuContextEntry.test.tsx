@@ -48,12 +48,19 @@ vi.mock("react-native", async () => {
     children,
     onPress,
     testID,
+    accessibilityState,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     testID?: string;
+    accessibilityState?: { busy?: boolean; disabled?: boolean };
   }) =>
-    createElement("div", { onClick: onPress, "data-testid": testID }, children);
+    createElement("div", {
+      onClick: onPress,
+      "data-testid": testID,
+      "aria-busy": accessibilityState?.busy,
+      "aria-disabled": accessibilityState?.disabled,
+    }, children);
   return {
     Platform: { OS: 'android' },
     View: view,
@@ -198,6 +205,43 @@ it('shows edited associations when returning from details to the primary menu', 
     await act(async () => root.unmount());
     prFixture.value = null;
     prStoreTesting.reset();
+  }
+});
+
+it("exposes busy state only while Android context usage is refreshing", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const context = { totalTokens: 20, rawMaxTokens: 100 };
+  let resolveContext!: (value: typeof context) => void;
+  const result = new Promise<typeof context>((resolve) => { resolveContext = resolve; });
+  const reader = {
+    getContextUsage: vi.fn(() => result),
+    getCodexRateLimits: vi.fn(),
+    getAccountUsage: vi.fn(),
+    getSessionEstimatedValue: vi.fn(async () => ({})),
+  };
+  const props = {
+    usageReader: reader,
+    onContextError: vi.fn(),
+    onRefreshAccountUsage: vi.fn(),
+    session: { id: "synthetic-usage", model: "sample", providerId: "sample", agentKind: "pi", title: "Task" },
+    initialView: "info",
+    visible: true,
+    busy: false,
+  } as unknown as SessionMenuSheetProps;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<SessionMenuSheet {...props} />));
+    expect(reader.getContextUsage).toHaveBeenCalledOnce();
+    const refresh = () => host.querySelector('[data-testid="session.contextRefreshButton"]');
+    expect(refresh()?.getAttribute("aria-busy")).toBe("true");
+    expect(refresh()?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => { resolveContext(context); });
+    expect(refresh()?.getAttribute("aria-busy")).toBe("false");
+    expect(refresh()?.getAttribute("aria-disabled")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
   }
 });
 
