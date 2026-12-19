@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } 
 import {
   ActivityIndicator,
   AppState,
+  Dimensions,
   KeyboardAvoidingView,
   type LayoutChangeEvent,
   Platform,
@@ -98,6 +99,12 @@ function readParam(value: string | string[] | undefined): string {
   return value ?? '';
 }
 
+function isAndroidTerminalTablet(): boolean {
+  if (Platform.OS !== 'android') return false;
+  const { width, height } = Dimensions.get('screen');
+  return Math.min(width, height) >= 600;
+}
+
 function clampCols(value: number): number {
   return Math.max(
     REMOTE_TERMINAL_MIN_COLS,
@@ -183,6 +190,7 @@ export default function RemoteTerminalScreen() {
   phaseRef.current = phase;
   const geometryRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tabletViewportOwner = useRef({ closeVersion: 0, readyAttempt: -1 });
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const autoFollowRef = useRef(true);
@@ -462,6 +470,12 @@ export default function RemoteTerminalScreen() {
 
   const closeCurrentSession = useCallback(
     async (explicit = false) => {
+      if (isAndroidTerminalTablet()) {
+        tabletViewportOwner.current.closeVersion += 1;
+        tabletViewportOwner.current.readyAttempt = -1;
+        if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
       generationRef.current = null;
@@ -495,6 +509,7 @@ export default function RemoteTerminalScreen() {
         return;
       }
       const attempt = ++connectAttemptRef.current;
+      const viewportCloseVersion = tabletViewportOwner.current.closeVersion;
       resetStreamSyncState();
       setPhase('connecting');
       setErrorKind(null);
@@ -550,7 +565,17 @@ export default function RemoteTerminalScreen() {
         const startCursor = keepBuffer ? prevCursor : 0;
         const needsCatchUp = opened.cursor > startCursor;
         knownHostCursorRef.current = Math.max(keepBuffer ? knownHostCursorRef.current : 0, opened.cursor);
-        bufferRef.current.setCols(opened.cols);
+        const currentGeometry = geometryRef.current;
+        const ownsViewport = isAndroidTerminalTablet() &&
+          tabletViewportOwner.current.closeVersion === viewportCloseVersion;
+        const resizedWhileOpening = ownsViewport &&
+          (currentGeometry.cols !== cols || currentGeometry.rows !== rows);
+        bufferRef.current.setCols(resizedWhileOpening ? currentGeometry.cols : opened.cols);
+        if (ownsViewport) {
+          tabletViewportOwner.current.readyAttempt = attempt;
+          if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
+          resizeTimerRef.current = null;
+        }
 
         if (needsCatchUp) {
           gapPendingRef.current = true;
@@ -579,6 +604,12 @@ export default function RemoteTerminalScreen() {
           setPhase('running');
         }
 
+        if (resizedWhileOpening && opened.status === 'running' &&
+          (currentGeometry.cols !== opened.cols || currentGeometry.rows !== opened.rows)) {
+          void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+            { op: 'resize', sessionId: opened.sessionId, ...currentGeometry },
+          ]).catch(() => undefined);
+        }
         if (needsCatchUp) {
           await catchUpAndDrain(opened.sessionId, opened.generation, attempt);
         }
@@ -742,8 +773,12 @@ export default function RemoteTerminalScreen() {
       geometryRef.current = { cols: nextCols, rows: nextRows };
       bufferRef.current.setCols(nextCols);
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      const layoutAttempt = connectAttemptRef.current;
+      const androidTablet = isAndroidTerminalTablet();
       resizeTimerRef.current = setTimeout(() => {
         resizeTimerRef.current = null;
+        if (androidTablet && (layoutAttempt !== connectAttemptRef.current ||
+          layoutAttempt !== tabletViewportOwner.current.readyAttempt)) return;
         const sid = sessionIdRef.current;
         if (!sid || !deviceId || phaseRef.current !== 'running') return;
         void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
