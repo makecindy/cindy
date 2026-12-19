@@ -13,10 +13,13 @@ import {
 import {
   buildPluginEngineGroups,
   CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
+  CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   getCachedPluginEngines,
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -35,10 +38,12 @@ import {
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
   resetControlledPluginEnginesBackoff,
+  retainActiveControlledPluginEngineReader,
   resolveMobilePluginEngineFavorite,
   resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
+  setMobileAppForegroundForPluginEngines,
   type MobilePluginEngine,
   boundByokPickerEngines,
   pluginEngineModelRows,
@@ -1093,6 +1098,530 @@ describe('a task running on a plugin engine', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('stops accepting controlled catalogue retries once every retry budget slot holds an active timer', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-budget');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const failingMock = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    });
+    const failingInvoke = failingMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-budget-${index}`, 'studio', seedInvoke, { isActive: () => true });
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      invalidateControlledPluginEnginesCache(`host-budget-${index}`, 'studio');
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-budget-${index}`, 'studio', failingInvoke, { isActive: () => true });
+    }
+    expect(failingMock).toHaveBeenCalledTimes(routeCount);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(failingMock.mock.calls.length).toBeLessThanOrEqual(routeCount * 5);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the retry budget while every slot holds a read that is still in flight', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-inflight-budget');
+  const pending = new Map<string, (reason?: unknown) => void>();
+  try {
+    const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const reads = new Map<string, number>();
+    const invokeMock = vi.fn((deviceId: string) => {
+      reads.set(deviceId, (reads.get(deviceId) ?? 0) + 1);
+      if (reads.get(deviceId) === 2) {
+        return new Promise((_resolve, reject) => { pending.set(deviceId, reject); });
+      }
+      return Promise.reject(timeoutError());
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-${index}`, 'studio', seedInvoke, { isActive: () => true });
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      invalidateControlledPluginEnginesCache(`host-inflight-${index}`, 'studio');
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(pending.size).toBe(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+
+    for (let index = 0; index < 10; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-late-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-inflight-late-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-inflight-late-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+
+    expect(reads.get('host-inflight-late-0')).toBe(1);
+  } finally {
+    setMobileAuthOwner(null);
+    for (const reject of pending.values()) reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    for (let index = 0; index < 1000; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('bounds automatic controlled catalogue retries by the fetch concurrency', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-concurrency');
+  try {
+    const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const seen = new Set<string>();
+    const gates: Array<() => void> = [];
+    const invokeMock = vi.fn((deviceId: string) => {
+      if (!seen.has(deviceId)) {
+        seen.add(deviceId);
+        return Promise.reject(timeoutError());
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 20;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-retry-conc-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-retry-conc-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-retry-conc-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    gates.splice(0).forEach((release) => release());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    let rounds = 0;
+    while (gates.length > 0 && rounds < routeCount) {
+      gates.splice(0).forEach((release) => release());
+      await vi.advanceTimersByTimeAsync(0);
+      rounds += 1;
+    }
+    expect(rounds).toBe(routeCount / CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY - 1);
+  } finally {
+    setMobileAuthOwner(null);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+  }
+});
+
+it('keeps queued controlled retries counted as active retry budget slots', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-queued-budget');
+  const gates: Array<() => void> = [];
+  const reads = new Map<string, number>();
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const invokeMock = vi.fn((deviceId: string) => {
+      const count = (reads.get(deviceId) ?? 0) + 1;
+      reads.set(deviceId, count);
+      if (count % 2 === 1) {
+        return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-queued-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-queued-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-queued-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    const extraCallsBefore = invokeMock.mock.calls.length;
+    await loadControlledPluginEngines('host-queued-extra', 'studio', seedInvoke, { isActive: () => true });
+    invalidateControlledPluginEnginesCache('host-queued-extra', 'studio');
+    await loadControlledPluginEngines('host-queued-extra', 'studio', invoke, { isActive: () => true });
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!);
+    expect(invokeMock.mock.calls.length).toBe(extraCallsBefore + 1);
+  } finally {
+    setMobileAuthOwner(null);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 2000; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-join-inflight');
+  try {
+    let rejectFirst!: (error: Error) => void;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(async () => [
+        { ...desktopView, remoteUse: { supported: true, enabled: true } },
+      ]) as unknown as RemoteInvoke;
+    const active = { force: true, isActive: () => true };
+
+    const first = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(false);
+    const joined = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(true);
+    expect(getCachedControlledPluginEngines('host-join', 'studio-join')).toHaveLength(1);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+it('bounds joined trailing catalogue rereads through the retry queue', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-joined-trailing-queue');
+  const gates: Array<() => void> = [];
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const firstRejects: Array<(error: Error) => void> = [];
+    const invoked = new Set<string>();
+    const invoke = vi.fn((deviceId: string) => {
+      if (!invoked.has(deviceId)) {
+        invoked.add(deviceId);
+        return new Promise((_resolve, reject) => { firstRejects.push(reject); });
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    }) as unknown as RemoteInvoke;
+    const routeCount = CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY + 2;
+    const loads: Promise<void>[] = [];
+    for (let index = 0; index < routeCount; index += 1) {
+      const host = `host-joined-${index}`;
+      const options = { force: true, isActive: () => true };
+      loads.push(loadControlledPluginEngines(host, 'studio', invoke, options));
+      loads.push(loadControlledPluginEngines(host, 'studio', invoke, options));
+    }
+    expect(invoke).toHaveBeenCalledTimes(routeCount);
+    firstRejects.forEach((reject) =>
+      reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' })));
+    await Promise.all(loads);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 20; index += 1) await Promise.resolve();
+    expect(gates).toHaveLength(routeCount - CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+  } finally {
+    setMobileAuthOwner(null);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 20; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('retries a controlled catalogue read that failed after answering an invalidation', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-post-backoff-retry');
+  const release = retainActiveControlledPluginEngineReader('host-retry');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seed = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-retry', 'studio-retry', seed, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('host-retry', 'studio-retry');
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(false);
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }); })
+      .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-retry', 'studio-retry', invoke);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(true);
+    expect(getCachedControlledPluginEngines('host-retry', 'studio-retry')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+it('retries a controlled locations read that failed after resuming', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-locations-backoff-retry');
+  const release = retainActiveControlledPluginEngineReader('host-loc-retry');
+  try {
+    const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+    const seed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', seed, true)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+
+    invalidateControlledPluginEnginesCache('host-loc-retry');
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }); })
+      .mockImplementationOnce(async () => locReply) as unknown as RemoteInvoke;
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', invoke)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', invoke)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+it('settles a source catalogue only after a successful read', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-studio', emptyInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(true);
+
+    const failingInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-other', failingInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-other')).toBe(false);
+
+    invalidateControlledPluginEnginesCache('settled-host', 'settled-studio');
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('settles an authoritative controlled-source removal as an empty answer', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+    const removedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('removed-host', 'removed-studio', removedInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('removed-host', 'removed-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('removed-host', 'removed-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('settles an authoritative removal that answers an invalidation', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', emptyInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('set-then-revoked-host', 'set-then-revoked-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(false);
+
+    const revokedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PERMISSION_DENIED] source revoked'), { code: 'PERMISSION_DENIED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', revokedInvoke, { force: true });
+
+    expect(getCachedControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('does not treat an invalidated local catalogue as a settled answer', () => {
+  setCachedPluginEngines('settled-local', [], true);
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);
+  invalidatePluginEnginesCache('settled-local');
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(false);
+});
+
+it('asks every known catalogue for a re-read after the app returns to the foreground', async () => {
+  setMobileAuthOwner('resume-owner');
+  try {
+    setCachedPluginEngines('resume-local', [], true);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('resume-host', 'resume-studio', emptyInvoke, { force: true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(false);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(false);
+
+
+    vi.useFakeTimers();
+    try {
+      let resolveSlow!: (list: MobilePluginEngine[]) => void;
+      const slowInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveSlow = resolve; }))
+        .mockImplementation(async () => []) as unknown as RemoteInvoke;
+      const slowRead = loadControlledPluginEngines('resume-host', 'resume-inflight', slowInvoke, {
+        force: true,
+        isActive: () => true,
+      });
+      setMobileAppForegroundForPluginEngines(false);
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+      resolveSlow([]);
+      await slowRead;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+      expect(slowInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await loadPluginEngines('resume-local', {
+      listPluginEngines: async () => [],
+      refreshPluginEngines: async () => undefined,
+    }, { isActive: () => true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+it('publishes one resume notification for every cached catalogue', async () => {
+  setMobileAuthOwner('resume-coalesce-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('coalesce-a', [], true);
+    setCachedPluginEngines('coalesce-b', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(false);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(false);
+
+    const readers = {
+      listPluginEngines: vi.fn(async () => []),
+      refreshPluginEngines: async () => undefined,
+    };
+    await Promise.all([
+      loadPluginEngines('coalesce-a', readers, { isActive: () => true }),
+      loadPluginEngines('coalesce-b', readers, { isActive: () => true }),
+    ]);
+    expect(readers.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(true);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+it('keeps catalogues settled when the app only went inactive', async () => {
+  setMobileAuthOwner('inactive-owner');
+  try {
+    setCachedPluginEngines('inactive-local', [], true);
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true);
+
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+it('retries a resume re-read that failed before the link was back', async () => {
+  setMobileAuthOwner('retry-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('retry-local', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    const reader = {
+      listPluginEngines: vi.fn()
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_OFFLINE] link not ready'))
+        .mockResolvedValue([]),
+      refreshPluginEngines: async () => undefined,
+    };
+    await loadPluginEngines('retry-local', reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(1);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+it('re-arms the bounded stale-read retries for a new invalidation', async () => {
+  vi.useFakeTimers();
+  try {
+    setMobileAuthOwner('retry-rearm-owner');
+    const deviceId = 'retry-rearm-local';
+    const reader = {
+      listPluginEngines: vi.fn(async () => { throw new Error('[DEVICE_LINK_OFFLINE] link not ready'); }),
+      refreshPluginEngines: async () => undefined,
+    };
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    await vi.advanceTimersByTimeAsync(1_500 + 4_000 + 8_000);
+    const usedUp = reader.listPluginEngines.mock.calls.length;
+    expect(usedUp).toBe(4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 2);
+  } finally {
+    vi.useRealTimers();
+    setMobileAuthOwner(null);
+  }
 });
 
 it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engines and matches Gemini API models', () => {

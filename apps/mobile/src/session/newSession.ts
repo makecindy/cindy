@@ -11,6 +11,7 @@ import {
 } from '@cindy/maker-shared/device-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
+import { isBoundByokRoute } from './pluginEngines';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -947,6 +948,30 @@ export function isNewSessionRuntimePending(input: {
   if (!input.selectedDeviceId) return false;
   if (input.catalogFailed) return false;
   return !(input.catalogReady && input.modelRowCount === 0);
+}
+
+export function pluginEngineCatalogueReady(input: {
+  controlledDeviceId: string | null | undefined;
+  selectedDeviceId: string | null | undefined;
+  selection: { providerId: string; deviceId?: string | null } | null | undefined;
+  providerCatalogueReady: boolean;
+  catalogueSettled: boolean;
+}): boolean {
+  if (!input.selection || input.controlledDeviceId !== input.selectedDeviceId) return false;
+  if (isBoundByokRoute(input.selection.providerId)) return input.providerCatalogueReady;
+  return input.catalogueSettled;
+}
+
+export function resolveRecoveredPluginEngineState(input: {
+  recoveryPending: boolean | undefined;
+  controlledDeviceId: string | null | undefined;
+  selectedDeviceId: string | null | undefined;
+  engineAvailable: boolean;
+  catalogueSettled: boolean;
+}): 'idle' | 'ready' | 'pending' | 'unavailable' {
+  if (input.recoveryPending !== true) return 'idle';
+  if (!input.controlledDeviceId || input.controlledDeviceId !== input.selectedDeviceId) return 'idle';
+  return input.engineAvailable && input.catalogueSettled ? 'ready' : input.catalogueSettled ? 'unavailable' : 'pending';
 }
 
 export function isStoredAgentRestorePending(input: {

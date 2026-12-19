@@ -2568,10 +2568,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(initialAppState);
       setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
+    let wasBackground = AppState.currentState === 'background';
     let refreshNetworkState: () => number | null = () => null;
     const sub = subscribeAppForegroundState((next) => {
       noteAppLifecycleState(next);
-      setMobileAppForegroundForPluginEngines(next === 'active');
+      if (next === 'background') wasBackground = true;
+      setMobileAppForegroundForPluginEngines(next === 'active', {
+        resumedFromBackground: next === 'active' && wasBackground,
+      });
+      if (next === 'active') wasBackground = false;
       if (next === 'active') {
         if (isRecoveringTaskScreen()) lowPriorityReadGateFor(client).beginTaskRecovery();
         const refreshRevision = refreshNetworkState();

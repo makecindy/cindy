@@ -15,6 +15,7 @@ import {
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
@@ -350,6 +351,8 @@ import {
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
+  pluginEngineCatalogueReady,
+  resolveRecoveredPluginEngineState,
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
@@ -540,6 +543,10 @@ import {
   findPluginEngine,
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
+  pluginEngineModelRows,
+  pluginEnginePermissionMode,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
   usePluginEngines,
@@ -970,9 +977,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pluginEngineChoice, setPluginEngineChoice] = useState<NewSessionPluginEngineChoice>(null);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const pluginScreenFocused = useIsFocused();
-  const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
+  const [pluginAppActive, setPluginAppActive] = useState(() => getEffectiveAppState() === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setPluginAppActive(nextState === 'active');
     });
     return () => { subscription.remove(); };
@@ -984,7 +991,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
-    connectionEpoch,
+    deviceConnectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -1001,7 +1008,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
-    connectionEpoch,
+    connectionEpoch: deviceConnectionEpoch,
   });
   const deviceProviders = useDeviceProviders(
     selectedDeviceId || undefined,
@@ -1902,10 +1909,36 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     catalogFailed: deviceProviders.error !== null,
     modelRowCount: modelRows.length,
   });
-  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
-    && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending;
+  const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    selection: pluginEngineChoice?.selection,
+    providerCatalogueReady: deviceProviders.ready,
+    catalogueSettled: pluginEngineChoice?.selection.deviceId
+      ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
+      : hasSettledPluginEngineCatalogue(selectedDeviceId),
+  });
+  const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
+    recoveryPending: pluginEngineChoice
+      ? (!recoveredPluginEngineCatalogueSettled || !activePluginEngineRaw)
+      : undefined,
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    engineAvailable: !!activePluginEngineRaw,
+    catalogueSettled: recoveredPluginEngineCatalogueSettled,
+  });
+  const recoveredPluginEnginePending = recoveredPluginEngineState === 'pending';
+  const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
+  const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
+  const pendingModelLabel = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailable')
+    : t('session.new.modelLoading');
+  const pendingModelHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableHint')
+    : pendingModelLabel;
+  const goalPendingHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableGoal')
+    : t('session.new.modelLoading');
   const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
@@ -1957,15 +1990,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       ].filter(Boolean).join(' · ')
     : null;
-  const basePillModelSummary = pluginEnginePillSummary
-    ?? (boundByokNeedsReselection ? pluginEngineChoice?.selection.modelId : null)
-    ?? (remoteAgentPick
+  const recoveredPluginEngineBlocking = recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
+  const basePillModelSummary = recoveredPluginEngineBlocking
+    ? pendingModelLabel
+    : pluginEnginePillSummary
+      ?? (boundByokNeedsReselection ? pluginEngineChoice?.selection.modelId : null)
+      ?? (remoteAgentPick
     ? [
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
       ].filter(Boolean).join(' · ')
     : creationPending
-      ? t('session.new.modelLoading')
+      ? pendingModelLabel
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
@@ -3180,9 +3216,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setPinnedSourceDeviceId(selectedDeviceId);
     if (!isSharedTaskPeer(selectedDeviceId)) writeHostModelGroupChoice(null);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
+    const selectionCataloguePending = selection.deviceId
+      ? !hasSettledControlledPluginEngineCatalogue(selectedDeviceId, selection.deviceId)
+      : !hasSettledPluginEngineCatalogue(selectedDeviceId);
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
       selection,
+      ...(selectionCataloguePending ? { recoveryPending: true as const } : {}),
       permissionMode:
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
@@ -3382,6 +3422,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
+    if (creationPending) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
     const speedLabelOf = (value: boolean | 'ultrafast') =>
       value === 'ultrafast'
@@ -3466,7 +3507,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       };
     }
-    if (creationPending || !draft.model.trim()) return null;
+    if (!draft.model.trim()) return null;
     const efforts = catalogModel?.efforts?.length
       ? catalogModel.efforts
       : runtimeOptions.effortOptions.map((item) => item.id);
@@ -7475,6 +7516,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectedDraft={selectedDraft}
                 draftContent={draftContent}
                 creationPending={creationPending}
+                pendingModelHint={pendingModelHint}
                 creating={creating}
                 showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
                 worktreeCreateBlocked={worktreeCreateBlocked}
@@ -7793,7 +7835,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             busy={goalBusy}
             disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
-              ? t('session.new.modelLoading')
+              ? goalPendingHint
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)
                 : undefined}
@@ -8396,6 +8438,7 @@ interface NewSessionComposerInputProps {
   selectedDraft: NewSessionDraft;
   draftContent: { attachmentCount: number };
   creationPending: boolean;
+  pendingModelHint: string;
   creating: boolean;
   showCreateProgress: boolean;
   worktreeCreateBlocked: boolean;
@@ -8462,6 +8505,7 @@ function NewSessionComposerInput({
   selectedDraft,
   draftContent,
   creationPending,
+  pendingModelHint,
   creating,
   showCreateProgress,
   worktreeCreateBlocked,
@@ -8544,9 +8588,9 @@ function NewSessionComposerInput({
     [selectedDraft, firstMessage],
   );
   const createValidation = useMemo(() => {
-    if (creationPending) return t('session.new.modelLoading');
+    if (creationPending) return pendingModelHint;
     return validateNewSessionDraft(selectedDraftWithText, draftContent);
-  }, [selectedDraftWithText, draftContent, creationPending, t]);
+  }, [selectedDraftWithText, draftContent, creationPending, pendingModelHint, t]);
   const createValidationIsMissingPayload = useMemo(
     () => isNewSessionDraftMissingPayloadOnly(selectedDraftWithText, draftContent),
     [selectedDraftWithText, draftContent],
