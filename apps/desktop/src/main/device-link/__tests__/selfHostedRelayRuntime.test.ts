@@ -135,7 +135,7 @@ vi.mock('../agentNetSharing.js', () => ({
   backupUnreadableAgentNetSharingVaults: h.backupSharingVaults,
   onAgentNetSharingVaultUnreadableChange: (listener: () => void) => {
     h.sharingVaultUnreadableListener = listener;
-    return () => {};
+    return () => { if (h.sharingVaultUnreadableListener === listener) h.sharingVaultUnreadableListener = null; };
   },
 }));
 vi.mock('../agentNetOfficial.js', () => ({
@@ -230,7 +230,10 @@ vi.mock('../agentNetRuntime.js', () => ({
   memberAgentNetIdentity: vi.fn(),
   memberAgentNetSecrets: vi.fn(),
   officialAgentNetRemoved: h.revoked,
-  onAgentNetRemoved: (listener: () => void) => { h.removedListener = listener; return () => {}; },
+  onAgentNetRemoved: (listener: () => void) => {
+    h.removedListener = listener;
+    return () => { if (h.removedListener === listener) h.removedListener = null; };
+  },
   agentNetIdentityRefused: () => h.identityRefused,
   agentNetIdentityRefusalReason: () => h.identityRefusalReason,
   agentNetIdentityUnreadable: () => h.identityUnreadable,
@@ -239,7 +242,10 @@ vi.mock('../agentNetRuntime.js', () => ({
   noteAgentNetIdentityRefused: h.noteIdentityRefused,
   noteAgentNetReenrollmentApprovalRequired: h.noteReenrollmentApprovalRequired,
   rejoinOfficialAgentNet: h.rejoinOfficialAgentNet,
-  onAgentNetIdentityRefusedChange: (listener: () => void) => { h.identityRefusedListener = listener; return () => {}; },
+  onAgentNetIdentityRefusedChange: (listener: () => void) => {
+    h.identityRefusedListener = listener;
+    return () => { if (h.identityRefusedListener === listener) h.identityRefusedListener = null; };
+  },
 }));
 
 import {
@@ -2014,3 +2020,133 @@ it.each(['account change', 'session reset', 'pending start retry'] as const)(
     await vi.advanceTimersByTimeAsync(5_000);
     expect({ starts: h.startServer.mock.calls.length - calls, locked: h.relayLock.held }).toEqual({ starts: 0, locked: false });
   });
+
+const genericFailureOutcomes = ['same account resumes once', 'Desktop exits', 'another account signs in', 'handover replaced'] as const;
+
+it.each((['before settlement', 'after settlement'] as const).flatMap(order => genericFailureOutcomes.map(outcome => [order, outcome] as const)))(
+  'an ordinary start failure while Host returns the relay %s: %s', async (order, outcome) => {
+    const { calls } = await releasedToHost();
+    let failures = 0;
+    let exiting: Promise<void> | null = null;
+    h.beforeHostStart = () => {
+      hostReturns();
+      h.relayLock.held = false;
+      handoverChanged();
+      if (order === 'before settlement') h.boundaryPending = true;
+      if (outcome === 'Desktop exits') exiting = disposeRelay();
+      if (outcome === 'another account signs in') {
+        h.owner = 'account-b';
+        h.generation += 1;
+        h.authChanged();
+      }
+      if (outcome === 'handover replaced') hostRecord('account-a', { handoverId: 'a-newer-handover' });
+      failures++;
+      throw new Error('simulated relay data directory temporarily unavailable');
+    };
+    h.generation += 1;
+    h.authChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failures).toBe(1);
+    sessionStable();
+    await vi.advanceTimersByTimeAsync(5_000);
+    sessionStable();
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (exiting) await exiting;
+    const starts = () => h.startServer.mock.calls.length - calls;
+    if (outcome === 'same account resumes once') {
+      expect({ starts: starts(), running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size, locked: h.relayLock.held })
+        .toEqual({ starts: 1, running: true, phase: 'none', watching: 0, locked: true });
+      sessionStable();
+      handoverChanged();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(starts()).toBe(1);
+      await command({ type: 'disable-host' });
+      return;
+    }
+    expect({ starts: starts(), running: getState().host.running }).toEqual({ starts: 0, running: false });
+    expect(handoverPhase('account-a')).toBe('returned');
+    if (outcome === 'Desktop exits') {
+      expect({ stable: h.stable.size, watching: h.watchers.size, locked: h.relayLock.held }).toEqual({ stable: 0, watching: 0, locked: false });
+    }
+    if (outcome === 'another account signs in') expect(h.watchers.size).toBe(0);
+    if (outcome === 'handover replaced') {
+      expect(readRelayHandover(handoverFile('account-a'))).toMatchObject({ record: { handoverId: 'a-newer-handover' } });
+      expect(await resumeSelfHostedRelayHost('a-newer-handover')).toBe('resumed');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect({ starts: starts(), phase: handoverPhase() }).toEqual({ starts: 1, phase: 'none' });
+      await command({ type: 'disable-host' });
+    }
+  });
+
+it('a repeated ordinary start failure after Host returns the relay does not retry on its own, and a later start resumes once', async () => {
+  const { calls } = await releasedToHost();
+  let failures = 0;
+  const fail = () => {
+    failures++;
+    throw new Error('simulated relay data directory temporarily unavailable');
+  };
+  h.beforeHostStart = () => {
+    hostReturns();
+    h.relayLock.held = false;
+    handoverChanged();
+    h.beforeHostStart = fail;
+    fail();
+  };
+  h.generation += 1;
+  h.authChanged();
+  await vi.advanceTimersByTimeAsync(10_000);
+  sessionStable();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect({ failures, starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), locked: h.relayLock.held })
+    .toEqual({ failures: 2, starts: 0, phase: 'returned', locked: false });
+  h.generation += 1;
+  h.authChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ failures, starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), locked: h.relayLock.held })
+    .toEqual({ failures: 2, starts: 1, phase: 'none', locked: true });
+  await command({ type: 'disable-host' });
+});
+
+it('a re-registered Desktop never revives listeners, retries or a return watch from the registration that exited', async () => {
+  const { calls, proof } = await releasedToHost();
+  const old = {
+    auth: h.authChanged, invalidated: h.invalidated, stable: [...h.stable], removed: h.removedListener,
+    refused: h.identityRefusedListener, vault: h.sharingVaultUnreadableListener, watchers: [...h.watchers],
+  };
+  expect(old.watchers).toHaveLength(1);
+  expect(old.stable).toHaveLength(1);
+  await disposeRelay();
+  expect({ stable: h.stable.size, watching: h.watchers.size, removed: h.removedListener, refused: h.identityRefusedListener,
+    vault: h.sharingVaultUnreadableListener, authReset: h.authChanged !== old.auth, invalidatedReset: h.invalidated !== old.invalidated })
+    .toEqual({ stable: 0, watching: 0, removed: null, refused: null, vault: null, authReset: true, invalidatedReset: true });
+  disposeRelay = registerSelfHostedRelayIpc();
+  await vi.advanceTimersByTimeAsync(0);
+  hostReturns();
+  const replay = async () => {
+    h.generation += 1;
+    old.auth();
+    old.invalidated();
+    for (const listener of old.stable) listener();
+    old.removed?.();
+    old.refused?.();
+    old.vault?.();
+    for (const watcher of old.watchers) watcher.listener('rename', 'host-handover.json');
+    await vi.advanceTimersByTimeAsync(5_000);
+  };
+  await replay();
+  expect({ starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), locked: h.relayLock.held })
+    .toEqual({ starts: 0, phase: 'returned', locked: true });
+  h.relayLock.held = false;
+  handoverChanged();
+  await replay();
+  expect({ starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), locked: h.relayLock.held })
+    .toEqual({ starts: 0, phase: 'returned', locked: false });
+  expect(await resumeSelfHostedRelayHost(proof.handoverId)).toBe('resumed');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), locked: h.relayLock.held, watching: h.watchers.size })
+    .toEqual({ starts: 1, phase: 'none', locked: true, watching: 0 });
+  await replay();
+  expect(h.startServer.mock.calls.length - calls).toBe(1);
+  await command({ type: 'disable-host' });
+});
