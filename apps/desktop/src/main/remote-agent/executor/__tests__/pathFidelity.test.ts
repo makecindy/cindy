@@ -702,6 +702,91 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('resolves empty variable continuation, scope isolation, invalidation, and scales linearly', () => {
+    const { parent, workingDir, workspace } = setup();
+    const localWorkspace = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}-backup`))
+      .toBe(`s=; printf '%s\\n' "${localSibling}"\${s}-backup`);
+    expect(workspace.mapCommand(`s=""; printf '%s\\n' "${SHADOW}"$s-backup`))
+      .toBe(`s=""; printf '%s\\n' "${localSibling}"$s-backup`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}"-backup"`))
+      .toBe(`s=; printf '%s\\n' "${localSibling}"\${s}"-backup"`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}'-backup'`))
+      .toBe(`s=; printf '%s\\n' "${localSibling}"\${s}'-backup'`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}\\-backup`))
+      .toBe(`s=; printf '%s\\n' "${localSibling}"\${s}\\-backup`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}/root-token.txt`))
+      .toBe(`s=; printf '%s\\n' "${localWorkspace}"\${s}/root-token.txt`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=; printf '%s\\n' "${localWorkspace}"$s`);
+    expect(workspace.mapCommand(`s=; printf '%s\\n' "${SHADOW}"\${s}""`))
+      .toBe(`s=; printf '%s\\n' "${localWorkspace}"\${s}""`);
+    expect(workspace.mapCommand(`s=; PATH="${SHADOW}"\${s}:$PATH tool`))
+      .toBe(`s=; PATH="${localWorkspace}"\${s}:$PATH tool`);
+    expect(workspace.mapCommand(`a=; b=/sub; printf '%s\\n' "${SHADOW}"\${a}\${b}`))
+      .toBe(`a=; b=/sub; printf '%s\\n' "${localWorkspace}"\${a}\${b}`);
+    expect(workspace.mapCommand(`a=; b=-backup; printf '%s\\n' "${SHADOW}"\${a}\${b}`))
+      .toBe(`a=; b=-backup; printf '%s\\n' "${localSibling}"\${a}\${b}`);
+    expect(workspace.mapCommand(`a=; b=; printf '%s\\n' "${SHADOW}"\${a}\${b}-backup`))
+      .toBe(`a=; b=; printf '%s\\n' "${localSibling}"\${a}\${b}-backup`);
+    expect(workspace.mapCommand(`bash -c 's=; printf "%s\\n" "${SHADOW}"\${s}-backup'`))
+      .toBe(`bash -c 's=; printf "%s\\n" "${localSibling}"\${s}-backup'`);
+    expect(workspace.mapCommand(`bash -c 's=; printf "%s\\n" "${SHADOW}"\${s}/sub'`))
+      .toBe(`bash -c 's=; printf "%s\\n" "${localWorkspace}"\${s}/sub'`);
+    expect(workspace.mapCommand(`bash -c 's=; printf "%s\\n" "${SHADOW}"\${s}'`))
+      .toBe(`bash -c 's=; printf "%s\\n" "${localWorkspace}"\${s}'`);
+    expect(workspace.mapCommand(`s='"'; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s='"'; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=\\-backup; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=\\-backup; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=-backup; (s=/sub; echo hi); printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=-backup; (s=/sub; echo hi); printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=-backup; bash -c 's=/sub; echo hi'; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=-backup; bash -c 's=/sub; echo hi'; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=-backup; env s=/sub; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=-backup; env s=/sub; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; s=$(printf -backup); printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; s=$(printf -backup); printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; s=\`printf -backup\`; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; s=\`printf -backup\`; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; s=""-backup; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; s=""-backup; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; a=1 s=-backup; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; a=1 s=-backup; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; unset s; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; unset s; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; s=-backup # note\nprintf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; s=-backup # note\nprintf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; export s=-backup y=1; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; export s=-backup y=1; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=-backup; export s=/sub x="${SHADOW}"$s`))
+      .toBe(`s=-backup; export s=/sub x="${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=#backup; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=#backup; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=-backup; a=1 s=/sub | cat; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=-backup; a=1 s=/sub | cat; printf '%s\\n' "${localSibling}"$s`);
+    expect(workspace.mapCommand(`s=/sub; s+=/docs; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=/sub; s+=/docs; printf '%s\\n' "${localWorkspace}"$s`);
+    expect(workspace.mapCommand(`export s=/sub; bash -c 'printf "%s\\n" "${SHADOW}"$s'`))
+      .toBe(`export s=/sub; bash -c 'printf "%s\\n" "${localWorkspace}"$s'`);
+    expect(workspace.mapCommand(`s=\\\r\n/sub; printf '%s\\n' "${SHADOW}"$s`))
+      .toBe(`s=\\\r\n/sub; printf '%s\\n' "${localWorkspace}"$s`);
+
+    const repeated = Array.from(
+      { length: 300 },
+      (_, i) => (i % 2 === 0 ? `suffix=/sub; echo "${SHADOW}"$suffix` : `suffix=-backup; echo "${SHADOW}"$suffix`),
+    ).join('; ');
+    const expectedRepeated = Array.from(
+      { length: 300 },
+      (_, i) => (i % 2 === 0 ? `suffix=/sub; echo "${localWorkspace}"$suffix` : `suffix=-backup; echo "${localSibling}"$suffix`),
+    ).join('; ');
+    const startedAt = performance.now();
+    expect(workspace.mapCommand(repeated)).toBe(expectedRepeated);
+    expect(performance.now() - startedAt).toBeLessThan(250);
+  });
+
   it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs nested default parameter expansions against the full workspace path', async () => {
     const { workspace, executor } = setup();
     try {

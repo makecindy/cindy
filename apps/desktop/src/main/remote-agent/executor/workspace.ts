@@ -182,68 +182,165 @@ function quotedWordContinues(text: string, index: number, inBacktick = false): b
   return !/['"\\]/.test(char);
 }
 
-type AssignedValue = { value: string; end: number };
+function skipLineContinuations(text: string, index: number): number {
+  let position = index;
+  while (text[position] === '\\') {
+    if (text[position + 1] === '\r' && text[position + 2] === '\n') { position += 3; continue; }
+    if (text[position + 1] === '\n' || text[position + 1] === '\r') { position += 2; continue; }
+    break;
+  }
+  return position;
+}
 
-function readAssignedValue(command: string, from: number, limit: number): AssignedValue | undefined {
+function emptyVariableSuffixContinuesWord(text: string, index: number, inBacktick = false): boolean {
+  let position = skipLineContinuations(text, index);
+  while (position < text.length) {
+    const char = text[position];
+    if (inBacktick && char === '\x60') return false;
+    if (QUOTED_WORD_END.test(char)) return false;
+    if (char === '"' || char === "'") {
+      const inner = skipLineContinuations(text, position + 1);
+      if (text[inner] === char) {
+        position = skipLineContinuations(text, inner + 1);
+        continue;
+      }
+      if (text[inner] === '/') return false;
+      return true;
+    }
+    return true;
+  }
+  return false;
+}
+
+type QuoteState = 'none' | 'single' | 'double';
+
+type AssignedValue = { value: string | null; end: number; exported?: boolean };
+
+function readAssignedWord(
+  command: string,
+  from: number,
+  limit: number,
+  outerQuote: QuoteState,
+): AssignedValue | undefined {
   let index = from;
-  const quote = command[index] === '"' || command[index] === "'" ? command[index] : null;
-  if (quote) index += 1;
+  let quote: '"' | "'" | null = null;
   let value = '';
+  let dynamic = false;
+  const outerChar = outerQuote === 'single' ? "'" : outerQuote === 'double' ? '"' : null;
   for (; index < limit; index += 1) {
     const char = command[index];
-    if (quote) {
-      if (char === quote) return { value, end: index + 1 };
+    if (quote === "'") {
+      if (char === "'") { quote = null; continue; }
       value += char;
       continue;
     }
-    if (char === '\\' && /[\r\n]/.test(command[index + 1] ?? '')) { index += 1; continue; }
-    if (/[\s;&|()\r\n]/.test(char)) return { value, end: index };
+    if (quote === '"') {
+      if (char === '\\') {
+        const next = command[index + 1];
+        if (next === '\r' && command[index + 2] === '\n') { index += 2; continue; }
+        if (next === '\n' || next === '\r') { index += 1; continue; }
+        if (next === '"' || next === '\\' || next === '$' || next === '\x60') {
+          value += next;
+          index += 1;
+          continue;
+        }
+        value += char;
+        continue;
+      }
+      if (char === '"') { quote = null; continue; }
+      if (char === '$' || char === '\x60') dynamic = true;
+      value += char;
+      continue;
+    }
+    if (outerChar && char === outerChar) break;
+    if (char === '\\') {
+      const next = command[index + 1];
+      if (next === '\r' && command[index + 2] === '\n') { index += 2; continue; }
+      if (next === '\n' || next === '\r') { index += 1; continue; }
+      if (next !== undefined) {
+        value += next;
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '$' && command[index + 1] === '(') {
+      dynamic = true;
+      let depth = 1;
+      let innerQuote: '"' | "'" | null = null;
+      index += 2;
+      for (; index < limit && depth > 0; index += 1) {
+        const sub = command[index];
+        if (innerQuote === "'") {
+          if (sub === "'") innerQuote = null;
+          continue;
+        }
+        if (sub === '\\') {
+          index += 1;
+          continue;
+        }
+        if (innerQuote === '"') {
+          if (sub === '"') innerQuote = null;
+          continue;
+        }
+        if (outerChar && sub === outerChar) return undefined;
+        if (sub === '"' || sub === "'") { innerQuote = sub; continue; }
+        if (sub === '(') depth += 1;
+        else if (sub === ')') depth -= 1;
+      }
+      if (depth !== 0) return undefined;
+      index -= 1;
+      continue;
+    }
+    if (char === '\x60') {
+      dynamic = true;
+      index += 1;
+      let closed = false;
+      for (; index < limit; index += 1) {
+        const sub = command[index];
+        if (sub === '\\') { index += 1; continue; }
+        if (outerChar && sub === outerChar) return undefined;
+        if (sub === '\x60') { closed = true; break; }
+      }
+      if (!closed) return undefined;
+      continue;
+    }
+    if (/[\s;&|()\r\n]/.test(char)) break;
+    if (char === '$') dynamic = true;
     value += char;
   }
-  return undefined;
+  if (quote !== null) return undefined;
+  return { value: dynamic ? null : value, end: index };
 }
 
-function isStandaloneAssignment(command: string, end: number): boolean {
-  let index = end;
-  while (index < command.length && /[ \t]/.test(command[index])) index += 1;
-  const char = command[index];
-  return char === undefined || /[;&|\r\n]/.test(char);
-}
+type VariableSuffixResolution =
+  | { kind: 'boundary' }
+  | { kind: 'continues' }
+  | { kind: 'empty'; nextIndex: number };
 
-function assignedVariableValue(
-  command: string,
-  upTo: number,
-  name: string,
-  isCode: (index: number, boundary: string) => boolean,
-): string | undefined {
-  const pattern = new RegExp(`(^|[\\n;&|(]|['"])(\\s*)((?:export\\s+|env\\s+)?)${name}=`, 'g');
-  let value: string | undefined;
-  for (const match of command.slice(0, upTo).matchAll(pattern)) {
-    const nameIndex = match.index + match[1].length + match[2].length + match[3].length;
-    if (!isCode(nameIndex, match[1])) continue;
-    const assigned = readAssignedValue(command, nameIndex + name.length + 1, upTo);
-    if (!assigned) continue;
-    if (!isStandaloneAssignment(command, assigned.end)) continue;
-    value = assigned.value;
-  }
-  return value;
-}
+const VARIABLE_EXPANSION_AT = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/y;
 
-function variableSuffixReachesPathBoundary(
+function resolveVariableSuffix(
   command: string,
   expansion: number,
   upTo: number,
-  isCode: (index: number, boundary: string) => boolean,
-): boolean {
-  const matched = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(command.slice(expansion, expansion + 1024));
-  if (!matched) return false;
-  const value = assignedVariableValue(command, upTo, matched[1] ?? matched[2], isCode);
-  if (value === undefined) return false;
-  if (value === '') return true;
-  const quote = value[0] === '"' || value[0] === "'" ? value[0] : null;
-  const head = quote ? value.slice(1) : value;
-  if (head === '') return true;
-  return head[0] === '/' || head[0] === '\\';
+  lookup: (name: string, upTo: number) => string | null | undefined,
+): VariableSuffixResolution {
+  let pos = expansion;
+  while (pos < command.length && command[pos] === '$') {
+    VARIABLE_EXPANSION_AT.lastIndex = pos;
+    const matched = VARIABLE_EXPANSION_AT.exec(command);
+    if (!matched) break;
+    const value = lookup(matched[1] ?? matched[2], upTo);
+    if (value === undefined || value === null) return { kind: 'continues' };
+    if (value === '') {
+      pos += matched[0].length;
+      continue;
+    }
+    return value[0] === '/' ? { kind: 'boundary' } : { kind: 'continues' };
+  }
+  return pos > expansion ? { kind: 'empty', nextIndex: pos } : { kind: 'continues' };
 }
 
 function matchingExpansionClose(text: string, open: number): number {
@@ -1047,7 +1144,6 @@ export class ExecutorWorkspace {
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;
     const prefixes = aliasPrefixes(aliases, { escapedSeparators: true });
-    type QuoteState = 'none' | 'single' | 'double';
     type InnerQuoteState = 'none' | 'single' | 'double';
     type ScannerState = {
       pos: number;
@@ -1061,7 +1157,27 @@ export class ExecutorWorkspace {
       payloadScript: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
+      payloadStart: number;
+      subshellDepth: number;
+      innerSubshellDepth: number;
     };
+
+    const createScannerState = (): ScannerState => ({
+      pos: 0,
+      quote: 'none',
+      innerQuote: 'none',
+      segmentStart: 0,
+      wordStart: 0,
+      escaped: false,
+      inBacktick: false,
+      nestedBacktick: false,
+      payloadScript: false,
+      shellPayload: false,
+      opaqueNested: false,
+      payloadStart: -1,
+      subshellDepth: 0,
+      innerSubshellDepth: 0,
+    });
 
     const stripCommandPrefixes = (text: string): string => {
       let rest = text.trimStart();
@@ -1144,6 +1260,10 @@ export class ExecutorWorkspace {
         }
         if (dialect === 'cmd' && char === '^' && state.quote === 'none') { state.escaped = true; continue; }
         if (dialect === 'bash' && state.quote === 'none' && char === '\x60') state.inBacktick = !state.inBacktick;
+        if (dialect === 'bash' && state.quote === 'none') {
+          if (char === '(') state.subshellDepth += 1;
+          else if (char === ')' && state.subshellDepth > 0) state.subshellDepth -= 1;
+        }
         if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
         if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
@@ -1151,6 +1271,8 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadScript = state.shellPayload;
+          state.payloadStart = state.shellPayload ? i : -1;
+          state.innerSubshellDepth = 0;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
@@ -1158,6 +1280,8 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadScript = state.shellPayload;
+          state.payloadStart = state.shellPayload ? i : -1;
+          state.innerSubshellDepth = 0;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
@@ -1165,6 +1289,8 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = false;
           state.payloadScript = false;
+          state.payloadStart = -1;
+          state.innerSubshellDepth = 0;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'double' && char === '"') {
@@ -1172,9 +1298,15 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = false;
           state.payloadScript = false;
+          state.payloadStart = -1;
+          state.innerSubshellDepth = 0;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single') {
+          if (state.shellPayload && state.innerQuote === 'none') {
+            if (char === '(') state.innerSubshellDepth += 1;
+            else if (char === ')' && state.innerSubshellDepth > 0) state.innerSubshellDepth -= 1;
+          }
           if (char === '\\' || char === '\x60') {
             if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
             state.shellPayload = false;
@@ -1191,6 +1323,10 @@ export class ExecutorWorkspace {
             state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
           }
         } else if (state.quote === 'double') {
+          if (state.shellPayload && state.innerQuote === 'none') {
+            if (char === '(') state.innerSubshellDepth += 1;
+            else if (char === ')' && state.innerSubshellDepth > 0) state.innerSubshellDepth -= 1;
+          }
           if (char === '\\') {
             state.shellPayload = false;
           } else if (char === '\x60' || char === '\n' || char === '\r'
@@ -1207,19 +1343,7 @@ export class ExecutorWorkspace {
       state.pos = end;
     };
 
-    const baseState: ScannerState = {
-      pos: 0,
-      quote: 'none',
-      innerQuote: 'none',
-      segmentStart: 0,
-      wordStart: 0,
-      escaped: false,
-      inBacktick: false,
-      nestedBacktick: false,
-      payloadScript: false,
-      shellPayload: false,
-      opaqueNested: false,
-    };
+    const baseState = createScannerState();
 
     const contextAt = (index: number, anchor?: ScannerState): ScannerState => {
       if (anchor && index >= anchor.pos) {
@@ -1231,28 +1355,175 @@ export class ExecutorWorkspace {
         advanceState(baseState, index);
         return { ...baseState };
       }
-      const fresh: ScannerState = {
-        pos: 0,
-        quote: 'none',
-        innerQuote: 'none',
-        segmentStart: 0,
-        wordStart: 0,
-        escaped: false,
-        inBacktick: false,
-        nestedBacktick: false,
-        payloadScript: false,
-        shellPayload: false,
-        opaqueNested: false,
-      };
+      const fresh = createScannerState();
       advanceState(fresh, index);
       return fresh;
     };
 
-    const isCodePosition = (index: number, boundary: string): boolean => {
-      const state = contextAt(index);
-      if (state.opaqueNested) return false;
-      if (state.quote === 'none') return boundary !== '"' && boundary !== "'";
-      return state.shellPayload && state.innerQuote === 'none';
+    let variableAssignments: Map<string, Map<string, AssignedValue[]>> | undefined;
+    const buildVariableAssignments = (): Map<string, Map<string, AssignedValue[]>> => {
+      const scopes = new Map<string, Map<string, AssignedValue[]>>();
+      const record = (scopeKey: string, name: string, entry: AssignedValue): void => {
+        let byName = scopes.get(scopeKey);
+        if (!byName) {
+          byName = new Map<string, AssignedValue[]>();
+          scopes.set(scopeKey, byName);
+        }
+        let list = byName.get(name);
+        if (!list) {
+          list = [];
+          byName.set(name, list);
+        }
+        list.push(entry);
+      };
+      const scanState = createScannerState();
+      const statementPattern = /(^|[\n;&|(]|['"])([ \t]*)(?:(export)[ \t]+|(unset)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)(\+?=)?/g;
+      const identAssignAt = /([A-Za-z_][A-Za-z0-9_]*)(\+?=)/y;
+      const identNameAt = /([A-Za-z_][A-Za-z0-9_]*)/y;
+      let cursorFloor = 0;
+      for (const match of command.matchAll(statementPattern)) {
+        const boundary = match[1];
+        const statementStart = match.index + boundary.length + match[2].length;
+        if (statementStart < cursorFloor) continue;
+        advanceState(scanState, statementStart);
+        if (scanState.opaqueNested) continue;
+        let scopeKey: string | null = null;
+        if (scanState.quote === 'none') {
+          if (boundary === '"' || boundary === "'") continue;
+          if (scanState.subshellDepth !== 0 || scanState.inBacktick) continue;
+          scopeKey = 'top';
+        } else if (scanState.shellPayload && scanState.innerQuote === 'none') {
+          if (scanState.innerSubshellDepth !== 0 || scanState.nestedBacktick) continue;
+          scopeKey = 'payload:' + scanState.payloadStart;
+        } else {
+          continue;
+        }
+        const outerQuote = scanState.quote;
+        const outerChar = outerQuote === 'single' ? "'" : outerQuote === 'double' ? '"' : null;
+        const isConditional = (boundary === '&' && command[match.index - 1] === '&')
+          || (boundary === '|' && command[match.index - 1] === '|');
+        const isPipelineSubshell = boundary === '|' && command[match.index - 1] !== '|';
+        if (isPipelineSubshell) continue;
+        const isExport = match[3] === 'export';
+        const isUnset = match[4] === 'unset';
+        if (isUnset) {
+          let pos = statementStart + 'unset'.length;
+          while (pos < command.length) {
+            while (pos < command.length && /[ \t]/.test(command[pos])) pos += 1;
+            const ch = command[pos];
+            if (ch === undefined || ch === outerChar || /[;&|#\r\n]/.test(ch)) break;
+            if (ch === '-') {
+              while (pos < command.length && !/[\s;&|#\r\n]/.test(command[pos]) && command[pos] !== outerChar) pos += 1;
+              continue;
+            }
+            identNameAt.lastIndex = pos;
+            const idMatch = identNameAt.exec(command);
+            if (!idMatch) break;
+            pos += idMatch[0].length;
+            record(scopeKey, idMatch[1], { value: null, end: pos });
+          }
+          cursorFloor = pos;
+          continue;
+        }
+        const firstOp = match[6];
+        if (!firstOp) continue;
+        let pos = statementStart + (isExport ? match[0].length - boundary.length - match[2].length - match[5].length - firstOp.length : 0);
+        const pending: Array<{ name: string; entry: AssignedValue }> = [];
+        let standalone = true;
+        while (pos < command.length) {
+          while (pos < command.length && /[ \t]/.test(command[pos])) pos += 1;
+          const ch = command[pos];
+          if (ch === undefined || ch === outerChar || /[;&|#\r\n]/.test(ch)) {
+            if ((ch === '|' && command[pos + 1] !== '|') || (ch === '&' && command[pos + 1] !== '&')) {
+              standalone = false;
+            }
+            break;
+          }
+          identAssignAt.lastIndex = pos;
+          const assignMatch = identAssignAt.exec(command);
+          if (assignMatch) {
+            const varName = assignMatch[1];
+            const op = assignMatch[2];
+            const parsed = readAssignedWord(command, pos + assignMatch[0].length, command.length, outerQuote);
+            if (!parsed) { standalone = false; break; }
+            let value: string | null;
+            if (isConditional) {
+              value = null;
+            } else if (op === '+=') {
+              const prevList = scopes.get(scopeKey)?.get(varName);
+              const prev = prevList && prevList.length > 0 ? prevList[prevList.length - 1].value : undefined;
+              value = typeof prev === 'string' && prev.length > 0 ? prev : prev === '' ? parsed.value : null;
+            } else {
+              value = parsed.value;
+            }
+            pending.push({ name: varName, entry: { value, end: parsed.end, ...(isExport ? { exported: true } : {}) } });
+            pos = parsed.end;
+            continue;
+          }
+          if (isExport) {
+            identNameAt.lastIndex = pos;
+            const bare = identNameAt.exec(command);
+            if (bare) {
+              const prevList = scopes.get(scopeKey)?.get(bare[1]);
+              const prev = prevList && prevList.length > 0 ? prevList[prevList.length - 1] : undefined;
+              if (prev) pending.push({ name: bare[1], entry: { value: prev.value, end: pos + bare[0].length, exported: true } });
+              pos += bare[0].length;
+              continue;
+            }
+            break;
+          }
+          standalone = false;
+          break;
+        }
+        if (standalone) {
+          for (const item of pending) {
+            record(scopeKey, item.name, isExport ? { ...item.entry, end: pos } : item.entry);
+          }
+        }
+        cursorFloor = Math.max(cursorFloor, pos);
+      }
+      return scopes;
+    };
+
+    const lookupInScope = (
+      scopeKey: string,
+      name: string,
+      upTo: number,
+      requireExported = false,
+    ): string | null | undefined => {
+      const list = variableAssignments?.get(scopeKey)?.get(name);
+      if (!list || list.length === 0) return undefined;
+      let lo = 0;
+      let hi = list.length - 1;
+      let best = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].end <= upTo) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (best < 0) return undefined;
+      if (requireExported && !list[best].exported) return undefined;
+      return list[best].value;
+    };
+
+    const lookupAssignedValue = (state: ScannerState, name: string, upTo: number): string | null | undefined => {
+      if (state.opaqueNested) return undefined;
+      if (state.payloadScript) {
+        if (state.innerSubshellDepth !== 0 || state.nestedBacktick) return undefined;
+      } else if (state.subshellDepth !== 0 || state.inBacktick) {
+        return undefined;
+      }
+      variableAssignments ??= buildVariableAssignments();
+      if (!state.payloadScript) {
+        return lookupInScope('top', name, upTo);
+      }
+      const local = lookupInScope('payload:' + state.payloadStart, name, upTo);
+      if (local !== undefined) return local;
+      return lookupInScope('top', name, state.payloadStart, state.quote === 'single');
     };
 
     const quote = (value: string, context: QuoteState): string => {
@@ -1285,9 +1556,7 @@ export class ExecutorWorkspace {
       while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
       return inPathList(wordStart, start);
     };
-    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState, upTo = nextIndex): boolean => {
-      if (dialect === 'bash' && text[nextIndex] === '$'
-        && variableSuffixReachesPathBoundary(text, nextIndex, upTo, isCodePosition)) return true;
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
       const afterExpansion = parameterExpansionEnd(text, nextIndex);
       if (afterExpansion > nextIndex) {
         if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
@@ -1345,9 +1614,19 @@ export class ExecutorWorkspace {
       const closesNestedBacktick = (nextIndex: number): boolean =>
         stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
       if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
-        if (nestedWordEnd(text, index + 1, start, stateAtStart, index)) return isSafeNestedTarget(aliasTo, true);
-        if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
-        return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
+        let nextIndex = index + 1;
+        if (dialect === 'bash' && text[nextIndex] === '$') {
+          const resolved = resolveVariableSuffix(text, nextIndex, index, (name, upTo) => lookupAssignedValue(stateAtStart, name, upTo));
+          if (resolved.kind === 'boundary') return isSafeNestedTarget(aliasTo, true);
+          if (resolved.kind === 'empty') {
+            nextIndex = resolved.nextIndex;
+          } else {
+            return false;
+          }
+        }
+        if (nestedWordEnd(text, nextIndex, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        if (closesNestedBacktick(nextIndex) && isOuterBoundary(nextIndex + 1)) return isSafeNestedTarget(aliasTo, true);
+        return !stateAtStart.opaqueNested && isOuterBoundary(nextIndex) && isSafeNestedTarget(aliasTo, true);
       }
       if (closesNestedBacktick(index) && isOuterBoundary(index + 1)) return isSafeNestedTarget(aliasTo, false);
       if (stateAtStart.opaqueNested) return false;
@@ -1369,9 +1648,15 @@ export class ExecutorWorkspace {
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
         if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
-        if (alias && dialect === 'bash' && text[afterExpansion] === '$'
-          && variableSuffixReachesPathBoundary(text, afterExpansion, index, isCodePosition)) {
-          return 'separator';
+        if (alias && dialect === 'bash' && text[afterExpansion] === '$') {
+          const resolved = resolveVariableSuffix(text, afterExpansion, index, (name, upTo) => lookupAssignedValue(stateAtStart, name, upTo));
+          if (resolved.kind === 'boundary') return 'separator';
+          if (resolved.kind === 'empty') {
+            const afterEmpty = parameterExpansionEnd(text, resolved.nextIndex);
+            if (pathListSeparatorAt(text, afterEmpty, start, stateAtStart)) return 'separator';
+            return emptyVariableSuffixContinuesWord(text, afterEmpty, inBacktick) ? null : 'separator';
+          }
+          return null;
         }
         return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
       }
