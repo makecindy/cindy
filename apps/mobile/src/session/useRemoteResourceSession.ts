@@ -102,9 +102,10 @@ export function useRemoteResourceSession(
       try {
         const resource = await retryRemoteSyncRead(run, async () => {
           await openLink(deviceId);
+          if (!valid()) return null;
           return getRemoteResource(invoke, { deviceId, deviceName }, { collectionId, id: resourceId, kind: resourceKind }, i18n.language);
         });
-        if (!valid()) return;
+        if (!valid() || !resource) return;
         if (threadEntry) {
           const profile = await retryRemoteSyncRead(run, () => invoke<{
             dmThreadsSupported?: boolean;

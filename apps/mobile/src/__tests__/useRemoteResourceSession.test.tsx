@@ -323,6 +323,42 @@ it('preserves offline drafts and rejects late read receipts when only the compan
   expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 300);
 });
 
+it('skips a late profile fetch after the peer drops while opening the link, then revalidates on recovery', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+  let finishOpen!: () => void;
+  h.link.openLink.mockReturnValueOnce(new Promise<void>(resolve => { finishOpen = resolve; }));
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Recovered' } });
+  await render(true, store);
+  expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7, false)));
+  await act(async () => finishOpen());
+  expect(h.get).not.toHaveBeenCalled();
+  expect(result.ready).toBe(false);
+  expect(h.markRead).not.toHaveBeenCalled();
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7)));
+  expect(h.get).toHaveBeenCalledTimes(1);
+  expect(result.ready).toBe(true);
+  expect(container.textContent).toBe('Recovered');
+});
+
+it('does not fetch the previous task after its pending link opens on an unmounted screen', async () => {
+  let finishOpen!: () => void;
+  h.link.openLink.mockReturnValueOnce(new Promise<void>(resolve => { finishOpen = resolve; }));
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { title: 'Current' } });
+  await render(true);
+  expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+  act(() => root!.unmount());
+  root = undefined;
+  h.resourceId = 'bot-2'; h.sessionId = 'task-2';
+  await render(true);
+  await act(async () => finishOpen());
+  expect(h.get).toHaveBeenCalledExactlyOnceWith(h.link.invoke, { deviceId: 'mac', deviceName: 'My Mac' },
+    { collectionId: 'teammates', id: 'bot-2', kind: 'bot' }, 'en');
+  expect(result.ready).toBe(true);
+  expect(container.textContent).toBe('Current');
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-2', 200);
+});
+
 it('revalidates companion readiness when just the target connection epoch changes', async () => {
   const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
   const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Companion' } };
