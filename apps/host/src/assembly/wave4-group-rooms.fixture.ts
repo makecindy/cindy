@@ -51,6 +51,10 @@ type Client = {
 };
 
 type Announce = (instanceId: string, parent: NodeJS.Process) => void;
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 async function roomKey(instanceId: string, announce: Announce) {
   const relay = spawn(process.execPath, ['-e', 'process.on("message", packet => process.send(packet))'],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
@@ -67,7 +71,7 @@ async function roomKey(instanceId: string, announce: Announce) {
 
 export async function createRoomFixture(context: TestContext, announce: Announce,
   clientFor: (role: WindowRole, deny: () => never) => Client) {
-  const ownerId = 'fixture', instance = 'host-a', token = randomUUID();
+  const ownerId = 'fixture', issuer = 'https://auth.invalid', instance = 'host-a', token = tokenFor(issuer, ownerId);
   const deny = (): never => assert.fail('Unexpected external operation');
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-rooms-')));
@@ -101,7 +105,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const warnings: string[] = [];
   const events = createEventHub();
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID();
-  const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
+  const person = { id: self, externalId: `${issuer}#${ownerId}`, kind: 'human', name: 'Human' };
   const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
@@ -117,10 +121,16 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const planId = randomUUID();
   const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
+  const directId = randomUUID();
+  const peer = { id: randomUUID(), externalId: 'peer', kind: 'human', name: 'Peer' };
+  const direct = { id: directId, kind: 'direct', name: 'Peer', state: 'joined', revision: 1, archived: false };
+  const directMembers = [person, peer].map(actor => ({ ...actor, ownerActorId: actor.id, state: 'joined', role: 'member' }));
+  const directMessages = [{ ...topicRoot, id: randomUUID(), conversationId: directId, seq: '3' }];
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
   const hooks: {
     retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    read?(route: string): void | Promise<void>;
     preview?(allowedCodes: readonly string[]): unknown;
   } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
@@ -157,6 +167,17 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route.startsWith(base + '/messages/')) return messages.find(m => route === base + '/messages/' + m.id);
     if (route === base + '/executions') return [];
     if (route === base + '/plans?ids=' + planId) return [structuredClone(plan)];
+    if (route === base + '/plans') return [structuredClone(plan)];
+    if (route.startsWith(base + '/execution-failures?')) return [];
+    if (route === '/conversations/' + directId + '/snapshot') return structuredClone({ room: direct, members: directMembers,
+      messages: directMessages, cursor: '1' });
+    if (route.startsWith('/conversations/' + directId + '/messages?')) return structuredClone(directMessages).reverse();
+    if (route.startsWith('/changes?scope=conversation:' + directId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
+    if (route.startsWith('/changes?scope=conversation:' + groupId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
     if (route === base + '/plans/' + planId) {
       assert.equal(body.expectedRevision, plan.revision);
       assert.match(String(body.operationId), /^[0-9a-f-]{36}$/);
@@ -186,6 +207,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
       return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
     }
     const mutation = options.method !== 'GET' && route.startsWith('/conversations');
+    if (!mutation) await hooks.read?.(route);
     if (mutation) hooks.before?.();
     options.beforeDispatch?.();
     const body = options.body as Record<string, unknown>;
@@ -217,7 +239,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const endpoint = () => 'http://127.0.0.1:' + address.port;
   const send = createHostGroupChatRequest({ endpoint, serverApi });
   const entry = createHostGroupEntry({
-    endpoint, token: () => 'fixture', openSocket: async url => ws = new WebSocket(url),
+    endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: deny, request: (...args) => send(endpoint(), ...args),
     execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
@@ -328,9 +350,17 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, directId, rootId, planId, plan, bots, person, issuer, ownerId, members, hooks, writes, calls, warnings, profile, self, endpoint,
+    releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
+    release() { state.held = false; },
+    async push(frame: object) {
+      const received = once(ws, 'message');
+      const [client] = socketServer.clients;
+      client.send(JSON.stringify(frame));
+      await received;
+    },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
       changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self,
         ...(demote ? { role: 'guest', guestAccess: 'none', accessRevision: 2 } : { state: 'removed' }) } }] })); },

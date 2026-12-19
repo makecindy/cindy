@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { createMcpAppRetentionScheduler } from '../../../renderer/mcpAppRetentionScheduler.js';
 import {
   decideMcpAppRetention,
   decideMcpAppRetainedClose,
@@ -115,4 +116,94 @@ it('waits for disposal after stale saves and does not release twice after timeou
   expect(saves).toBe(0);
   expect(releases).toBe(1);
   expect(initial.released).toBe(false);
+});
+
+it.each([
+  { hidden: false, resource: false, keepMs: 5_000 },
+  { hidden: true, resource: false, keepMs: 30_000 },
+  { hidden: true, resource: true, keepMs: 60_000 },
+])('replays the window departure and closes once at $keepMs ms', ({ hidden, resource, keepMs }) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const onClose = vi.fn();
+  const scheduler = createMcpAppRetentionScheduler(onClose);
+  const tag = { ...view, mount: {} };
+  const departure = { ...windowState, windowVisible: !hidden, resource };
+  const planned = decideMcpAppRetention([], tag, { ...departure, layer: 'window', now: Date.now() });
+  expect(scheduler.observe(tag, departure, 0)).toEqual({
+    visible: false, entry: planned.retained[0], suspend: hidden,
+  });
+  expect(planned.retained[0].expiresAt).toBe(1_000 + keepMs);
+  vi.advanceTimersByTime(500);
+  if (!hidden) {
+    const minimized = { ...departure, windowVisible: false, wasVisible: false };
+    expect(scheduler.observe(tag, minimized, 800)).toEqual({
+      visible: false, entry: planned.retained[0], suspend: undefined,
+    });
+  }
+  vi.advanceTimersByTime(keepMs - 501);
+  expect(onClose).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  const closeKind = hidden ? 'retained' : 'ordinary';
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, closeKind);
+
+  scheduler.finishRetention(tag, 'host-eviction');
+  vi.advanceTimersByTime(60_000);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, closeKind);
+});
+
+it('shares two window positions with custom MCP and closes in interaction and timer order', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const onClose = vi.fn();
+  const scheduler = createMcpAppRetentionScheduler(onClose);
+  const custom = { ...view, viewId: 'custom', mount: {} };
+  const cold = { ...view, viewId: 'cold', mount: {} };
+  const late = { ...view, viewId: 'late', mount: {} };
+  scheduler.observe(custom, { ...windowState, localPlugin: false }, 900);
+  vi.advanceTimersByTime(100);
+  scheduler.observe(cold, windowState, 700);
+  vi.advanceTimersByTime(100);
+  scheduler.observe(late, windowState, 1_100);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(cold, 'ordinary');
+  vi.advanceTimersByTime(5_000);
+  expect(onClose.mock.calls).toEqual([[cold, 'ordinary'], [custom, 'ordinary'], [late, 'ordinary']]);
+});
+
+it.each([
+  ['timer', 'host-eviction', 'hidden-activity'],
+  ['hidden-activity', 'host-eviction', 'timer'],
+  ['host-eviction', 'timer', 'hidden-activity'],
+  ['host-unavailable', 'timer', 'host-eviction'],
+] as const)('ignores stale reports and closes once in outcome order %s, %s, %s', (...events) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const onClose = vi.fn();
+  const scheduler = createMcpAppRetentionScheduler(onClose);
+  const hidden = { ...windowState, windowVisible: false };
+  const first = { ...view, mount: {} };
+  const current = { ...first, generation: first.generation + 1 };
+  scheduler.observe(first, hidden, 0);
+  scheduler.cancelRetention(first);
+  vi.advanceTimersByTime(1_000);
+  scheduler.observe(current, hidden, 0);
+  scheduler.cancelRetention(first);
+  scheduler.finishRetention(first, 'host-eviction');
+  scheduler.finishRetention({ ...current, owner: 'other' }, 'host-eviction');
+  scheduler.finishRetention({ ...current, caller: 'renderer:other' }, 'host-eviction');
+  scheduler.finishRetention({ ...current, mount: {} }, 'host-eviction');
+  vi.advanceTimersByTime(29_000);
+  expect(onClose).not.toHaveBeenCalled();
+  const [firstEvent, ...lateEvents] = events;
+  const deliver = (event: typeof events[number]) => {
+    if (event === 'timer') vi.advanceTimersByTime(1_000);
+    else scheduler.finishRetention(current, event);
+  };
+  const closeKind = firstEvent === 'hidden-activity' || firstEvent === 'host-unavailable' ? 'ordinary' : 'retained';
+  deliver(firstEvent);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(current, closeKind);
+
+  lateEvents.forEach(deliver);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(current, closeKind);
+  expect(scheduler.observe(current, hidden, 0).entry).toBeUndefined();
 });

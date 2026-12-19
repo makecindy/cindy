@@ -759,6 +759,9 @@ export function createMobileVoiceControllerSession(
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
       });
+      if (runPhase === 'stopping' && stopOptions?.refinementDeadlineMs !== 0) {
+        controller.prepareStopRefinement();
+      }
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
       await stopNativeCapture();
       if (leadingZeroPending && leadingZeroPcmMs > 0) finishLeadingZeroScan(false);

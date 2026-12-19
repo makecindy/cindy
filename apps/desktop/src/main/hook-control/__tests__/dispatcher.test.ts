@@ -3010,12 +3010,14 @@ describe('dispatcher 核心语义', () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
-    const stale = vi.fn(async () => 'stale');
-    const fresh = vi.fn(async () => 'fresh');
+    const stale = Object.assign(vi.fn(async () => 'stale'), { maxBytes: 20 });
+    const fresh = Object.assign(vi.fn(async () => 'fresh'), { maxBytes: 50 });
     d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
     d.handleDispatch('conn-1', telegramDispatch(), c.send);
     await tick();
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(20);
     d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(50);
     await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
     expect(stale).not.toHaveBeenCalled();
     d.onDisconnected('conn-1');
