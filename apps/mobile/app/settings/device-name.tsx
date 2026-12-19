@@ -28,6 +28,13 @@ const MAX_SELF_DEVICE_NAME_LENGTH = 64;
 type PendingWrite = 'rename' | 'reset' | null;
 type EditorMessage = { kind: 'info' | 'error'; text: string } | null;
 
+function nameDraftState(draft: string, currentName: string, saving: boolean) {
+  const trimmedDraft = draft.trim();
+  const dirty = trimmedDraft !== currentName;
+  const canSave = dirty && trimmedDraft.length > 0 && !saving;
+  return { trimmedDraft, dirty, canSave };
+}
+
 export default function RenameSelfDeviceScreen() {
   const auth = useAuth();
   const router = useRouter();
@@ -45,32 +52,39 @@ export default function RenameSelfDeviceScreen() {
   const [pending, setPending] = useState<PendingWrite>(null);
   const [message, setMessage] = useState<EditorMessage>(null);
   const [leaveAfterSave, setLeaveAfterSave] = useState(false);
-  const touchedRef = useRef(false);
+  const editedName = useRef<string | null>(null);
+  const writeInFlight = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => () => { mountedRef.current = false; }, []);
 
   useEffect(() => {
-    if (!touchedRef.current) setDraft(currentName);
+    if (editedName.current === null) setDraft(currentName);
   }, [currentName]);
 
-  const trimmedDraft = draft.trim();
-  const dirty = trimmedDraft !== currentName;
   const saving = pending !== null;
-  const canSave = dirty && trimmedDraft.length > 0 && !saving;
+  const { dirty, canSave } = nameDraftState(draft, currentName, saving);
 
   const changeDraft = useCallback((value: string) => {
-    touchedRef.current = true;
+    if (saving || writeInFlight.current) return;
+    editedName.current = value;
     setMessage(null);
     setDraft(value);
-  }, []);
+  }, [saving]);
 
   const writeName = useCallback(async (kind: 'rename' | 'reset') => {
+    if (saving || writeInFlight.current) return;
+    const { trimmedDraft, canSave: valid } = nameDraftState(editedName.current ?? currentName, currentName, saving);
+    if (kind === 'rename' && !valid) {
+      if (!trimmedDraft) setMessage({ kind: 'error', text: t('settings.deviceNameEditor.emptyError') });
+      return;
+    }
     const deviceId = auth.deviceId;
     const accountGeneration = auth.accountGeneration;
     if (!deviceId) {
       setMessage({ kind: 'error', text: t('settings.deviceNameEditor.deviceInitializing') });
       return;
     }
+    writeInFlight.current = true;
     setPending(kind);
     setMessage(null);
     try {
@@ -85,24 +99,19 @@ export default function RenameSelfDeviceScreen() {
       );
       publishSavedSelfDeviceName(selfDeviceNameKey(accountGeneration, deviceId), res.name);
       if (!mountedRef.current) return;
-      touchedRef.current = false;
+      editedName.current = null;
       setDraft(res.name);
       if (kind === 'rename') setLeaveAfterSave(true);
       else setMessage({ kind: 'info', text: t('settings.deviceNameEditor.restoredDefault') });
     } catch (err) {
       if (mountedRef.current) setMessage({ kind: 'error', text: formatRemoteError(err) });
     } finally {
+      writeInFlight.current = false;
       if (mountedRef.current) setPending(null);
     }
-  }, [auth, t, trimmedDraft]);
+  }, [auth, currentName, saving, t]);
 
-  const save = useCallback(() => {
-    if (!canSave) {
-      if (trimmedDraft.length === 0) setMessage({ kind: 'error', text: t('settings.deviceNameEditor.emptyError') });
-      return;
-    }
-    void writeName('rename');
-  }, [canSave, t, trimmedDraft.length, writeName]);
+  const save = useCallback(() => { void writeName('rename'); }, [writeName]);
 
   const back = useCallback(() => goBackGuarded(router, '/settings'), [router]);
 
@@ -143,7 +152,12 @@ export default function RenameSelfDeviceScreen() {
             editable={!saving}
             maxLength={MAX_SELF_DEVICE_NAME_LENGTH}
             onChangeText={changeDraft}
-            onSubmitEditing={save}
+            onSubmitEditing={(event) => {
+              if (Platform.OS === 'android' && event.nativeEvent.text !== (editedName.current ?? currentName)) {
+                changeDraft(event.nativeEvent.text);
+              }
+              save();
+            }}
             placeholder={t('settings.deviceNameEditor.placeholder')}
             placeholderTextColor={colors.textPlaceholder}
             returnKeyType="done"
