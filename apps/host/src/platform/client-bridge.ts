@@ -4,6 +4,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isSameUserDataDir } from '../../../desktop/src/main/concurrentInstanceScan.js';
 import { isLaterProcessThan, readDesktopProcessIdentity } from '../../../desktop/src/main/desktopProcessIdentity.js';
+import {
+  isMaintenanceDirectoryPickerReply,
+  type MaintenanceDirectoryPickerPurpose,
+  type MaintenanceDirectoryPickerRequest,
+  type MaintenanceWindowRole,
+} from '../../../desktop/src/main/localDb/maintenanceDirectoryPickerCore.js';
 import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -153,6 +159,67 @@ export function createPlatformClientBridge(options: {
       if (!await readSshRegistration(pid, registrationId)) throw Error('PLATFORM_SSH_WINDOW_NOT_REGISTERED');
       assertCurrent();
       return { answer: result.answer, assertCurrent };
+    },
+    async requestMaintenanceDirectory(
+      request: {
+        purpose: MaintenanceDirectoryPickerPurpose;
+        documentId: string;
+        ownerGeneration: number;
+        botId?: string;
+      },
+      signal: AbortSignal,
+    ): Promise<{
+      peerId: string;
+      windowId: string;
+      windowRole: MaintenanceWindowRole;
+      cancelled: boolean;
+      directory: string | null;
+      assertCurrent: () => void;
+    }> {
+      const selected = current;
+      if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      const assertCurrent = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        const status = gate.status();
+        if (
+          current !== selected ||
+          selected.socket.readyState !== WebSocket.OPEN ||
+          !status.attached ||
+          status.paused
+        ) {
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+        }
+      };
+      assertCurrent();
+      const operation: MaintenanceDirectoryPickerRequest = {
+        method: 'maintenance.chooseDirectory',
+        nonce: randomUUID(),
+        purpose: request.purpose,
+        documentId: request.documentId,
+        ownerId: options.ownerId,
+        ownerGeneration: request.ownerGeneration,
+        ...(request.botId !== undefined ? { botId: request.botId } : {}),
+      };
+      const reply = await gate.call(operation, { signal });
+      assertCurrent();
+      if (
+        !isMaintenanceDirectoryPickerReply(reply) ||
+        reply.nonce !== operation.nonce ||
+        reply.ownerId !== operation.ownerId ||
+        reply.ownerGeneration !== operation.ownerGeneration ||
+        reply.documentId !== operation.documentId
+      ) {
+        throw Error('PLATFORM_MAINTENANCE_WINDOW_SCOPE_INVALID');
+      }
+      return {
+        peerId: selected.id,
+        windowId: reply.windowId,
+        windowRole: reply.windowRole,
+        cancelled: reply.cancelled,
+        directory: reply.directory,
+        assertCurrent,
+      };
     },
     cleanupSession: gate.cleanupSession,
     status: gate.status,

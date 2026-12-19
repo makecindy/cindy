@@ -2,6 +2,7 @@
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -137,8 +138,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("expo-router", () => ({ useIsFocused: () => h.focused }));
+const changes = vi.hoisted(() => ({
+  listen: vi.fn((_listener: (device: string, payload: unknown) => void) => () => {}),
+  subscribe: vi.fn(async () => {}),
+  unsubscribe: vi.fn(async () => {}),
+}));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: h.invoke, status: h.status }),
+  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, onRemoteResourceChanged: changes.listen,
+    subscribe: changes.subscribe, unsubscribe: changes.unsubscribe }),
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => ({ accountKey: "owner" }),
@@ -1762,4 +1769,46 @@ it.each(['revision', 'click', 'form submit'] as const)('preserves notice deliver
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
   expect(container.textContent).toContain('New notice');
+});
+
+it('opens the current task shortcut once through the card lease and removes stopped previews', async () => {
+  vi.useFakeTimers();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const intent = { id: 'game', kind: 'preview', pluginId: 'studio', ghostName: 'Studio', url: 'http://localhost:1234/game' };
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  let running = true;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1',
+      blocks: running && request.ref.id === 'task' ? [block,
+        { ...block, id: 'invalid', data: { ...block.data, items: [{ ...item, url: 'https://example.com' }] } }] : [] };
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'game-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  function Task({ id }: { id: string }) {
+    const { shortcuts, overlay } = useTaskPluginShortcuts({ deviceId: 'device', sessionId: id, enabled: true });
+    return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
+  }
+  await act(async () => root.render(<Task id="task" />));
+  expect(container.textContent).toBe('Play · Moon');
+  await act(async () => { const tap = container.querySelector('button')!; tap.click(); tap.click(); });
+  expect(container.querySelector('[data-testid="plugin-preview"]')?.textContent).toBe(intent.url);
+  const dispatched = h.invoke.mock.calls.filter(([, , [r]]) => r.actionId === 'play');
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0]![2][0]).toMatchObject({ resourceRef: { id: JSON.stringify(['task', 'call']) },
+    input: { revision: 'rev', pageId: 'game-page' } });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]')!.click());
+  expect(container.textContent).toBe('Play · Moon');
+  running = false;
+  const notify = changes.listen.mock.lastCall?.[0] as unknown as (device: string, payload: unknown) => void;
+  await act(async () => {
+    notify('device', { collectionId: 'plugin-results', resourceRefs: [{ kind: 'card', id: JSON.stringify(['task', 'call']) }] });
+    await vi.advanceTimersByTimeAsync(201);
+  });
+  expect(container.textContent).toBe('');
+  running = true;
+  await act(async () => root.render(<Task id="other" />));
+  expect(container.textContent).toBe('');
 });

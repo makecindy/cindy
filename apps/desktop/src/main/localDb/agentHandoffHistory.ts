@@ -4,7 +4,7 @@ import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestI
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { currentAutoReviewResourceIntent } from '../maker-ipc/autoReviewUserIntent.js';
-import { isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
+import { isHandoffSafetyRefusal, userAttachmentMarker } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
@@ -55,11 +55,13 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
       || !isEditableVisibleUserRow({ role: row.role, content: row.content, agentMeta: meta })
       || ('piEntryId' in meta && (typeof meta.piEntryId !== 'string' || !meta.piEntryId))
       || (meta.delivery !== 'turn' && meta.delivery !== 'steer')
-      || typeof meta.autoReviewUserText !== 'string' || !meta.autoReviewUserText.trim()) return false;
-    if (meta.autoReviewUserText === row.content) return true;
+      || typeof meta.autoReviewUserText !== 'string') return false;
+    const receipt = meta.autoReviewUserText;
+    if (receipt.trim() && receipt === row.content) return true;
     const envelope = JSON.parse(row.content);
-    return typeof envelope?.text === 'string' && !envelope.orcaSource
-      && currentAutoReviewResourceIntent(envelope, envelope.text) === meta.autoReviewUserText;
+    if (typeof envelope?.text !== 'string' || envelope.orcaSource) return false;
+    if (receipt === '') return envelope.text === '' && Boolean(userAttachmentMarker(envelope));
+    return Boolean(receipt.trim()) && currentAutoReviewResourceIntent(envelope, envelope.text) === receipt;
   } catch {
     return false;
   }

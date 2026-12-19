@@ -47,7 +47,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).not.toContain('badge={');
     expect(source).not.toContain("if (queueCount > 0) return `队列 ${queueCount}`;");
     expect(source).toContain('if (!session) return null;');
-    expect(source).toContain('const showSyncingIndicator = localNetworkStatus !== \'unavailable\' && !showConnectionBanner && !showCachedHistoryNotice');
+    expect(source).toContain('const canShowSyncingIndicator = localNetworkStatus !== \'unavailable\' && !showConnectionBanner && !showCachedHistoryNotice');
     expect(source).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
     expect(source).not.toContain("if (syncing) return i18n.t('session.screen.syncing');");
     expect(source).toContain("if (queuePaused) return i18n.t('session.screen.queuePausedNotice');\n  return null;");
@@ -134,7 +134,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('const queueDrawerNavigation = useCallback((action: () => void) => {');
     expect(source).toContain('const closeSessionListDrawer = useCallback(() => {\n    if (!sessionListDrawerOverlayMounted) return;\n    if (sessionListDrawerClosingRef.current) return;\n    sessionListDrawerClosingRef.current = true;');
     expect(source).toContain('onClosed={handleSessionListDrawerClosed}');
-    expect(source).toContain('const action = pendingDrawerNavigationRef.current;\n    sessionListDrawerClosingRef.current = false;\n    setSessionListDrawerOpen(false);\n    setSessionListDrawerPulling(false);\n    setSessionListDrawerOverlayMounted(false);');
+    expect(source).toContain('const action = pendingDrawerNavigationRef.current;\n    sessionListDrawerClosingRef.current = false;\n    setSessionListDrawerOpen(false);\n    setSessionListDrawerOverlayMounted(false);');
     expect(source).toContain('pendingDrawerNavigationRef.current = null;\n    action();');
     expect(source).toContain(
       'queueDrawerNavigation(() => {\n      discardAllPendingUploadsForScopeChange();\n      discardSessionComposerAttachmentStateRef.current();\n      switchDrawerSessionInPlace(navigation, destination);',

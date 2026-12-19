@@ -133,6 +133,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     const byUrl = new Map<string, { opts: HookTransportOpts; frames: HookMessage[] }>();
     const manager = createHookControlManager({
       store: memoryStore(init),
+      resolveTelegramDispatcher: async () => undefined,
       getTelegramUrl: () => 'wss://telegram.test',
       getXUrl: () => '',
       getFeishuUrl: () => 'wss://feishu.test',
@@ -245,6 +246,18 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       attachmentUploadId: expect.any(String) });
     lane.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
     expect((await pending).ok).toBe(true);
+  });
+
+  it.each([false, true])('limits Discord to the negotiated upload size (extended: %s)', extended => {
+    const { manager, byUrl } = setup({ discordEnabled: true });
+    const lane = byUrl.get('wss://discord.test')!;
+    lane.opts.onWelcome?.({ serverName: 'discord', features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD,
+      'attachment-upload-v1', ...(extended ? ['discord-upload-25m-v1'] : []),
+    ] });
+    lane.opts.onStatus('connected', null);
+    expect(manager.getOfficialImAvailability().discord.attachmentMaxBytes)
+      .toBe(extended ? 25 * 1024 ** 2 - 1 : 20 * 1024 ** 2);
   });
 
   it('announces im-outbound-v1 in hello, short-circuits old servers cleanly, and routes tool round-trips', async () => {
@@ -433,6 +446,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       HOOK_FEATURE_PROVIDER_BIND,
       HOOK_FEATURE_PROVIDER_PREFS,
       HOOK_FEATURE_PROVIDER_WECOM,
+      'attachment-upload-v1',
     ]);
     wc.opts.onWelcome?.({
       serverName: 'feishu-hook-wecom',
@@ -440,6 +454,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         HOOK_FEATURE_PROVIDER_BIND,
         HOOK_FEATURE_PROVIDER_PREFS,
         HOOK_FEATURE_PROVIDER_WECOM,
+        'attachment-upload-v1',
         HOOK_FEATURE_IM_OUTBOUND,
         HOOK_FEATURE_IM_OUTBOUND_V2,
       ],
@@ -466,6 +481,8 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     );
     expect(manager.getOfficialImAvailability().wecom).toMatchObject({
       provider: 'wecom',
+      serverSupportsAttachmentUpload: true,
+      attachmentMaxBytes: 50 * 1024 ** 2,
       enabled: true,
       connected: true,
       bound: true,
@@ -488,6 +505,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       HOOK_FEATURE_PROVIDER_BIND,
       HOOK_FEATURE_PROVIDER_PREFS,
       HOOK_FEATURE_PROVIDER_DINGTALK,
+      'attachment-upload-v1',
     ]);
     dt.opts.onWelcome?.({
       serverName: 'feishu-hook-dingtalk',
@@ -495,6 +513,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         HOOK_FEATURE_PROVIDER_BIND,
         HOOK_FEATURE_PROVIDER_PREFS,
         HOOK_FEATURE_PROVIDER_DINGTALK,
+        'attachment-upload-v1',
         HOOK_FEATURE_IM_OUTBOUND,
         HOOK_FEATURE_IM_OUTBOUND_V2,
       ],
@@ -521,6 +540,8 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     );
     expect(manager.getOfficialImAvailability().dingtalk).toMatchObject({
       provider: 'dingtalk',
+      serverSupportsAttachmentUpload: true,
+      attachmentMaxBytes: 20 * 1024 ** 2,
       enabled: true,
       connected: true,
       bound: true,
