@@ -24,7 +24,7 @@ const OWNED_PREFIXES = [COMPANION_PROFILE_KEY, COMPANION_MEMORY_PREFIX, COMPANIO
 export function parseCompanionSessionClear(value: unknown): number | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const clearedAtMs = (value as { clearedAtMs?: unknown }).clearedAtMs;
-  return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0
+  return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0 && Number.isFinite(new Date(clearedAtMs).getTime())
     ? clearedAtMs
     : null;
 }

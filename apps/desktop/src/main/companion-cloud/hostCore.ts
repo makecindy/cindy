@@ -131,9 +131,11 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       systemPrompt: folder.systemPromptOverride, user: folder.userContextSource, ...(templateId ? { templateId } : {}),
     } }];
     let projectMode: boolean | null = null;
+    let sync: CompanionCloudSyncSetting | undefined;
     try {
       const config = JSON.parse(row.capabilities ?? '{}') as unknown;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CAPABILITIES_UNREADABLE');
+      sync = readCompanionCloudSync(config as Record<string, unknown>);
       projectMode = readBotProjectMode(config as Record<string, unknown>);
       const mcpNames = await readMcpServerNames();
       values.push({ key: COMPANION_CAPABILITIES_KEY, value: portableCompanionCapabilities(
@@ -157,6 +159,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
     await part(COMPANION_SESSION_CLEAR_KEY, async () => {
+      if (!sync || sync.off) return [];
       const resolved = await resolveBotCanonicalSession(botId);
       if (resolved.status === 'conflict') throw new Error('COMPANION_TASK_CONFLICT');
       if (resolved.status !== 'resolved') return [];
@@ -166,7 +169,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
         .where(eq(sessions.id, resolved.sessionId))
         .limit(1);
       const clearedAt = sessionRow?.clearedAt;
-      return typeof clearedAt === 'number' && Number.isSafeInteger(clearedAt) && clearedAt > 0
+      return typeof clearedAt === 'number' && Number.isSafeInteger(clearedAt) && clearedAt > 0 && clearedAt >= (sync.since ?? 0)
         ? [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearedAt } }]
         : [];
     });

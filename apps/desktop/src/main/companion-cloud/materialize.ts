@@ -416,7 +416,12 @@ export async function materializeCompanion(input: {
   const cloudClearedAt = clearRow ? parseCompanionSessionClear(clearRow.value) : null;
   let appliedClear = false;
   if (cloudClearedAt !== null && host.applySessionClearedAt) {
-    appliedClear = await step(() => host.applySessionClearedAt!(sessionId, cloudClearedAt, fence));
+    const localClearedAt = host.sessionClearedAt ? await step(() => host.sessionClearedAt!(sessionId)) : null;
+    if (cloudClearedAt > (localClearedAt ?? 0)) {
+      if (cloudClearedAt > Date.now()) throw new Error('COMPANION_STILL_CHANGING');
+      state.update(botId, actor.id, entry => { entry.pendingRebuild = true; }, { required: true });
+      appliedClear = await step(() => host.applySessionClearedAt!(sessionId, cloudClearedAt, fence));
+    }
     applied.set(COMPANION_SESSION_CLEAR_KEY, { hash: valueHash(clearRow!.value), revision: clearRow!.revision, clearedAtMs: cloudClearedAt });
   }
   const roomId = await step(() => input.roomId());
@@ -438,7 +443,7 @@ export async function materializeCompanion(input: {
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
   const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
     && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
-  const needsRebuild = appliedClear || inserted > 0 || known?.pendingRebuild === true;
+  const needsRebuild = appliedClear || inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
     entry.prefsSeeded = false;

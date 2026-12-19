@@ -941,7 +941,7 @@ test('work claim succeeds after concurrent refresh confirms sync stays on and ca
 });
 
 test('createCompanionValuesReader emits companion.session-clear.v1 from the canonical session cleared_at column', async t => {
-  const { closeDatabase, setClearedAt, linkCanonicalSession } = await openProfileDatabase({ cloudSync: true });
+  const { closeDatabase, setClearedAt, linkCanonicalSession, switchCloudSync } = await openProfileDatabase({ cloudSync: true });
   t.after(closeDatabase);
   linkCanonicalSession();
   const readValues = createCompanionValuesReader({
@@ -963,4 +963,14 @@ test('createCompanionValuesReader emits companion.session-clear.v1 from the cano
     after.find(row => row.key === COMPANION_SESSION_CLEAR_KEY),
     { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 1_700_000_999_000 } },
   );
+
+  switchCloudSync({ cloudSync: false });
+  const off = await readValues(BOT, ACTOR, () => {});
+  assert.equal(off.some(row => row.key === COMPANION_SESSION_CLEAR_KEY), false);
+  switchCloudSync({ cloudSync: true, cloudSyncSince: 1_700_001_000_000 });
+  const resumed = await readValues(BOT, ACTOR, () => {});
+  assert.equal(resumed.some(row => row.key === COMPANION_SESSION_CLEAR_KEY), false);
+  setClearedAt(1_700_001_000_000);
+  const fresh = await readValues(BOT, ACTOR, () => {});
+  assert.deepEqual(fresh.find(row => row.key === COMPANION_SESSION_CLEAR_KEY)?.value, { clearedAtMs: 1_700_001_000_000 });
 });

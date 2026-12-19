@@ -2003,7 +2003,7 @@ import {
 } from './sessionTurnActivityTracker.js';
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from './turnWallClock.js';
-import { resolveClearSessionBoundary } from './clearSessionBoundary.js';
+import { resolveClearSessionBoundary, tryBeginSessionWrite } from './clearSessionBoundary.js';
 import { compactInputOptions } from './sessionControlCore.js';
 import {
   assertAgentCommandListIpcCaller,
@@ -28083,6 +28083,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const sid = requireSessionId(sessionId);
       await assertReviewExternalInputAllowed(sid);
+      const releaseClear = tryBeginSessionWrite(sid, 'clear');
+      if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
       beginRemoteInputClearGate(sid);
       try {
         const remoteInvoke = isDeviceLinkInvoke();
@@ -28114,6 +28116,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return projection;
       } finally {
+        releaseClear();
         agentHandoffPending.sealClearBoundary(sid);
         endRemoteInputClearGate(sid);
       }
