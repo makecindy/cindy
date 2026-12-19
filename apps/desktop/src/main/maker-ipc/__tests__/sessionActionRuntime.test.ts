@@ -102,6 +102,26 @@ describe('history action runtime preparation', () => {
     await codex.prepare.release('s', { rewindCommitted: true });
     expect(codex.close).toHaveBeenCalledTimes(1);
   });
+  it('restores the same shared Codex thread for edit preview and commit without keeping either runtime', async () => {
+    const h = harness({ agentKind: 'codex', remoteHostId: null, agentDeviceId: 'share:original' });
+    await expect(h.prepare('s', 'rewind')).resolves.toBe(h.row);
+    await h.prepare.release('s');
+    await expect(h.prepare('s', 'rewind')).resolves.toBe(h.row);
+    await h.prepare.release('s', { rewindCommitted: true });
+    expect(h.resume.mock.calls.map(([, row]) => row)).toEqual([h.row, h.row]);
+    expect(h.close).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ['compact', 'codex', 'share:original', 'native-1'],
+    ['rewind', 'cc', 'share:original', 'native-1'],
+    ['rewind', 'codex', 'share:', 'native-1'],
+    ['rewind', 'codex', 'share:original', '<failed>'],
+    ['rewind', 'codex', 'share:original', '<pending>'],
+  ] as const)('refuses unsupported shared history actions (%s / %s / %s / %s)', async (action, agentKind, agentDeviceId, sdkSessionId) => {
+    const h = harness({ agentKind, agentDeviceId, sdkSessionId, remoteHostId: null });
+    await expect(h.prepare('s', action)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.resume).not.toHaveBeenCalled();
+  });
   it.each(['rewind', 'compact'] as const)('refuses %s for a task whose Agent runs on another computer', async (action) => {
     const h = harness({ agentKind: 'codex', remoteHostId: null, agentDeviceId: 'device-2' });
     await expect(h.prepare('s', action)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });

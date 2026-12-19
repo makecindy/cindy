@@ -1,3 +1,4 @@
+import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 
@@ -41,7 +42,10 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
       }
       if (action === 'pi-history' && row.agentKind !== 'pi') return null;
       if (action === 'compact' && row.agentKind !== 'pi' && row.agentKind !== 'codex' && row.agentKind !== 'acp') return null;
-      if (action !== 'pi-history' && row.agentDeviceId && !row.remoteHostId) {
+      const sharedCodexRewind = action === 'rewind' && row.agentKind === 'codex'
+        && !!row.sdkSessionId && !row.sdkSessionId.startsWith('<')
+        && parseProviderShareAgentDeviceId(row.agentDeviceId) !== null;
+      if (action !== 'pi-history' && row.agentDeviceId && !row.remoteHostId && !sharedCodexRewind) {
         throwIpcError('PRECONDITION_FAILED', 'Restore this task on the computer that runs it first');
       }
       if (action === 'rewind' && row.agentKind === 'acp') return null;

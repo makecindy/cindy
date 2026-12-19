@@ -5885,6 +5885,36 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
+  it.each(['handle', 'snapshot', 'early state', 'none'])('checks strict shared Codex resume before rewind (mismatch in %s)', async mismatch => {
+    const f = fixture();
+    f.state.duration = 60_000;
+    const opening = f.start({ agentKind: 'codex', deviceId: f.owner, options: {
+      sessionId: 'historical', workingDir: project, model: 'm', resumeSessionId: 'native-original',
+      vendorOptions: { _cindyRequireNativeResume: true },
+    } });
+    await vi.waitFor(() => expect(f.runs.size).toBe(1), { interval: 1 });
+    const run = [...f.runs.values()][0]!;
+    expect(f.openOptions[0]?.resumeSessionId).toBe('native-original');
+    if (mismatch === 'early state') f.emit(run, { t: 'state', state: { id: 'fresh-thread' } });
+    f.emit(run, { t: 'started', handle: {
+      id: mismatch === 'handle' ? 'fresh-thread' : 'native-original', model: 'm',
+      methods: ['commitRewindFiles'], state: { id: mismatch === 'snapshot' ? 'fresh-thread' : 'native-original' },
+    } });
+    if (mismatch !== 'none') {
+      await expect(opening).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(f.calls.filter(call => call.op === 'close').map(call => call.runId)).toEqual([run.runId]);
+      expect(f.mcpSessionCount()).toBe(0);
+      expect(f.wireCalls).toEqual([]);
+      return;
+    }
+    const handle = await opening;
+    try {
+      const boundary = { tailTurnsToDrop: 1, lastTurnId: 'prior-turn' };
+      await handle.commitRewindFiles!('', '', boundary);
+      expect(f.wireCalls).toEqual([{ method: 'commitRewindFiles', args: ['', '', boundary] }]);
+    } finally { await handle.close(); }
+  });
+
   it('reopens native history on its original M during an O outage without renewing the original grant', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
     const first = await f.open('historical');
