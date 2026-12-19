@@ -16,6 +16,7 @@ export interface BrowserBackendControllerOptions {
 }
 
 export class BrowserBackendController implements BrowserBackend {
+  private readonly temporaryTabs = new Map<string, Set<string>>();
   private readonly router: BackendRouter;
   private transition: Promise<void> = Promise.resolve();
 
@@ -28,7 +29,37 @@ export class BrowserBackendController implements BrowserBackend {
   }
 
   call(request: BackendRequest): Promise<BackendResult> {
-    return this.router.call(request);
+    const sessionId = request.__mcpSessionId;
+    if (this.kind !== 'rsb-webview' || !sessionId) return this.router.call(request);
+    if (request.targetId && (request.action === 'close' || request.action === 'focus')) {
+      this.temporaryTabs.get(sessionId)?.delete(request.targetId);
+    }
+    if (request.action !== 'open' || !request.temporary) return this.router.call(request);
+    const backend = this.router.getBackendIdentity();
+    const tabs = this.temporaryTabs.get(sessionId) ?? new Set<string>();
+    this.temporaryTabs.set(sessionId, tabs);
+    return this.router.call(request).then(result => {
+      const data = result.data as { temporary?: boolean; tabId?: string } | undefined;
+      if (backend === this.router.getBackendIdentity() && result.ok && data?.temporary === true && data.tabId) {
+        if (this.temporaryTabs.get(sessionId) === tabs) tabs.add(data.tabId);
+        else if (!this.temporaryTabs.has(sessionId)) this.releaseTab(sessionId, data.tabId);
+      }
+      return result;
+    });
+  }
+
+  releaseTemporaryTabs(sessionId: string): void {
+    const targets = this.temporaryTabs.get(sessionId);
+    this.temporaryTabs.delete(sessionId);
+    if (targets) for (const id of targets) this.releaseTab(sessionId, id);
+  }
+
+  private releaseTab(sessionId: string, targetId: string): void {
+    if (this.kind !== 'rsb-webview') return;
+    void this.router.call({ action: 'close', __mcpSessionId: sessionId, targetId, temporary: true })
+      .then(result => {
+        if (!result.ok) this.opts.logger.warn('temporary sidebar tab cleanup failed', { code: result.errorCode });
+      }, () => this.opts.logger.warn('temporary sidebar tab cleanup unavailable'));
   }
 
   getCurrentBackendKind(): BackendKind {
@@ -51,7 +82,10 @@ export class BrowserBackendController implements BrowserBackend {
       const changed = this.router.getCurrentBackendKind() !== kind;
       const next = changed ? this.createBackend(kind) : undefined;
       await persistKind?.(kind);
-      if (next) await this.router.setBackend(next);
+      if (next) {
+        this.temporaryTabs.clear();
+        await this.router.setBackend(next);
+      }
       return changed;
     });
   }
@@ -59,12 +93,14 @@ export class BrowserBackendController implements BrowserBackend {
   restartEmbedded(): Promise<boolean> {
     return this.runLifecycle(async () => {
       if (this.router.getCurrentBackendKind() !== 'rsb-webview') return false;
+      this.temporaryTabs.clear();
       await this.router.restartBackend(this.createBackend('rsb-webview'));
       return true;
     });
   }
 
   dispose(): Promise<void> {
+    this.temporaryTabs.clear();
     return this.runLifecycle(() => this.router.dispose());
   }
 

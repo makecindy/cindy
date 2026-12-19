@@ -1984,6 +1984,19 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     length: typeof text === 'number' ? text : text.length, text: typeof text === 'number' ? '' : text,
   } } });
 
+  it.each(['rsb-webview', 'external', 'user-browser'] as const)('limits temporary opens to sidebar tasks (%s)', async backend => {
+    const h = await scripted(() => undefined, {
+      getBackendKind: () => backend,
+      getSessionContext: () => ({ agentKind: 'claude-code', workingDir: process.cwd(), sessionId: 'task' }),
+    });
+    try {
+      const result = await h.invoke({ action: 'open', temporary: true, url: 'https://example.test/' });
+      expect(result.isError).toBe(backend !== 'rsb-webview');
+      if (backend === 'rsb-webview') expect(h.calls[0]).toMatchObject({ action: 'open', temporary: true });
+      else expect(h.calls).toEqual([]);
+    } finally { await h.cleanup(); }
+  });
+
   it('runs batch steps in order on the tab an earlier step opened and stops at the first failure', async () => {
     const h = await scripted((request) => {
       if (request.action === 'open') return { data: { targetId: 'tab-9', url: 'https://example.test/' } };
