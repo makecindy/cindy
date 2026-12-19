@@ -578,6 +578,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -865,12 +866,14 @@ import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
+import { pickSessionShareDirectory } from './session-share/sessionShareWindowCore.js';
 import {
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
   issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { captureClientWritablePick, recordClientWritablePick, type ClientPickerWindow } from './maker-ipc/clientWritableDirectoryPickCore.js';
 import { inspectProjectFolder } from './projectCreation.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
@@ -897,6 +900,7 @@ import {
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
+  hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
   onRemotePushChannel,
@@ -1490,9 +1494,25 @@ import {
   applyAppearanceToWindows,
   getPersistedWindowZoom,
   installWindowZoomRestoration,
+  publishAppearanceFromOwner,
+  publishHostAppearanceChanged,
   registerAppearanceSettingsIpc,
+  setAttachedAppearancePushGate,
+  setAttachedWindowZoomHandler,
   updatePersistedWindowZoom,
+  type WindowZoomUpdateOptions,
 } from './appearance-settings-ipc.js';
+import { appearanceService, inspectAppearanceSettings, invalidateAppearanceStoresForHost, readAppearanceSettings } from './appearance-settings-store.js';
+import { prepareLocalThemePackage } from './appearance/themes.js';
+import { createHostThemeSelectionController, runHostCompanionWallpaperImport, runHostGlobalWallpaperImport, runHostResetAppearanceFields } from './attachedAppearanceClientCore.js';
+import {
+  createHostWindowZoomController,
+  type AuthoritativeAppearanceState,
+  type HostWindowZoomBinding,
+} from './attachedWindowZoomCore.js';
+import { pickAndPrepareCustomWallpaper } from './custom-wallpaper.js';
+import { normalizeAppearanceSettings, type AppearanceSettings } from '../shared/appearanceSettings.js';
+import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
@@ -1965,6 +1985,19 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+  });
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2057,6 +2090,16 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  let hostAppearanceConnectionId = 0;
+  const hostThemeSelection = createHostThemeSelectionController();
+  const hostWindowZoom = createHostWindowZoomController();
+  const resetHostAppearanceProjection = () => {
+    hostAppearanceConnectionId += 1;
+    hostThemeSelection.reset();
+    hostWindowZoom.reset();
+    appearanceService.setClientThemeProjection(undefined);
+    invalidateAppearanceStoresForHost();
+  };
   const readMemberOwner = () => {
     const auth = authManager.getAuthState();
     return auth.canEnterApp && !isAppSessionBoundaryPending() && !auth.ownerBoundaryPending ? projectWindowOwnerStamp() : null;
@@ -2111,6 +2154,7 @@ function installHostClientMode(): boolean {
   attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
+    aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -2175,9 +2219,15 @@ function installHostClientMode(): boolean {
         return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
       if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:project-label'
-        || entry.channel === 'maker:worker:switch-focus' || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
-        const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
-        const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
+        || entry.channel === 'maker:worker:switch-focus' || entry.channel === 'maker:worker:update'
+        || entry.channel === 'maker:mark-orca-role' || entry.channel === 'maker:worker:create') {
+        const pick = (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:create')
+          ? memberProjectPicks.get(document.signal) : undefined;
+        const requestedDir = entry.channel === 'maker:worker:create' && args[0] && typeof args[0] === 'object'
+          ? ((args[0] as { workingDir?: unknown; projectPath?: unknown }).workingDir
+            ?? (args[0] as { projectPath?: unknown }).projectPath)
+          : args[1];
+        const pickedProject = pick && requestedDir === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
           ? pick.root : undefined;
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
       }
@@ -2237,6 +2287,59 @@ function installHostClientMode(): boolean {
         return forwardAttachment(entry.channel, args, {
           document, readOwner: readMemberOwner, profileDir: resolveBusinessUserDataDir(app.getPath('userData')),
           invoke: input => ipcProxy.invoke(entry, [input], document),
+        });
+      }
+      if (entry.channel === 'appearance-settings:import-wallpaper'
+        || entry.channel === 'companion-wallpapers:import-wallpaper'
+        || entry.channel === 'appearance-settings:reset-fields'
+        || entry.channel === 'appearance-settings:select-theme') {
+        const owner = projectWindowOwnerStamp();
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const checkWindow = () => {
+          document.signal.throwIfAborted();
+          assertTrustedAppRendererEvent(event);
+          if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) throwIpcError('OWNER_CHANGED', 'Appearance account changed');
+          if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending) {
+            throwIpcError('PRECONDITION_FAILED', 'Appearance authority unavailable');
+          }
+        };
+        const checkPicker = () => {
+          checkWindow();
+          if (!parent || parent.isDestroyed()) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
+        };
+        const publish = (settings: AppearanceSettings) => {
+          invalidateAppearanceStoresForHost();
+          publishAppearanceFromOwner(settings);
+        };
+        if (entry.channel === 'appearance-settings:import-wallpaper') {
+          return runHostGlobalWallpaperImport({
+            check: checkPicker, checkDelivery: checkWindow,
+            pickAndPrepare: () => pickAndPrepareCustomWallpaper(parent!),
+            invoke: payload => ipcProxy.invoke(entry, [payload], document) as Promise<AppearanceSettings>,
+            publish,
+          });
+        }
+        if (entry.channel === 'companion-wallpapers:import-wallpaper') {
+          return runHostCompanionWallpaperImport(args[0], {
+            check: checkPicker, checkDelivery: checkWindow,
+            pickAndPrepare: () => pickAndPrepareCustomWallpaper(parent!),
+            invoke: (validKey, payload) => ipcProxy.invoke(entry, [validKey, payload], document) as Promise<CompanionWallpaperMap>,
+          });
+        }
+        if (entry.channel === 'appearance-settings:reset-fields') {
+          return runHostResetAppearanceFields(args[0], {
+            check: checkWindow, checkDelivery: checkWindow,
+            invoke: fields => ipcProxy.invoke(entry, [fields], document) as Promise<AppearanceSettings>,
+            publish,
+          });
+        }
+        return hostThemeSelection.select(args[0], {
+          check: checkWindow, checkDelivery: checkWindow,
+          prepareTheme: selection => prepareLocalThemePackage(selection),
+          invoke: payload => ipcProxy.invoke(entry, [payload], document) as Promise<AppearanceSettings>,
+          commitProjection: (selection, values) => appearanceService.setClientThemeProjection(selection, values),
+          readCurrent: () => readAppearanceSettings(),
+          publish,
         });
       }
       if (entry.channel === 'media:cache-for-session') {
@@ -2556,6 +2659,67 @@ function installHostClientMode(): boolean {
   };
   let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
+  const readAttachedAppearanceBinding = (): HostWindowZoomBinding | null => {
+    const auth = authManager.getAuthState();
+    const owner = projectWindowOwnerStamp();
+    if (!owner.dataOwnerId || !auth.canEnterApp || isAppSessionBoundaryPending() || auth.ownerBoundaryPending === true) {
+      return null;
+    }
+    return {
+      connectionId: `${hostAppearanceConnectionId}:${connectedInstance ?? ''}`,
+      ownerKey: `${owner.dataOwnerId}:${owner.ownerGeneration}`,
+    };
+  };
+  const assertAttachedAppearanceAuthority = (): void => {
+    if (!readAttachedAppearanceBinding()) {
+      throwIpcError('PRECONDITION_FAILED', 'Appearance authority unavailable');
+    }
+  };
+  const readAuthoritativeAppearance = (): AuthoritativeAppearanceState => {
+    invalidateAppearanceStoresForHost();
+    const inspected = inspectAppearanceSettings();
+    if (inspected.status !== 'ready') return { status: 'unreadable' };
+    return {
+      status: 'ready',
+      disk: inspected.value,
+      diskCustomizedKeys: inspected.customizedKeys,
+      diskRevision: inspected.revision,
+      hasThemeDefaults: appearanceService.hasThemeDefaults(),
+      composed: readAppearanceSettings(),
+    };
+  };
+  setAttachedAppearancePushGate((rawValue, deliver) => {
+    hostWindowZoom.deliverHostPush(
+      rawValue,
+      {
+        canDeliver: () => readAttachedAppearanceBinding() !== null,
+        readBinding: readAttachedAppearanceBinding,
+        readAuthoritative: readAuthoritativeAppearance,
+      },
+      deliver,
+    );
+  });
+  setAttachedWindowZoomHandler((delta, options) => {
+    const requestClient = connectedInstance && connectedInstance !== delegation.instanceId
+      ? createHostClient({ ...delegation, instanceId: connectedInstance })
+      : hostClient;
+    return hostWindowZoom.update(
+      delta,
+      {
+        checkAuthority: assertAttachedAppearanceAuthority,
+        readBinding: readAttachedAppearanceBinding,
+        readAuthoritative: readAuthoritativeAppearance,
+        invoke: async (patch) => normalizeAppearanceSettings(
+          await requestClient.request('/api/settings/appearance/set', { patch }),
+        ),
+        publish: (settings) => {
+          invalidateAppearanceStoresForHost();
+          publishAppearanceFromOwner(settings);
+        },
+      },
+      options,
+    );
+  });
   localModeHost = {
     instance: () => delegatedHostAuth.state && !delegatedHostAuth.state.hostUnavailable ? connectedInstance : undefined,
     connectedClient: () => hostConnectionState?.status === 'connected' ? confirmedMigrationClient?.() : undefined,
@@ -2607,7 +2771,10 @@ function installHostClientMode(): boolean {
     authManager.receiveHostAuthState(auth);
     rosterSync.ownerChanged(previousOwner, projectWindowOwnerStamp());
     eventBridge.refreshOwner();
-    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
+    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) {
+      resetHostAppearanceProjection();
+      refreshWindowBindings();
+    }
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -2635,6 +2802,7 @@ function installHostClientMode(): boolean {
         migrationAttachment.abort();
         migrationAttachment = new AbortController();
       }
+      if (connectedInstance && instanceId && connectedInstance !== instanceId) resetHostAppearanceProjection();
       const attachment = migrationAttachment.signal;
       confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
       if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
@@ -2671,6 +2839,10 @@ function installHostClientMode(): boolean {
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
+      if (state.status !== 'connected' ? wasConnected : (!wasConnected || recovered)) {
+        hostAppearanceConnectionId += 1;
+        hostWindowZoom.reset();
+      }
       hostConnectionState = { ...state, instanceId: connectedInstance };
       sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
@@ -2688,6 +2860,7 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
@@ -2891,7 +3064,8 @@ function installHostClientMode(): boolean {
           }
         }
       } else if (domain === 'appearance') {
-        sendToAllWindows('appearance-settings:changed', value);
+        invalidateAppearanceStoresForHost();
+        publishHostAppearanceChanged(value);
       } else if (domain === 'layout') {
         sendToAllWindows('layout:changed', { layout: value });
       } else if (domain === 'shortcuts') {
@@ -4463,7 +4637,24 @@ function persistedZoomMenuItem(
     accelerator,
     registerAccelerator,
     click: () => {
-      void updatePersistedWindowZoom(delta).catch((error: unknown) => {
+      let target: BrowserWindow | null = null;
+      const checkMenuWindow = () => {
+        if (!target) {
+          const focused = BrowserWindow.getFocusedWindow();
+          if (!focused || !isTrustedAppRendererWindow(focused)) {
+            throwIpcError('PERMISSION_DENIED', 'Zoom requires a focused trusted application window');
+          }
+          target = focused;
+          return;
+        }
+        if (target.isDestroyed() || !isTrustedAppRendererWindow(target)) {
+          throwIpcError('PRECONDITION_FAILED', 'Zoom window unavailable');
+        }
+      };
+      void updatePersistedWindowZoom(delta, {
+        checkCaller: checkMenuWindow,
+        checkDelivery: checkMenuWindow,
+      }).catch((error: unknown) => {
         createLogger('appearance-settings-menu').error('persisted page zoom update failed', {
           role,
           error: error instanceof Error ? error.message : String(error),
@@ -7376,9 +7567,21 @@ const registerIpcHandlers = () => {
   ipcMain.on('window-close-self', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
+  const rendererZoomOptions = (event: Electron.IpcMainInvokeEvent): WindowZoomUpdateOptions => {
+    const sender = event.sender;
+    const frame = event.senderFrame;
+    const win = BrowserWindow.fromWebContents(sender);
+    const check = () => {
+      assertTrustedAppRendererEvent(event);
+      if (event.senderFrame !== frame || !win || win.isDestroyed() || sender.isDestroyed()) {
+        throwIpcError('PRECONDITION_FAILED', 'Zoom window unavailable');
+      }
+    };
+    return { checkCaller: check, checkDelivery: check };
+  };
   ipcMain.handle('page-zoom:in', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(PAGE_ZOOM_FACTOR_STEP);
+    const settings = await updatePersistedWindowZoom(PAGE_ZOOM_FACTOR_STEP, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
@@ -7386,7 +7589,7 @@ const registerIpcHandlers = () => {
   });
   ipcMain.handle('page-zoom:out', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(-PAGE_ZOOM_FACTOR_STEP);
+    const settings = await updatePersistedWindowZoom(-PAGE_ZOOM_FACTOR_STEP, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
@@ -7394,7 +7597,7 @@ const registerIpcHandlers = () => {
   });
   ipcMain.handle('page-zoom:reset', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(null);
+    const settings = await updatePersistedWindowZoom(null, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
@@ -8683,8 +8886,17 @@ const registerIpcHandlers = () => {
         defaultPath,
         writableGrantScope,
         projectGrantScope,
-      }: { defaultPath?: string; writableGrantScope?: string; projectGrantScope?: string } = {},
+        sessionShareDraftId,
+      }: { defaultPath?: string; writableGrantScope?: string; projectGrantScope?: string; sessionShareDraftId?: string } = {},
     ) => {
+      if (sessionShareDraftId !== undefined) {
+        assertTrustedAppRendererEvent(event);
+        if (writableGrantScope !== undefined || projectGrantScope !== undefined)
+          throwIpcError('INVALID_PARAMS', 'A share import directory pick cannot carry another grant');
+        return pickSessionShareDirectory(event,
+          event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
+          sessionShareDraftId, defaultPath);
+      }
       const projectOwner = projectWindowOwnerStamp();
       const projectScope =
         projectGrantScope === undefined
@@ -8697,7 +8909,14 @@ const registerIpcHandlers = () => {
           throw new Error('invalid writable directory grant scope');
         }
       }
-      const targetWin = projectScope !== undefined ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
+      const clientPicker = (): ClientPickerWindow => ({
+        document: event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
+        owner: projectWindowOwnerStamp(), instance: localModeHost?.instance(),
+        boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+      });
+      const clientPick = hostClientMode && writableGrantScope !== undefined
+        ? captureClientWritablePick(clientPicker(), writableGrantScope) : undefined;
+      const targetWin = projectScope !== undefined || clientPick ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
       if (!targetWin) return { success: true, path: null };
       const result = await dialog.showOpenDialog(targetWin, {
         properties: ['openDirectory', 'createDirectory'],
@@ -8724,7 +8943,10 @@ const registerIpcHandlers = () => {
           directory: selectedPath,
         });
       }
-      if (writableGrantScope !== undefined) {
+      if (clientPick) {
+        assertTrustedAppRendererEvent(event);
+        displayedPath = await recordClientWritablePick(clientPick, selectedPath, clientPicker);
+      } else if (writableGrantScope !== undefined) {
         await issueWritableDirectoryPickerGrant({
           scopeId: writableGrantScope,
           senderId: event.sender.id,
@@ -11511,6 +11733,7 @@ async function initializeReadyDesktop(): Promise<void> {
     isGlobalVoiceInputOverlaySender,
     {
       name: getControllerName,
+      directFiles: hasDirectDesktopFilePath,
       revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,

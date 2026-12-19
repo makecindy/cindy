@@ -150,6 +150,7 @@ export function ErrorMessageCard({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey

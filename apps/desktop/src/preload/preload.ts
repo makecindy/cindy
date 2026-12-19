@@ -4408,6 +4408,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       defaultPath?: string;
       writableGrantScope?: string;
       projectGrantScope?: string;
+      sessionShareDraftId?: string;
     }): Promise<{
       success: boolean;
       path: string | null;

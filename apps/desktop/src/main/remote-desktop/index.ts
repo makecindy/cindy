@@ -4,6 +4,7 @@ import { readLinuxInputSupport } from './linuxInputHost';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import {
   app,
+  clipboard,
   desktopCapturer,
   ipcMain,
   nativeImage,
@@ -23,7 +24,7 @@ import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -71,6 +72,10 @@ import { readDeviceLinkSettings, writeDeviceLinkSetting } from '../device-link/s
 import { throwIpcError } from '../utils/ipcValidate';
 import { RemoteDesktopController, type DesktopControllerDeps, type DesktopOfferIceContext } from './controller';
 import { getInputHandoffService } from '../input-handoff/service';
+import { dropCoordinates, resolveDropFolder } from './desktopDropTargetCore';
+import { desktopFileClipboard, fileClipboardSupported } from './fileClipboardCore';
+import { DesktopFileHost } from './desktopFilesTransportCore';
+import { resolveExplorerView } from './windowsExplorerFiles';
 import { ClipboardCounter } from './clipboardCounter';
 import { onQuit } from '../lifecycle';
 import {
@@ -233,6 +238,7 @@ const permissions = new RemoteDesktopPermissionsService({
     void standbyGuide.open(permission, resolvePreferredSystemLocale(permissionLanguages()),
       () => readMacStandbyPermissions(service),
       () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+      next => void permissions.open(next).catch(() => log.warn('remote desktop next permission unavailable')),
     ).catch(() => log.warn('remote desktop permission guide unavailable'));
   },
   showGuide: () => {
@@ -263,6 +269,26 @@ async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof 
     permissionAppName: standbyAppName(permissionLanguages(), resources),
     separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
   } as const;
+}
+
+const permissionAppIcons = new Map<string, Promise<string | undefined>>();
+
+async function withPermissionAppIcon<T extends { appBundlePath?: string; screenRecording: string; accessibility: string }>(status: T) {
+  const bundle = status.appBundlePath;
+  const needed = [status.screenRecording, status.accessibility].some(value => value === 'missing' || value === 'unknown');
+  if (!bundle || !needed) return status;
+  const info = await stat(path.join(bundle, 'Contents', 'Info.plist')).catch(() => null);
+  if (!info) return status;
+  const key = `${bundle}\0${info.mtimeMs}`;
+  let icon = permissionAppIcons.get(key);
+  if (!icon) {
+    if (permissionAppIcons.size >= 4) permissionAppIcons.clear();
+    icon = app.getFileIcon(bundle, { size: 'normal' })
+      .then(image => (image.isEmpty() ? undefined : image.toDataURL()), () => undefined);
+    permissionAppIcons.set(key, icon);
+  }
+  const permissionAppIcon = await icon;
+  return permissionAppIcon ? { ...status, permissionAppIcon } : status;
 }
 
 export async function showMacStandbyPermissions(): Promise<void> {
@@ -452,6 +478,7 @@ const controlledOverlay = new ControlledOverlay(
   },
 );
 export interface RemoteDesktopControllerDirectory {
+  directFiles?(peer: string): boolean;
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
@@ -1641,6 +1668,23 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
 }
 
 export const remoteDesktop: RemoteDesktopController = new RemoteDesktopController({
+  directFiles: peer => controllerDirectory?.directFiles?.(peer) === true,
+  files: fileClipboardSupported ? new DesktopFileHost(
+    desktopFileClipboard(() => clipboardCounter.read(), () => clipboard.availableFormats()),
+    async (id, point) => {
+      const display = screen.getAllDisplays().find(item => String(item.id) === id);
+      if (!display) throw new Error('DESKTOP_DROP_TARGET');
+      const local = dropCoordinates(display.bounds, point);
+      return process.platform === 'win32'
+        ? resolveDropFolder(screen.dipToScreenPoint(local))
+        : resolveDropFolder(local, await resolveDesktopInputBinary());
+    },
+    process.platform === 'win32' ? async (id, action) => {
+      const display = screen.getAllDisplays().find(item => String(item.id) === id);
+      if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+      return resolveExplorerView(screen.dipToScreenRect(null, display.bounds), action);
+    } : undefined,
+  ) : undefined,
   prepare: async (current) => {
     if (nativeWayland() && (await supportsLinuxPrivacy())) {
       await prepareLinuxPrivacy(current, true).catch(() => {});
@@ -2572,16 +2616,16 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
-      return readMacStandbyPermissions(service);
+      return withPermissionAppIcon(await readMacStandbyPermissions(service));
     }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
-    return {
+    return withPermissionAppIcon({
       ...status,
       ...(bundle ? { appBundlePath: bundle } : {}),
       ...(status.accessibility === 'missing' && inputChosenAppsOnly ? { accessibilityChosenAppsOnly: true } : {}),
       separateWindowRetries: permissions.separateWindowRetries,
-    };
+    });
   });
   ipcMain.handle(DESKTOP_LOCAL.OPEN_PERMISSION, (event, permission: unknown) => {
     assertTrustedAppRendererEvent(event);
