@@ -21,6 +21,60 @@ const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
 
+// Unit: a phone opening a task without the card in its loaded history must still use
+// the current scoped revision, never disclose card bodies or invoke stale actions.
+it('discovers one plain shortcut per enabled card and routes it through revision-checked card clicks', async () => {
+  const sanitized = sanitizeGhostCardHtml('<p>Private details</p>' +
+    '<button data-ghost-action="play" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="A &amp; B">Play</button>' +
+    '<button data-ghost-action="wall" data-ghost-task-shortcut="globe">Review</button>');
+  if (!sanitized.ok) throw new Error(sanitized.reason);
+  const card = { sessionId: 's', callId: 'c', ghostId: 'studio', html: sanitized.html, height: 100, v: 2 };
+  const dispatch = vi.fn(async () => true);
+  const authorize = vi.fn(async () => {});
+  let current = true;
+  const list = vi.fn(async () => [card, { ...card, callId: 'other', sessionId: 'other' },
+    { ...card, callId: 'off', ghostId: 'disabled' }]);
+  const provider = createGhostCardRemoteProvider({ readCard: async () => card, authorize,
+    listTaskShortcuts: list, captureScope: () => () => current,
+    interactions: { externalLinks: () => false, taskShortcutPlugins: () => new Set(['studio']), dispatch } });
+  const query = { query: 'task-shortcuts', ref: { ...request.ref, id: 's' },
+    client: { protocolVersion: 1, primitives: ['plugin-card-actions'] } };
+  const result = await provider.get!(context, query);
+  expect(authorize.mock.calls).toEqual([['s'], ['s']]);
+  const revision = createHash('sha256').update(card.html).digest('hex');
+  expect(result.blocks).toEqual([{ id: 'c', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision, items: [{ id: 'play', label: 'Play', disabled: false,
+      taskShortcut: { icon: 'gamepad', title: 'A & B' } }] } }]);
+  const click = { client: query.client, collectionId: 'plugin-results', resourceRef: request.ref,
+    actionId: 'play', input: { revision, pageId: 'mobile' } };
+  await provider.invoke!(context, click);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  card.html = '<button data-ghost-action="play">Restart</button>';
+  expect((await provider.get!(context, query)).blocks).toEqual([]);
+  await expect(provider.invoke!(context, click)).rejects.toThrow('no longer available');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  list.mockImplementationOnce(async () => { current = false; return [card]; });
+  await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
+});
+
+it('keeps contextual, duplicate and unknown card actions out of the task header', () => {
+  const button = '<button data-ghost-action="open" data-ghost-task-shortcut="panel">Open</button>';
+  const fields = JSON.stringify([{ name: 'body', label: 'Message', value: 'Saved' }]).replace(/"/g, '&quot;');
+  for (const html of [
+    button.replace('panel', 'custom'),
+    ...['disabled', 'data-ghost-prompt=""', 'data-ghost-submit="true"', 'data-ghost-model-select=""',
+      'data-ghost-link="https://example.com"', 'data-ghost-toggle="on"'].map(attr => button.replace('<button', `<button ${attr}`)),
+    `<div data-ghost-form="${fields}">Message</div>${button}`,
+    '<button data-ghost-action="open" data-ghost-prompt="Name">Edit</button>' + button,
+  ]) {
+    const card = sanitizeGhostCardHtml(html);
+    if (!card.ok) throw new Error(card.reason);
+    const items = projectGhostCardActions(card.html, true);
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.some(item => item.taskShortcut), html).toBe(false);
+  }
+});
+
 it('reads only the task archive decision and rechecks access before returning it', async () => {
   let current = true;
   const authorize = vi.fn(async () => {});

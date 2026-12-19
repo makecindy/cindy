@@ -132,19 +132,16 @@ import {
   Ellipsis,
   Sparkles,
   Folder,
+  Search,
   Hand,
   Image,
-  List,
   ListTodo,
-  Monitor,
-  Smartphone,
   Menu,
   MessagesSquare,
   Mic,
   Pencil,
   Plus,
   RefreshCw,
-  Search,
   Settings,
   Square,
   Target,
@@ -1053,7 +1050,9 @@ import {
   rewindCommitBindOpts,
   type RewindPreviewState,
 } from '@/session/rewindPreview';
-import { projectMobileSessionActions } from '@/session/sessionActionProjection';
+import { useTaskPluginShortcuts } from '@/plugins/useTaskPluginShortcuts';
+import { useTaskShortcuts, shortcutTestId, type TaskShortcut } from '@/session/taskShortcuts';
+import { taskShortcutIcon } from '@/session/taskShortcutIcon';
 import {
   buildContextUsageCreateOpts,
   canUseLocalCodexRateLimitControl,
@@ -1061,10 +1060,6 @@ import {
 } from '@/session/sessionControls';
 import { buildSessionOperationLayout, composerDisabledReasonI18nKey } from '@/session/sessionOperationLayout';
 import { computeVanishedQueueItems, mergeSettlingItems, settleEnqueueResult } from '@/session/queueSettling';
-import {
-  summarizeSessionOverview,
-  type SessionActionStripActionId,
-} from '@/session/sessionOverview';
 import {
   buildMobileSystemCardData,
   commandNeedsRemoteSession,
@@ -1102,13 +1097,6 @@ import { resolveMobileUserBubbleColors, useUserBubbleAppearance } from '@/theme/
 import { isOwnUserBubble } from '@/session/userBubbleOwnership';
 import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, radius, spacing, typeScale } from '@/theme/tokens';
 
-const SESSION_ACTION_TEST_IDS = {
-  files: 'session.filesButton',
-  queue: 'session.queueButton',
-  search: 'session.searchToggleButton',
-  settings: 'session.controlsToggle',
-  usage: 'session.usageButton',
-} satisfies Record<SessionActionStripActionId, string>;
 const COMPOSER_CONTROL_HIT_SLOP = { bottom: 8, left: 8, right: 8, top: 8 };
 const COMPANION_NATIVE_HEADER_OPTIONS = { headerShown: false, headerTitle: '' } as const;
 const COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT = MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT;
@@ -3518,19 +3506,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
-  const taskLiveScreens = useTaskLiveScreens(
-    deviceId,
-    sessionId,
-    liveScreensFocused && !!currentSession && currentSession.orcaRole !== 'worker'
-      && currentSession.source !== 'side-chat',
-  );
-  const openTaskLiveScreen = (screen: (typeof taskLiveScreens)[number]) => {
-    if (!deviceId) return;
-    guardedPush({
-      pathname: '/devices/desktop/[deviceId]',
-      params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
-    });
-  };
+  const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
+  const canOpenTaskTools = !!deviceId && !!currentSession
+    && !isDeviceAccessRevoked && !isScopedPeer(deviceId) && !sessionManagedByHost
+    && currentSession.orcaRole !== 'worker' && currentSession.source !== 'side-chat';
+  const taskToolsEnabled = liveScreensFocused && canOpenTaskTools;
+  const taskLiveScreens = useTaskLiveScreens(deviceId, sessionId, taskToolsEnabled);
+  const taskPlugins = useTaskPluginShortcuts({ deviceId, sessionId, enabled: taskToolsEnabled });
+  const taskTools = useTaskShortcuts(shortcutScope, !canOpenTaskTools ? [] : [
+    {
+      id: 'remoteDesktop', label: t('remoteDesktop.title'), icon: 'desktop',
+      onPress: () => {
+        if (deviceId) guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
+      },
+    },
+    ...taskPlugins.shortcuts.map(entry => ({ ...entry, id: 'plugin-' + entry.id })),
+    ...taskLiveScreens.map(screen => ({
+      id: 'screen-' + liveScreenParam(screen), label: screen.name, icon: 'screen' as const,
+      onPress: () => {
+        if (deviceId) guardedPush({
+          pathname: '/devices/desktop/[deviceId]',
+          params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
+        });
+      },
+    })),
+    {
+      id: 'files', label: t('session.presentation.overview.actions.files.a11y'), icon: 'files',
+      disabled: !currentSession?.workingDir,
+      onPress: () => {
+        if (deviceId && currentSession?.workingDir) {
+          guardedPush({ pathname: '/files/[sessionId]', params: { sessionId, deviceId, deviceName } });
+        }
+      },
+    },
+  ]);
+  const pendingShortcut = useRef<{ scope: string; id: string } | null>(null);
   const homeNewSessionActionRef = newSessionActionRef;
   const handleDrawerNewSession = useCallback(() => {
     const openNew = () => {
@@ -5517,7 +5527,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const showSyncingIndicator = canShowSyncingIndicator
     && (!hasRenderedMessages || entryPreviewMismatch || outboxRecoverySyncHeld || status === 'connecting');
   const showSyncingImmediately = showSyncingIndicator && entryPreviewMismatch;
-  const diffCount = renderWindow.diffCount;
   const searchHits = useMemo(
     () => searchOpen && searchQuery.trim()
       ? findMobileMessageSearchHits(renderItems, searchQuery)
@@ -6080,6 +6089,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     askInSideChat,
   };
   const handleSessionMenuClosed = useCallback(() => {
+    const shortcut = pendingShortcut.current;
+    pendingShortcut.current = null;
+    if (shortcut?.scope === shortcutScope) {
+      taskTools.actions.find(action => action.id === shortcut.id)?.onPress();
+    }
     const question = pendingQuestionJump.current;
     pendingQuestionJump.current = null;
     if (question && question.sessionId === sessionId && question.deviceId === deviceId) {
@@ -6095,7 +6109,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage]);
+  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage, shortcutScope, taskTools.actions]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     pendingSkillSelectionRef.current = command.kind === 'agent-skill'
       ? { name: command.name, sid: sessionId }
@@ -13350,7 +13364,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               horizontalSystemHeader={horizontalSystemHeader}
               statusRowReserve={sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight)}
               currentSession={currentSession}
-              diffCount={diffCount}
               isDeviceAccessRevoked={isDeviceAccessRevoked}
               sharedTaskEnded={isSharedTaskAccessRevoked}
               shareSelectionLeadingInset={nativeShellLayout.wideViewport
@@ -13361,37 +13374,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ) : undefined}
               syncing={showSyncingIndicator}
               syncingImmediately={showSyncingImmediately}
-              messageCount={Math.max(messages.length, currentSession?._count?.messages ?? 0)}
               messageOnly={sessionManagedByHost}
               onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}
               noticeOverride={currentSession?.source === 'side-chat'
                 ? t('session.sideChat.fromMain', { title: sideChatParent?.title || t('session.sideChat.mainTask') }) : undefined}
               onOpenSessionList={!paneLayout.persistent && wideSessionNav.enabled ? openSessionListDrawer : undefined}
               onNewSession={paneLayout.persistent ? handleDrawerNewSession : undefined}
-              onOpenFiles={() => {
-                if (!currentSession?.workingDir) return;
-                guardedPush({
-                  pathname: '/files/[sessionId]',
-                  params: { sessionId, deviceId, deviceName },
-                });
-              }}
+              shortcuts={taskTools.header}
               onOpenSettings={() => openSessionMenu('menu')}
-              onOpenUsage={() => openSessionMenu('info')}
               onTitleDoubleTap={currentSession && !isDeviceAccessRevoked
                 && sessionMenuAllowsRename(currentSession, sessionManagedByHost)
                 ? () => openSessionMenu('rename')
                 : undefined}
-              onOpenRemoteDesktop={() => {
-                if (!deviceId) return;
-                guardedPush({
-                  pathname: '/devices/desktop/[deviceId]',
-                  params: { deviceId, deviceName },
-                });
-              }}
-              liveScreen={taskLiveScreens[0] ? {
-                label: taskLiveScreens[0].name,
-                onPress: () => openTaskLiveScreen(taskLiveScreens[0]),
-              } : undefined}
               automation={!isDeviceAccessRevoked && !isSharedTaskAccessRevoked && !sessionManagedByHost && !!deviceId && (
                 currentSession?.source === 'scheduler'
                 || isSessionBoundToScheduleInIndexCache(deviceId, sessionId)
@@ -13404,15 +13398,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   });
                 },
               } : undefined}
-              onToggleSearch={() => {
-                if (searchOpen) closeSearch();
-                else setSearchOpen(true);
-              }}
               pendingCount={pending.length}
-              queueCount={visiblePendingQueue.length}
               queuePaused={(inputProjection ? isQueueEffectivelyPaused(inputProjection) : false) && visiblePendingQueue.length > 0}
-              remoteUnavailableReason={remoteUnavailableReason}
-              searchOpen={searchOpen}
               title={isDeviceAccessRevoked
                 ? t('session.screen.accessRevokedShort')
                 : currentSession?.source === 'side-chat' ? t('session.sideChat.title')
@@ -13545,20 +13532,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </View>
         </SessionChromeLayer>
         {sharedTaskExit.dialog}
+        {taskPlugins.overlay}
         <MountOnFirstOpen open={settingsOpen}>{() =>
               currentSession ? (
           <SessionMenuSheet
-            openEntries={currentSession && deviceId ? [
-              {
-                id: 'remoteDesktop',
-                label: t('remoteDesktop.title'),
-                icon: Monitor,
+            openEntries={canOpenTaskTools && currentSession && deviceId ? [
+              ...taskTools.actions.map(action => ({
+                id: action.id,
+                label: action.label,
+                icon: taskShortcutIcon(action.icon),
+                disabled: action.disabled,
                 onPress: () => {
+                  pendingShortcut.current = { scope: shortcutScope, id: action.id };
                   setSettingsOpen(false);
-                  guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
                 },
-              },
-              ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{
+              })),
+              ...(!currentSession.remoteHostId?.trim() ? [{
                 id: 'remoteTerminal',
                 label: t('remoteTerminal.title'),
                 icon: Terminal,
@@ -13574,25 +13563,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   });
                 },
               }] : []),
-              ...taskLiveScreens.map((screen) => ({
-                id: `screen-${screen.plugin}-${screen.id}`,
-                label: screen.name,
-                icon: Smartphone,
-                onPress: () => {
-                  setSettingsOpen(false);
-                  openTaskLiveScreen(screen);
-                },
-              })),
-              {
-                id: 'files',
-                label: t('session.presentation.overview.actions.files.a11y'),
-                icon: Folder,
-                disabled: !currentSession.workingDir,
-                onPress: () => {
-                  setSettingsOpen(false);
-                  guardedPush({ pathname: '/files/[sessionId]', params: { sessionId, deviceId, deviceName } });
-                },
-              },
             ] : undefined}
             onOpenSideChats={canUseSideChats ? () => {
               sideChatMenuPendingRef.current.pending = true;
@@ -15434,31 +15404,22 @@ function SessionHeaderBar({
   statusRowReserve,
   noticeOverride,
   currentSession,
-  diffCount,
   isDeviceAccessRevoked,
   sharedTaskEnded = false,
   shareSelectionLeadingInset,
   shareSelectAllNode,
   syncing,
   syncingImmediately,
-  messageCount,
   messageOnly,
   onBack,
   onNewSession,
   onOpenSessionList,
-  onOpenFiles,
   onOpenSettings,
-  onOpenUsage,
-  onOpenRemoteDesktop,
-  liveScreen,
+  shortcuts,
   automation,
   onTitleDoubleTap,
-  onToggleSearch,
   pendingCount,
-  queueCount,
   queuePaused,
-  remoteUnavailableReason,
-  searchOpen,
   title,
 }: {
   deviceId: string;
@@ -15467,31 +15428,22 @@ function SessionHeaderBar({
   statusRowReserve: number;
   noticeOverride?: string;
   currentSession: RemoteSession | null;
-  diffCount: number;
   isDeviceAccessRevoked: boolean;
   sharedTaskEnded?: boolean;
   shareSelectionLeadingInset: number;
   shareSelectAllNode?: ReactNode;
   syncing: boolean;
   syncingImmediately: boolean;
-  messageCount: number;
   messageOnly: boolean;
   onBack(): void;
   onNewSession?: () => void;
   onOpenSessionList?: () => void;
-  onOpenFiles(): void;
   onOpenSettings(): void;
-  onOpenUsage(): void;
-  onOpenRemoteDesktop(): void;
-  liveScreen?: { label: string; onPress(): void };
+  shortcuts: TaskShortcut[];
   automation?: { label: string; onPress(): void };
   onTitleDoubleTap?: () => void;
-  onToggleSearch(): void;
   pendingCount: number;
-  queueCount: number;
   queuePaused: boolean;
-  remoteUnavailableReason?: string | null;
-  searchOpen: boolean;
   title: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -15539,30 +15491,8 @@ function SessionHeaderBar({
           </Pressable>
         : null
     : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, projectNotificationsMuted, colors.textSecondary, colors.textTertiary, deviceId, t]);
-  const overview = currentSession
-    ? summarizeSessionOverview({
-        diffCount,
-        messageCount,
-        pendingCount,
-        queueCount,
-        queuePaused,
-        remoteUnavailableReason,
-        searchOpen,
-        session: currentSession,
-      })
-    : null;
-  const actionProjection = overview ? projectMobileSessionActions(overview.actions) : null;
   const workerHeader = currentSession?.orcaRole === 'worker' || currentSession?.source === 'side-chat';
-  const headerActions = (actionProjection?.primaryActions ?? [])
-    .filter((action) => action.id === 'files');
-  const visibleHeaderActions = workerHeader || liveScreen ? [] : headerActions;
-  const actionHandlers = {
-    files: onOpenFiles,
-    queue: () => undefined,
-    search: onToggleSearch,
-    settings: onOpenSettings,
-    usage: onOpenUsage,
-  } satisfies Record<SessionActionStripActionId, () => void>;
+  const visibleShortcuts = workerHeader ? [] : shortcuts;
   const notice = sharedTaskEnded ? null : (noticeOverride ?? compactSessionHeaderNotice({
     isDeviceAccessRevoked,
     pendingCount,
@@ -15594,15 +15524,12 @@ function SessionHeaderBar({
   ) : null;
 
   if (horizontalSystemHeader) {
-    const files = overview?.actions.find((action) => action.id === 'files');
     return <>{projectSettings}<SessionStackHeader projectIcon={projectIcon} titleMaxWidth={nativeTitleMaxWidth}
       title={title} automation={automation}
       tags={isDeviceAccessRevoked ? undefined : currentSession?.tags} onTagsPress={onOpenSettings}
       onTitleDoubleTap={titleDoubleTap} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice}
       available={!!currentSession} detailsOnly={workerHeader}
-      filesDisabled={!files || files.disabled} filesDisabledReason={files?.disabledReason}
-      onFiles={onOpenFiles} onDetails={onOpenSettings} onDesktop={onOpenRemoteDesktop}
-      screen={liveScreen} onBack={onBack} onOpenSessionList={onOpenSessionList} listOnly={listOnly} /></>;
+      onDetails={onOpenSettings} shortcuts={visibleShortcuts} onBack={onBack} onOpenSessionList={onOpenSessionList} listOnly={listOnly} /></>;
   }
 
   if (shareSelectAllNode) {
@@ -15627,8 +15554,7 @@ function SessionHeaderBar({
       {sessionListButton}
       {systemBack ? (
         <SessionStackActions available={!!currentSession} detailsOnly={workerHeader}
-          filesDisabled={!overview?.actions.some((action) => action.id === 'files' && !action.disabled)}
-          onFiles={onOpenFiles} onDetails={onOpenSettings} onDesktop={onOpenRemoteDesktop} screen={liveScreen} />
+          onDetails={onOpenSettings} shortcuts={visibleShortcuts} />
       ) : null}
       {systemBack || listOnly ? null : nativeHeader ? (
         <SessionHeaderNativeBack label={t('shared.back')} onPress={onBack} />
@@ -15694,49 +15620,22 @@ function SessionHeaderBar({
       {sharedTaskEnded || systemBack ? null : nativeHeader ? (
         <SessionHeaderNativeActions
           available={!!currentSession}
-          desktopLabel={t('remoteDesktop.title')}
-          filesLabel={t('session.presentation.overview.actions.files.a11y')}
           moreLabel={t('session.menu.details')}
-          files={overview?.actions.find((action) => action.id === 'files')}
           detailsOnly={workerHeader}
           onDetails={onOpenSettings}
-          onDesktop={onOpenRemoteDesktop}
-          screen={liveScreen}
-          onAction={(id) => actionHandlers[id]()}
+          shortcuts={visibleShortcuts}
         />
       ) : (
         <View style={styles.sessionHeaderActions}>
-        {workerHeader ? null : (
+        {visibleShortcuts.map(action => (
           <SessionHeaderIconButton
-            accessibilityLabel={t('remoteDesktop.title')}
-            active={false}
-            disabled={!currentSession}
-            icon={Monitor}
-            onPress={currentSession ? onOpenRemoteDesktop : undefined}
-            testID="session.remoteDesktop"
-          />
-        )}
-        {liveScreen && !workerHeader ? (
-          <SessionHeaderIconButton
-            accessibilityLabel={liveScreen.label}
-            active={false}
-            disabled={!currentSession}
-            icon={Smartphone}
-            onPress={currentSession ? liveScreen.onPress : undefined}
-            testID="session.liveScreen"
-          />
-        ) : null}
-        {visibleHeaderActions.map((action) => (
-          <SessionHeaderIconButton
-            accessibilityHint={action.disabledReason ?? undefined}
-            accessibilityLabel={action.accessibilityLabel}
-            active={action.active}
-            attention={action.attention}
-            disabled={action.disabled}
-            icon={sessionHeaderActionIcon(action.id)}
             key={action.id}
-            onPress={action.disabled ? undefined : actionHandlers[action.id]}
-            testID={SESSION_ACTION_TEST_IDS[action.id]}
+            accessibilityLabel={action.label}
+            disabled={!currentSession || action.disabled}
+            icon={taskShortcutIcon(action.icon)}
+            onPress={currentSession ? action.onPress : undefined}
+            onLongPress={onOpenSettings}
+            testID={shortcutTestId(action)}
           />
         ))}
         <SessionHeaderIconButton
@@ -15763,6 +15662,7 @@ function SessionHeaderIconButton({
   hitSlop,
   icon: Icon,
   onPress,
+  onLongPress,
   testID,
 }: {
   accessibilityHint?: string;
@@ -15774,6 +15674,7 @@ function SessionHeaderIconButton({
   hitSlop?: PressableProps['hitSlop'];
   icon: SessionHeaderIcon;
   onPress?: () => void;
+  onLongPress?: () => void;
   testID: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -15788,6 +15689,7 @@ function SessionHeaderIconButton({
       disabled={disabled}
       hitSlop={hitSlop}
       onPress={onPress}
+      onLongPress={onLongPress}
       pressedStyle={styles.sessionHeaderIconPressed}
       style={[
         styles.sessionHeaderIconButton,
@@ -15801,13 +15703,6 @@ function SessionHeaderIconButton({
       ) : null}
     </RouteActionButton>
   );
-}
-
-function sessionHeaderActionIcon(actionId: SessionActionStripActionId): SessionHeaderIcon {
-  if (actionId === 'files') return Folder;
-  if (actionId === 'queue') return List;
-  if (actionId === 'search') return Search;
-  return Ellipsis;
 }
 
 function compactSessionHeaderNotice({
