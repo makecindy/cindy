@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 import { contrastRatio, compositeFill } from './wallpaperContrast';
-import { act, createElement } from 'react';
+import { act, createElement, useEffect, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getEffectiveAppState, reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import type { NativeForegroundState } from '@/notifications/backgroundWork';
 import type { AppStateStatus, ScrollViewProps } from 'react-native';
-import type { DeviceView } from '@cindy/device-link';
+import type { DeviceView, RemoteResourceAvatar } from '@cindy/device-link';
+import type { ChatActor } from '@/chat/chatServerClient';
+import { BOT_TEMPLATE_PRESET_AVATARS } from '@cindy/maker-shared/bot-template-preset';
 import CloudCompanionRoute from '../../app/companions/cloud/[actorId]';
 
 const h = vi.hoisted(() => ({
   platform: 'ios' as 'ios' | 'android',
+  windowWidth: 402,
   selected: 'none' as 'none' | 'custom',
   mode: 'dark' as 'dark' | 'light',
   timeline: undefined as ScrollViewProps | undefined,
@@ -27,6 +30,8 @@ const h = vi.hoisted(() => ({
   readNativeForegroundState: vi.fn<() => Promise<NativeForegroundState | null>>(),
   readDeviceList: vi.fn<(options?: { fresh?: boolean }) => Promise<{ devices: DeviceView[] }>>(),
   homeDeviceNames: new Map<string, string>(),
+  cloudActors: [] as ChatActor[],
+  cachedAvatar: undefined as RemoteResourceAvatar | undefined,
   setHome: vi.fn(),
   t: vi.fn((key: string, _opts?: Record<string, unknown>) => key),
   deleteCompanion: vi.fn(async () => undefined),
@@ -66,12 +71,13 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
-vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], deviceNames: h.homeDeviceNames, setHome: h.setHome, deleteCompanion: h.deleteCompanion, refresh: vi.fn() }) }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ avatar }: { avatar?: RemoteResourceAvatar }) =>
+  createElement('i', { 'data-testid': 'cloud-companion-avatar', 'data-kind': avatar?.kind, 'data-value': avatar?.value }) }));
+vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ supported: true, actors: h.cloudActors, deviceNames: h.homeDeviceNames, setHome: h.setHome, deleteCompanion: h.deleteCompanion, refresh: vi.fn() }) }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList, availabilityVersion: h.availabilityVersion }) }));
 vi.mock('@/device-link/devices', async () => ({ toDeviceListItems: (await import('@cindy/maker-shared/device-list')).toDeviceListItems }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => null }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => h.cachedAvatar ? { display: { avatar: h.cachedAvatar } } : null }));
 vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => h.revoked }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -102,7 +108,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
     disabled: action?.disabled,
   }, action?.label),
 }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: h.windowWidth, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
   const { createElement: el } = await import('react');
@@ -128,12 +134,19 @@ vi.mock('@/session/CompanionCardButton', () => ({
   CompanionCardButton: ({ testID, label, onPress, busy }: any) => createElement('button', { 'data-testid': testID, onClick: onPress, disabled: busy }, label),
 }));
 vi.mock('@/session/CompanionSettingsRow', () => ({
-  CompanionSettingsRow: ({ testID, label, trailing }: any) => createElement('div', { 'data-testid': testID }, label, trailing),
+  CompanionSettingsRow: ({ testID, label, trailing, onPress }: any) => createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress }, label, trailing),
 }));
 vi.mock('@/session/CompanionSheet', () => ({
-  CompanionSheet: ({ visible, onClose, testID, title, children }: any) => visible
-    ? createElement('section', { 'data-testid': testID, 'aria-label': title }, createElement('button', { 'data-testid': 'picker-close', onClick: onClose }), children)
-    : null,
+  CompanionSheet: ({ visible, onClose, onClosed, testID, title, children }: any) => {
+    const wasVisible = useRef(false);
+    useEffect(() => {
+      if (testID === 'cloudCompanion.picker' && wasVisible.current && !visible) onClosed?.();
+      wasVisible.current = visible;
+    }, [testID, visible, onClosed]);
+    return visible
+      ? createElement('section', { 'data-testid': testID, 'aria-label': title }, createElement('button', { 'data-testid': 'picker-close', onClick: onClose }), children)
+      : null;
+  },
 }));
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: h.openTeammate }) }));
 vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates',
@@ -154,7 +167,7 @@ const message = (n: number, authorId: string, content: unknown[]) => ({ id: id(n
 let root: Root;
 let container: HTMLElement;
 beforeEach(() => {
-  h.platform = 'ios'; h.selected = 'none'; h.mode = 'dark';
+  h.platform = 'ios'; h.windowWidth = 402; h.selected = 'none'; h.mode = 'dark';
   h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
   h.room.messages = [];
   h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
@@ -162,7 +175,7 @@ beforeEach(() => {
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
-  h.homeDeviceNames.clear();
+  h.homeDeviceNames.clear(); h.cloudActors = []; h.cachedAvatar = undefined;
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
@@ -174,6 +187,64 @@ const macMini: DeviceView = { deviceId: 'mac-mini', name: 'Mac mini', platform: 
   online: true, busy: false, remoteControlEnabled: true, isSelf: false };
 const macMiniRow = `${pickerId}.${macMini.deviceId}`;
 const savedHistory = message(5, id(1), [{ type: 'text', text: 'Saved conversation' }]);
+
+const preset = BOT_TEMPLATE_PRESET_AVATARS.cindy;
+const cloudActor = (patch: Partial<ChatActor> = {}): ChatActor => ({
+  id: id(1), kind: 'bot', externalId: 'mia', name: 'Mia', avatar: preset, homeDeviceId: 'mac', ...patch,
+});
+const headerAvatar = () => byTestId('cloudCompanion.identity')?.querySelector('[data-testid="cloud-companion-avatar"]');
+
+it.each(['android', 'ios'] as const)('passes the linked cloud preset to the %s header and reply avatar without a host row', async (platform) => {
+  h.platform = platform;
+  h.cloudActors = [cloudActor()];
+  h.room.messages = [savedHistory];
+  await act(async () => root.render(createElement(CloudCompanionRoute)));
+
+  expect(headerAvatar()?.getAttribute('data-kind')).toBe('asset');
+  expect(headerAvatar()?.getAttribute('data-value')).toBe(preset);
+  expect(byTestId('cloudCompanion.message.companion')?.querySelector('[data-testid="cloud-companion-avatar"]')
+    ?.getAttribute('data-value')).toBe(preset);
+});
+
+it('keeps a known preset on Android tablet while the matching switch target becomes the cloud home', async () => {
+  h.platform = 'android'; h.windowWidth = 1024;
+  h.cloudActors = [cloudActor()];
+  h.cachedAvatar = { kind: 'text', value: 'M', fallbackText: 'M' };
+  h.readDeviceList.mockResolvedValue({ devices: [macMini] });
+  h.setHome.mockResolvedValue({ ok: true, homeDeviceId: macMini.deviceId });
+
+  await render();
+  await tap('cloudCompanion.switch');
+  await tap(macMiniRow);
+  expect(h.setHome).toHaveBeenCalledWith(id(1), macMini.deviceId, 'mac');
+  expect(byTestId('cloudCompanion.waiting')).not.toBeNull();
+
+  h.cloudActors = [cloudActor({ homeDeviceId: macMini.deviceId })];
+  await render();
+  expect(headerAvatar()?.getAttribute('data-value')).toBe(preset);
+  h.cloudActors = [cloudActor({ homeDeviceId: 'other' })];
+  await render();
+  expect(headerAvatar()?.getAttribute('data-value')).toBe('M');
+});
+
+it('does not replace a cached user-selected avatar with the cloud preset', async () => {
+  h.cloudActors = [cloudActor()];
+  for (const value of ['🤖', '🦊']) {
+    h.cachedAvatar = { kind: 'emoji', value, fallbackText: 'M' };
+    await render();
+    expect(headerAvatar()?.getAttribute('data-value')).toBe(value);
+  }
+});
+
+it('does not apply the preset for an unrelated bot, actor, or home computer', async () => {
+  h.cachedAvatar = { kind: 'text', value: 'M', fallbackText: 'M' };
+  for (const actor of [cloudActor({ externalId: 'other' }), cloudActor({ id: id(2) }), cloudActor({ homeDeviceId: 'other' }),
+    cloudActor({ avatar: 'cindy://avatar/preset/unknown' }), cloudActor({ avatar: null }), null]) {
+    h.cloudActors = actor ? [actor] : [];
+    await render();
+    expect(headerAvatar()?.getAttribute('data-value')).toBe('M');
+  }
+});
 
 const setScreenVisible = async (via: 'background' | 'inactive' | 'blur', visible: boolean) => {
   if (via === 'blur') {
