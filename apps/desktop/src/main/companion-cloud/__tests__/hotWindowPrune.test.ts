@@ -826,4 +826,63 @@ describe('pruneCompanionHotWindowTick & runtime wiring', () => {
     expect(state.bot('bot-local')?.localPrunedBefore).toBeUndefined();
     expect(state.bot('bot-remote')?.localPrunedBefore).toBeUndefined();
   });
+
+  it('preserves local-only media schemes, question-reply markers, and structured local cards in Gate 6', () => {
+    const db = createPruneSchemaDb();
+    try {
+      db.prepare("INSERT INTO sessions (id, status, list_preview, list_message_count) VALUES ('s-cards', 'active', 'latest', 20)").run();
+
+      const boundaryAt = 120 * DAY_MS;
+      const mirrorAt = 100 * DAY_MS;
+      const keepAfterMs = 150 * DAY_MS;
+
+      seedMessage(db, { id: 'del-plain', sessionId: 's-cards', role: 'assistant', content: 'plain mirrored text', createdAt: 10 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-img', sessionId: 's-cards', role: 'assistant', content: 'preview ![p](xdt-image://local/1.png)', createdAt: 11 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-vid', sessionId: 's-cards', role: 'assistant', content: 'clip xdt-video://local/1.mp4', createdAt: 12 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-aud', sessionId: 's-cards', role: 'assistant', content: 'clip xdt-audio://local/1.mp3', createdAt: 13 * DAY_MS });
+      seedMessage(db, { id: 'keep-cindy-media', sessionId: 's-cards', role: 'assistant', content: 'asset cindy-media://attachments/1.png', createdAt: 14 * DAY_MS });
+      seedMessage(db, { id: 'keep-question-reply', clientId: 'question-reply:req-1:1', sessionId: 's-cards', role: 'user', content: 'Option A', createdAt: 15 * DAY_MS });
+      seedMessage(db, { id: 'keep-voice-call', sessionId: 's-cards', role: 'assistant', content: 'Call ended', agentMeta: JSON.stringify({ voiceCall: { id: 'vc-1' } }), createdAt: 16 * DAY_MS });
+      seedMessage(db, { id: 'keep-mcp-app', sessionId: 's-cards', role: 'assistant', content: 'Interactive widget', agentMeta: JSON.stringify({ mcpApp: true }), createdAt: 17 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-auth', sessionId: 's-cards', role: 'assistant', content: 'Grant request', agentMeta: JSON.stringify({ botAuthorization: { id: 'auth-1' } }), createdAt: 18 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-collab', sessionId: 's-cards', role: 'assistant', content: 'Delegation summary', agentMeta: JSON.stringify({ botCollaboration: { delegationId: 'd-1' } }), createdAt: 19 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-dm', sessionId: 's-cards', role: 'assistant', content: 'Direct card', agentMeta: JSON.stringify({ botDirectMessage: { botId: 'b2' } }), createdAt: 20 * DAY_MS });
+      seedMessage(db, { id: 'keep-make-card', sessionId: 's-cards', role: 'assistant', content: 'Build ready', agentMeta: JSON.stringify({ cindyMakeCompletion: { status: 'done' } }), createdAt: 21 * DAY_MS });
+      seedMessage(db, { id: 'keep-review-run', sessionId: 's-cards', role: 'assistant', content: 'Review run', agentMeta: JSON.stringify({ reviewRun: { runId: 'r-1' } }), createdAt: 22 * DAY_MS });
+      seedMessage(db, { id: 'ctx', sessionId: 's-cards', role: 'context_rebuild', content: '{}', createdAt: boundaryAt });
+      for (let i = 0; i < 4; i += 1) {
+        seedMessage(db, { id: `hot-${i}`, sessionId: 's-cards', role: i % 2 === 0 ? 'user' : 'assistant', content: `hot ${i}`, createdAt: keepAfterMs + i * DAY_MS });
+      }
+
+      const result = runPruneCompanionHotWindow(db, {
+        sessionId: 's-cards',
+        mirrorCreatedAt: mirrorAt,
+        mirrorId: 'z',
+        keepAfterMs,
+        keepVisibleMessages: 3,
+        maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+        batchSize: 50,
+      });
+      expect(result.deletedCount).toBe(1);
+      expect(result.skippedGate6Count).toBe(12);
+      const remainingIds = (db.prepare("SELECT id FROM messages WHERE session_id = 's-cards' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(row => row.id);
+      expect(remainingIds).not.toContain('del-plain');
+      expect(remainingIds).toEqual(expect.arrayContaining([
+        'keep-xdt-img',
+        'keep-xdt-vid',
+        'keep-xdt-aud',
+        'keep-cindy-media',
+        'keep-question-reply',
+        'keep-voice-call',
+        'keep-mcp-app',
+        'keep-bot-auth',
+        'keep-bot-collab',
+        'keep-bot-dm',
+        'keep-make-card',
+        'keep-review-run',
+      ]));
+    } finally {
+      db.close();
+    }
+  });
 });

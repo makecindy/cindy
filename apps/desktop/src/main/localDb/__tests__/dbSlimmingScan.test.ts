@@ -204,4 +204,80 @@ describe('read-only database preview', () => {
     expect(activeIncluded.auxReclaimableCount).toBe(3);
     expect(activeIncluded.auxReclaimableBytes).toBe(21);
   });
+
+  it('excludes process media, file links, standalone media refs, and wake cards from aux compaction estimates', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-scan-rich-'));
+    const dbFilePath = path.join(dir, 'owner.db');
+    const pad = 'x'.repeat(10 * 1024);
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    try {
+      const db = new Database(dbFilePath);
+      try {
+        db.exec(`
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL);
+          CREATE TABLE messages (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tool_use_id TEXT,
+            agent_meta TEXT,
+            agent_kind TEXT,
+            created_at INTEGER NOT NULL
+          );
+          INSERT INTO sessions (id, status, source, updated_at) VALUES ('bot-1', 'active', 'bot', 5000);
+          INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+          VALUES ('ctx-1', 'ctx-1', 'bot-1', 'context_rebuild', '{}', 4000);
+        `);
+        const insert = db.prepare(
+          "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'bot-1', 'tool_result', ?, ?)",
+        );
+        insert.run('tr-process-media', 'tr-process-media', JSON.stringify({
+          ok: true,
+          cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${hashA}.png` }],
+          log: pad,
+        }), 1000);
+        insert.run('tr-file-url', 'tr-file-url', JSON.stringify({
+          ok: true,
+          text: `created xdt-file:///tmp/report.pdf ${pad}`,
+        }), 1100);
+        insert.run('tr-standalone-media', 'tr-standalone-media', JSON.stringify({
+          ok: true,
+          artifactUrl: `cindy-media://blobs/${hashB}.glb`,
+          log: pad,
+        }), 1200);
+        insert.run('tr-wake-card', 'tr-wake-card', JSON.stringify({
+          ok: true,
+          target_session_id: 'sess-target',
+          wake_kind: 'notify',
+          log: pad,
+        }), 1300);
+        insert.run('tr-mixed-unprojected-media', 'tr-mixed-unprojected-media', JSON.stringify({
+          ok: true,
+          xdt_image_url: `cindy-media://blobs/${hashA}.png`,
+          extra: `cindy-media://blobs/${hashB}.png ${pad}`,
+        }), 1400);
+        insert.run('tr-projectable-image', 'tr-projectable-image', JSON.stringify({
+          ok: true,
+          xdt_image_url: `cindy-media://blobs/${hashA}.png`,
+          log: pad,
+        }), 1500);
+      } finally {
+        db.close();
+      }
+
+      const summary = readDbSlimmingAuxSummary(dbFilePath);
+      expect(summary.compactableToolResultCount).toBe(1);
+      expect(summary.compactableToolResultBytes).toBeGreaterThan(8 * 1024);
+      expect(summary.compactableToolResultBytes).toBeLessThan(11 * 1024);
+
+      const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 500, includeActiveTasks: false });
+      expect(scan.auxReclaimableCount).toBe(1);
+      expect(scan.auxReclaimableBytes).toBe(summary.compactableToolResultBytes);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

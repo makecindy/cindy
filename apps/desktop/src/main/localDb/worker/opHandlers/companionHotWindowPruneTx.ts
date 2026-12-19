@@ -140,8 +140,35 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX) || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) return false;
     return isVisibleHotWindowRow(row);
   };
+  const LOCAL_CARD_META_KEYS = [
+    'voiceCall',
+    'mcpApp',
+    'botAuthorization',
+    'botCollaboration',
+    'botTaskResults',
+    'botDirectMessage',
+    'cindyMakeCompletion',
+    'reviewRun',
+  ] as const;
+  const hasLocalStructuredCard = (row: { clientId: string; agentMeta: string | null }): boolean => {
+    if (row.clientId.startsWith('question-reply:')) return true;
+    const meta = parseObj(row.agentMeta);
+    if (!meta) return false;
+    return LOCAL_CARD_META_KEYS.some(key => {
+      const value = meta[key];
+      return value !== undefined && value !== null && value !== false;
+    });
+  };
   const hasLocalMediaOrAttachment = (rawContent: string): boolean => {
-    if (rawContent.includes('cindy-media://blobs/') || rawContent.includes('xdt-file://')) return true;
+    if (
+      rawContent.includes('cindy-media://')
+      || rawContent.includes('xdt-file://')
+      || rawContent.includes('xdt-image://')
+      || rawContent.includes('xdt-video://')
+      || rawContent.includes('xdt-audio://')
+    ) {
+      return true;
+    }
     const parsed = parseContent(rawContent);
     if (hasAttachmentNames(parsed)) return true;
     if (Array.isArray(parsed)) {
@@ -275,6 +302,7 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
       if (!isMirroredCompanionRow(row)) return true;
       if (protectedAnchorClientIds.has(row.clientId)) return true;
       if (mediaRefIds.has(row.id) || mediaRefIds.has(row.clientId)) return true;
+      if (hasLocalStructuredCard(row)) return true;
       return hasLocalMediaOrAttachment(row.content);
     };
 

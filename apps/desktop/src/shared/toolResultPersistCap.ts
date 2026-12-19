@@ -18,7 +18,10 @@ export function compactToolCardResultWithProjection(
   projectPresentation: typeof projectToolResultPresentation,
   preservePresentation = false,
 ): string | null {
-  const presentationField = /^(?:xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions))$/;
+  const presentationField = /^(?:xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)|cindy_process_media(?:_omitted)?)$/;
+  if (preservePresentation && (text.includes('cindy_process_media') || text.includes('xdt-file://'))) {
+    return null;
+  }
   if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
     return null;
   }

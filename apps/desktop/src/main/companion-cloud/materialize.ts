@@ -593,17 +593,26 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       if (isCleared(message.createdAt)) continue;
     }
     const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
-    try {
-      await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
-        role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
-        ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: clearedAt } : {}) }, fence);
-    } catch (error) {
-      if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
-      clearedAt = await readClearBoundary();
-      fence.assertCurrent();
-      if (isCleared(message.createdAt)) continue;
-      throw error;
+    let skipCleared = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
+          role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
+          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: clearedAt } : {}) }, fence);
+        break;
+      } catch (error) {
+        if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
+        const previousClearedAt = clearedAt;
+        clearedAt = await readClearBoundary();
+        fence.assertCurrent();
+        if (isCleared(message.createdAt)) {
+          skipCleared = true;
+          break;
+        }
+        if (attempt >= 2 || clearedAt === previousClearedAt) throw error;
+      }
     }
+    if (skipCleared) continue;
     inserted += 1;
     maxInsertedCreatedAt = maxInsertedCreatedAt === null
       ? message.createdAt

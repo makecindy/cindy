@@ -18,9 +18,37 @@ export function compactStoredToolResult(
 ): string | null {
   const diagnostics = extractDiagnostics(content);
   const richMarker = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
-  if (preservePresentation && richMarker.test(content)) {
-    const projected = compactCardResult?.(content, ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES, diagnostics, true);
-    return projected && Buffer.byteLength(projected, 'utf8') < originalBytes ? projected : null;
+  if (preservePresentation) {
+    if (content.includes('cindy_process_media') || content.includes('xdt-file://')) return null;
+    if (content.includes('target_session_id') && content.includes('wake_kind')) {
+      try {
+        const parsed = JSON.parse(content) as Record<string, unknown> | null;
+        if (parsed && !Array.isArray(parsed) && parsed.ok === true
+          && typeof parsed.target_session_id === 'string' && typeof parsed.wake_kind === 'string') {
+          return null;
+        }
+      } catch {
+      }
+    }
+    const mediaUrls = content.includes('cindy-media://')
+      ? [...new Set(content.match(/cindy-media:\/\/[^\s"'<>\\)\]]+/g) ?? [])]
+      : [];
+    if (richMarker.test(content)) {
+      const projected = compactCardResult?.(content, ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES, diagnostics, true);
+      if (!projected || Buffer.byteLength(projected, 'utf8') >= originalBytes) return null;
+      if (mediaUrls.length > 0) {
+        try {
+          const parsedProjected = JSON.parse(projected) as Record<string, unknown>;
+          delete parsedProjected.preview;
+          const structuredProjected = JSON.stringify(parsedProjected);
+          if (mediaUrls.some(url => !structuredProjected.includes(url))) return null;
+        } catch {
+          return null;
+        }
+      }
+      return projected;
+    }
+    if (mediaUrls.length > 0) return null;
   }
   return JSON.stringify({ type: 'tool_result_compacted', version: 1, originalBytes, compactedAt,
     ...(diagnostics ? { diagnostics } : {}) });

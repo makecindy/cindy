@@ -462,4 +462,77 @@ describeWithDb('botSessionSlimmingCore', () => {
       expect(JSON.parse(compacted!.content)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
     });
   });
+
+  it('preserves process media, file links, standalone media refs, and wake cards in the inline worker', async () => {
+    await withWorkerDb(false, async ({ client }) => {
+      const day = 24 * 60 * 60 * 1000;
+      const now = 30 * day;
+      const boundaryAt = 18 * day;
+      const oldAt = 5 * day;
+      const pad = 'y'.repeat(10 * 1024);
+      const hashA = 'a'.repeat(64);
+      const hashB = 'b'.repeat(64);
+      const processMedia = JSON.stringify({
+        ok: true,
+        cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${hashA}.png` }],
+        log: pad,
+      });
+      const fileLink = JSON.stringify({ ok: true, text: `saved xdt-file:///tmp/out.pdf ${pad}` });
+      const standaloneMedia = JSON.stringify({ ok: true, model: `cindy-media://blobs/${hashB}.glb`, log: pad });
+      const wakeCard = JSON.stringify({ ok: true, target_session_id: 's-target', wake_kind: 'notify', log: pad });
+      const projectableImage = JSON.stringify({
+        ok: true,
+        xdt_image_url: `cindy-media://blobs/${hashA}.png`,
+        log: pad,
+      });
+
+      await client.exec(
+        `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at)
+         VALUES ('sess-rich', 'Rich Bot', 'active', 'bot', 'cc', 'sdk-rich', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at)
+         VALUES ('bot-rich', 'Rich Bot', 'active', 1, 'sess-rich', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at)
+         VALUES ('bsl-rich', 'sess-rich', 'bot-rich', 'canonical', 1, ?)`,
+        [oldAt],
+      );
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES
+           ('tr-pm', 'c-pm', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-file', 'c-file', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-media', 'c-media', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-wake', 'c-wake', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-img', 'c-img', 'sess-rich', 'tool_result', ?, ?),
+           ('ctx-rich', 'c-ctx', 'sess-rich', 'context_rebuild', '{}', ?)`,
+        [processMedia, oldAt + 1000, fileLink, oldAt + 2000, standaloneMedia, oldAt + 3000, wakeCard, oldAt + 4000, projectableImage, oldAt + 5000, boundaryAt],
+      );
+
+      const results = await compactBotActiveSessionPrefixes({
+        client,
+        assertCurrent: () => {},
+        closeSession: async () => {},
+        now: () => now,
+      });
+      expect(results).toHaveLength(1);
+      expect(results[0]?.compactedRows).toBe(1);
+
+      const rows = await client.query<{ id: string; content: string }>(
+        "SELECT id, content FROM messages WHERE session_id = 'sess-rich' AND role = 'tool_result' ORDER BY created_at ASC",
+      );
+      const byId = new Map(rows.map(row => [row.id, row.content]));
+      expect(byId.get('tr-pm')).toBe(processMedia);
+      expect(byId.get('tr-file')).toBe(fileLink);
+      expect(byId.get('tr-media')).toBe(standaloneMedia);
+      expect(byId.get('tr-wake')).toBe(wakeCard);
+      const projected = JSON.parse(byId.get('tr-img')!);
+      expect(projected.xdt_image_url).toBe(`cindy-media://blobs/${hashA}.png`);
+      expect(projected.truncated).toBe(true);
+    });
+  });
 });

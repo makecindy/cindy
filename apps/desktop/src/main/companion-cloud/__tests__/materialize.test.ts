@@ -1074,4 +1074,41 @@ describe('skill files on take-over', () => {
       'cloud-history:m3',
     ]);
   });
+
+  it('retries a post-clear message with the refreshed clear boundary after a concurrent clear race', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'new message after clear', now + 5_000),
+      roomMessage('before-clear', 1, 'human', 'old message before clear', now - 5_000),
+    ]);
+    let clearedAt: number | null = null;
+    const seenBoundaries: Array<number | null | undefined> = [];
+    const insert = vi.fn(async (_sessionId: string, entry: { clientId: string; expectedClearBoundaryMs?: number | null }) => {
+      seenBoundaries.push(entry.expectedClearBoundaryMs);
+      if (entry.expectedClearBoundaryMs === null) {
+        clearedAt = now;
+        throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+      }
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now + 5_000,
+    });
+    expect(seenBoundaries).toEqual([null, now]);
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert).toHaveBeenLastCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear',
+      expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
 });
