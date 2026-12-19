@@ -62,6 +62,7 @@
     "invalidUploadUrl": "Le serveur n'a pas renvoyé d'URL d'envoi de pièce jointe valide.",
     "noImageRead": "Aucune image envoyable n'a été lue.",
     "emptyImage": "Cette image est vide et ne peut pas être envoyée en pièce jointe.",
+    "imageOmitted": "L’envoi au modèle n’incluait pas toutes les images. Ajoutez de nouveau les images manquantes si nécessaire.",
     "imageTooLargeSend": "L'image dépasse {{size}} Mo et ne peut pas être envoyée pour le moment.",
     "sessionExpiredImage": "Votre session a expiré. Reconnectez-vous pour envoyer l'image.",
     "sessionExpiredFile": "Votre session a expiré. Reconnectez-vous pour envoyer la pièce jointe.",

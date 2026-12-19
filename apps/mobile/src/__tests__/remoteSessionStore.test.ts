@@ -8739,3 +8739,28 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     }
   });
 });
+
+it('projects only a confirmed accepted image omission without rewriting the running task', () => {
+  remoteSessionStore.clear();
+  try {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1')]);
+    const hostTurn = { runtime: 'runtime1', seq: 1 };
+    const push = (event: Record<string, unknown>) => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { source: 'claude-code', hostTurn, ...event },
+    });
+    push({ type: 'status', data: { isRunning: true } });
+    const history = remoteSessionStore.getMessages('s1');
+    const projection = remoteSessionStore.getInputProjection('s1');
+    push({ type: 'error', data: {
+      message: 'One SDK image was omitted', isTerminal: false, reason: 'image-attachment-omitted', imageOmissionId: 1,
+    } });
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true, imageAttachmentOmission: { deviceId: 'dev-1', id: 1 }, reconnectAttempt: null,
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').terminalError).toBeFalsy();
+    expect(remoteSessionStore.getMessages('s1')).toBe(history);
+    expect(remoteSessionStore.getInputProjection('s1')).toBe(projection);
+  } finally {
+    remoteSessionStore.clear();
+  }
+});

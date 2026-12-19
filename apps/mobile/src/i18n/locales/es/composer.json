@@ -62,6 +62,7 @@
     "invalidUploadUrl": "El servidor no devolvió una URL válida para cargar el archivo adjunto.",
     "noImageRead": "No se leyó ninguna imagen cargable.",
     "emptyImage": "Esta imagen está vacía y no se puede enviar como archivo adjunto.",
+    "imageOmitted": "No se enviaron todas las imágenes al modelo. Vuelve a añadir las que falten si las necesitas.",
     "imageTooLargeSend": "La imagen supera los {{size}} MB y no se puede enviar por ahora.",
     "sessionExpiredImage": "Tu sesión ha caducado. Vuelve a iniciar sesión para cargar la imagen.",
     "sessionExpiredFile": "Tu sesión ha caducado. Vuelve a iniciar sesión para cargar el archivo adjunto.",

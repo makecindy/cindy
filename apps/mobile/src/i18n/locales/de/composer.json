@@ -62,6 +62,7 @@
     "invalidUploadUrl": "Der Server hat keine gültige Upload-URL für den Anhang zurückgegeben.",
     "noImageRead": "Kein hochladbares Bild gelesen.",
     "emptyImage": "Dieses Bild ist leer und kann nicht als Anhang gesendet werden.",
+    "imageOmitted": "Nicht alle Bilder wurden an das Modell übermittelt. Füge die fehlenden Bilder bei Bedarf erneut hinzu.",
     "imageTooLargeSend": "Das Bild überschreitet {{size}} MB und kann derzeit nicht gesendet werden.",
     "sessionExpiredImage": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um das Bild hochzuladen.",
     "sessionExpiredFile": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um den Anhang hochzuladen.",

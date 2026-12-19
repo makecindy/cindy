@@ -160,7 +160,14 @@ export function resolveSessionWriteDevices(
   return { rpcDeviceId, shardId: session?.deviceLinkDeviceId || indexedDeviceId || rpcDeviceId };
 }
 
+interface ImageAttachmentOmission {
+  deviceId: string;
+  id: number;
+  dismissed?: true;
+}
+
 export interface RemoteSessionRunStatus {
+  imageAttachmentOmission?: ImageAttachmentOmission;
   isRunning: boolean;
   runtimeTurnRunning?: boolean;
   hasTerminalError?: boolean;
@@ -6529,9 +6536,15 @@ export const remoteSessionStore = {
         if (hostTurnReset || textFlushed) emit();
         return;
       }
+      const imageOmissionId = readNumber(data, 'imageOmissionId');
+      const omission = deviceId && !fromList && hostTurn !== 'unstamped' && hostTurn !== 'unordered'
+        && event.source === 'claude-code' && data?.isTerminal === false
+        && data.willRetry !== true && data.reason === 'image-attachment-omitted'
+        && imageOmissionId !== null && Number.isSafeInteger(imageOmissionId) && imageOmissionId > 0
+        ? { deviceId, id: imageOmissionId } : null;
       const retry = readModelRequestRetry(data);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
-      const reconnectAttempt = data?.willRetry === true
+      const reconnectAttempt = omission ? current.reconnectAttempt : data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
@@ -6542,6 +6555,8 @@ export const remoteSessionStore = {
         ...current,
         isRunning: true,
         ...(opensHostTurn ? { runtimeTurnRunning: true } : {}),
+        ...(omission && (!current.imageAttachmentOmission || omission.id > current.imageAttachmentOmission.id)
+          ? { imageAttachmentOmission: omission } : {}),
         reconnectAttempt,
         startedAt: current.startedAt ?? Date.now(),
       });
@@ -6698,6 +6713,7 @@ export const remoteSessionStore = {
         runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
+        ...(current.imageAttachmentOmission ? { imageAttachmentOmission: current.imageAttachmentOmission } : {}),
         reconnectAttempt: null,
         sideTaskRunning: isRunning ? data?.skipTurnReset === true : false,
         startedAt: isRunning ? (current.startedAt ?? Date.now()) : null,
@@ -7208,6 +7224,23 @@ export const remoteSessionStore = {
     return readSessionRunStatus(sessionId);
   },
 
+  getImageAttachmentOmission(sessionId: string, deviceId: string | undefined): ImageAttachmentOmission | null {
+    const notice = readSessionRunStatus(sessionId).imageAttachmentOmission;
+    if (!deviceId || !notice || notice.dismissed) return null;
+    return notice.deviceId === deviceId || (sessionDeviceIndex.has(sessionId)
+      && sessionStateWriteAllowed(sessionId, deviceId)
+      && sessionStateWriteAllowed(sessionId, notice.deviceId)) ? notice : null;
+  },
+
+  dismissImageAttachmentOmission(sessionId: string, deviceId: string | undefined, notice: ImageAttachmentOmission): void {
+    if (this.getImageAttachmentOmission(sessionId, deviceId) !== notice) return;
+    const current = readSessionRunStatus(sessionId);
+    if (writeSessionRunStatus(sessionId, {
+      ...current,
+      imageAttachmentOmission: { ...notice, dismissed: true },
+    })) emit();
+  },
+
   getSessionTaskUpdates(sessionId: string): ReadonlyMap<string, AgentTaskUpdate> {
     return sessionTaskUpdates.get(sessionId) ?? EMPTY_TASK_UPDATES;
   },
@@ -7448,7 +7481,11 @@ function resetRunStateForNewHostTurn(
 ): boolean {
   const previousStillOpen = previousEndMissed && sessionMakerTurnRunning.get(sessionId) === true;
   const turnClosed = previousStillOpen && !continuesTurn && writeMakerTurnRunning(sessionId, false);
-  const { tokenSpeed: _previousTokenSpeed, ...current } = readSessionRunStatus(sessionId);
+  const {
+    tokenSpeed: _previousTokenSpeed,
+    imageAttachmentOmission: _previousImageOmission,
+    ...current
+  } = readSessionRunStatus(sessionId);
   return writeSessionRunStatus(sessionId, {
     ...current,
     hasTerminalError: false,
