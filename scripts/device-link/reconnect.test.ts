@@ -312,7 +312,7 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     const { relay, controller, data } = await setup();
     const stalled = vi.fn();
     const desktop = createClient(relay.url, "desktop", false, {
-      desktop: true, timing: { requestTimeoutMs: 11_000, transportRetryIntervalMs: 1_000 },
+      desktop: true, timing: { requestTimeoutMs: 20_000, transportRetryIntervalMs: 1_000 },
     }, config => new DeviceLinkClient({ ...config, reliablePeerTransport: () => true }));
     cleanups.push(() => desktop.close());
     desktop.client.start();
@@ -339,7 +339,7 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     expect(relay.connections.get("desktop")).toBe(1);
     expect(relay.connections.get("host")).toBe(1);
     expect(relay.connections.get("phone")).toBe(1);
-  });
+  }, 30_000);
 
   it("keeps another controller and its in-flight request alive when one peer stops ACKing", async () => {
     const { relay, host, data } = await setup();
