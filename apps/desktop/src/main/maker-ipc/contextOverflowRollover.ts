@@ -657,7 +657,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target: NativeSessionRecoveryTarget | 'retain-route' | null,
     assertCanCommit: () => void,
     signal?: AbortSignal,
-    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void;
+      missingAcp?: { sdkSessionId: string; providerId: string } }
       | { accountSelection: true; replay?: UserReplayTarget },
   ): Promise<void>;
   prepareModelWindowSwitch(
@@ -1336,6 +1337,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     async prepareNativeSessionRecovery(sessionId, target, assertCanCommit, signal, retry) {
       if (inFlight.has(sessionId)) throw new Error('Native session recovery is already in progress');
       const selection = retry && 'accountSelection' in retry;
+      const missingAcp = retry && 'missingAcp' in retry ? retry.missingAcp : undefined;
       const onRebuilt = () => selection ? deps.onRebuilt?.(sessionId, 'account-selection') : deps.onRebuilt?.(sessionId);
       const controller = target === 'retain-route' ? new AbortController() : undefined;
       if (controller) signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -1353,6 +1355,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           const generation = deps.readPendingHandoffGeneration?.(sessionId);
           let page = await readReplay(sessionId);
           let source = page.messages.filter((message) => message.role !== 'error');
+          if (missingAcp && (row.source !== 'desktop' || row.agentKind !== 'acp' || row.agentDeviceId || row.sdkSessionId !== missingAcp.sdkSessionId
+            || row.providerId !== missingAcp.providerId || !source.some(message => message.role === 'user')
+            || deps.hasExternalRecoveryOwner?.(sessionId)
+            || await deps.hasPendingUnconsumedHandoff?.(sessionId))) {
+            throw new Error('Plugin history cannot be safely recovered');
+          }
           if (source.length === 0 && row.contextTokens !== 0) {
             throw new Error('Cindy history is unavailable for native session recovery');
           }
@@ -1415,6 +1423,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reason: 'native-session-recovery',
             handoffCoverage,
             ...(selection && replay ? { accountReplay: replay } : {}),
+            ...(missingAcp ? { expectedSdkSessionId: missingAcp.sdkSessionId } : {}),
             sourceUserClientId: [...source].reverse().find((message) => message.role === 'user' && !message.historyOnly)?.clientId ?? null,
             sourceAgentKind: normalizeOverflowDbAgentKind(row.agentKind),
             sourceModel: row.model ?? null,
