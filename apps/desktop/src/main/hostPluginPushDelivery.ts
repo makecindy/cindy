@@ -30,7 +30,7 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
 
 export function isHostActiveOwnerPush(channel: string): boolean {
   return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
-    || channel === SESSION_IMPORT_PROGRESS_CHANNEL || channel === 'maker:cross-agent:step';
+    || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED || channel === SESSION_IMPORT_PROGRESS_CHANNEL || channel === 'maker:cross-agent:step';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
@@ -48,7 +48,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   const scopedProjectImports = input.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
     || input.channel === 'maker:bot-group:outbox-changed'
-    || input.channel === 'maker:bot-profile:changed' || input.channel === 'maker:bot-lifecycle:changed'
+    || input.channel === 'maker:bot-profile:changed'
     || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
