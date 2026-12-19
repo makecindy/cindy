@@ -1,6 +1,7 @@
 import { RemoteDesktopSetting } from '../../../src/renderer/components/settings/RemoteDesktopSetting';
 import { RemoteDesktopHost } from '../../../src/renderer/features/remote-desktop/RemoteDesktopHost';
 import type { LocalDesktopPermissions } from '../../../src/shared/remoteDesktop';
+import appIcon from '../../../src/renderer/assets/system-settings/remote-desktop.png';
 import { mountPage, subscription } from '../../ui-page/harness';
 
 const permissions: LocalDesktopPermissions = {
@@ -16,16 +17,24 @@ subscription('systemGrant')((permission) => {
 
 void mountPage({
   host: (ctx) => {
-    permissions.permissionAppName =
+    const localized =
       ctx.locale === 'zh-CN'
         ? 'Cindy 远程桌面'
         : ctx.locale === 'zh-TW'
           ? 'Cindy 遠端桌面'
           : 'Cindy Remote Desktop';
+    permissions.permissionAppName =
+      ctx.data.appName ?? (ctx.data.flow ? localized : 'CindyRemoteDaemon');
+    permissions.permissionAppIcon = ctx.data.icon === false ? undefined : appIcon;
+    permissions.screenRecording = ctx.data.screenRecording ?? 'missing';
+    permissions.accessibility = ctx.data.accessibility ?? 'missing';
+    permissions.accessibilityChosenAppsOnly = ctx.data.chosenAppsOnly === true;
     if (ctx.case === 'retry') permissions.separateWindowRetries = ['screenRecording'];
     return {
       platform: 'darwin',
-      osRelease: ctx.case === 'retry' ? '26.4.0' : '27.3.0',
+      osRelease: ctx.data.osRelease ?? '25.1.0',
+      macPermissionAppName: 'Cindy',
+      showItemInFolder: async () => ({ success: true }),
       remoteDesktop: {
         state: async () => ({ enabled: true, permissionGuide: true, backgroundService: true }),
         onPermissionGuideChanged: subscription('guideChanged'),
@@ -38,8 +47,11 @@ void mountPage({
     };
   },
   render: (ctx) =>
-    ctx.case === 'settings' ? (
-      <main className="p-4">
+    !ctx.data.modal ? (
+      <main
+        className="min-h-screen bg-[var(--surface)] p-4"
+        data-testid="remote-desktop-permissions"
+      >
         <RemoteDesktopSetting />
       </main>
     ) : (

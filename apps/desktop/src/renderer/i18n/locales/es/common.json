@@ -1494,6 +1494,19 @@
     },
     "viewer": {
       "displayPanel": "Pantalla y sonido",
+      "fileDropHere": "Suelta aquí para guardar en Descargas de este equipo",
+      "fileTransfer": "Transfiriendo archivos…",
+      "fileCopied": "Copiado en este equipo. Pega en una carpeta.",
+      "filePasted": "Enviado al equipo remoto. Comprueba el destino del pegado.",
+      "fileDownloaded": "Guardado en Descargas de este equipo",
+      "fileFailed": "Error de transferencia. Comprueba la selección y los permisos y vuelve a intentarlo.",
+      "filePausedDirect": "En pausa. Restablece la conexión directa y reanuda la transferencia en 10 minutos.",
+      "filePaused": "Transferencia en pausa. Reanúdala en 10 minutos",
+      "fileResume": "Reanudar",
+      "fileDropSaved": "Guardado en la carpeta remota",
+      "fileTargetFailed": "Suelta los archivos en una carpeta o un espacio vacío de Finder, el Explorador o el escritorio",
+      "fileSpace": "No hay suficiente espacio en el equipo receptor",
+      "fileTooLarge": "Con retransmisión o versiones anteriores, el límite por lote es de 1 GiB y 2048 elementos. Envía lotes más pequeños o actualiza ambos equipos y conéctalos directamente.",
       "clipboardPanel": "Portapapeles",
       "securityPanel": "Seguridad",
       "controlGroup": "Control remoto",
@@ -1629,6 +1642,8 @@
     "standbyAutoCheck": "Cindy comprueba los permisos automáticamente.",
     "standbySteps": "Ver pasos detallados",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
+    "listedAs": "En Ajustes del Sistema, busca",
+    "revealInFinder": "Mostrar en el Finder",
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {

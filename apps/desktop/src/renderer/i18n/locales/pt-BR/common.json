@@ -1494,6 +1494,19 @@
     },
     "viewer": {
       "displayPanel": "Tela e som",
+      "fileDropHere": "Solte aqui para salvar em Downloads neste computador",
+      "fileTransfer": "Transferindo arquivos…",
+      "fileCopied": "Copiado para este computador. Cole em uma pasta.",
+      "filePasted": "Enviado ao computador remoto. Confira o local de destino.",
+      "fileDownloaded": "Salvo em Downloads neste computador",
+      "fileFailed": "Falha ao transferir. Verifique a seleção e as permissões e tente novamente.",
+      "filePausedDirect": "Em pausa. Restabeleça a conexão direta e retome a transferência em até 10 minutos.",
+      "filePaused": "Transferência pausada. Retome em até 10 minutos",
+      "fileResume": "Retomar",
+      "fileDropSaved": "Salvo na pasta remota",
+      "fileTargetFailed": "Solte em uma pasta ou área vazia no Finder, Explorador de Arquivos ou na área de trabalho",
+      "fileSpace": "Espaço insuficiente no computador de destino",
+      "fileTooLarge": "Por retransmissão ou em versões antigas, o limite por lote é de 1 GiB e 2048 itens. Envie lotes menores ou atualize os dois dispositivos e conecte-os diretamente.",
       "clipboardPanel": "Área de transferência",
       "securityPanel": "Segurança",
       "controlGroup": "Controle remoto",
@@ -1629,6 +1642,8 @@
     "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
     "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
+    "listedAs": "Nos Ajustes do Sistema, procure",
+    "revealInFinder": "Mostrar no Finder",
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RemoteDesktopPermissions } from '../RemoteDesktopPermissions';
 const t = vi.hoisted(() => vi.fn((key: string) => key));
@@ -57,7 +57,7 @@ it('names the independent service in both permission instructions when the main 
   expect(screen.getByRole('status').textContent).toBe('remoteDesktop.permissionChecking');
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();
   await act(async () => { permissionResponse.resolve(status); });
-  expect(screen.getByText(app)).toBeTruthy();
+  expect(screen.getByTestId('permission-listed-app').textContent).toContain(app);
   expect(screen.getByText('remoteDesktop.standbyFullControl')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toBe('remoteDesktop.standbyIntro');
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();
@@ -72,6 +72,20 @@ it('names the independent service in both permission instructions when the main 
   expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
 });
 
+it('shows the list icon of the app that needs the permission', async () => {
+  const permissionAppIcon = 'data:image/png;base64,AAAA';
+  Object.assign(window, { electronAPI: { platform: 'darwin', osRelease: '25.1.0', remoteDesktop: {
+    permissions: vi.fn().mockResolvedValue({
+      screenRecording: 'missing', accessibility: 'missing', appBundlePath: '/state/CindyRemoteDaemon.app',
+      permissionAppName: 'CindyRemoteDaemon', permissionAppIcon,
+    }),
+  } } });
+  render(<RemoteDesktopPermissions />);
+  const listed = await screen.findByTestId('permission-listed-app');
+  expect(within(listed).getByText('CindyRemoteDaemon', { exact: true })).toBeTruthy();
+  expect(listed.querySelector('img')?.getAttribute('src')).toBe(permissionAppIcon);
+});
+
 it('reveals the exact local installation only when requested', async () => {
   const appBundlePath = '/Users/test/Applications/Cindy Personal.app';
   const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
@@ -79,7 +93,7 @@ it('reveals the exact local installation only when requested', async () => {
     permissions: vi.fn().mockResolvedValue({ screenRecording: 'missing', accessibility: 'missing', appBundlePath }),
   } } });
   render(<RemoteDesktopPermissions />);
-  const reveal = await screen.findByRole('button', { name: /remoteDesktop.revealCurrentApp/ });
+  const reveal = await screen.findByRole('button', { name: 'remoteDesktop.revealInFinder' });
   expect(showItemInFolder).not.toHaveBeenCalled();
   fireEvent.click(reveal);
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: appBundlePath });

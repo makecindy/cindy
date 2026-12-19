@@ -75,6 +75,9 @@ export function RemoteDesktopPermissions() {
   const bundle = status?.appBundlePath;
   const service = status?.permissionAppName;
   const app = service ?? window.electronAPI.macPermissionAppName ?? 'Cindy';
+  const icon =
+    status?.permissionAppIcon ??
+    (service && service !== 'CindyRemoteDaemon' ? remoteDesktopIcon : undefined);
   const missing = permissions.filter((key) => status && !desktopPermissionReady(status[key]));
   const ready = status && !missing.length;
   const help = (key: DesktopPermission) => {
@@ -91,12 +94,14 @@ export function RemoteDesktopPermissions() {
   return (
     <div className="flex min-w-0 flex-col gap-3 border-t border-[var(--border-default)] pt-3 text-12 leading-relaxed text-[var(--settings-section-desc)]">
       {status ? (
-        <div className="flex items-center gap-3">
-          {service && service !== 'CindyRemoteDaemon' && (
-            <img src={remoteDesktopIcon} alt="" draggable={false} className="size-12 shrink-0" />
-          )}
+        <div className="flex items-center gap-3" data-testid="permission-listed-app">
+          {icon && <img src={icon} alt="" draggable={false} className="size-12 shrink-0" />}
           <div className="min-w-0">
-            {service && <p className="text-14 font-medium text-[var(--text-primary)]">{service}</p>}
+            {(service || (!ready && bundle)) && (
+              <p className="text-14 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                {app}
+              </p>
+            )}
             <p role="status" className="text-balance">
               {ready
                 ? t('remoteDesktop.permissionsReady')
@@ -227,7 +232,9 @@ export function RemoteDesktopPermissions() {
             >
               <FolderOpen size={15} aria-hidden />
               <span className="truncate">
-                {t('remoteDesktop.revealCurrentApp', { app: service ?? bundle.split('/').pop() })}
+                {service
+                  ? t('remoteDesktop.revealCurrentApp', { app })
+                  : t('remoteDesktop.revealInFinder')}
               </span>
             </Button>
           )}

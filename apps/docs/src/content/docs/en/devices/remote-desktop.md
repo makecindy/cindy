@@ -23,6 +23,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
+  - "apps/desktop/src/main/remote-desktop/fileClipboardCore.ts"
+  - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
@@ -55,6 +60,22 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
 If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+
+## Transfer files between computers
+
+Both computers need a version of Cindy for Windows or macOS that supports file transfers. Open Remote Desktop and take control.
+
+- **Drag to the remote computer.** Drop local files or folders on a folder icon, an empty area of Finder or File Explorer, or the remote desktop. Cindy identifies the destination and adds a number if a name already exists. If the destination is unclear, open the folder and drop on empty space. macOS may ask for permission to access Finder.
+- **Drag back to this computer.** Drag the selected remote files to the download area that appears at the bottom of the viewer. Find them in a new folder under Downloads on this computer.
+- **Copy and paste.** Copy local files and use the paste shortcut in the remote folder. To bring files back, select them in the remote view and press the copy shortcut. Wait for the confirmation before pasting into a local folder. Use Ctrl+C and Ctrl+V on Windows, or ⌘C and ⌘V on Mac.
+
+When pasting into Windows File Explorer, click an empty spot in the destination folder's file list first. Once Cindy confirms the folder, it saves the files there and adds a number to any new file whose name is already taken. Keep that window in front and avoid switching folders or copying anything else until the transfer finishes.
+
+**Resume an interrupted drag.** Cindy retries brief timeouts automatically. If disconnected, keep the viewer open, reconnect to the same computer within 10 minutes, regain control, and choose **Resume transfer**. Start over if the source changes, the destination is replaced, either process restarts, or the transfer expires. Clipboard transfers cannot resume.
+
+**Batch size and item count.** When both computers support the new file transfer protocol and the file connection is direct, you can send more than 1 GiB or 2,048 items in one batch. Relayed, unverified, and older connections allow up to 1 GiB and 2,048 files and folders combined per batch. Long paths may require smaller batches. If a larger drag transfer loses its direct connection while sending data, restore the direct connection and resume within 10 minutes.
+
+For parallel transfers, the receiving drive needs space for the files plus 32 MiB. You can cancel beside the progress bar. Symbolic links and incompatible filenames are unsupported. The clipboard holds temporary copies, so paste them promptly.
 
 ## Open a submenu that requires hovering on a phone
 

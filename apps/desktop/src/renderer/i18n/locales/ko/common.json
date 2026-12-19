@@ -1464,6 +1464,19 @@
     },
     "viewer": {
       "displayPanel": "화면 및 소리",
+      "fileDropHere": "여기에 놓아 이 컴퓨터의 다운로드 폴더에 저장",
+      "fileTransfer": "파일 전송 중…",
+      "fileCopied": "이 컴퓨터에 복사했습니다. 폴더에 붙여넣으세요.",
+      "filePasted": "원격 컴퓨터로 전송했습니다. 붙여넣은 위치를 확인하세요.",
+      "fileDownloaded": "이 컴퓨터의 다운로드 폴더에 저장했습니다",
+      "fileFailed": "전송하지 못했습니다. 선택한 항목과 권한을 확인하고 다시 시도하세요.",
+      "filePausedDirect": "일시 중지되었습니다. 10분 안에 직접 연결을 복구하고 전송을 재개하세요.",
+      "filePaused": "전송이 일시 중지되었습니다. 10분 이내에 재개하세요",
+      "fileResume": "전송 재개",
+      "fileDropSaved": "원격 폴더에 저장했습니다",
+      "fileTargetFailed": "Finder, 파일 탐색기 또는 바탕 화면의 폴더나 빈 공간에 놓으세요",
+      "fileSpace": "받는 컴퓨터의 디스크 공간이 부족합니다",
+      "fileTooLarge": "릴레이 연결 또는 이전 버전에서는 한 번에 1 GiB, 2048개까지 전송할 수 있습니다. 나눠 보내거나 두 기기를 업데이트한 후 직접 연결하세요.",
       "clipboardPanel": "클립보드",
       "securityPanel": "보안",
       "controlGroup": "원격 제어",
@@ -1597,6 +1610,8 @@
     "standbyAutoCheck": "권한 상태를 자동으로 확인합니다.",
     "standbySteps": "자세한 단계 보기",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
+    "listedAs": "시스템 설정에서 찾을 항목",
+    "revealInFinder": "Finder에서 보기",
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {

@@ -1494,6 +1494,19 @@
     },
     "viewer": {
       "displayPanel": "Affichage et son",
+      "fileDropHere": "Déposer ici pour enregistrer dans Téléchargements sur cet ordinateur",
+      "fileTransfer": "Transfert de fichiers…",
+      "fileCopied": "Copie locale effectuée. Collez dans un dossier.",
+      "filePasted": "Envoyé à l’ordinateur distant. Vérifiez la destination du collage.",
+      "fileDownloaded": "Enregistré dans les téléchargements locaux",
+      "fileFailed": "Échec du transfert. Vérifiez la sélection et les autorisations, puis réessayez.",
+      "filePausedDirect": "En pause. Rétablissez la connexion directe et reprenez le transfert dans les 10 minutes.",
+      "filePaused": "Transfert en pause. Reprenez dans les 10 minutes",
+      "fileResume": "Reprendre",
+      "fileDropSaved": "Enregistré dans le dossier distant",
+      "fileTargetFailed": "Déposez les fichiers sur un dossier ou une zone vide du Finder, de l’Explorateur ou du bureau",
+      "fileSpace": "Espace disque insuffisant sur l’ordinateur de destination",
+      "fileTooLarge": "En relais ou avec une ancienne version, chaque lot est limité à 1 GiB et 2 048 éléments. Réduisez les lots ou mettez à jour les deux appareils et connectez-les directement.",
       "clipboardPanel": "Presse-papiers",
       "securityPanel": "Sécurité",
       "controlGroup": "Contrôle à distance",
@@ -1629,6 +1642,8 @@
     "standbyAutoCheck": "Cindy vérifie automatiquement les autorisations.",
     "standbySteps": "Voir les étapes détaillées",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
+    "listedAs": "Dans Réglages Système, cherchez",
+    "revealInFinder": "Afficher dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
