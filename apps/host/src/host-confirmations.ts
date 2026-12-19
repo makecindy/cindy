@@ -1,5 +1,10 @@
 import type { HostWallpaperProgressFrame } from '@cindy/maker-shared/host-event-stream';
-import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type {
+  CaptureTrafficStreamSpec,
+  CaptureTrafficWindowRole,
+  HostIpcHandlerContext,
+  HostIpcOwnerStamp,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { createRequestDocumentRegistry, type DocumentRegistration, type RequestDocumentScope } from './assembly/request-document.js';
 import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
@@ -17,6 +22,15 @@ export interface HostWindowEndorsement {
   readonly sendWallpaperProgress?: (payload: Pick<HostWallpaperProgressFrame, 'downloadId' | 'progress'>) => boolean;
 }
 
+export interface HostCaptureTrafficEndorsement {
+  readonly windowRole: CaptureTrafficWindowRole;
+  readonly connectionGeneration: number;
+  readonly streams: readonly CaptureTrafficStreamSpec[];
+  readonly isRetiring: () => boolean;
+  readonly wasStreamDisconnectOnly?: () => boolean;
+  readonly assertActive?: () => void;
+}
+
 export interface PluginUiDocumentFrame {
   readonly epoch: string;
   readonly updates: readonly PluginUiStateChange[];
@@ -26,6 +40,7 @@ interface DocumentSender {
   (event: Event): boolean;
   pluginUi?(frame: PluginUiDocumentFrame): boolean;
   bindWindow?(registration: DocumentRegistration, active: () => boolean): HostWindowEndorsement;
+  bindCaptureTrafficWindow?(registration: DocumentRegistration, active: () => boolean): HostCaptureTrafficEndorsement;
   retireWindow?(): void;
 }
 
@@ -38,6 +53,7 @@ export interface HostPromptDocumentTarget {
 export function createHostConfirmations(options: {
   current(): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
+  onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
 }) {
   const confirms = new WindowConfirmationBridge<Confirm>();
   const installs = new WindowConfirmationBridge<Install>();
@@ -45,6 +61,7 @@ export function createHostConfirmations(options: {
     caller: string;
     document?: DocumentRegistration;
     windowRole?: HostWindowEndorsement['windowRole'];
+    isCaptureTraffic?: boolean;
     send(event: Event): boolean;
   }>();
   const documents = createRequestDocumentRegistry();
@@ -65,10 +82,10 @@ export function createHostConfirmations(options: {
     const scoped = scope && targets.get(scope.registration);
     if (scope && (!scoped || scope.signal.aborted)) return false;
     const connection = scoped ? [scoped.id, connections.get(scoped.id)] as const
-      : [...connections].filter(([, c]) => !c.document).at(-1);
+      : [...connections].filter(([, c]) => !c.document && !c.isCaptureTraffic).at(-1);
     if (!connection) return false;
     const [id, target] = connection;
-    if (!target) return false;
+    if (!target || target.isCaptureTraffic) return false;
     const abort = new AbortController();
     const pending = requests.get(pluginId) ?? new Set<AbortController>();
     requests.set(pluginId, pending); pending.add(abort);
@@ -110,10 +127,12 @@ export function createHostConfirmations(options: {
 
   function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
+    if (send.bindWindow && send.bindCaptureTrafficWindow) return null;
+    const isCaptureTraffic = Boolean(send.bindCaptureTrafficWindow);
     const id = ++sequence;
     const lifetime = new AbortController();
     const registration = Object.freeze({ connection: Symbol(), document, owner: Object.freeze({ ...owner }), signal: lifetime.signal });
-    let state = send.bindWindow ? 'pending' : 'bound';
+    let state = (send.bindWindow || send.bindCaptureTrafficWindow) ? 'pending' : 'bound';
     const cancel = () => {
       if (lifetime.signal.aborted) return;
       parent.removeEventListener('abort', cancel);
@@ -124,7 +143,7 @@ export function createHostConfirmations(options: {
       confirms.cancelRequester(id);
       installs.cancelRequester(id);
     };
-    connections.set(id, { caller, document: registration, send });
+    connections.set(id, { caller, document: registration, isCaptureTraffic, send });
     targets.set(registration, { id, cancel });
     parent.addEventListener('abort', cancel, { once: true });
     return {
@@ -135,19 +154,31 @@ export function createHostConfirmations(options: {
         if (state === 'pending') {
           state = 'binding';
           try {
-            if (!options.onRegistered || !send.bindWindow || context.caller !== 'local' || !context.assertCallerAuthorized
+            if (context.caller !== 'local' || !context.assertCallerAuthorized
               || context.callerDocument !== document || context.owner.dataOwnerId !== registration.owner.dataOwnerId
               || context.owner.ownerGeneration !== registration.owner.ownerGeneration) throw new Error('Invalid window binding');
             context.signal.throwIfAborted();
             context.assertCallerAuthorized();
-            const endorsement = send.bindWindow(registration, () => state === 'bound' && current()
-              && targets.get(registration)?.id === id && connections.get(id)?.document === registration);
-            const activeConnection = connections.get(id);
-            if (activeConnection) activeConnection.windowRole = endorsement.windowRole;
-            const result: unknown = options.onRegistered(registration, endorsement);
-            if (result !== undefined) {
-              void Promise.resolve(result).catch(() => undefined);
-              throw new Error('Expected synchronous window registration');
+            const active = () => state === 'bound' && current()
+              && targets.get(registration)?.id === id && connections.get(id)?.document === registration;
+            if (send.bindCaptureTrafficWindow) {
+              if (!options.onCaptureTrafficRegistered) throw new Error('Capture traffic registrar unavailable');
+              const endorsement = send.bindCaptureTrafficWindow(registration, active);
+              const result: unknown = options.onCaptureTrafficRegistered(registration, endorsement);
+              if (result !== undefined) {
+                void Promise.resolve(result).catch(() => undefined);
+                throw new Error('Expected synchronous capture traffic window registration');
+              }
+            } else {
+              if (!options.onRegistered || !send.bindWindow) throw new Error('Invalid window binding');
+              const endorsement = send.bindWindow(registration, active);
+              const activeConnection = connections.get(id);
+              if (activeConnection) activeConnection.windowRole = endorsement.windowRole;
+              const result: unknown = options.onRegistered(registration, endorsement);
+              if (result !== undefined) {
+                void Promise.resolve(result).catch(() => undefined);
+                throw new Error('Expected synchronous window registration');
+              }
             }
             context.signal.throwIfAborted();
             context.assertCallerAuthorized();
@@ -178,7 +209,7 @@ export function createHostConfirmations(options: {
         registration.owner.dataOwnerId !== frame.ownerStamp?.dataOwnerId ||
         registration.owner.ownerGeneration !== frame.ownerStamp?.ownerGeneration) return false;
     const connection = connections.get(target.id);
-    if (connection?.document !== registration) return false;
+    if (connection?.document !== registration || connection.isCaptureTraffic) return false;
     const send = connection.send as { regional?(frame: RegionalPushFrame): boolean };
     return send.regional?.(frame) === true;
   };
@@ -187,7 +218,7 @@ export function createHostConfirmations(options: {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return false;
     const connection = connections.get(target.id);
-    if (!connection || connection.document !== registration) return false;
+    if (!connection || connection.document !== registration || connection.isCaptureTraffic) return false;
     return connection.send({ type: 'plugin_push', channel, payload });
   }
 
@@ -208,7 +239,7 @@ export function createHostConfirmations(options: {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return null;
     const connection = connections.get(target.id);
-    return connection?.document === registration ? target.id : null;
+    return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
   function selectPromptDocument(): HostPromptDocumentTarget | null {
@@ -217,7 +248,7 @@ export function createHostConfirmations(options: {
     let preferredMain: HostPromptDocumentTarget | null = null;
     for (const [id, connection] of connections) {
       const registration = connection.document;
-      if (!registration || registration.signal.aborted) continue;
+      if (!registration || registration.signal.aborted || connection.isCaptureTraffic) continue;
       if (targets.get(registration)?.id !== id) continue;
       const candidate: HostPromptDocumentTarget = {
         id,
