@@ -16,7 +16,7 @@ import {
 } from './VoiceInputDraftDecoration';
 import {
   hasCjkContextPunctuation,
-  isCjkContextPunctuation,
+  visitCjkContextPunctuation,
 } from './CjkPunctuationUtils';
 import {
   listDecorationCompositionScope,
@@ -97,11 +97,10 @@ function listLineRanges(
         voiceReplacementRange !== null &&
         voiceReplacementRange.from < contentBase + line.end &&
         voiceReplacementRange.to > contentBase + line.start;
-      const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
       return (
         line.hasInlineAtom ||
         overlapsSlashCommandPill ||
-        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkPunctuation))
+        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkContextPunctuation(line.text)))
       );
     });
     lineMatches.forEach(({ line, match }) => {
@@ -141,29 +140,26 @@ function buildDecorations(
   suspendedListScope: ListCompositionScope | null = null,
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  const listRanges = listLineRanges(doc, slashCommandMatches, voiceReplacementRange).filter(
-    (range) =>
-      !suspendedListScope ||
-      range.from >= suspendedListScope.to ||
-      range.to <= suspendedListScope.from,
-  );
-
+  let listRanges: ListLineRange[] | undefined;
+  let rangeIndex = 0;
   doc.descendants((node, pos) => {
     if (!node.isText || !node.text) return;
-    const text = node.text;
-    for (let index = 0; index < text.length; index += 1) {
-      if (!isCjkContextPunctuation(text, index)) continue;
+    visitCjkContextPunctuation(node.text, (index) => {
+      listRanges ??= listLineRanges(doc, slashCommandMatches, voiceReplacementRange).filter(
+        (range) =>
+          !suspendedListScope ||
+          range.from >= suspendedListScope.to ||
+          range.to <= suspendedListScope.from,
+      );
       const from = pos + index;
-      const to = from + 1;
-      if (listRanges.some((range) => from >= range.from && to <= range.to)) {
-        continue;
-      }
+      while (rangeIndex < listRanges.length && listRanges[rangeIndex].to <= from) rangeIndex += 1;
+      if (rangeIndex < listRanges.length && listRanges[rangeIndex].from <= from) return;
       decorations.push(
-        Decoration.inline(from, to, {
+        Decoration.inline(from, from + 1, {
           style: `font-family:${CJK_FONT_STACK}`,
         }),
       );
-    }
+    });
   });
 
   return DecorationSet.create(doc, decorations);

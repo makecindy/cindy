@@ -2114,16 +2114,20 @@ function UnifiedModelPanelContent({
     [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
-  const [widthMeasure, setWidthMeasure] = useState<ReturnType<typeof createWidthMeasure> | null>(null);
+  const [sizingFont, setSizingFont] = useState(() => {
+    if (!widthSizerActive || typeof document === 'undefined') return null;
+    const family = getComputedStyle(document.body).fontFamily || 'sans-serif';
+    return { family, measure: createWidthMeasure(family) };
+  });
+  const widthMeasure = sizingFont?.measure;
   useLayoutEffect(() => {
     const probe = widthSizerRef.current;
     if (!probe) return;
-    let family = '';
     const update = (fontsChanged = false) => {
       const next = getComputedStyle(probe).fontFamily || 'sans-serif';
-      if (family === next && !fontsChanged) return;
-      family = next;
-      setWidthMeasure(() => createWidthMeasure(family));
+      setSizingFont(current => current?.family === next && !fontsChanged
+        ? current
+        : { family: next, measure: createWidthMeasure(next) });
     };
     const onFontsLoaded = () => update(true);
     const onResize = () => update();
