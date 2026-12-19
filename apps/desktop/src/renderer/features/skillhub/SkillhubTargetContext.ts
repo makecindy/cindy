@@ -28,6 +28,8 @@ export interface SkillhubTarget {
   state: SkillhubState;
   api: SkillhubBrowseApi;
   projects: Array<SkillhubProject & { target: RemoteSkillProject }>;
+  refreshing: boolean;
+  rescan(): Promise<SkillhubSkill[]>;
   refresh(): Promise<SkillhubSkill[]>;
   current(): boolean;
   mutate(

@@ -14,6 +14,7 @@ import {
   Bot,
   ChevronRight,
   Package,
+  RotateCw,
   SquareTerminal,
   Upload,
   type LucideIcon,
@@ -124,9 +125,13 @@ export function SkillhubHomeContent({
   const target = useSkillhubTarget();
   const navigate = useNavigate();
   const [initialSearch] = useSearchParams();
-  const { skills, sources, error, loading, projects, bootstrapped, syncResults } = useSkillhub();
+  const { skills, sources, error, loading, projects, bootstrapped, syncResults, marketSyncSkills, rescan } = useSkillhub();
   const scanErrors = (sources ?? []).flatMap((source) => source.status.state === 'error'
     ? [`${source.projectRoot || source.path}\n${source.status.message}`.trim()] : []);
+  const marketSkillsByPath = useMemo(
+    () => marketSyncSkills !== skills ? new Map(marketSyncSkills.map((skill) => [skill.absolutePath, skill])) : undefined,
+    [marketSyncSkills, skills],
+  );
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -355,7 +360,7 @@ export function SkillhubHomeContent({
             </header>
 
             <div className="flex min-w-0 flex-col gap-3" data-catalog-region="filters">
-              <div className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--border-default)]" style={WINDOW_NO_DRAG_STYLE}>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]" style={WINDOW_NO_DRAG_STYLE}>
                 <SegmentedControl
                   className="skill-catalog-source-tabs min-w-0"
                   role="radiogroup"
@@ -375,18 +380,33 @@ export function SkillhubHomeContent({
                         : t(`skillhub.home.catalogFilter.${tab}`),
                   }))}
                 />
-                <button
-                  type="button"
-                  onClick={openMarket}
-                  className={cn(
-                    'inline-flex shrink-0 items-center gap-1 rounded-full px-3.5 py-2 text-12 text-[var(--text-secondary)]',
-                    'transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)]',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  {catalogTab === 'local' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      compact
+                      loading={target ? target.refreshing : loading}
+                      disabled={!active || (target !== null && !target.writable)}
+                      onClick={() => void rescan()}
+                    >
+                      <RotateCw size={14} strokeWidth={1.8} aria-hidden="true" />
+                      {t('skillhub.home.refreshLocal')}
+                    </Button>
                   )}
-                >
-                  {t('skillhub.home.catalogMore')}
-                  <ChevronRight size={13} strokeWidth={1.8} aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={openMarket}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-full px-3.5 py-2 text-12 text-[var(--text-secondary)]',
+                      'transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)]',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    )}
+                  >
+                    {t('skillhub.home.catalogMore')}
+                    <ChevronRight size={13} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               {showMarketCatalog && categories.length > 0 ? (
                 <SkillCategoryFilterBar
@@ -456,9 +476,11 @@ export function SkillhubHomeContent({
             {catalogTab === 'local' && (!normalizedQuery || visibleLocalCount > 0) ? (
               <section className="plugin-motion-page-section min-w-0">
                 {visibleLocalCount === 0 ? (
-                  <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
-                    {bootstrapped ? t('skillhub.home.localEmpty') : t('skillhub.welcome.scanning')}
-                  </div>
+                  (!error && !scanErrors.length && (!target || bootstrapped || target.refreshing)) ? (
+                    <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
+                      {bootstrapped ? t('skillhub.home.localEmpty') : t('skillhub.welcome.scanning')}
+                    </div>
+                  ) : null
                 ) : (
                   <div className="flex flex-col gap-6">
                     {globalSkills.length > 0 && (
@@ -466,6 +488,7 @@ export function SkillhubHomeContent({
                         skills={globalSkills}
                         syncResults={syncResults}
                         active={active && !target}
+                        marketSkillsByPath={marketSkillsByPath}
                         onOpen={openLocal}
                       />
                     )}
@@ -476,6 +499,7 @@ export function SkillhubHomeContent({
                         skills={g.skills}
                         syncResults={syncResults}
                         active={active && !target}
+                        marketSkillsByPath={marketSkillsByPath}
                         onOpen={openLocal}
                       />
                     ))}
@@ -556,11 +580,13 @@ function LocalGroup({
   skills,
   syncResults,
   active,
+  marketSkillsByPath,
   onOpen,
 }: {
   label?: string;
   skills: SkillhubSkill[];
   active: boolean;
+  marketSkillsByPath?: ReadonlyMap<string, SkillhubSkill>;
   syncResults: Map<string, SkillhubSyncResult>;
   onOpen: (s: SkillhubSkill) => void;
 }) {
@@ -573,7 +599,11 @@ function LocalGroup({
           const Icon = KIND_ICON[s.kind] ?? Package;
           const descriptionKey = builtInSkillDescriptionKey(s);
           const displayDescription = descriptionKey ? t(descriptionKey) : s.description;
-          const sync = syncResults.get(skillhubCatalogKey(s.registrySkillName ?? s.name, s.registryEntry?.catalogScope));
+          const catalogKey = skillhubCatalogKey(s.registrySkillName ?? s.name, s.registryEntry?.catalogScope);
+          const sync = syncResults.get(catalogKey);
+          const marketSkill = marketSkillsByPath ? marketSkillsByPath.get(s.absolutePath) : s;
+          const compare = active && sync?.exists === true && sync.isCreator === true && marketSkill?.id === s.id
+            && skillhubCatalogKey(marketSkill.registrySkillName ?? marketSkill.name, marketSkill.registryEntry?.catalogScope) === catalogKey;
           const isMine = sync?.exists === true ? sync.isMine : null;
           const source = deriveSkillSource(
             s.registryEntry?.origin,
@@ -621,7 +651,7 @@ function LocalGroup({
                     {displayDescription}
                   </span>
                 )}
-                <SkillPublishUpdateHint skill={s} knownCreator={active && sync?.exists === true && sync.isCreator === true} />
+                {compare && <SkillPublishUpdateHint skill={marketSkill} knownCreator />}
               </span>
               <span className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-[background-color,color,transform] group-hover:translate-x-0.5 group-hover:bg-[var(--surface-chip)] group-hover:text-[var(--text-primary)] group-active:translate-x-0 group-active:scale-95">
                 <ChevronRight size={15} strokeWidth={1.8} />

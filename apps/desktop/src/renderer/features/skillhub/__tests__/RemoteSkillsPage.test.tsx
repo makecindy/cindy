@@ -249,6 +249,57 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(requests('snapshot')[0][2][0].input).toEqual({ installedOnly: true });
     expect(mocks.localScan).not.toHaveBeenCalled();
   });
+  it('refreshes the selected computer without dropping its list or rereading the market', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    const scan = Promise.withResolvers<unknown>();
+    let result: Promise<unknown> | undefined;
+    mocks.invoke.mockImplementation((device, channel, args) =>
+      args[0].actionId === 'management:snapshot' && result ? result : original(device, channel, args),
+    );
+    const ui = render(page());
+    const refreshButton = () =>
+      screen.getByRole('button', { name: 'skillhub.home.refreshLocal' }) as HTMLButtonElement;
+    await screen.findByText('Public skill');
+    expect(screen.queryByRole('button', { name: 'skillhub.home.refreshLocal' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('B installed');
+    const before = mocks.invoke.mock.calls.length;
+    result = scan.promise;
+
+    fireEvent.click(refreshButton());
+    expect(refreshButton().disabled).toBe(true);
+    expect(refreshButton().getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(refreshButton());
+    expect(screen.getByText('B installed')).toBeTruthy();
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([
+      ['B', expect.any(String), [expect.objectContaining({
+        actionId: 'management:snapshot', input: { installedOnly: true },
+      })]],
+    ]);
+    await act(async () => scan.reject(new Error('Scan failed')));
+    expect(screen.getByText('skillhub.remote.readFailed')).toBeTruthy();
+    expect(screen.getByText('B installed')).toBeTruthy();
+    expect(refreshButton().disabled).toBe(false);
+
+    result = Promise.resolve({ result: snapshot('Updated B'), effects: [] });
+    fireEvent.click(refreshButton());
+    await screen.findByText('Updated B installed');
+    expect(screen.queryByText('skillhub.remote.readFailed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
+
+    const late = Promise.withResolvers<unknown>();
+    result = late.promise;
+    fireEvent.click(refreshButton());
+    ui.rerender(page('B', false));
+    const offline = mocks.invoke.mock.calls.length;
+    fireEvent.click(refreshButton());
+    await act(async () => late.resolve({ result: snapshot('Stale B'), effects: [] }));
+    expect(mocks.invoke.mock.calls).toHaveLength(offline);
+    expect(screen.queryByText('Stale B installed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
+    expect(refreshButton().disabled).toBe(true);
+    expect(screen.getByText('Updated B installed')).toBeTruthy();
+  });
   it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
     const ui = render(page('B', true, true, true));
     await screen.findByText('Public skill');
@@ -511,6 +562,20 @@ describe('full Skill Hub bound to the selected computer', () => {
     await screen.findByText('C installed');
     await act(async () => finish({ result: snapshot('Late B'), effects: [] }));
     expect(screen.queryByText('Late B installed')).toBeNull();
+  });
+  it('does not offer a refresh request to a Host without skill management', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((device, channel, args) =>
+      channel.endsWith(':manifest') ? { collections: [] } : original(device, channel, args),
+    );
+    render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('skillhub.remote.unsupported');
+    const refresh = screen.getByRole('button', { name: 'skillhub.home.refreshLocal' }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    fireEvent.click(refresh);
+    expect(requests('snapshot')).toHaveLength(0);
+    expect(mocks.localScan).not.toHaveBeenCalled();
   });
   it('keeps older Hosts readable without falling back to this computer', async () => {
     const original = mocks.invoke.getMockImplementation()!;
