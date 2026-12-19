@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { PLUGIN_USAGE_READ_INTERVAL_MS, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   clampPluginQuotaPercent,
@@ -15,6 +15,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
@@ -146,6 +147,9 @@ export function PluginEngineUsageChip({
     : peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask);
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
+  const quotaProviderId = pluginEngineProviderId(engineKey);
+  const knownMultiPool = isAntigravityProviderId(providerId ?? quotaProviderId, name);
+  const localAntigravity = knownMultiPool && !deviceId && !hosted;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -155,7 +159,8 @@ export function PluginEngineUsageChip({
     let nextRead = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
-      if (!active || document.hidden || pending || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!active || document.hidden || (localAntigravity && !isWindowShown()) || pending
+        || !isDataOwnerGenerationCurrent(owner)) return;
       clearTimeout(timer);
       const delay = nextRead - Date.now();
       if (delay > 0) {
@@ -202,7 +207,12 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey, localAntigravity]);
+
+  useEffect(() => {
+    if (!localAntigravity || !running || !sessionId) return;
+    return startVisibleInterval(() => refresh.current(), PLUGIN_USAGE_READ_INTERVAL_MS, { triggerOnResume: true });
+  }, [localAntigravity, running, sessionId, targetKey]);
 
   const wasRunning = useRef(running);
   useEffect(() => {
@@ -215,8 +225,6 @@ export function PluginEngineUsageChip({
     [modelId, modelName],
   );
 
-  const quotaProviderId = pluginEngineProviderId(engineKey);
-  const knownMultiPool = isAntigravityProviderId(providerId ?? quotaProviderId, name);
   const hasConcreteModel = Boolean(modelRef?.id && modelRef.id.trim() !== 'default');
 
   const { chipWindows, hasSelectedWindows } = useMemo<{
@@ -696,6 +704,11 @@ export function PluginEngineUsageChip({
             account={account}
             pool={singleAccountPool}
             nowMs={now}
+            updatedAtLabel={localAntigravity && usage.updatedAt && Number.isFinite(usage.updatedAt)
+              ? t('providerShare.insights.updated', {
+                  time: new Intl.DateTimeFormat(i18n.language, { dateStyle: 'short', timeStyle: 'short' }).format(usage.updatedAt),
+                })
+              : undefined}
             routingInfo={routingInfo}
             switchNotice={switchNotice}
             consumptionSummary={consumptionSummary}

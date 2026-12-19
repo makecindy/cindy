@@ -346,7 +346,8 @@ export interface RegisterPluginEnginesIpcOpts {
   remoteUse?: PluginEngineRemoteUseAccess;
   settings?: PluginEngineSettingsAccess;
   accountProviders?: PluginEngineAccountProvidersAccess;
-  readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
+  readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean; active?: boolean }): Promise<unknown>;
+  isLocalTaskRunning?(sessionId: string): boolean;
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
@@ -410,7 +411,10 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
           if (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
           return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true });
         }
-        return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+        return opts.readTaskUsage(key, sessionId, {
+          fallbackToOriginal: isRemote,
+          ...(!isRemote && opts.isLocalTaskRunning?.(sessionId) ? { active: true } : {}),
+        });
       }
     }
     return readPluginHarnessUsage(key, undefined, { reportWorkerFailure: isRemote });
