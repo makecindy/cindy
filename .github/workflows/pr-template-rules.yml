@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/check-pr-template-rules.mjs'
+      - 'scripts/__tests__/check-pr-template-rules.test.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - '.github/workflows/pr-template-rules.yml'
   push:
@@ -11,6 +12,7 @@ on:
       - main
     paths:
       - 'scripts/check-pr-template-rules.mjs'
+      - 'scripts/__tests__/check-pr-template-rules.test.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - '.github/workflows/pr-template-rules.yml'
   workflow_dispatch:
@@ -35,3 +37,6 @@ jobs:
 
       - name: Verify PR template rules
         run: node scripts/check-pr-template-rules.mjs
+
+      - name: Test PR template rules
+        run: node --test scripts/__tests__/check-pr-template-rules.test.mjs
