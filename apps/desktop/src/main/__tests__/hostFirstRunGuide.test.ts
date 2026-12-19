@@ -1,8 +1,11 @@
 import { EventEmitter, once } from 'node:events';
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
-import { findHostIpcEntry, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import type { ModelPageConnection } from '../../shared/officialModelPaging';
-import { createHostIpcProxy } from '../host-ipc-proxy';
+import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy';
+import { createHostWindowRoles } from '../hostWindowRoleCore';
+import { answerSetupWindow, installSetupWindow } from '../setup-migration/setupWindowCore';
 
 const channel = 'setup-migration:first-run-guide';
 const entry = findHostIpcEntry(channel)!;
@@ -65,3 +68,75 @@ it.each(['ready', 'late', 'switch', 'close', 'revoked', 'ticket-revoked', 'repla
     }
   },
 );
+
+it.each(['current', 'detached'])('binds the original frame across guide connection wait and group reads (%s)', async scenario => {
+  const owner = { dataOwnerId: 'account', ownerGeneration: 7, canEnterApp: true };
+  const frame = { url: 'file:///fixture/index.html', parent: null, detached: false, isDestroyed: () => false };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  const win = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
+  const windows = createHostWindowRoles({
+    main: () => win, fromSender: () => win, secondary: () => false, trusted: () => true, shell: url => url === frame.url,
+  });
+  installSetupWindow({
+    owner: () => owner.dataOwnerId,
+    capture: () => ({ document: frame, senderId: 1, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
+    service: { legacyMigrated: () => false, looksNew: async () => true, buildPreview: vi.fn() },
+  });
+  const group = findHostIpcEntry('maker:bot-group:get')!;
+  const entries = [entry, group];
+  const waiting = Promise.withResolvers<ModelPageConnection>();
+  const waitForGuideConnection = vi.fn(() => waiting.promise);
+  const lifetime = new AbortController();
+  const opens: unknown[] = [];
+  const reads: string[] = [];
+  let stream: ModelPageConnection | undefined;
+  const proxy = createHostIpcProxy({
+    baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host', windows,
+    readOwner: () => owner, applyAuthState: vi.fn(), modelConnection: () => stream,
+    waitForGuideConnection,
+    async fetch(url, init) {
+      if (String(url).endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: entries.map(e => ({ channel: e.channel, fingerprint: hostIpcFingerprint(e) })) });
+      const body = JSON.parse(String(init?.body));
+      const document = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
+      if (body.operation === 'open') opens.push(body);
+      if (String(url).endsWith(hostIpcPath(channel))) {
+        await answerSetupWindow({ action: 'open', channel, document, ticket: body.args[0].ticket }, lifetime.signal);
+        return Response.json({ ok: true, result: guide });
+      }
+      if (String(url).endsWith(hostIpcPath(group.channel))) {
+        reads.push(document);
+        return Response.json({ ok: true, result: { ok: true, group: {} } });
+      }
+      return Response.json({ ok: true, result: 'ticket' });
+    },
+  });
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  registerHostIpcProxies({ entries, proxy, ipcMain: { removeHandler: vi.fn(), handle: (name, fn) => handlers.set(name, fn) },
+    admit: { 'trusted-app-renderer': vi.fn(), 'trusted-main-shell-renderer': vi.fn(), 'trusted-main-window-main-frame': vi.fn() } });
+  try {
+    const result = handlers.get(channel)!(event);
+    expect(waitForGuideConnection).toHaveBeenCalledOnce();
+    expect(opens).toHaveLength(0);
+    if (scenario === 'detached') frame.detached = true;
+    stream = { id: 'stream', instance: 'host', signal: lifetime.signal, owner };
+    windows.ready({ streamId: stream.id, signal: lifetime.signal, windowChallenge: 'A'.repeat(43), subscribe: vi.fn() });
+    waiting.resolve(stream);
+    if (scenario === 'detached') {
+      await expect(result).rejects.toThrow('Original Host window retired');
+      expect(opens).toHaveLength(0);
+      return;
+    }
+    expect(await result).toEqual(guide);
+    await handlers.get(group.channel)!(event, 'group');
+    await handlers.get(group.channel)!(event, 'group');
+    expect(reads).toEqual([expect.any(String), reads[0]]);
+    expect(opens).toEqual([expect.objectContaining({ windowBinding: expect.objectContaining({
+      documentId: reads[0], windowRole: 'main', streamId: stream.id, proof: expect.any(String),
+    }) })]);
+  } finally {
+    sender.emit('destroyed');
+    lifetime.abort();
+  }
+});

@@ -50,6 +50,12 @@ When you connect from another computer, the viewer may show the last frame while
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
+## Choose whether to enable lock screen control on Windows
+
+Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
+
+If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+
 ## Open a submenu that requires hovering on a phone
 
 If tapping a menu item doesn’t open its submenu, go to **Controls → Input mode → Trackpad**. Slide your finger to move the pointer onto the item and pause without tapping. When the submenu opens, slide the pointer to the option you want and tap once.
