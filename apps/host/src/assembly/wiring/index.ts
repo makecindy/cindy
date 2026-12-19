@@ -1,3 +1,4 @@
+import { wireAnalytics, type AnalyticsServices } from './analytics.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
@@ -62,6 +63,7 @@ type HostWiringServices =
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
+  & AnalyticsServices
   & Wave4ImSettingsServices
   & Wave4MaintenanceServices
   & Wave4MarketServices
@@ -86,6 +88,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireProfileModels(ports),
     ...wireCore(ports),
     ...wireAccountsCompanions(ports),
+    ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
