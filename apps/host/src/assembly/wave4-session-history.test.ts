@@ -84,10 +84,11 @@ async function fixture(context: TestContext) {
   const created: Session[] = [];
   const maker = new (class extends Maker {
     override async createSession(...[opts, , observer]: Parameters<Maker['createSession']>) {
-      assert.deepEqual([opts.id, opts.agentKind, opts.workingDir, opts.resumeSessionId], ['source', 'pi', repo, 'source-native']);
+      assert.ok(opts.id === 'source' || opts.id === 'other');
+      assert.deepEqual([opts.agentKind, opts.workingDir, opts.resumeSessionId], ['pi', repo, opts.id + '-native']);
       observer?.assertStartCurrent();
       state.starts++;
-      const session = makeSession();
+      const session = makeSession(opts.id);
       created.push(session);
       this.activeSessions.set(session.id, session);
       observer?.onCreated?.(session);
@@ -95,13 +96,13 @@ async function fixture(context: TestContext) {
       return session;
     }
   })({ agents: {}, logger } as ConstructorParameters<typeof Maker>[0]);
-  const makeSession = () => {
+  const makeSession = (id: string) => {
     let ended = (_: IteratorResult<never>) => {};
     const session: Session = new Session({
-      id: 'source', agentKind: 'pi', workDir: repo, logger, turnStallMs: 0,
+      id, agentKind: 'pi', workDir: repo, logger, turnStallMs: 0,
       capabilities: { sessionTree: { supported: true } } as Session['capabilities'],
       handle: {
-        id: 'source-native',
+        id: id + '-native',
         setInteractionResolver() {},
         events: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(resolve => { ended = resolve; }) }) }),
         async getSessionTree() {
@@ -111,7 +112,7 @@ async function fixture(context: TestContext) {
         },
         async close() {
           ended({ done: true, value: undefined });
-          if (maker.getSession('source') === session) Reflect.get(maker, 'activeSessions').delete('source');
+          if (maker.getSession(id) === session) Reflect.get(maker, 'activeSessions').delete(id);
         },
       } as unknown as ConstructorParameters<typeof Session>[0]['handle'],
     });
@@ -252,6 +253,45 @@ test('two original windows share one cold restore, borrowed tickets and holds re
     context.diagnostic('slow fs seed=' + trace.seed + ' max observed ms=' + Math.max(...trace.first));
   }
 });
+
+for (const channel of [tree, preview]) {
+  for (const cut of ['none', 'retire', 'account'] as const) {
+    test(`same document ${cut === 'none' ? 'keeps' : 'rejects'} a pending ${channel} after a second history call finishes (${cut})`,
+      { timeout }, async context => {
+        const f = await fixture(context);
+        if (channel === preview) commitChange(f.repo);
+        const a = await f.window();
+        const before = f.history();
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        f.state.onStart = async () => {
+          f.state.onStart = async () => {};
+          started.resolve();
+          await release.promise;
+        };
+        const first = a.call(channel, channel === tree ? ['source'] : ['source', 'q']);
+        try {
+          await started.promise;
+          assert.deepEqual(await result(a.call(tree, ['other'])), shape);
+          if (cut === 'retire') assert.equal((await a.retire()).status, 200);
+          if (cut === 'account') commitVolatileAppSession('cloud', 'successor', true);
+        } finally {
+          release.resolve();
+        }
+        if (cut === 'none') {
+          const reply = await result(first);
+          if (channel === tree) assert.deepEqual(reply, shape);
+          else assert.equal(reply.canRewind, true);
+        } else {
+          assert.notEqual((await first).status, 200);
+          assert.equal(f.live(), undefined);
+        }
+        assert.equal(f.state.starts, 2);
+        assert.deepEqual(f.history(), before);
+        if (cut === 'account') commitVolatileAppSession('cloud', 'fixture', true);
+      });
+  }
+}
 
 test('a cold preview closes only its own runtime and never rewrites the task history', { timeout }, async context => {
   const f = await fixture(context);

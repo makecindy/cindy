@@ -26,7 +26,7 @@ export interface SessionHistoryCall {
 }
 
 export function createSessionHistoryReads(ports: SessionHistoryReadPorts) {
-  const windows = new Map<string, SessionHistoryCall>();
+  const callsByRequest = new WeakMap<HostIpcHandlerContext, SessionHistoryCall>();
   const runtime = createHistoryReadRuntime({
     ...ports,
     executor: () => ports.executor(),
@@ -35,9 +35,9 @@ export function createSessionHistoryReads(ports: SessionHistoryReadPorts) {
       if (!executor) throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
       return executor.readSession(id);
     },
-    isDocumentCurrent(document) {
-      const call = windows.get(document);
-      if (!call) return false;
+    isDocumentCurrent(document, ctx) {
+      const call = callsByRequest.get(ctx);
+      if (!call || call.document !== document || call.signal.aborted) return false;
       try { call.assertCurrent(); return true; } catch { return false; }
     },
   });
@@ -45,11 +45,8 @@ export function createSessionHistoryReads(ports: SessionHistoryReadPorts) {
     if (!isSessionHistoryReadChannel(channel) || call.request.callerDocument !== call.document)
       throwIpcError('PERMISSION_DENIED', 'Task history caller changed');
     call.assertCurrent();
-    const previous = windows.get(call.document);
-    windows.set(call.document, call);
-    if (previous !== call) call.signal.addEventListener('abort', () => {
-      if (windows.get(call.document) === call) windows.delete(call.document);
-    }, { once: true });
-    return runtime[channel](args, { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent });
+    const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent };
+    callsByRequest.set(ctx, call);
+    return runtime[channel](args, ctx);
   };
 }
