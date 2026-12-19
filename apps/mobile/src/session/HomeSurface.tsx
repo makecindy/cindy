@@ -348,6 +348,7 @@ import {
 } from '@cindy/maker-shared/project-order-sync';
 import {
   buildHomeSections,
+  buildPinnedHomeSections,
   movePinnedItem,
   orderedPinnedItems,
   reorderPinnedItemByDropIndex,
@@ -702,8 +703,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (next) => saveHomeCollapse({ sharedCollapsed: next }));
   const sidebarNavigation = embedded || sessionPaneLayout(homeGeometry).persistent;
   const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });
-  const navigationHost = useRef({ onSelectSession });
-  navigationHost.current = { onSelectSession };
+  const navigationHost = useRef({ onSelectSession, currentSessionId });
+  navigationHost.current = { onSelectSession, currentSessionId };
   const router = useRouter();
   const { width: windowWidth, height: screenHeight } = useWindowDimensions();
   const screenWidth = width ?? windowWidth;
@@ -3237,7 +3238,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
     () => {
-      const regular = buildHomeSections(homeForTaskList, groupByProject, pinnedCollapsed, {
+      if (inboxSectionsRaw) {
+        return [
+          ...buildPinnedHomeSections(homeForTaskList.pinned, pinnedCollapsed, { pinnedSort, pinnedOrder }),
+          ...inboxSectionsRaw.map(section => inboxCollapsed.has(section.key) ? { ...section, data: [] } : section),
+        ];
+      }
+      return buildHomeSections(homeForTaskList, groupByProject, pinnedCollapsed, {
         groupDevice: groupByDevice,
         pinnedSort,
         pinnedOrder,
@@ -3252,12 +3259,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         projectOrder: displayedProjectOrder,
         sortBy,
       });
-      return inboxSectionsRaw
-        ? [
-            ...regular.filter(section => section.key === 'pinned'),
-            ...inboxSectionsRaw.map(section => inboxCollapsed.has(section.key) ? { ...section, data: [] } : section),
-          ]
-        : regular;
     },
     [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
       homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
@@ -3321,17 +3322,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       title: null,
     }];
   }, [homeSections, searchResults, indexedSearch.status, searchQuery, selectedDeviceId]);
-  if (displayedProjectOrder !== 'custom') {
-    visualProjectKeysRef.current = sections.flatMap((section) => section.data)
-      .filter((row): row is Extract<HomeRow, { kind: 'project' }> => row.kind === 'project')
-      .map((row) => row.project.key);
-  }
   const visibleProjectKeys = useMemo(
     () => sections.flatMap((section) => section.data)
       .filter((row): row is Extract<HomeRow, { kind: 'project' }> => row.kind === 'project')
       .map((row) => row.project.key),
     [sections],
   );
+  if (displayedProjectOrder !== 'custom') visualProjectKeysRef.current = visibleProjectKeys;
 
   useFocusEffect(
     useCallback(() => {
@@ -3520,7 +3517,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       item = { ...item, session: worker };
     }
     const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
-    if (target && target.sessionId !== currentSessionId && !target.focusClientId) startSessionOpen(target, pressedAt);
+    if (target && target.sessionId !== navigationHost.current.currentSessionId && !target.focusClientId) startSessionOpen(target, pressedAt);
     if (navigationHost.current.onSelectSession) {
       navigationHost.current.onSelectSession(item);
       return;
@@ -3532,7 +3529,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
     rememberTask(href);
     guardedPush(href);
-  }, [currentSessionId, guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+  }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
 
   const homePriorityItemsRef = useRef(homePriorityItems);
   homePriorityItemsRef.current = homePriorityItems;

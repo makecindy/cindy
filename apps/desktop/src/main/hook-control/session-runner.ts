@@ -1893,7 +1893,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment, req.uploadAttachment?.maxBytes)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {

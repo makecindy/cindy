@@ -17,7 +17,7 @@ const loaded: AddKeyToAgentResult = { success: true, failureReason: null, errorH
 
 async function agentServer(root: string) {
   const pipe = process.platform === 'win32';
-  const address = pipe ? String.raw`\\.\pipe\cindy-key-action-` + randomUUID() : path.join(root, 'agent.sock');
+  const address = pipe ? String.raw`\\.\pipe\cindy-key-action-` + randomUUID() : path.join(root, 'a');
   const received: string[] = [];
   const errors: Error[] = [];
   let generation = 0;
@@ -70,7 +70,7 @@ function send(address: string, text: string) {
 }
 
 async function fixture(options: { session?: boolean; unverified?: boolean } = {}) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'key-action-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ka-')));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'home'));
   const directory = path.join(root, 'home', '.ssh');

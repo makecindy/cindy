@@ -170,9 +170,11 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  retentionV2?: boolean;
   downloadFile?: McpAppsHostDeps['downloadFile'];
   disposeDocument?: McpAppsHostDeps['disposeDocument'];
   peerPluginInstances?: string[];
+  customMcpPeer?: boolean;
   viewState?: McpAppsHostDeps['viewState'];
   localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
@@ -238,6 +240,10 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     const peerConfig = { ...config, id: 'plugin-' + instance, plugin: { ...config.plugin, instance } };
     return [peerConfig.id, { ...connectionStub, config: peerConfig } as unknown as AppConnection] as const;
   }));
+  if (options.customMcpPeer) {
+    const custom = { ...config, id: 'custom-mcp', plugin: undefined };
+    peerConnections.set(custom.id, { ...connectionStub, config: custom } as unknown as AppConnection);
+  }
   const outgoing: JSONRPCMessage[] = [];
   const connect = AppBridge.prototype.connect;
   vi.spyOn(AppBridge.prototype, 'connect').mockImplementation(function (
@@ -258,6 +264,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     return card;
   });
   const host = new McpAppsHost({
+    retentionV2: options.retentionV2,
     owner: () => owner,
     config: id => enabled ? peerConnections.get(id)?.config ?? (id === config.id ? config : undefined) : undefined,
     readCard,
@@ -1908,15 +1915,21 @@ it('rejects a waiting poll when normal close drops queued work', async () => {
   expect(f.methods.callTool).not.toHaveBeenCalled();
 });
 
-it.each([
+const retentionModes = [false, true].map(retentionV2 => ({ retentionV2 }));
+
+function withRetentionModes<T extends object>(scenarios: T[]) {
+  return retentionModes.flatMap(mode => scenarios.map(scenario => ({ ...scenario, ...mode })));
+}
+
+it.each(withRetentionModes([
   { windowHidden: false, resource: false, duration: 5_000 },
   { windowHidden: true, resource: false, duration: 30_000 },
   { windowHidden: true, resource: true, duration: 60_000 },
-])('matches the Host retention deadline from the original departure ($duration ms)', async input => {
+]))('matches the Host retention deadline from the original departure ($duration ms, v2=$retentionV2)', async input => {
   const disposeDocument = vi.fn();
   const caller = 'renderer:1';
   const f = await fixture(caller, true, undefined, {
-    uninitialized: true, disposeDocument,
+    uninitialized: true, disposeDocument, retentionV2: input.retentionV2,
     localPluginEnvironment: () => ({
       read: () => ({ region: 'global', window: { visible: !input.windowHidden, focused: !input.windowHidden } }),
       subscribe: () => () => {},
@@ -1953,13 +1966,17 @@ it.each([
   expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(viewId);
 });
 
-it('matches desktop plugin eviction and leaves custom MCP outside the Host pool', async () => {
+it.each(retentionModes)('matches desktop plugin eviction and leaves custom MCP outside the Host pool (v2=$retentionV2)', async ({ retentionV2 }) => {
   const disposeDocument = vi.fn();
   const firstCaller = 'renderer:1';
   const f = await fixture(firstCaller, true, undefined, {
-    uninitialized: true, peerPluginInstances: ['second', 'third'], disposeDocument,
+    uninitialized: true, peerPluginInstances: ['second', 'third'], disposeDocument, retentionV2, customMcpPeer: true,
   });
-  const custom = await fixture('renderer:2', false, undefined, { uninitialized: true });
+  const customConfig = f.peerConfigs[2];
+  const custom = await f.host.openResource('renderer:2', 'task', {
+    id: 'form', title: 'Form', serverId: customConfig.id, serverRevision: appServerRevision(customConfig),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {});
   vi.useFakeTimers();
   const offscreenSince = Date.now();
   let retained: readonly McpAppRetentionEntry[] = [];
@@ -1978,7 +1995,7 @@ it('matches desktop plugin eviction and leaves custom MCP outside the Host pool'
     return { decision, reply };
   };
   const first = await register(f.host, f.viewId, firstCaller, true, offscreenSince - 10);
-  const ignored = await register(custom.host, custom.viewId, 'renderer:2', false, offscreenSince - 50);
+  const ignored = await register(f.host, custom.viewId, 'renderer:2', false, offscreenSince - 50);
   expect(ignored.decision.reply).toBe('resume');
   await expect(ignored.reply).resolves.toBe(false);
   const [second, third] = await Promise.all(['renderer:2', 'renderer:3'].map((caller, index) => {
@@ -2002,9 +2019,9 @@ it('matches desktop plugin eviction and leaves custom MCP outside the Host pool'
   expect(disposeDocument.mock.calls.map(([id]) => id)).toEqual([f.viewId, third.viewId]);
 });
 
-it.each([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4 }])(
-  'matches admission at the $caller limit and counts an evicted view until disposal', async ({ caller, limit }) => {
-    const f = await fixture(caller, true, undefined, { uninitialized: true });
+it.each(withRetentionModes([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4 }]))(
+  'matches admission at the $caller limit and counts an evicted view until disposal (v2=$retentionV2)', async ({ caller, limit, retentionV2 }) => {
+    const f = await fixture(caller, true, undefined, { uninitialized: true, retentionV2 });
     vi.useFakeTimers();
     const open = (id: string) => f.host.open(caller, 'task', id, {});
     const admission = (mountedForCaller: number, waiting = false) => decideMcpAppViewSlot([], {
@@ -2038,13 +2055,49 @@ it.each([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4
   },
 );
 
-it.each(['reply', 'timeout', 'owner switch'])('matches saved drafts and actual disposal during retained close with %s', async ending => {
+it.each(retentionModes)('evicts the least recently used retained view when the foreground asks for a slot (v2=$retentionV2)', async ({ retentionV2 }) => {
+  const caller = 'renderer:1';
+  const sessionId = 'task';
+  const disposeDocument = vi.fn();
+  const f = await fixture(caller, true, undefined, { uninitialized: true, retentionV2, disposeDocument });
+  const open = (id: string) => f.host.open(caller, sessionId, id, {});
+  const older = await open('older-interaction');
+  for (let index = 2; index < 16; index++) await open(String(index));
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  vi.useFakeTimers();
+  const since = Date.now();
+  const observeRelease = vi.fn();
+  for (const [viewId, lastInteractionAt] of [[f.viewId, since - 1], [older.viewId, since - 10]] as const) {
+    await f.host.setSuspended(caller, sessionId, viewId, true);
+    void f.host.waitForRetentionRelease(caller, sessionId, viewId, since, false, lastInteractionAt)
+      .then(evicted => observeRelease(viewId, evicted));
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).not.toHaveBeenCalled();
+
+  const stop = f.host.requestRetainedViewSlot(caller);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).toHaveBeenCalledExactlyOnceWith(older.viewId, true);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  await f.host.teardown(caller, sessionId, older.viewId);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(older.viewId);
+  await expect(open('foreground')).resolves.toHaveProperty('viewId');
+  await f.host.setSuspended(caller, sessionId, f.viewId, false);
+  expect(observeRelease.mock.calls).toEqual([[older.viewId, true], [f.viewId, false]]);
+  stop();
+});
+
+it.each(withRetentionModes(['reply', 'timeout', 'owner switch'].map(ending => ({ ending }))))(
+  'matches saved drafts and actual disposal during retained close with $ending (v2=$retentionV2)', async ({ ending, retentionV2 }) => {
   let visible = true;
   const caller = 'renderer:1';
   const save = vi.fn(async () => {});
   const disposeDocument = vi.fn();
   const f = await fixture(caller, true, undefined, {
-    disposeDocument, viewState: () => ({ read: async () => null, save }),
+    disposeDocument, retentionV2, viewState: () => ({ read: async () => null, save }),
     localPluginEnvironment: () => ({
       read: () => ({ region: 'global', window: { visible, focused: visible } }), subscribe: () => () => {},
     }),
@@ -2107,11 +2160,11 @@ it.each(['reply', 'timeout', 'owner switch'])('matches saved drafts and actual d
   expect(releases).toBe(1);
 });
 
-it('matches the single latest buffered save on ordinary offscreen teardown', async () => {
+it.each(retentionModes)('matches the single latest buffered save on ordinary offscreen teardown (v2=$retentionV2)', async ({ retentionV2 }) => {
   const caller = 'renderer:1';
   const save = vi.fn(async () => {});
   const disposeDocument = vi.fn();
-  const f = await fixture(caller, true, undefined, { disposeDocument, viewState: () => ({ read: async () => null, save }) });
+  const f = await fixture(caller, true, undefined, { disposeDocument, retentionV2, viewState: () => ({ read: async () => null, save }) });
   vi.useFakeTimers();
   await f.host.setSuspended(caller, 'task', f.viewId, true);
   const drafts = [{ draft: 'first' }, { draft: 'latest' }];

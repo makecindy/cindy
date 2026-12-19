@@ -225,6 +225,46 @@ describe('runPruneCompanionHotWindow', () => {
       rewindAt: 56 * DAY_MS,
     });
     seedMessage(db, { id: 'keep-tombstone', sessionId: 's1', role: 'message_tombstone', content: '', createdAt: 56 * DAY_MS });
+    seedMessage(db, { id: 'keep-tool-use', sessionId: 's1', role: 'tool_use', content: JSON.stringify({ name: 'bash', input: { command: 'echo old' } }), createdAt: 57 * DAY_MS });
+    seedMessage(db, { id: 'keep-tool-result', sessionId: 's1', role: 'tool_result', content: JSON.stringify({ content: 'old output' }), createdAt: 58 * DAY_MS });
+    seedMessage(db, { id: 'keep-ask-user', sessionId: 's1', role: 'ask_user', content: JSON.stringify({ question: 'continue?', answers: { q1: 'yes' } }), createdAt: 59 * DAY_MS });
+    seedMessage(db, { id: 'keep-plan-review', sessionId: 's1', role: 'plan_review', content: JSON.stringify({ plan: 'old plan' }), createdAt: 60 * DAY_MS });
+    seedMessage(db, {
+      id: 'keep-commentary',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'old commentary',
+      agentMeta: JSON.stringify({ assistantPhase: 'commentary' }),
+      createdAt: 61 * DAY_MS,
+    });
+    seedMessage(db, {
+      id: 'keep-subagent',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'old subagent reply',
+      agentMeta: JSON.stringify({ parentToolUseId: 'toolu_abc' }),
+      createdAt: 62 * DAY_MS,
+    });
+    seedMessage(db, { id: 'keep-direct', clientId: 'chat-direct:x', sessionId: 's1', role: 'assistant', content: 'direct cloud row', createdAt: 63 * DAY_MS });
+    seedMessage(db, { id: 'keep-history', clientId: 'cloud-history:x', sessionId: 's1', role: 'user', content: 'imported cloud history', createdAt: 64 * DAY_MS });
+    seedMessage(db, { id: 'keep-synthetic', sessionId: 's1', role: 'user', content: '[UI_ACTION_TRIGGER] The previous turn errored', createdAt: 65 * DAY_MS });
+    seedMessage(db, {
+      id: 'keep-hidden-input',
+      sessionId: 's1',
+      role: 'user',
+      content: 'auto resume input',
+      agentMeta: JSON.stringify({ autoResume: true }),
+      createdAt: 66 * DAY_MS,
+    });
+    seedMessage(db, {
+      id: 'keep-failed-sampling',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'failed attempt',
+      agentMeta: JSON.stringify({ failedSamplingAttempt: { at: 1 } }),
+      createdAt: 67 * DAY_MS,
+    });
+    seedMessage(db, { id: 'keep-empty', sessionId: 's1', role: 'assistant', content: '', createdAt: 68 * DAY_MS });
     seedMessage(db, { id: 'del-at-mirror-a', sessionId: 's1', role: 'assistant', content: 'at mirror cursor a', createdAt: mirrorAt });
     seedMessage(db, { id: 'keep-at-mirror-z', sessionId: 's1', role: 'assistant', content: 'past mirror cursor z', createdAt: mirrorAt });
     seedMessage(db, { id: 'keep-post-mirror', sessionId: 's1', role: 'user', content: 'after mirror cursor', createdAt: 110 * DAY_MS });
@@ -248,59 +288,55 @@ describe('runPruneCompanionHotWindow', () => {
     db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-2', 'h2', 'message', 'cid-del-user', 1)").run();
     db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-keep', 'h3', 'bot-avatar', 'del-user', 1)").run();
 
-    const first = runPruneCompanionHotWindow(db, {
-      sessionId: 's1',
-      mirrorCreatedAt: mirrorAt,
-      mirrorId: 'del-at-mirror-a',
-      minCreatedAt: since,
-      keepAfterMs,
-      keepVisibleMessages: 3,
-      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
-      batchSize: 3,
-    });
-    expect(first.deletedCount).toBe(2);
-    expect(first.skippedGate6Count).toBe(1);
-    expect(first.hasMore).toBe(true);
-    expect(first.maxDeletedCreatedAt).toBe(51 * DAY_MS);
-
-    const second = runPruneCompanionHotWindow(db, {
-      sessionId: 's1',
-      mirrorCreatedAt: mirrorAt,
-      mirrorId: 'del-at-mirror-a',
-      minCreatedAt: since,
-      keepAfterMs,
-      keepVisibleMessages: 3,
-      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
-      batchSize: 3,
-      afterCursor: first.nextCursor!,
-    });
-    expect(second.deletedCount).toBe(1);
-    expect(second.skippedGate6Count).toBe(2);
-    expect(second.hasMore).toBe(true);
-    expect(second.maxDeletedCreatedAt).toBe(mirrorAt);
-
-    const third = runPruneCompanionHotWindow(db, {
-      sessionId: 's1',
-      mirrorCreatedAt: mirrorAt,
-      mirrorId: 'del-at-mirror-a',
-      minCreatedAt: since,
-      keepAfterMs,
-      keepVisibleMessages: 3,
-      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
-      batchSize: 3,
-      afterCursor: second.nextCursor!,
-    });
-    expect(third.deletedCount).toBe(0);
-    expect(third.hasMore).toBe(false);
+    const batches: Array<ReturnType<typeof runPruneCompanionHotWindow>> = [];
+    let afterCursor: ReturnType<typeof runPruneCompanionHotWindow>['nextCursor'] = null;
+    for (let i = 0; i < 10; i += 1) {
+      const result = runPruneCompanionHotWindow(db, {
+        sessionId: 's1',
+        mirrorCreatedAt: mirrorAt,
+        mirrorId: 'del-at-mirror-a',
+        minCreatedAt: since,
+        keepAfterMs,
+        keepVisibleMessages: 3,
+        maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+        batchSize: 3,
+        ...(afterCursor ? { afterCursor } : {}),
+      });
+      batches.push(result);
+      afterCursor = result.nextCursor;
+      if (!result.hasMore) break;
+    }
+    expect(batches.map(result => [result.deletedCount, result.skippedGate6Count, result.hasMore])).toEqual([
+      [1, 2, true],
+      [0, 3, true],
+      [0, 3, true],
+      [0, 3, true],
+      [1, 0, false],
+    ]);
+    expect(batches.reduce((sum, result) => sum + result.deletedCount, 0)).toBe(2);
+    expect(batches.at(-1)?.maxDeletedCreatedAt).toBe(mirrorAt);
 
     const remainingIds = (db.prepare('SELECT id FROM messages ORDER BY created_at ASC, id ASC').all() as Array<{ id: string }>).map(r => r.id);
     expect(remainingIds).toEqual([
       'pre-since',
+      'del-tool',
       'keep-private',
       'keep-pending',
       'keep-oversized',
       'keep-rewound',
       'keep-tombstone',
+      'keep-tool-use',
+      'keep-tool-result',
+      'keep-ask-user',
+      'keep-plan-review',
+      'keep-commentary',
+      'keep-subagent',
+      'keep-direct',
+      'keep-history',
+      'keep-synthetic',
+      'keep-hidden-input',
+      'keep-failed-sampling',
+      'keep-empty',
       'keep-at-mirror-z',
       'keep-post-mirror',
       'ctx-rebuild',
@@ -403,6 +439,14 @@ describe('runPruneCompanionHotWindow', () => {
         }
         seedDb.prepare(
           `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('old-tool-use', 'cid-old-tool-use', 's-worker', 'tool_use', ?, ?)`,
+        ).run(JSON.stringify({ name: 'bash', input: { command: 'echo old' } }), 14 * DAY_MS);
+        seedDb.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('old-ask-user', 'cid-old-ask-user', 's-worker', 'ask_user', ?, ?)`,
+        ).run(JSON.stringify({ question: 'continue?', answers: { q1: 'yes' } }), 15 * DAY_MS);
+        seedDb.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
            VALUES ('ctx-w', 'cid-ctx-w', 's-worker', 'context_rebuild', 'rebuild', ?)`,
         ).run(150 * DAY_MS);
         for (let i = 0; i < 4; i += 1) {
@@ -440,7 +484,7 @@ describe('runPruneCompanionHotWindow', () => {
       const verifyDb = new Database(dbPath, { readonly: true });
       try {
         const ids = (verifyDb.prepare('SELECT id FROM messages ORDER BY created_at ASC').all() as Array<{ id: string }>).map(r => r.id);
-        expect(ids).toEqual(['ctx-w', 'hot-0', 'hot-1', 'hot-2', 'hot-3']);
+        expect(ids).toEqual(['old-tool-use', 'old-ask-user', 'ctx-w', 'hot-0', 'hot-1', 'hot-2', 'hot-3']);
         expect(verifyDb.prepare("SELECT list_message_count FROM sessions WHERE id = 's-worker'").pluck().get()).toBeNull();
       } finally {
         verifyDb.close();
