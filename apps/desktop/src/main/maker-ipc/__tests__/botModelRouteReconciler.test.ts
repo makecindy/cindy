@@ -420,6 +420,17 @@ describe('permanent Bot model selection', () => {
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });
+  it('limits empty-chain previews without overrides to a confirmed local ACP route', async () => {
+    const h = harness();
+    h.state.chain = [];
+    expect(await h.reconcile.preview('canonical')).toBeNull();
+    const current = { ...h.state.current, agentKind: 'acp' as const, agentDeviceId: null };
+    h.read.mockResolvedValueOnce({ ...h.state, current });
+    expect(await h.reconcile.preview('canonical')).toEqual(current);
+    h.read.mockResolvedValueOnce({ ...h.state, current: { ...current, agentDeviceId: 'other-device' } });
+    expect(await h.reconcile.preview('canonical')).toBeNull();
+    expect(h.apply).not.toHaveBeenCalled();
+  });
   describe.each(['paused', 'no-enabled-model'] as const)('after a temporarily %s profile', (unavailable) => {
     it.each([
       { pending: false, changed: false },

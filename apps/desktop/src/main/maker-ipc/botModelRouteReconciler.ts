@@ -351,8 +351,10 @@ export function createBotModelRouteReconciler(deps: {
       await inFlight.get(sessionId);
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
-      if (!state?.chain.length) {
-        return state?.hasRuntimeOverride ? state.next ?? state.current : null;
+      if (!state) return null;
+      if (!state.chain.length) {
+        if (state.hasRuntimeOverride) return state.next ?? state.current;
+        return state.current.agentKind === 'acp' && !state.current.agentDeviceId ? state.current : null;
       }
       let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
         ? '' : configured.get(sessionId);

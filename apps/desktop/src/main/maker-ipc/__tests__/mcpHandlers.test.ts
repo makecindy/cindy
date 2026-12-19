@@ -219,7 +219,7 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.listMcpServers).not.toHaveBeenCalled();
   });
 
-  it('reads the catalog of a partner without a model chain through the real route resolution', async () => {
+  it.each([true, false])('reads the local ACP catalog without a model chain (runtime override: %s)', async (hasRuntimeOverride) => {
     mountDb();
     const harness = new IpcHarness();
     const reconcile = createBotModelRouteReconciler({
@@ -227,7 +227,7 @@ describe('mcp:custom:* CRUD handlers', () => {
       read: async () => ({
         chain: [],
         current: { agentKind: 'acp', model: 'plugin-model', providerId: null, effort: null, fastMode: false },
-        hasRuntimeOverride: true,
+        hasRuntimeOverride,
       }),
       apply: async () => undefined,
     });
