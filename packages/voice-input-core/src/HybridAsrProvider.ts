@@ -228,13 +228,13 @@ export class HybridAsrProvider implements AsrProvider {
     if (token !== this.runToken || this.stopped) return;
 
     const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
-    let localConfirmedAtStop = false;
     if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest
       || (cloudMayBeBehind && cloudBehindLocal(this.cloudLatest, this.localLatest))) {
-      const localOutcome = await localFlush;
+      await localFlush;
       if (token !== this.runToken || this.stopped) return;
-      localConfirmedAtStop = localOutcome === 'ok' && this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
     }
+    // A local final that arrived during this stop counts even if its flush later timed out or errored.
+    const localConfirmedAtStop = this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
 
     const cloudText = this.cloudLatest?.text.trim();
     const localText = !this.localFailed && this.localLatest?.text.trim();

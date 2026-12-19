@@ -276,6 +276,31 @@ describe('HybridAsrProvider', () => {
     expect(submitted).toEqual([text]);
   });
 
+  it('uses a local final that arrived during stop even when its flush times out', async () => {
+    const cloud = new FakeAsrProvider();
+    const local = new FakeAsrProvider();
+    const complete = '明天上午开会记得带电脑。';
+    local.flushImpl = async () => {
+      local.emit({ type: 'stable', text: complete, at: 70 });
+      await new Promise<void>(() => undefined);
+    };
+    const hybrid = new HybridAsrProvider({ cloud, local, localFlushBudgetMs: 20 });
+    const submitted: string[] = [];
+    const controller = new VoiceInputController({
+      asr: hybrid,
+      logger: new VoiceTimelineLogger(() => undefined),
+      callbacks: {
+        onDraftChanged: () => undefined,
+        onSubmitted: value => { submitted.push(value); return undefined; },
+      },
+    });
+    await controller.start();
+    local.emit({ type: 'partial', text: '明天上午开会记得带电脑', at: 10 });
+    cloud.emit({ type: 'stable', text: '明天上午', at: 20 });
+    await controller.stop();
+    expect(submitted).toEqual([complete]);
+  });
+
   it.each(['partial', 'stable'] as const)('waits for the longer local final if cloud leaves a pre-stop %s prefix', async type => {
     vi.useFakeTimers();
     const cloud = new FakeAsrProvider();
