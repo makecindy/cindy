@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AndroidConfig } from "expo/config-plugins";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -101,6 +102,24 @@ describe("incoming share native file ownership", () => {
     expect(patched).toContain("NSFileCoordinator().coordinate(readingItemAt: url, options: []");
     expect(patched).toContain("streamCopyFile(from: resolved, to: destinationURL)");
     expect(patched).toContain("try? FileManager.default.removeItem(at: directory)");
+  });
+
+  it("keeps Android share intake alive across split-screen size changes and rotation", async () => {
+    const { manifest } = await AndroidConfig.Manifest.readAndroidManifestAsync(
+      join(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../modules/cindy-incoming-share/android/src/main/AndroidManifest.xml",
+      ),
+    );
+    const intake = manifest.application?.flatMap((app) => app.activity ?? [])
+      .find((activity) => activity.$["android:name"] === "app.cindy.incomingshare.IncomingShareActivity");
+    expect(intake?.$["android:configChanges"]?.split("|").sort()).toEqual([
+      "keyboardHidden",
+      "orientation",
+      "screenLayout",
+      "screenSize",
+      "smallestScreenSize",
+    ]);
   });
 
   it("resolves Android deep-link scheme from Expo config without hardcoding one region", () => {
