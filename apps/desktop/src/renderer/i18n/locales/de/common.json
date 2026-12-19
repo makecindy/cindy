@@ -1364,12 +1364,14 @@
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
     "windowsready": "Für diesen Cindy-Prozess aktiviert. Für den Neustart von Cindy ist erneut eine Administratorberechtigung erforderlich.",
-    "windowsmissing": "Steuerung des Sperrbildschirms und von Administratorabfragen erlauben. Eine Administratorautorisierung ist erforderlich.",
+    "windowsmissing": "Der normale Desktop benötigt keine weitere Freigabe. Für Sperrbildschirm und Administratorabfragen ist auf diesem PC eine Administratorfreigabe nötig. Nach einem Neustart oder Update von Cindy ist sie erneut erforderlich.",
     "windowsinstallRequired": "Cindy konnte sein Installationsverzeichnis nicht finden. Starte Cindy neu und versuche es erneut.",
-    "windowsunavailable": "Der Systemdienst ist nicht verfügbar. Installiere Cindy neu und versuche es erneut.",
+    "windowsunavailable": "Der Zugriff auf den Sperrbildschirm konnte nicht geprüft werden. Erneut prüfen.",
     "windowsEnable": "Autorisieren",
     "windowsDisable": "Dienst entfernen",
     "windowsError": "Die Autorisierung wurde nicht abgeschlossen. Versuche es auf diesem Computer erneut.",
+    "windowsSettingsError": "Die Remotedesktopeinstellung konnte nicht bestätigt werden. Bitte erneut versuchen.",
+    "windowsRemovalError": "Das Entfernen des Dienstes zur Sperrbildschirmsteuerung konnte nicht bestätigt werden.",
     "windowsErrorDetail": "Fehlercode {{code}}",
     "permissionsTitle": "Remotedesktop-Berechtigungen",
     "permissionsIntro": "Erlaube auf dem gesteuerten Mac die Bildschirmaufnahme, um den Schreibtisch zu sehen. Für Tastatur und Maus muss {{app}} auch Apps steuern dürfen. Cindy prüft die Freigaben automatisch.",
@@ -1469,11 +1471,24 @@
       "checkFailed": "Dieser Computer konnte nicht überprüft werden. Prüfe seine Netzwerkverbindung.",
       "checkInterrupted": "Der Status dieses Computers konnte gerade nicht bestätigt werden. Beim nächsten Aufruf wird er erneut überprüft.",
       "unresponsive": "Dieser Computer reagiert derzeit nicht. Sobald er wieder reagiert, wird er automatisch erneut überprüft.",
-      "screenRecordingRequired": "Öffne auf dem entfernten Mac Systemeinstellungen → Datenschutz & Sicherheit und erlaube die Bildschirmaufnahme für Cindy. Öffne Cindy erneut, wenn du dazu aufgefordert wirst.",
+      "screenRecordingRequired": "Erlaube auf dem entfernten Mac der in der Anleitung zum Fernzugriff genannten App die Bildschirmaufnahme. Öffne die App erneut, falls du dazu aufgefordert wirst.",
       "noDisplay": "Auf diesem Computer ist keine Anzeige verfügbar."
     },
     "viewer": {
       "displayPanel": "Anzeige & Ton",
+      "fileDropHere": "Hier ablegen, um lokal in Downloads zu speichern",
+      "fileTransfer": "Dateien werden übertragen…",
+      "fileCopied": "Lokal kopiert. Jetzt in einen Ordner einfügen.",
+      "filePasted": "An den Remotecomputer gesendet. Bitte Zielordner prüfen.",
+      "fileDownloaded": "Lokal in Downloads gespeichert",
+      "fileFailed": "Übertragung fehlgeschlagen. Auswahl und Berechtigungen prüfen und erneut versuchen.",
+      "filePausedDirect": "Pausiert. Stelle die Direktverbindung wieder her und fahre innerhalb von 10 Minuten fort.",
+      "filePaused": "Übertragung pausiert. Innerhalb von 10 Minuten fortsetzen",
+      "fileResume": "Fortsetzen",
+      "fileDropSaved": "Im Zielordner des anderen Computers gespeichert",
+      "fileTargetFailed": "Auf einem Ordner oder einer freien Fläche in Finder, Explorer oder auf dem Desktop ablegen",
+      "fileSpace": "Zu wenig Speicherplatz auf dem empfangenden Computer",
+      "fileTooLarge": "Über Relay oder mit älteren Versionen sind pro Übertragung 1 GiB und 2048 Einträge möglich. Teile die Übertragung auf oder aktualisiere beide Geräte und verbinde sie direkt.",
       "clipboardPanel": "Zwischenablage",
       "securityPanel": "Sicherheit",
       "controlGroup": "Fernsteuerung",
@@ -1567,7 +1582,7 @@
     "credentialSigningRequired": "Dem Mac-Entwicklungsbuild fehlt die Signaturkonfiguration. Starte Cindy auf dem Mac mit eingerichteter Signatur neu und versuche es erneut.",
     "credentialPasswordRejected": "Das Mac-Anmeldepasswort wurde nicht akzeptiert. Gib es erneut ein.",
     "credentialIdentityChanged": "Die Computeridentität konnte nicht überprüft werden. An ein nicht verifiziertes Gerät wurde kein Passwort gesendet.",
-    "credentialAccessibilityRequired": "Prüfe auf dem Mac die Steuerungsberechtigung für die laufende Cindy-App und stelle die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
+    "credentialAccessibilityRequired": "Prüfe auf dem entfernten Mac die Steuerungsberechtigung der in der Anleitung zum Fernzugriff genannten App und stelle die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
     "credentialUnlockUnavailable": "Dieser Mac konnte nicht sicher entsperrt werden. Wähle dein Konto auf seinem Sperrbildschirm aus und verbinde dich erneut. Falls es weiterhin fehlschlägt, entsperre den Mac vor Ort.",
     "disconnecting": "Verbindung wird getrennt…",
     "loadingDisplayModes": "Auflösungen werden geladen…",
@@ -1600,8 +1615,16 @@
     },
     "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
-    "standbyDragHint": "Fehlt {{app}}? Ziehe die App aus dem Hinweisfenster oder dem Finder in die Berechtigungsliste der Systemeinstellungen und aktiviere sie.",
+    "standbyIntro": "Der Fernzugriff läuft über eine eigene App mit eigenen Berechtigungen. Erlaube ihr den Zugriff auf diesem Mac, auch wenn Cindy schon Zugriff hat.",
+    "standbyScreenPurpose": "Zeigt den Bildschirm dieses Mac aus der Ferne an.",
+    "standbyControlPurpose": "Erlaube die Fernsteuerung mit Tastatur und Maus unter „Bedienungshilfen“.",
+    "standbyFullControl": "Die Fernsteuerung erfordert Zugriff auf den gesamten Mac. Bei Zugriff auf einzelne Apps blockiert macOS die Eingabe.",
+    "standbyDragHint": "Erlaube {{app}} in den Systemeinstellungen den Zugriff. Fehlt der Eintrag, ziehe die umrandete App aus dem Hinweisfenster in die Liste und erlaube den Zugriff.",
+    "standbyAutoCheck": "Cindy prüft die Freigaben automatisch.",
+    "standbySteps": "Anleitung anzeigen",
     "revealCurrentApp": "{{app}} im Finder zeigen",
+    "listedAs": "In den Systemeinstellungen suchen nach",
+    "revealInFinder": "Im Finder zeigen",
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
@@ -8957,6 +8980,12 @@
         "groupPermissionHint": "Gilt, wenn jemand den Bot in einer Gruppe erwähnt oder /new sendet"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Nur du kannst den Bot aufrufen",
+          "follow": "Dem Freund folgen",
+          "permissionHint": "Für diesen Chat kann ab der nächsten Nachricht eine strengere Freigabe gelten.",
+          "membersHint": "Wenn aktiviert, können auch andere Mitglieder den Bot erwähnen. Für ihre Anfragen gilt höchstens die automatische Freigabe."
+        },
         "title": "Gruppenchats",
         "description": "Lege für eine Gruppe, in der der Bot ist, ein eigenes Projekt, Modell und eigene Berechtigungen fest und bestimme, ob andere Mitglieder fragen dürfen.",
         "rules": "Was du nicht festlegst: Eine Gruppe mit Projekt folgt diesem Projekt unter Projekte und Modelle; eine Gruppe ohne Projekt folgt dem Projekt des Bots oder, wenn er keines hat, seinen Modelleinstellungen. Der Hauptchat einer Gruppe und ihre Themen teilen sich eine Einstellung.",
@@ -12713,6 +12742,77 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "oneDay": "Ein Tag mit Cindy",
+      "fewDays": "Tage mit Cindy",
+      "footprints": "Unsere Spuren",
+      "scrubDays": "Datum für die Tagesnutzung auswählen",
+      "details": "Details",
+      "poster": "Poster kopieren",
+      "scrub": {
+        "models": "Zum Blättern nach oben oder unten ziehen",
+        "story": "Der Kurve folgen, um die Top 3 zu sehen",
+        "mountains": "Berge seitlich verschieben, um Tage zu vergleichen",
+        "orbit": "Datum am äußeren Ring einstellen",
+        "train": "Station für Führungswechsel, Start oder Ende wählen",
+        "vinyl": "Platte vor- oder zurückdrehen",
+        "pulse": "Auf der Bahn nach oben oder unten ziehen",
+        "prism": "Zum Vergleichen auf das Spektrum tippen oder ziehen",
+        "lanterns": "Laterne unten für einen Monat antippen"
+      },
+      "story": "Mein Cindy",
+      "report": "Jahresrückblick",
+      "models": "Modellnutzung",
+      "engines": "Harness-Nutzung",
+      "daily": "Top 3 pro Tag",
+      "weekly": "Top 3 der letzten 7 Tage",
+      "pair": "Top-Kombination",
+      "setup": "Mein Setup",
+      "computers": "Aktive Computer",
+      "providers": "Modellanbieter",
+      "accounts": "Erkannte Abo-Konten",
+      "connected": "Jetzt hier verbunden",
+      "rest": "Sonstige",
+      "empty": "Keine Nutzung",
+      "tie": "Gleichstand",
+      "changes": "Führungswechsel",
+      "share": "Token-Anteil",
+      "lead": "Am längsten vorn",
+      "weeks": "Wochen",
+      "invite": "Dein Jahresrückblick {{year}}",
+      "daysTogether": "{{days}} Tage mit Cindy",
+      "dismissHint": "Schließen und später über „{{page}}“ öffnen",
+      "mountains": "Berge",
+      "orbit": "Sternenpost",
+      "train": "Abendzug",
+      "vinyl": "Vinylparty",
+      "pulse": "Lichtflug",
+      "prism": "Prisma",
+      "lanterns": "Laternen",
+      "portrait": "Hochformat",
+      "landscape": "Querformat",
+      "music": "Mit Musik",
+      "save": "Video speichern",
+      "cancel": "Abbrechen",
+      "exportFailed": "Video konnte nicht erstellt werden. Versuche es erneut.",
+      "watch": "Jahresrückblick {{year}}",
+      "title": "Dein Jahr mit Cindy",
+      "first": "Erste erfasste Aktivität",
+      "active": "Aktive Tage",
+      "cache": "Anteil der aus dem Cache gelesenen Tokens",
+      "includesCache": "Inkl. Cache-Lese- und Schreibzugriffen",
+      "partial": "Unvollständige Daten",
+      "remote": "Entferntes Gerät",
+      "streak": "Meiste Tage in Folge",
+      "peak": "Höchster Tokenverbrauch",
+      "prev": "Vorige Szene",
+      "next": "Nächste Szene",
+      "play": "Abspielen",
+      "pause": "Pause",
+      "replay": "Erneut abspielen",
+      "year": "Jahr",
+      "copyFailed": "Bild konnte nicht kopiert werden. Versuche es erneut."
+    },
     "description": "Token-Nutzung in Cindy auf deinen Computern, standardmäßig zusammengefasst. Du kannst auch einzelne Geräte anzeigen. Andere Computer müssen online sein und Fernsteuerung erlauben, damit ihre Daten gelesen werden können. Ist ein Computer nicht erreichbar, werden seine zuletzt gelesenen Daten verwendet. Die Aufzeichnung beginnt mit der Veröffentlichung dieser Funktion; frühere Daten werden nicht nachträglich erfasst.",
     "empty": "Noch keine Nutzung erfasst. Sobald du einen Chat startest, erscheinen hier Daten.",
     "loadFailed": "Nutzungsverlauf konnte nicht geladen werden. Öffne die Einstellungen erneut, um es noch einmal zu versuchen.",
@@ -14548,7 +14648,8 @@
         "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
         "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
         "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
-        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+        "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -17739,6 +17840,7 @@
       "retryRemoteModels": "Modelle neu laden",
       "remoteEmpty": "Auf diesem Gerät sind keine Modelle verfügbar",
       "effortLabel": "Denkintensität",
+      "viewAvailableEngines": "Verfügbare Engines für dieses Modell anzeigen…",
       "effortStatus": {
         "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
         "fixed": "Fest",
@@ -19124,6 +19226,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "piRetryContextUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte nicht bestätigen, dass genügend Kontextplatz für den erneuten Versuch der unvollständigen Antwort vorhanden ist. Komprimiere die aktuelle Aufgabe oder fahre in einer neuen Aufgabe fort.",
       "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
       "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
@@ -20207,6 +20310,7 @@
       "actionFailed": "Die Änderungen konnten nicht angewendet werden. Versuch es erneut",
       "partial": "Es werden nur exakt erfasste Änderungen angezeigt",
       "partialNone": "Dateien wurden geändert, aber ihre Inhalte konnten nicht erfasst werden. Daher können sie hier weder geprüft noch rückgängig gemacht werden",
+      "outsideWorkingDirectory": "Änderungen außerhalb des aktuellen Arbeitsverzeichnisses wurden hier nicht erfasst. Prüfen Sie sie in dem Verzeichnis, in dem sie vorgenommen wurden",
       "partialReversible": "Nur exakt erfasste Änderungen können rückgängig gemacht oder erneut angewendet werden; nicht erfasste Änderungen werden nicht berücksichtigt",
       "partialActionHint": "Nur exakt erfasste Dateiänderungen rückgängig machen oder erneut anwenden",
       "showMore": "{{count}} weitere Dateien anzeigen",
@@ -20964,6 +21068,7 @@
         "barShown": "Einblenden",
         "barHidden": "Ausblenden"
       },
+      "locateCurrentSession": "Aktuelle Aufgabe finden",
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
         "collapseProjects": "Projektgruppen einklappen",
@@ -25371,6 +25476,7 @@
       "doneOrca": "Zusätzlich wurden {{count}} Worker für die Zusammenarbeit importiert",
       "conflictTitle": "Diese Aufgabe existiert bereits",
       "conflictBody": "Auf diesem Gerät existiert bereits eine Aufgabe mit derselben Kennung (sie wurde zuvor importiert oder hier erstellt). Ein erneuter Import überschreibt die vorhandene Aufgabe mit dem Inhalt dieser Freigabedatei.",
+      "conflictBodyReplaceUnavailable": "Auf diesem Gerät existiert bereits eine Aufgabe mit derselben Kennung. Das Überschreiben ist auf diesem Gerät noch nicht verfügbar, daher bleibt die vorhandene Aufgabe unverändert.",
       "conflictOverwrite": "Überschreiben und importieren",
       "conflictCancel": "Abbrechen",
       "failed": "Import fehlgeschlagen"
@@ -27598,6 +27704,37 @@
       },
       "start": "Loslegen",
       "next": "Als Nächstes"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Cindy von deinem anderen Computer übernehmen",
