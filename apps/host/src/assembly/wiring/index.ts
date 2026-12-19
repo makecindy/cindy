@@ -17,6 +17,7 @@ import { wireProfileModels, type ProfileModelsServices } from './profile-models.
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
+import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
 import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
@@ -65,6 +66,7 @@ type HostWiringServices =
   & PluginOperationsServices
   & SafeStorageServices
   & SessionHistoryOpsServices
+  & SessionMutationsServices
   & SessionRecordsServices
   & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
@@ -111,6 +113,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireProviderDirectory(ports),
     ...wireSafeStorage(ports),
     ...wireSessionHistoryOps(ports),
+    ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
     ...wireSessionShareImport(ports),
     ...wireWave4AccountSafety(ports),
