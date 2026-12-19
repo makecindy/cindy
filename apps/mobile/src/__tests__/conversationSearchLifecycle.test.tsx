@@ -10,6 +10,7 @@ import {
   type ConversationSearchDeviceOrigin,
 } from '@/session/conversationSearch';
 import type { ConversationSearchRequest, ConversationSearchResponse } from '@cindy/maker-shared/conversation-search';
+import type { RemoteSession } from '@/session/types';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -19,7 +20,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke }),
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { getSessions: () => [] },
+  remoteSessionStore: { getSessions: () => cachedSessions },
 }));
 vi.mock('@/session/conversationSearch', async (original) => ({
   ...(await original<typeof import('@/session/conversationSearch')>()),
@@ -31,6 +32,7 @@ const { searchConversationsAcrossDevices: realSearch } = await vi.importActual<t
 );
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
+let cachedSessions: RemoteSession[];
 let search: ReturnType<typeof useConversationSearch>;
 function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources }: {
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
@@ -92,6 +94,7 @@ const page: ConversationSearchResponse = {
 beforeEach(() => {
   vi.useFakeTimers();
   invoke.mockReset();
+  cachedSessions = [];
   vi.mocked(searchConversationsAcrossDevices).mockReset().mockResolvedValue(page);
   root = createRoot(document.createElement('div'));
 });
@@ -276,4 +279,37 @@ describe('mobile search scope refresh', () => {
     expect(search.status).toBe('idle');
     expect(search.results).toEqual([]);
   });
+});
+
+it.each(['offline', 'unavailable', 'indexed'] as const)('preserves engine filters with %s task search', async (mode) => {
+  vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+  const sample = page.results[0]!;
+  const engines = ['acp', 'cc', 'pi', 'codex'] as const;
+  cachedSessions = engines.map(agentKind => ({
+    id: `task-${agentKind}`, title: 'Needle task', agentKind,
+    status: 'active', source: 'desktop', userId: 'owner', workspaceKind: 'project', workingDir: '/repo',
+    deviceLinkDeviceId: 'mac', deviceLinkDeviceName: 'Mac', createdAt: '2026-09-01T00:00:00Z',
+    updatedAt: '2026-09-01T00:00:00Z', userSendAt: null,
+    model: 'fixture', effort: 'medium', permissionMode: 'default', fastMode: false,
+  }));
+  if (mode === 'unavailable') invoke.mockRejectedValue(new Error('Temporary search failure'));
+  if (mode === 'indexed') invoke.mockResolvedValue({
+    ...page,
+    results: cachedSessions.map(({ id, title, agentKind }) => ({
+      ...sample, session: { ...sample.session, id, title, agentKind },
+    })),
+  });
+  await render(1, mode !== 'offline');
+  const visible = [];
+  for (const engine of engines) {
+    act(() => {
+      search.setQuery('needle');
+      search.setAgentFilter(engine);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.status).toBe('ready');
+    visible.push(search.results.map(({ session }) => [session.id, session.agentKind]));
+  }
+  expect(invoke).toHaveBeenCalledTimes(mode === 'offline' ? 0 : engines.length);
+  expect(visible).toEqual(engines.map(engine => [[`task-${engine}`, engine]]));
 });
