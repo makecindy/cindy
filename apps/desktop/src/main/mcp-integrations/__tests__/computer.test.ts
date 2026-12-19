@@ -21,6 +21,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
 import '../../input-handoff/macDriver.js';
+import { probeWindowsInputTarget } from '../windowsSecureInput.js';
+
+vi.mock('../windowsSecureInput.js', () => ({ probeWindowsInputTarget: vi.fn() }));
 
 const {
   existsSyncMock,
@@ -604,6 +607,7 @@ describe('computer mcp integration', () => {
     agentRevisionSpy = vi.spyOn(inputOwnership, 'agentDesktopInputRevision')
       .mockImplementation(() => readAgentRevision() - initialAgentRevision);
     setPlatform(originalPlatform);
+    vi.mocked(probeWindowsInputTarget).mockReset().mockResolvedValue('ordinary');
     await cleanupAllComputerDriverSessions();
     resetComputerDriverPermissionProbeCacheForTests();
     resetAtMentionWindowCacheForTests();
@@ -1634,7 +1638,7 @@ describe('computer mcp integration', () => {
   it('names the run after its first goal and ignores later step descriptions', async () => {
     mcpCallToolMock.mockResolvedValue({ content: [{ type: 'text', text: '{"ok":true}' }] });
     await callComputerDriverTool('list_windows', { session_goal: '提交报销申请' }, { sessionId: 'goal-a' });
-    await callComputerDriverTool('type_text', { pid: 1, text: 'x'.repeat(850), session_goal: '输入文字' }, { sessionId: 'goal-a' });
+    await callComputerDriverTool('type_text', { pid: 1, window_id: 7, text: 'x'.repeat(850), session_goal: '输入文字' }, { sessionId: 'goal-a' });
     const calls = mcpCallToolMock.mock.calls.map(([call]) => call)
       .filter((call) => ['list_windows', 'type_text'].includes(call.name));
     expect(calls).toHaveLength(4);
@@ -2293,6 +2297,152 @@ describe('computer mcp integration', () => {
     expect(calls[0]![0].arguments.delivery_mode).toBe('background');
   });
 
+  describe('Windows focused text input', () => {
+    const target = { pid: 123, window_id: 7 };
+    const context = { sessionId: 'windows-input' };
+    const probe = vi.mocked(probeWindowsInputTarget);
+    const sent = () => mcpCallToolMock.mock.calls.map(([call]) => call)
+      .filter(call => ['type_text', 'press_key', 'hotkey', 'set_value'].includes(call.name));
+
+    beforeEach(() => {
+      setPlatform('win32');
+      mcpListToolsMock.mockResolvedValue({
+        tools: COMPUTER_TOOLS.map(({ name }) => ({
+          name, inputSchema: { type: 'object', properties: name === 'get_window_state' ? { since: {}, include_screenshot: {} } : {} },
+        })),
+      });
+      mcpCallToolMock.mockImplementation(({ name, arguments: args }) => ({
+        structuredContent: name !== 'get_window_state' ? { effect: 'unverifiable' }
+          : args.since ? { since: args.since, since_status: 'no_change', snapshot_id: 's12345679', tree_diff: 'no change since s12345678' }
+          : { snapshot_id: 's12345678', elements: [
+            { element_index: 1, role: 'Edit', is_password: true, element_token: 's12345678:1' },
+            { element_index: 2, role: 'Edit', element_token: 's12345678:2' },
+          ] },
+      }));
+    });
+
+    it('checks the live recipient on fresh and carried reads and after a focus change', async () => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const result = await server.hostTools.call(name, { ...target, ...args });
+        const first = result.content[0];
+        if (first.type !== 'text') throw new Error('Expected a Computer Use result');
+        return JSON.parse(first.text);
+      };
+      try {
+        probe.mockResolvedValue('password');
+        expect(await call('get_window_state', { include_screenshot: false })).toMatchObject({ ok: true });
+        const refusal = { ok: false, errorCode: 'SECURE_FIELD', data: {
+          message: 'This element is a password field. Cindy does not let the agent type into password fields.',
+          hint: expect.stringContaining('manually'),
+        } };
+        expect(await call('type_text', { text: 'fixture' })).toMatchObject(refusal);
+        expect(await call('hotkey', { keys: ['ctrl', 'a'] })).toMatchObject({ ok: true, postcheck: { reusable_snapshot: true } });
+        expect(await call('type_text', { text: 'fixture' })).toMatchObject(refusal);
+        expect(await call('hotkey', { keys: ['Control', 'V'] })).toMatchObject(refusal);
+        expect(await call('press_key', { modifiers: ['shift'], key: 'insert' })).toMatchObject(refusal);
+        expect(await call('press_key', { key: 'x' })).toMatchObject(refusal);
+        expect(probe).toHaveBeenCalledTimes(5);
+        expect(probe.mock.calls.every(([pid, windowId]) => pid === 123 && windowId === 7)).toBe(true);
+        expect(sent().map(call => call.name)).toEqual(['hotkey']);
+        probe.mockResolvedValue('ordinary');
+        expect(await call('type_text', { text: 'fixture' })).toMatchObject({ ok: true });
+        expect(sent().map(call => call.name)).toEqual(['hotkey', 'type_text']);
+        const fresh = await call('get_window_state', { include_screenshot: false });
+        expect(fresh).toMatchObject({ ok: true, snapshot_id: expect.any(String) });
+        expect(await call('set_value', { snapshot_id: fresh.snapshot_id, element_token: 's12345678:1', value: 'fixture' }))
+          .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+        expect(await call('type_text', { snapshot_id: fresh.snapshot_id, element_token: 's12345678:2', text: 'fixture' }))
+          .toMatchObject({ ok: true });
+        expect(probe).toHaveBeenCalledTimes(6);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
+    it('guards printable hotkeys like physical keys while preserving focus navigation', async () => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      const hotkey = async (keys: string[]) => {
+        const result = await server.hostTools.call('hotkey', { ...target, keys });
+        const first = result.content[0];
+        if (first.type !== 'text') throw new Error('Expected a Computer Use result');
+        return JSON.parse(first.text);
+      };
+      try {
+        probe.mockResolvedValue('password');
+        for (const keys of [['shift', '1'], ['a', 'Shift'], ['shift', 'space'], ['ctrl', 'alt', 'q']]) {
+          expect(await hotkey(keys)).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+        }
+        expect(sent()).toHaveLength(0);
+        expect(await hotkey(['shift', 'tab'])).toMatchObject({ ok: true });
+        expect(probe).toHaveBeenCalledTimes(4);
+        probe.mockResolvedValue('ordinary');
+        expect(await hotkey(['shift', '1'])).toMatchObject({ ok: true });
+        expect(probe).toHaveBeenCalledTimes(5);
+        expect(sent().map(call => call.arguments.keys)).toEqual([['shift', 'tab'], ['shift', '1']]);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
+    it('pins a unique window from the driver and refuses an ambiguous or missing recipient', async () => {
+      const args = { pid: target.pid, text: 'fixture' };
+      const windows = [target, { ...target, window_id: 8 }];
+      mcpCallToolMock.mockImplementation(({ name }) => ({
+        structuredContent: name === 'list_windows' ? { windows } : { ok: true },
+      }));
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ code: 'ambiguous_window_target' });
+      expect(probe).not.toHaveBeenCalled();
+      windows.pop();
+      probe.mockResolvedValueOnce('password');
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ code: 'SECURE_FIELD' });
+      expect(sent()).toHaveLength(0);
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ ok: true });
+      expect(probe).toHaveBeenLastCalledWith(123, 7, undefined);
+      expect(sent()[0].arguments).toMatchObject(target);
+      windows.pop();
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ code: 'SECURE_FIELD_CHECK_UNAVAILABLE' });
+      expect(sent()).toHaveLength(1);
+    });
+
+    it('stops a batch on a failed probe and rechecks each chunk under input ownership', async () => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      try {
+        probe.mockResolvedValueOnce('unavailable');
+        const result = await server.hostTools.call('run_steps', { ...target, steps: [
+          { tool: 'hotkey', args: { keys: ['ctrl', 'v'] } },
+          { tool: 'type_text', args: { text: 'fixture' } },
+        ] });
+        expect(result.isError).toBe(true);
+        expect(result.content[0]).toMatchObject({ text: expect.stringContaining('SECURE_FIELD_CHECK_UNAVAILABLE') });
+        expect(sent()).toHaveLength(0);
+        probe.mockResolvedValueOnce('ordinary').mockResolvedValueOnce('password');
+        mcpCallToolMock.mockResolvedValue({ structuredContent: { effect: 'confirmed' } });
+        await expect(callComputerDriverTool('type_text', { ...target, text: 'a'.repeat(850) }, context))
+          .resolves.toMatchObject({ ok: false, code: 'SECURE_FIELD', inserted: 400 });
+        expect(sent()).toHaveLength(1);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
+    it('does not count a cancelled probe as a dispatched text chunk', async () => {
+      const controller = new AbortController();
+      probe.mockImplementationOnce(async (_pid, _windowId, signal) => {
+        expect(signal).toBe(controller.signal);
+        controller.abort();
+        return 'ordinary';
+      });
+      await expect(callComputerDriverTool('type_text', { ...target, text: 'a'.repeat(850) }, {
+        ...context, signal: controller.signal,
+      })).rejects.toMatchObject({
+        code: 'REQUEST_CANCELLED', outcomeUnknown: false,
+        inputProgress: { completed_chars: 0, attempted_chars: 0, remaining_chars: 850 },
+      });
+      expect(sent()).toHaveLength(0);
+    });
+  });
+
   it('chunks long type_text calls before sending them to cua-driver', async () => {
     const longText = 'a'.repeat(850);
     mcpCallToolMock
@@ -2455,7 +2605,7 @@ describe('computer mcp integration', () => {
       if (name === 'type_text') return first.promise;
       return { structuredContent: { ok: true, effect: 'confirmed' } };
     });
-    const typing = callComputerDriverTool('type_text', { pid: 123, text: 'a'.repeat(850) }, { sessionId: 'closing-input' });
+    const typing = callComputerDriverTool('type_text', { pid: 123, window_id: 7, text: 'a'.repeat(850) }, { sessionId: 'closing-input' });
     const rejected = expect(typing).rejects.toBeDefined();
     await waitForCondition(() => events.includes('type_text'));
     await cleanupComputerDriverSession('closing-input');
@@ -2478,7 +2628,7 @@ describe('computer mcp integration', () => {
       if (name === 'end_session') return teardown.promise;
       return { structuredContent: { ok: true } };
     });
-    const active = callComputerDriverTool('type_text', { pid: 123, text: 'hello' }, { sessionId: 'failing' });
+    const active = callComputerDriverTool('type_text', { pid: 123, window_id: 7, text: 'hello' }, { sessionId: 'failing' });
     const rejected = expect(active).rejects.toMatchObject({ code: 'ACTION_OUTCOME_UNKNOWN' });
     await waitForCondition(() => events.includes('type_text'));
     const next = callComputerDriverTool('launch_app', { name: 'Calculator' }, { sessionId: 'next' });
@@ -2497,7 +2647,7 @@ describe('computer mcp integration', () => {
       if (name === 'type_text' && ++chunks === 2) throw new Error('transport closed');
       return { structuredContent: { ok: true, effect: 'confirmed' } };
     });
-    await expect(callComputerDriverTool('type_text', { pid: 123, text: 'a'.repeat(850) }, { sessionId: 'partial' }))
+    await expect(callComputerDriverTool('type_text', { pid: 123, window_id: 7, text: 'a'.repeat(850) }, { sessionId: 'partial' }))
       .rejects.toMatchObject({ code: 'ACTION_OUTCOME_UNKNOWN', outcomeUnknown: true,
         inputProgress: { completed_chars: 400, attempted_chars: 400, remaining_chars: 50 } });
     expect(chunks).toBe(2);
@@ -2520,7 +2670,7 @@ describe('computer mcp integration', () => {
     const pending = createDeferred<unknown>();
     const controller = new AbortController();
     mcpCallToolMock.mockImplementation(({ name }) => name === 'type_text' ? pending.promise : { structuredContent: { ok: true } });
-    const active = callComputerDriverTool('type_text', { pid: 123, text: 'hello' }, { sessionId: 'shared' });
+    const active = callComputerDriverTool('type_text', { pid: 123, window_id: 7, text: 'hello' }, { sessionId: 'shared' });
     await waitForCondition(() => mcpCallToolMock.mock.calls.some(([call]) => call.name === 'type_text'));
     const queued = callComputerDriverTool('launch_app', { name: 'Calculator' }, { sessionId: 'shared', signal: controller.signal });
     const rejected = expect(queued).rejects.toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: false });
@@ -4171,6 +4321,40 @@ describe('computer mcp integration', () => {
     expect(mcpCloseMock).toHaveBeenCalledTimes(1);
   });
 
+  it('binds zoom to its window screenshot session across concurrent tasks and reconnects', async () => {
+    const window = { pid: 123, window_id: 7 };
+    const bounds = { ...window, x1: 1, y1: 2, x2: 30, y2: 40 };
+    const coords = Object.fromEntries(Object.keys(bounds).map(key => [key, { type: 'number' }]));
+    const a = { sessionId: 'zoom-a' };
+    const b = { sessionId: 'zoom-b' };
+    mcpListToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_window_state', inputSchema: { type: 'object', properties: { session: {}, include_screenshot: {} } } },
+      { name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: { ...coords, session: {} } } },
+    ] });
+    mcpCallToolMock.mockImplementation(async () => ({ structuredContent: { ok: true } }));
+    const read = (context: typeof a) => callComputerDriverTool('get_window_state', { ...window, include_screenshot: true }, context);
+    await read(a);
+    await read(b);
+    await callComputerDriverTool('zoom', bounds, a);
+    await callComputerDriverTool('zoom', bounds, b);
+    await cleanupComputerDriverSession(a.sessionId);
+    await read(a);
+    await callComputerDriverTool('zoom', bounds, a);
+    const sessions = (name: string) => mcpCallToolMock.mock.calls
+      .filter(([request]) => request.name === name)
+      .map(([request]) => request.arguments.session);
+    const reads = sessions('get_window_state');
+    expectDriverSessionGenerations([reads[0], reads[2]], a.sessionId, [0, 1]);
+    expectDriverSessionGenerations([reads[1]], b.sessionId, [0]);
+    expect(sessions('zoom')).toEqual(reads);
+
+    mcpListToolsMock.mockResolvedValue({ tools: [{
+      name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: coords },
+    }] });
+    await callComputerDriverTool('zoom', bounds, { sessionId: 'legacy-zoom' });
+    expect(mcpCallToolMock.mock.lastCall?.[0].arguments).toEqual(bounds);
+  });
+
   it('does not reuse a driver session id after explicit session cleanup', async () => {
     mcpCallToolMock
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] })
@@ -4236,6 +4420,7 @@ describe('computer mcp integration', () => {
     { failure: 'permission denied', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: permission' },
     { failure: 'locked screen', stdout: '{"error":"locked"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: locked' },
     { failure: 'target gone', stdout: '{"error":"target_gone"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: target_gone' },
+    { failure: 'unresolved AX target', stdout: '{"error":"unavailable"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: unavailable' },
     { failure: 'non-boolean verdict', stdout: '{"secure":"false"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
   ])('refuses paste when the desktop secure-field probe returns $failure', async ({ detail, ...reply }) => {
     setPlatform('darwin');
@@ -5538,6 +5723,29 @@ describe('foreground input while the person is using this computer', () => {
       lock.mockReset();
       resetDesktopInputGuardStateForTests();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('delegates Windows drags to the driver and keeps the idle guard after a fresh screenshot', async () => {
+    const drag = { ...target, from_x: 1, from_y: 2, to_x: 3, to_y: 4, delivery_mode: 'foreground' };
+    const send = () => callComputerDriverTool('drag', drag, context);
+    const calls = () => mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'drag');
+    try {
+      setPlatform('win32');
+      await callComputerDriverTool('get_window_state', target, context);
+      await send();
+      expect(calls()).toHaveLength(1);
+      expect(calls()[0]?.[0].arguments).toMatchObject(drag);
+      powerMonitorState.idleSeconds = 2;
+      mcpCallToolMock.mockResolvedValueOnce({ structuredContent: { screenshot_file_path: 'fresh.png' } });
+      await callComputerDriverTool('get_window_state', { ...target, include_accessibility_tree: false }, context);
+      await expect(send()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(calls()).toHaveLength(1);
+      powerMonitorState.idleSeconds = 3;
+      await send();
+      expect(calls()).toHaveLength(2);
+    } finally {
+      setPlatform(originalPlatform);
     }
   });
 

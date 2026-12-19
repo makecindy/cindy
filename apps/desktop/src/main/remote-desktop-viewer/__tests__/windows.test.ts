@@ -58,6 +58,7 @@ vi.mock('../../device-link/index', () => ({
   getDeviceLinkStatus: () => 'online',
   getUnresponsiveDeviceIds: () => ['a'],
   getDeviceLinkPeerLinks: () => fixture.peerLinks,
+  hasDirectDesktopFilePath: () => false,
   remoteInvoke: vi.fn(async (...args: any[]) => {
     args[3]?.preSend?.();
     fixture.calls.push(args);
@@ -126,6 +127,7 @@ vi.mock('../../resource-usage-window/window', () => ({
   },
 }));
 import { RemoteDesktopViewerWindows } from '../windows';
+import { RemoteViewerConnection } from '../connection';
 import { REMOTE_VIEWER } from '../../../shared/remoteDesktopViewer';
 import { PluginLiveScreenViews } from '../pluginViews';
 import { LIVE_SCREEN_RELAY } from '../../../shared/liveScreenView';
@@ -148,6 +150,22 @@ afterEach(() => {
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 const call = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+it('distinguishes an unconfirmed copy from a transfer failure without exposing local errors', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows(value => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const copy = () => call(REMOTE_VIEWER.CLIPBOARD, win, generation, { kind: 'files', value: 'copy' });
+  vi.spyOn(RemoteViewerConnection.prototype, 'files')
+    .mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'))
+    .mockRejectedValueOnce(new Error('untrusted file path'));
+  await expect(copy()).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
+  await expect(copy()).rejects.toThrow('DESKTOP_FILE_TRANSFER_FAILED');
+});
+
 it('requires the Windows privacy handshake through viewer IPC and keeps safety in sync', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);

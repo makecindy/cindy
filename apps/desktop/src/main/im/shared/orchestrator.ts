@@ -7,6 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, sessions as sessionsTable } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
+import { isOfficialCompanionRouteKey } from '../../hook-control/officialCompanionLane';
 import { readChannelReplyInput } from './replyInput';
 import { hasFeishuOutputAssociation } from '../feishu/notificationOrigin';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -126,7 +127,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
       await hasFeishuOutputAssociation(session.id);
     if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
-    if (source === 'other-task' && (directInput || link?.routeKey?.startsWith('im:wecom:'))) {
+    if (source === 'other-task' && (directInput || (link?.routeKey?.startsWith('im:wecom:') && !isOfficialCompanionRouteKey(link.routeKey, 'wecom')))) {
       const targetChannel = directInput?.channel ?? 'wecom';
       const currentTargets = () => {
         if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];

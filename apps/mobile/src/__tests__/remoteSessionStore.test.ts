@@ -1,3 +1,4 @@
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
@@ -6955,6 +6956,36 @@ describe('任务消息内存治理', () => {
       sessionId: 's1', listMessage: true, message: messageAt('s1-new', 's1', '2026-01-01T01:00:00.000Z'),
     });
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(121);
+  });
+
+  it('reclaims only idle message windows under memory pressure, retaining visible, running and unsent work', () => {
+    const ids = ['visible', 'busy', 'unsent', 'idle'];
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', ids.map(id => session(id)));
+    remoteSessionStore.enterSessionMessageDetail('visible');
+    remoteSessionStore.setSessionRunning('busy', true);
+    const work = remoteSessionStore.acquireSessionMessageWork('unsent', true);
+    try {
+      for (const id of ids) remoteSessionStore.setMessages(id, manyMessages(id, 10));
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(ids.map(id => remoteSessionStore.getMessages(id).length)).toEqual([10, 10, 10, 0]);
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(0);
+    } finally {
+      work.release();
+    }
+  });
+
+  it('protects the focused task while its detail lease is being reacquired on resume', () => {
+    const release = focusRecoverySession('dev-1', 'focus');
+    try {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('focus'), session('idle')]);
+      for (const id of ['focus', 'idle']) remoteSessionStore.setMessages(id, manyMessages(id, 4));
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(remoteSessionStore.getMessages('focus')).toHaveLength(4);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+    } finally {
+      release();
+    }
+    expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
   });
 
   it('regular 全局 LRU 不淘汰当前详情，且总量压回约 800 条', () => {

@@ -1,4 +1,5 @@
 import {
+  app,
   BrowserWindow,
   clipboard,
   ipcMain,
@@ -11,6 +12,7 @@ import {
   REMOTE_DESKTOP_CHANNEL,
   DeviceLinkError,
   parseClipboardContent,
+  parseDesktopFilePoint,
   parseRemoteDesktopRequest,
   remoteDesktopRequiresEncryption,
 } from '@cindy/device-link';
@@ -32,6 +34,7 @@ import {
   remoteInvoke,
   getDeviceLinkStatus,
   getDeviceLinkPeerLinks,
+  hasDirectDesktopFilePath,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
 import { peerLinkIsDirect } from './linkPath.js';
@@ -57,6 +60,7 @@ import { disposeIdleViewerCredentials, ViewerCredentials } from './credentials.j
 import { readViewerPreferences, writeViewerPreferences } from './preferences.js';
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
+import { desktopFileClipboard } from '../remote-desktop/fileClipboardCore.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
 import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
 
@@ -281,6 +285,9 @@ export class RemoteDesktopViewerWindows {
     });
     const connection: RemoteViewerConnection = new RemoteViewerConnection({
       owner: activeOwnerScopeKey,
+      directFiles: hasDirectDesktopFilePath,
+      downloads: () => app.getPath('downloads'),
+      fileClipboard: desktopFileClipboard(() => counter.read(), () => clipboard.availableFormats()),
       readClipboard: () => clipboard.readText(),
       writeClipboard: (value) => clipboard.writeText(value),
       preferences: readViewerPreferences,
@@ -538,7 +545,25 @@ export class RemoteDesktopViewerWindows {
       return result.result;
     });
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD, async (event, generation, action) => {
-      const result = await this.entry(event).connection.clipboard(generation, action);
+      const { connection } = this.entry(event);
+      if (action?.kind === 'files') {
+        const value = action.value;
+        try {
+          if (value === 'copy' || value === 'paste' || value === 'download' || value === 'cancel' || value === 'resume')
+            return await connection.files(generation, value);
+          if (!Array.isArray(value?.paths) || !value.paths.length ||
+              value.paths.some((p: unknown) => typeof p !== 'string' || !p || p.length > 32768))
+            throw new Error('INVALID_REQUEST');
+          return await connection.files(generation, { paths: value.paths, point: parseDesktopFilePoint(value.point) });
+        } catch (error) {
+          const code = error instanceof Error ? error.message : '';
+          if (code === 'DESKTOP_FILE_DIRECT_REQUIRED') throwIpcError('PRECONDITION_FAILED', 'CLIPBOARD_TOO_LONG');
+          throwIpcError('PRECONDITION_FAILED',
+            ['CLIPBOARD_TOO_LONG', 'DESKTOP_DROP_TARGET', 'DESKTOP_FILE_NO_SPACE', 'DESKTOP_CLIPBOARD_COPY_FAILED'].includes(code)
+              ? code : 'DESKTOP_FILE_TRANSFER_FAILED');
+        }
+      }
+      const result = await connection.clipboard(generation, action);
       if (!result.ok) {
         log.warn('clipboard transfer failed', {
           action: action === 'copy' || action === 'paste' ? action : 'invalid',
