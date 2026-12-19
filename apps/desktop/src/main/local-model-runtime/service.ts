@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { assertModelWrite, matchOperation, ownerKey, type ModelWriteScope } from './ollamaOwnershipCore.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -28,14 +31,14 @@ import {
   type OllamaFetch,
 } from './ollamaClient.js';
 import {
-  purgeCancelledOllamaPull,
+  blobFileName, trackPullPartials, purgeCancelledOllamaPull,
   resolveOllamaModelsDir,
   waitForIncompleteBlobsToSettle,
 } from './ollamaPurge.js';
 import {
   createPausedPullStore,
   progressFromPausedRecord,
-  type PausedPullRecord,
+  type PausedPullRecord, type PullIdentity,
 } from './pausedPullStore.js';
 import {
   applyOllamaPullEvent,
@@ -105,12 +108,9 @@ export interface LocalModelService {
   }): Promise<LocalModelListResult>;
   pull(
     name: string,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<void>;
-  abortPull(reason: 'pause' | 'cancel', name: string): Promise<{ ok: true }>;
+  abortPull(reason: 'pause' | 'cancel', name: string, scope?: ModelWriteScope): Promise<{ ok: true }>;
   ensureProvider(opts?: {
     owner?: LocalModelOwnerScope | null;
     ownerStillActive?: () => boolean;
@@ -118,21 +118,15 @@ export interface LocalModelService {
   setModelInPicker(
     name: string,
     enabled: boolean,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<ManagedEnsureResult>;
   deleteInstalled(
     name: string,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<ManagedEnsureResult>;
-  discardPaused(name: string): Promise<void>;
-  installRuntime(): Promise<LocalRuntimeStatus>;
-  abortInstall(): Promise<{ ok: true }>;
+  discardPaused(name: string, scope?: ModelWriteScope): Promise<void>;
+  installRuntime(scope?: ModelWriteScope): Promise<LocalRuntimeStatus>;
+  abortInstall(scope?: ModelWriteScope): Promise<{ ok: true }>;
   recommend(): RecommendedLocalModel | null;
   activePull(): LocalModelPullProgress | null;
   activePulls(): LocalModelPullProgress[];
@@ -144,6 +138,7 @@ export interface LocalModelServiceDeps {
   arch?: string;
   totalmem?: () => number;
   fetchImpl?: OllamaFetch;
+  installTransport?: Pick<NonNullable<Parameters<typeof installOfficialSidecar>[1]>, 'fetchImpl' | 'request'>;
   streamPull?: typeof streamOllamaPull;
   deleteModel?: (name: string) => Promise<void>;
   purgeCancelledPull?: (opts: {
@@ -166,6 +161,7 @@ export interface LocalModelServiceDeps {
 interface ActivePull {
   name: string;
   owner: LocalModelOwnerScope | null;
+  scope?: ModelWriteScope;
   promise: Promise<void>;
   lastProgress: LocalModelPullProgress;
   removalGeneration: number;
@@ -190,27 +186,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   const streamPull = deps.streamPull ?? streamOllamaPull;
   const deleteModel = deps.deleteModel ?? ((name: string) => deleteOllamaModel(fetchImpl, name));
   const modelsDir = () => resolveOllamaModelsDir();
-  const purgeCancelledPull =
-    deps.purgeCancelledPull ??
-    ((opts: {
-      name: string;
-      digests: readonly string[];
-      deleteAllIncomplete?: boolean;
-      pruneUnreferenced?: boolean;
-      deleteManifest?: boolean;
-      keepDigests?: readonly string[];
-      touchedSinceMs?: number;
-    }) =>
-      purgeCancelledOllamaPull({
-        modelsDir: modelsDir(),
-        name: opts.name,
-        digests: opts.digests,
-        deleteAllIncomplete: opts.deleteAllIncomplete,
-        pruneUnreferenced: opts.pruneUnreferenced,
-        deleteManifest: opts.deleteManifest,
-        keepDigests: opts.keepDigests,
-        touchedSinceMs: opts.touchedSinceMs,
-      }));
+  const purgeCancelledPull = (opts: Parameters<NonNullable<LocalModelServiceDeps['purgeCancelledPull']>>[0], verify: () => void, partials?: string[]) =>
+    deps.purgeCancelledPull ? deps.purgeCancelledPull(opts) : purgeCancelledOllamaPull({
+      ...opts, modelsDir: modelsDir(), verify, partials,
+      inUse: base => otherPullDigests(opts.name).some(digest => blobFileName(digest) === base),
+    });
   const waitForCancelledBlobs =
     deps.waitForCancelledBlobs ??
     ((opts?: { digests?: readonly string[] }) =>
@@ -220,6 +200,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     createPausedPullStore(
       path.join(deps.userDataDir ?? os.tmpdir(), 'local-model-paused-pull.json'),
     );
+  const cleaning = new Set<string>();
   const actives = new Map<string, ActivePull>();
   const pausedByName = new Map<string, LocalModelPullProgress>();
   const unclaimedByName = new Map<string, LocalModelOwnerScope>();
@@ -254,6 +235,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   let startInFlight: Promise<LocalRuntimeStatus> | null = null;
   let installInFlight: Promise<LocalRuntimeStatus> | null = null;
+  let installer: ModelWriteScope | undefined;
   let installAbort: AbortController | null = null;
 
   const runtimeDeps = () => ({
@@ -263,8 +245,12 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     userDataDir: deps.userDataDir,
   });
 
-  async function installRuntime(): Promise<LocalRuntimeStatus> {
-    if (installInFlight) return installInFlight;
+  async function installRuntime(scope?: ModelWriteScope): Promise<LocalRuntimeStatus> {
+    assertModelWrite(scope);
+    if (installInFlight) {
+      matchOperation(installer?.owner ?? null, scope);
+      return installInFlight;
+    }
     if (!supportsManagedOllamaInstall(platform, arch)) {
       throw new Error('managed ollama install is not available on this system');
     }
@@ -272,8 +258,9 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       throw new Error('managed ollama install needs a userData directory');
     }
     const userDataDir = deps.userDataDir;
+    installer = scope;
     installAbort = new AbortController();
-    const signal = installAbort.signal;
+    const signal = scope?.signal ? AbortSignal.any([installAbort.signal, scope.signal]) : installAbort.signal;
     const run = (async () => {
       deps.onStatus?.({
         runtime: 'ollama',
@@ -283,15 +270,21 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       });
       try {
         await installOfficialSidecar(userDataDir, {
+          ...deps.installTransport,
           platform,
           arch,
           signal,
-          onProgress: deps.onInstallProgress,
+          check: scope?.beforeDispatch,
+          onProgress: progress => {
+            if (scope?.ownerStillActive?.() !== false) deps.onInstallProgress?.(progress);
+          },
         });
         if (signal.aborted) throw new Error('aborted');
+        assertModelWrite(scope);
         deps.onInstallProgress?.({ phase: 'starting', done: false });
         const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal });
         if (signal.aborted) throw new Error('aborted');
+        assertModelWrite(scope);
         deps.onStatus?.(next);
         if (next.kind === 'ready') {
           deps.onInstallProgress?.({ phase: 'success', version: next.version, done: true });
@@ -304,6 +297,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         }
         return next;
       } catch (error) {
+        assertModelWrite(scope);
         const aborted = signal.aborted || (error instanceof Error && /abort/i.test(error.message));
         const message = error instanceof Error ? error.message : String(error);
         deps.onInstallProgress?.({
@@ -318,14 +312,19 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       }
     })().finally(() => {
       installInFlight = null;
+      installer = undefined;
       installAbort = null;
     });
     installInFlight = run;
     return run;
   }
 
-  async function abortInstall(): Promise<{ ok: true }> {
-    installAbort?.abort();
+  async function abortInstall(scope?: ModelWriteScope): Promise<{ ok: true }> {
+    if (installInFlight) {
+      matchOperation(installer?.owner ?? null, scope);
+      assertModelWrite(installer);
+      installAbort?.abort();
+    }
     if (installInFlight) await installInFlight.catch(() => undefined);
     return { ok: true };
   }
@@ -342,18 +341,17 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return one ? [one] : [];
   }
 
-  async function rememberedPaused(): Promise<LocalModelPullProgress[]> {
-    for (const record of await loadPausedRecords()) {
-      if (!pausedByName.has(record.name)) {
-        pausedByName.set(record.name, progressFromPausedRecord(record));
-      }
-    }
-    return [...pausedByName.values()];
+  async function rememberedPaused(owner?: LocalModelOwnerScope | null): Promise<LocalModelPullProgress[]> {
+    const records = await loadPausedRecords();
+    return records.filter(record => !record.identity || record.identity.ownerKey === ownerKey(owner))
+      .map(record => pausedByName.get(record.name) ?? progressFromPausedRecord(record));
   }
 
   async function rememberPaused(
     progress: LocalModelPullProgress,
     digests: readonly string[],
+    identity?: PullIdentity,
+    check?: () => void,
   ): Promise<void> {
     const next: LocalModelPullProgress = {
       ...progress,
@@ -373,28 +371,22 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
           }
         : {}),
     };
+    await pausedPullStore.write(next, digests, identity, check);
     pausedByName.set(next.name, next);
-    await pausedPullStore.write(next, digests);
   }
 
-  async function forgetPaused(name?: string): Promise<PausedPullRecord | null> {
-    if (!name) {
-      pausedByName.clear();
-      await pausedPullStore.clear();
-      return null;
-    }
-    const records = await loadPausedRecords();
-    const record = records.find((item) => ollamaModelRefsEqual(item.name, name)) ?? null;
-    for (const key of [...pausedByName.keys()]) {
+  function paused(name: string) {
+    const matches = loadPausedRecordsSync().filter(item => ollamaModelRefsEqual(item.name, name));
+    if (matches.length > 1) throw new PullBusyError();
+    return matches[0];
+  }
+
+  async function forgetPaused(name: string, check: () => void) {
+    check();
+    await pausedPullStore.remove(name, check);
+    for (const key of pausedByName.keys()) {
       if (ollamaModelRefsEqual(key, name)) pausedByName.delete(key);
     }
-    if (pausedPullStore.remove) {
-      await pausedPullStore.remove(record?.name ?? name);
-      return record;
-    }
-    const current = await pausedPullStore.read();
-    if (current && ollamaModelRefsEqual(current.name, name)) await pausedPullStore.clear();
-    return record;
   }
 
   function visiblePulls(
@@ -476,7 +468,10 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const current = await status();
     const { catalog, featured, memoryGb, recommendReason, appleSilicon } = listsForHost();
     const recommended = recommend() ?? featured[0] ?? null;
-    const pulls = visiblePulls(await rememberedPaused());
+    const pulls = visiblePulls(await rememberedPaused(opts?.owner)).filter(item => {
+      const active = findActive(item.name);
+      return !active?.owner || active.owner.dataOwnerId === opts?.owner?.dataOwnerId && active.owner.generation === opts.owner.generation;
+    });
     const pull = pulls[0] ?? null;
     const pausedPull = pulls.find((item) => item.phase === 'paused') ?? null;
     const catalogDirty = await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
@@ -557,23 +552,36 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   async function pull(
     name: string,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<void> {
     const pullName = typeof name === 'string' ? normalizeOllamaPullName(name) : null;
     if (!pullName) {
       throw new Error('invalid ollama model name');
     }
     name = pullName;
+    if (cleaning.has(canonicalOllamaModelRef(name))) throw new PullBusyError();
     const existing = findActive(name);
-    if (existing) return existing.promise;
+    if (existing) {
+      matchOperation(existing.owner, opts);
+      return existing.promise;
+    }
+    const key = ownerKey(opts?.owner);
+    const restored = paused(name);
+    if (restored?.identity && restored.identity.ownerKey !== key) throw new OwnerChangedError();
+    const partials = key && trackPullPartials(modelsDir(), restored?.identity?.partials);
+    const identity: PullIdentity | undefined = key ? { ownerKey: key, attempt: randomUUID() } : undefined;
+    const check = () => {
+      assertModelWrite(opts);
+      const record = paused(name);
+      if (identity && !isDeepStrictEqual(record, restored) && record?.identity?.attempt !== identity.attempt) {
+        throw new OwnerChangedError();
+      }
+    };
     const removalGeneration = managedOllamaRemovalGeneration();
     const owner = opts?.owner ?? null;
     const op: ActivePull = {
       name,
-      owner,
+      owner, scope: opts,
       promise: Promise.resolve(),
       lastProgress: { name, status: 'starting', phase: 'starting', done: false },
       removalGeneration,
@@ -584,6 +592,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     actives.set(name, op);
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
     let persistCheckpoints = true;
+    let pendingCheckpoint = Promise.resolve();
     const disarmCheckpoint = () => {
       persistCheckpoints = false;
       if (checkpointTimer) {
@@ -595,7 +604,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       const write = () => {
         checkpointTimer = null;
         if (!persistCheckpoints) return;
-        void rememberPaused(op.lastProgress, [...op.digests]).catch((error) => {
+        pendingCheckpoint = rememberPaused(op.lastProgress, [...op.digests], identity, check).catch((error) => {
           log.warn('checkpoint in-flight pull failed', {
             name,
             error: error instanceof Error ? error.message : String(error),
@@ -616,6 +625,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       const speed = createPullSpeedTracker();
       const withDownload = createPullDownloadTracker();
       const publish = (progress: LocalModelPullProgress) => {
+        if (opts?.ownerStillActive?.() === false) return;
         op.lastProgress = withDownload(progress);
         deps.onPullProgress?.(op.lastProgress);
       };
@@ -632,6 +642,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         } catch {
           alreadyLocal = false;
         }
+        opts?.beforeDispatch?.();
         if (!alreadyLocal) {
           await streamPull(
             name,
@@ -641,11 +652,13 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
               if (fromStatus) op.digests.add(`sha256:${fromStatus[1]}`);
               emitter.push(applyOllamaPullEvent(name, layers, event, speed), Boolean(event.error));
             },
-            op.abort.signal,
+            opts?.signal ? AbortSignal.any([op.abort.signal, opts.signal]) : op.abort.signal,
           );
         }
         disarmCheckpoint();
-        await forgetPaused(name);
+        await pendingCheckpoint;
+        opts?.beforeDispatch?.();
+        if (opts?.ownerStillActive?.() !== false) await forgetPaused(name, check);
         const { model, agents } = await describePulledModel(name);
         if (managedOllamaRemovalGeneration() !== removalGeneration) {
           log.info('skip managed upsert after provider removed during pull', { name });
@@ -684,11 +697,9 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
             bytesPerSecond: undefined,
           };
           publish(stopped);
-          if (aborted === 'pause') {
-            await rememberPaused(op.lastProgress, [...op.digests]);
-          } else {
-            await forgetPaused(name);
-          }
+          await pendingCheckpoint;
+          if (identity && partials) identity.partials = partials([...op.digests]);
+          await rememberPaused(op.lastProgress, [...op.digests], identity, check);
           throw new PullAbortedError(aborted);
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -703,28 +714,53 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         publish(failed);
         throw error;
       }
-    })().finally(() => {
+    })().finally(async () => {
+      disarmCheckpoint();
+      await pendingCheckpoint;
       if (actives.get(name) === op) actives.delete(name);
     });
     op.promise = run;
     return run;
   }
 
-  async function abortPull(reason: 'pause' | 'cancel', name: string): Promise<{ ok: true }> {
+  async function abortPull(reason: 'pause' | 'cancel', name: string, scope?: ModelWriteScope): Promise<{ ok: true }> {
     const pullName = normalizeOllamaPullName(name);
     if (!pullName) throw new Error('invalid ollama model name');
     const op = findActive(pullName);
     if (!op) return { ok: true };
-    op.stopReason = reason;
-    op.abort.abort();
-    await op.promise.catch(() => undefined);
-    if (reason === 'cancel') {
-      await removeCancelledDownload(op.name, [...op.digests]);
+    matchOperation(op.owner, scope);
+    assertModelWrite(op.scope);
+    const key = canonicalOllamaModelRef(op.name);
+    if (op.stopReason || cleaning.has(key)) throw new PullBusyError();
+    cleaning.add(key);
+    try {
+      op.stopReason = reason;
+      op.abort.abort();
+      try {
+        await op.promise;
+      } catch (error) {
+        if (!(error instanceof PullAbortedError)) throw error;
+        if (reason === 'cancel') await cleanupCheckpoint(op.name, scope);
+      }
+      return { ok: true };
+    } finally {
+      cleaning.delete(key);
     }
-    return { ok: true };
   }
 
-  async function removeCancelledDownload(name: string, digests: readonly string[]): Promise<void> {
+  async function cleanupCheckpoint(name: string, scope?: ModelWriteScope) {
+    const record = paused(name);
+    if (!record || record.identity?.ownerKey !== ownerKey(scope?.owner)) throw new OwnerChangedError();
+    const verify = () => {
+      assertModelWrite(scope);
+      if (findActive(name) || !isDeepStrictEqual(paused(name), record)) throw new OwnerChangedError();
+    };
+    verify();
+    await removeCancelledDownload(record.name, record.digests, verify, record.identity);
+    await forgetPaused(name, verify);
+  }
+
+  async function removeCancelledDownload(name: string, digests: readonly string[], verify: () => void, identity?: PullIdentity): Promise<void> {
     let keepInstalled = true;
     try {
       const tags = await fetchOllamaTags(fetchImpl);
@@ -732,7 +768,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     } catch {
       keepInstalled = true;
     }
-    if (!keepInstalled) {
+    verify();
+    if (!keepInstalled && !identity) {
       try {
         await deleteModel(name);
       } catch (error) {
@@ -742,6 +779,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         });
       }
     }
+    verify();
     try {
       await waitForCancelledBlobs({ digests });
     } catch (error) {
@@ -750,16 +788,18 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    verify();
     try {
       await purgeCancelledPull({
         name,
         digests,
         deleteAllIncomplete: false,
         pruneUnreferenced: false,
-        deleteManifest: !keepInstalled,
+        deleteManifest: !keepInstalled && !identity,
         keepDigests: otherPullDigests(name),
-      });
+      }, verify, identity && (identity.partials ?? []));
     } catch (error) {
+      verify();
       log.warn('purge cancelled ollama blobs failed', {
         name,
         error: error instanceof Error ? error.message : String(error),
@@ -787,10 +827,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   async function setModelInPicker(
     name: string,
     enabled: boolean,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<ManagedEnsureResult> {
     const pullName = normalizeOllamaPullName(name);
     if (!pullName) {
@@ -805,43 +842,47 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   async function deleteInstalled(
     name: string,
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<ManagedEnsureResult> {
     const pullName = normalizeOllamaPullName(name);
     if (!pullName) {
       throw new Error('invalid ollama model name');
     }
     name = pullName;
-    if (findActive(name)) {
-      throw new PullBusyError();
+    const key = canonicalOllamaModelRef(name);
+    if (findActive(name) || cleaning.has(key)) throw new PullBusyError();
+    if (opts?.ownerStillActive?.() === false) return { ok: false, code: 'OWNER_CHANGED' };
+    assertModelWrite(opts);
+    const record = paused(name);
+    if (record && record.identity?.ownerKey !== ownerKey(opts?.owner)) throw new OwnerChangedError();
+    cleaning.add(key);
+    try {
+      await deleteModel(name);
+      return await removeManagedOllamaModel(name, { stillActive: opts?.ownerStillActive });
+    } finally {
+      cleaning.delete(key);
     }
-    await deleteModel(name);
-    return removeManagedOllamaModel(name, { stillActive: opts?.ownerStillActive });
   }
 
-  async function discardPaused(name: string): Promise<void> {
+  async function discardPaused(name: string, scope?: ModelWriteScope): Promise<void> {
     const pullName = normalizeOllamaPullName(name);
     if (!pullName) {
       throw new Error('invalid ollama model name');
     }
     name = pullName;
-    if (findActive(name)) {
-      await abortPull('cancel', name);
-      return;
+    const key = canonicalOllamaModelRef(name);
+    if (findActive(name) || cleaning.has(key)) throw new PullBusyError();
+    cleaning.add(key);
+    try {
+      await cleanupCheckpoint(name, scope);
+    } finally {
+      cleaning.delete(key);
     }
-    const record = await forgetPaused(name);
-    await removeCancelledDownload(name, record?.digests ?? []);
   }
 
   async function importLocalOllamaTags(
     tags: readonly { name: string }[],
-    opts?: {
-      owner?: LocalModelOwnerScope | null;
-      ownerStillActive?: () => boolean;
-    },
+    opts?: ModelWriteScope,
   ): Promise<boolean> {
     const owner = opts?.owner;
     if (!(opts?.ownerStillActive?.() ?? true)) return false;

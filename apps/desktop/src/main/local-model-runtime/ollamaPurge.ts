@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync } from 'node:fs';
 import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +47,7 @@ async function incompleteBlobSnapshot(
   const parts: string[] = [];
   for (const file of entries) {
     try {
-      const info = await stat(path.join(blobsDir, file));
+      const info = await stat(path.join(blobsDir, file), { bigint: true });
       parts.push(`${file}:${info.size}:${info.mtimeMs}`);
     } catch {
       parts.push(`${file}:missing`);
@@ -150,8 +152,51 @@ function isRetryableUnlink(error: unknown): boolean {
   return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
 }
 
-async function unlinkRetry(filePath: string): Promise<boolean> {
+function partialKey(dir: string, file: string) {
+  try {
+    const root = lstatSync(dir, { bigint: true });
+    const item = lstatSync(path.join(dir, file), { bigint: true });
+    if (!root.isDirectory() || !root.ino || !item.isFile() || !item.ino || item.nlink !== 1n) return;
+    return createHash('sha256').update([root.dev, root.ino, file, item.dev, item.ino, item.ctimeNs, item.size].join('/')).digest('hex');
+  } catch {
+    return;
+  }
+}
+
+export function trackPullPartials(modelsDir: string, previous: readonly string[] = []) {
+  const dir = path.join(modelsDir, 'blobs');
+  const before = new Set<string>();
+  try {
+    for (const file of readdirSync(dir)) {
+      if (!isIncompleteBlobName(file)) continue;
+      const key = partialKey(dir, file);
+      if (!key) return () => [];
+      if (!previous.includes(key)) before.add(key);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return () => [];
+  }
+  return (digests: readonly string[]) => capturePausedPartials(modelsDir, digests).filter(key => !before.has(key));
+}
+
+function capturePausedPartials(modelsDir: string, digests: readonly string[]): string[] {
+  const names = new Set(digests.filter(digest => /^sha256:[a-f0-9]{64}$/.test(digest)).map(blobFileName));
+  if (!names.size) return [];
+  const dir = path.join(modelsDir, 'blobs');
+  try {
+    return readdirSync(dir).flatMap(file => {
+      if (!isIncompleteBlobName(file) || !names.has(blobBaseName(file))) return [];
+      return partialKey(dir, file) ?? [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function unlinkRetry(filePath: string, verify?: () => void, eligible?: () => boolean): Promise<boolean> {
   for (let attempt = 0; attempt < UNLINK_RETRIES; attempt += 1) {
+    verify?.();
+    if (eligible && !eligible()) return false;
     try {
       await unlink(filePath);
       return true;
@@ -167,6 +212,9 @@ export async function purgeCancelledOllamaPull(opts: {
   modelsDir: string;
   name: string;
   digests: readonly string[];
+  verify?: () => void;
+  partials?: readonly string[];
+  inUse?: (base: string) => boolean;
   deleteAllIncomplete?: boolean;
   pruneUnreferenced?: boolean;
   deleteManifest?: boolean;
@@ -176,13 +224,13 @@ export async function purgeCancelledOllamaPull(opts: {
   const deleted: string[] = [];
   const names = new Set(opts.digests.map(blobFileName).filter((value) => value.startsWith('sha256-')));
   const manifestRel = manifestRelPathForModel(opts.name);
-  if (manifestRel) {
+  if (manifestRel && !opts.partials) {
     const manifestPath = path.join(opts.modelsDir, manifestRel);
     try {
       collectDigestsFromManifest(JSON.parse(await readFile(manifestPath, 'utf8')), names);
     } catch {
     }
-    if (opts.deleteManifest !== false && (await unlinkRetry(manifestPath))) {
+    if (opts.deleteManifest !== false && (await unlinkRetry(manifestPath, opts.verify))) {
       deleted.push(manifestPath);
     }
   }
@@ -204,7 +252,7 @@ export async function purgeCancelledOllamaPull(opts: {
     let recent = false;
     if (opts.touchedSinceMs != null && !incomplete) {
       try {
-        const info = await stat(path.join(blobsDir, file));
+        const info = await stat(path.join(blobsDir, file), { bigint: true });
         recent = info.mtimeMs >= opts.touchedSinceMs;
       } catch {
         recent = false;
@@ -216,7 +264,13 @@ export async function purgeCancelledOllamaPull(opts: {
       opts.pruneUnreferenced === true ||
       recent;
     if (!shouldDelete) continue;
-    if (await unlinkRetry(path.join(blobsDir, file))) deleted.push(file);
+    const eligible = () => {
+      if (opts.inUse?.(base)) return false;
+      if (!opts.partials) return true;
+      const key = partialKey(blobsDir, file);
+      return incomplete && names.has(base) && !!key && opts.partials.includes(key);
+    };
+    if (await unlinkRetry(path.join(blobsDir, file), opts.verify, eligible)) deleted.push(file);
   }
   return { deleted };
 }

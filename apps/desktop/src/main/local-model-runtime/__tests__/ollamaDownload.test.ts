@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
 const mocks = vi.hoisted(() => ({ download: vi.fn(), cleanup: vi.fn() }));
-vi.mock('../../downloader/index.js', () => mocks);
+vi.mock('../../downloader/service.js', () => mocks);
 import { downloadOfficialAsset } from '../ollamaInstall';
 import { isAllowedOllamaDownloadUrl } from '../ollamaRelease';
 
