@@ -18,6 +18,7 @@ import {
 } from "@cindy/maker-shared/usage-format";
 import { useRunningTokenRateHistory } from "../session/useRunningTokenRateHistory";
 import { RunningTokenRatePopover } from "@/session/RunningTokenRatePopover";
+import { sessionPaneLayout } from "@/session/sessionPaneLayout";
 import { remoteRetryLabelKey } from "@/session/autoResumePresentation";
 import {
   keyboardControlRegion,
@@ -424,6 +425,55 @@ it.each(["x", "y", "width", "height"] as const)(
     await gesture("onPressIn");
     await gesture("onPress");
     expect(card()).not.toBeNull();
+  },
+);
+
+it.each(["tap", "hold", "toggle", "fold-back"] as const)(
+  "ignores an unfinished %s across a tablet pane change but accepts the next press",
+  async (action) => {
+    harness.window = { width: 1024, height: 768 };
+    harness.anchor = { x: 904, y: 600, width: 94 };
+    const display = async (folded: boolean) => {
+      const layout = {
+        ...harness.window,
+        insets: harness.insets,
+        regularWidth: true,
+        regularHeight: true,
+        barEdge: "none" as const,
+        reservedRegionsSupported: true,
+        regions: folded ? [{ kind: "division" as const, x: 512, y: 0, width: 0, height: 768 }] : [],
+      };
+      const pane = sessionPaneLayout(layout);
+      expect(pane.persistent).toBe(true);
+      harness.viewport = { ...pane.detail, height: layout.height };
+      await render({ availableRegion: keyboardControlRegion(layout, 0) });
+    };
+    const touch = (name: string) => act(async () =>
+      harness.press[name]({ nativeEvent: { identifier: 0, pageX: 926, pageY: 611 } }),
+    );
+    await display(false);
+    if (action === "toggle") {
+      await touch("onPressIn");
+      await touch("onPress");
+      expect(card()).not.toBeNull();
+    }
+    await touch("onPressIn");
+    await display(true);
+    if (action === "fold-back") await display(false);
+    expect(card()).toBeNull();
+    await touch(action === "hold" ? "onLongPress" : "onPress");
+    expect(card()).toBeNull();
+    await touch("onPressOut");
+    await act(async () => harness.press.onPress({ nativeEvent: {} }));
+    expect(card()).not.toBeNull();
+    await touch("onPressIn");
+    await touch("onPress");
+    expect(card()).toBeNull();
+    await touch("onPressIn");
+    await touch("onLongPress");
+    expect(card()).not.toBeNull();
+    await touch("onPressOut");
+    expect(card()).toBeNull();
   },
 );
 

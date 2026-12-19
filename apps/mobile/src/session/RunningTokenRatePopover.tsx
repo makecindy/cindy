@@ -1,5 +1,5 @@
 import type { ViewInstance, TextInstance } from 'react-native';
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Text } from "@/components/AppText";
 import Svg, { Path } from "react-native-svg";
@@ -178,6 +178,10 @@ export function RunningTokenRatePopover({
   }, [mode]);
   const longPressed = useRef(false);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    touchStart.current = null;
+    longPressed.current = false;
+  }, [viewport.x, viewport.y, viewport.width, viewport.height]);
   const [internalHistory, setInternalHistory] = useState(() => {
     const cached = loadCachedRateHistory(sessionKey);
     return cached
@@ -358,11 +362,12 @@ export function RunningTokenRatePopover({
           };
         }}
         onLongPress={() => {
+          if (!touchStart.current) return;
           longPressed.current = true;
           setMode("held");
         }}
-        onPress={() => {
-          if (longPressed.current) return;
+        onPress={(event) => {
+          if (longPressed.current || (!touchStart.current && event.nativeEvent.identifier != null)) return;
           if (mode === "pinned") {
             setMode("closed");
             return;
