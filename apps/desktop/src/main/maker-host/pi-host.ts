@@ -1,5 +1,8 @@
 import { readMemorySettings } from './memory-settings-store.js';
 import { createPiAuthAdapter } from './pi-auth.js';
+import { piGoogleAiUltraAuthFile, resolvePiGoogleAiUltraAuth } from './pi-google-ai-ultra.desktop.js';
+import { buildPiGoogleAiUltraProvider, withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { PI_GOOGLE_AI_ULTRA_NAME, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
@@ -163,10 +166,27 @@ export async function buildXaiPiNativeProvider(
 export async function resolvePiNativeProviders(
   ...args: Parameters<typeof piNativeProviderResolver.resolvePiNativeProviders>
 ): ReturnType<typeof piNativeProviderResolver.resolvePiNativeProviders> {
+  const [ctx] = args;
+  if (ctx.providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+    const auth = ctx.remoteHostId ? undefined : resolvePiGoogleAiUltraAuth();
+    return { providers: auth ? [buildPiGoogleAiUltraProvider(auth)] : [], env: {} };
+  }
   return piNativeProviderResolver.resolvePiNativeProviders(...args);
 }
 
-export const desktopPiAuthAdapter: AuthAdapter = createPiAuthAdapter({ subscriptionAccountKind, subscriptionAccountState, isOpenAiSubscriptionProviderId, desktopCodexAuthAdapter, hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, readCachedGenericOAuthAccessToken, readClaudeApiKey });
+const defaultPiAuthAdapter = createPiAuthAdapter({ subscriptionAccountKind, subscriptionAccountState, isOpenAiSubscriptionProviderId, desktopCodexAuthAdapter, hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, readCachedGenericOAuthAccessToken, readClaudeApiKey });
+
+export const desktopPiAuthAdapter: AuthAdapter = {
+  getState: options => options?.providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
+    ? Promise.resolve(piGoogleAiUltraAuthFile()
+      ? { authenticated: true, authSource: 'oauth', identity: PI_GOOGLE_AI_ULTRA_NAME }
+      : { authenticated: false, errorReason: 'pi_google_ai_ultra_sign_in_required' })
+    : defaultPiAuthAdapter.getState(options),
+  getAuthEnv: options => options?.providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
+    ? Promise.resolve({}) : defaultPiAuthAdapter.getAuthEnv(options),
+  triggerLogin: options => defaultPiAuthAdapter.triggerLogin(options),
+  logout: () => defaultPiAuthAdapter.logout(),
+};
 
 export { composePiSystemPrompt } from './runtimeConfigsCore.js';
 
@@ -232,7 +252,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       readPiNativeCompatOverride(providerId, modelId, routeKey),
     getManagedSkills: listCindyManagedSkills,
     scanLocalCustomizations,
-    ...createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId }),
+    ...createPiModelResolvers({ getCatalog: () => withPiGoogleAiUltra(getActiveCatalog()), resolveContextProviderId: resolveModelContextProviderId }),
     auth: desktopPiAuthAdapter,
     runtimeConfig: buildDesktopPiRuntimeConfig(),
     get binaryPath() { return resolvePiBinaryPath() ?? binaryPath; },

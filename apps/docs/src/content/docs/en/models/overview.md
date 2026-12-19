@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -72,3 +73,9 @@ A local Codex task can use both project instructions and personal instructions f
 To use the same preference across accounts in Cindy, open **Settings → Personalization**, find **Custom Prompts**, enter the preference and select **Save**. This setting also applies to Claude sessions in Cindy. Start a new local Codex task to check the result. For example, set “Start each answer with a one-sentence summary” and then ask a regular question.
 
 If the result is unexpected, check which account the task used and whether its directory also contains `AGENTS.override.md`. When reporting the issue, share how you connected the account and which files exist. Omit full paths, instruction text and credentials.
+
+## Use Google AI Ultra with Pi
+
+In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
+
+Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.
