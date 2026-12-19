@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MOBILE_MAX_ATTACHMENTS } from '@/session/attachments';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
@@ -510,6 +511,96 @@ it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy',
   expect(harness.options.onError).toHaveBeenCalledWith(
     signInPrompt, { uploadLocalId: expect.any(String) },
   );
+});
+
+describe('sending while clipboard images are loading', () => {
+  it.each([
+    ['read failure', 'composer.upload.clipboardReadFailed'],
+    ['timeout', 'composer.upload.pasteTimeout'],
+  ])('stops both send paths on %s without blocking a later send', async (reason, message) => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      const tray = harness.first;
+      act(() => tray.beginPastePlaceholders(1));
+      const outbox = tray.waitForPastePlaceholdersSettled();
+      const direct = tray.waitForPendingUploads();
+      act(() => {
+        if (reason === 'timeout') vi.advanceTimersByTime(60_000);
+        else tray.failPastePlaceholders();
+      });
+      await expect(outbox).resolves.toBe(message);
+      await expect(direct).resolves.toEqual({ failedCount: 1, abandoned: false });
+      expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(message);
+      expect(harness.latest().pastePlaceholderCount).toBe(0);
+      await expect(tray.waitForPastePlaceholdersSettled()).resolves.toBeUndefined();
+      await expect(tray.waitForPendingUploads()).resolves.toEqual({ failedCount: 0, abandoned: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['complete', 1, 0, undefined],
+    ['incomplete', 2, 0, 'composer.upload.clipboardReadFailed'],
+    ['over capacity', 2, MOBILE_MAX_ATTACHMENTS - 1, 'composer.upload.maxAttachments'],
+  ] as const)('keeps the accepted image when the batch is %s', async (reason, count, attached, failure) => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => attached;
+    harness.rerender('session-a');
+    const tray = harness.latest();
+    act(() => tray.beginPastePlaceholders(count));
+    const outbox = tray.waitForPastePlaceholdersSettled();
+    const direct = tray.waitForPendingUploads();
+    const images = ['file:///cache/cindy-composer-paste-first.png'];
+    if (reason === 'over capacity') images.push('file:///cache/cindy-composer-paste-second.png');
+    await act(async () => { await tray.addPastedImages(images); });
+    expect(await outbox).toBe(failure);
+    expect(harness.latest().pendingUploads).toHaveLength(1);
+    if (failure) expect(harness.options.onError).toHaveBeenLastCalledWith(failure);
+    await act(async () => { runtime.uploads[0].resolve(); await direct; });
+    expect(await direct).toEqual({ failedCount: failure ? 1 : 0, abandoned: false });
+    expect(harness.options.onUploaded).toHaveBeenCalledOnce();
+  });
+
+  it('does not send the text alone when no slot remains for the paste', async () => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => MOBILE_MAX_ATTACHMENTS;
+    harness.rerender('session-a');
+    const tray = harness.latest();
+    act(() => tray.beginPastePlaceholders(1));
+    const outbox = tray.waitForPastePlaceholdersSettled();
+    await act(async () => { await tray.addPastedImages(['file:///cache/cindy-composer-paste-full.png']); });
+    await expect(outbox).resolves.toBe('composer.upload.maxAttachments');
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    expect(runtime.uploads).toHaveLength(0);
+  });
+
+  it('keeps a failed batch from being masked by the next paste', async () => {
+    const tray = mount('session-a').first;
+    act(() => { tray.beginPastePlaceholders(1); tray.beginPastePlaceholders(1); });
+    const sending = tray.waitForPendingUploads();
+    act(() => tray.failPastePlaceholders());
+    expect(tray.hasPastePlaceholders()).toBe(true);
+    const retry = tray.waitForPendingUploads();
+    await act(async () => { await tray.addPastedImages(['file:///cache/cindy-composer-paste-next.png']); });
+    await act(async () => { runtime.uploads[0].resolve(); await retry; });
+    await expect(sending).resolves.toEqual({ failedCount: 1, abandoned: false });
+    await expect(retry).resolves.toEqual({ failedCount: 0, abandoned: false });
+  });
+
+  it('does not turn a discarded paste into an error in the next task', async () => {
+    const harness = mount('session-a');
+    const tray = harness.first;
+    act(() => tray.beginPastePlaceholders(1));
+    const outbox = tray.waitForPastePlaceholdersSettled();
+    act(() => tray.discardAllPendingUploadsForScopeChange());
+    harness.rerender('session-b');
+    act(() => tray.failPastePlaceholders());
+    await expect(outbox).resolves.toBeUndefined();
+    expect(harness.options.onError).not.toHaveBeenCalled();
+    await expect(harness.latest().waitForPendingUploads()).resolves.toEqual({ failedCount: 0, abandoned: false });
+  });
 });
 
 describe('pasted images arriving while a picker is open', () => {

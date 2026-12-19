@@ -5256,8 +5256,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       effectiveDraft = applyNewSessionVoiceDictation(
         effectiveDraft, voiceDictationMarks.has(NEW_SESSION_VOICE_DICTATION_SCOPE));
-      await waitForPastePlaceholdersSettled();
-      if (!isCurrentOwner() || !ensureDeviceAlive() || !navigation.isFocused()) return;
+      const pasteError = await waitForPastePlaceholdersSettled();
+      if (pasteError || !isCurrentOwner() || !ensureDeviceAlive() || !navigation.isFocused()) return;
       const sendAttachments = [...attachmentsRef.current];
       const uploadPreview = getUploadPreview();
       const legacyPlan = effectiveDraft.permissionMode === 'plan';

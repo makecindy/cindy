@@ -7884,11 +7884,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           return;
         }
         if (!independent && hasPastePlaceholders()) {
-          await waitForPastePlaceholdersSettled();
+          const pasteError = await waitForPastePlaceholdersSettled();
           if (!sendScopeStillAlive()) {
             recoverCapturedDraftForScopeExit();
             return;
           }
+          if (pasteError) return;
         }
         if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
         const requiresAttachmentHandoff = !independent && (!resourceRefAtSend || willHaveAttachments
