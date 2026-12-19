@@ -81,6 +81,7 @@ function setup(options: {
   rawTarget?: string;
   region?: string;
   permission?: DiagnosticUploadPermission;
+  readUploadPermission?: () => Promise<DiagnosticUploadPermission>;
   queue?: string;
   channelUnknown?: boolean;
   initialAppState?: string;
@@ -120,7 +121,7 @@ function setup(options: {
     getAppState: () => options.initialAppState ?? 'active',
     scheduleTimer: scheduler.schedule,
     readChannel: () => (channelState.known ? channel : null),
-    readUploadPermission: async () => permission,
+    readUploadPermission: options.readUploadPermission ?? (async () => permission),
     getLocale: () => 'zh-CN',
     readSnapshotCounters: () => ({ appState: 'active', networkType: 'wifi', status: 'online' }),
     startStallMonitor,
@@ -519,8 +520,8 @@ describe('manual upload', () => {
     expect(env.startStallMonitor).toHaveBeenCalledTimes(2);
   });
 
-  it('aborts an upload in flight when diagnostics are turned off or the user signs out', async () => {
-    for (const stop of ['disable', 'sign-out'] as const) {
+  it('aborts an upload in flight on disable, sign-out or privacy consent revocation', async () => {
+    for (const stop of ['disable', 'sign-out', 'revoke'] as const) {
       const env = setup({ channel: { isBeta: true } });
       await env.diagnostics.start();
       env.diagnostics.setAuthScope('acct-1');
@@ -534,9 +535,30 @@ describe('manual upload', () => {
       await flushPromises();
       expect(signal?.aborted).toBe(false);
       if (stop === 'disable') await env.diagnostics.setUserEnabled(false);
-      else env.diagnostics.setAuthScope(null);
+      else if (stop === 'sign-out') env.diagnostics.setAuthScope(null);
+      else {
+        env.setPermission('denied');
+        env.diagnostics.refreshCrashPermission(false);
+      }
       expect(signal?.aborted).toBe(true);
     }
+  });
+
+  it('ignores a pending upload permission result after privacy consent was revoked', async () => {
+    let finish!: (value: DiagnosticUploadPermission) => void;
+    const readUploadPermission = vi.fn(() => new Promise<DiagnosticUploadPermission>(resolve => { finish = resolve; }));
+    const env = setup({ preference: true, platform: 'android', readUploadPermission });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    env.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+    expect(readUploadPermission).toHaveBeenCalledOnce();
+    env.diagnostics.refreshCrashPermission(false);
+    finish('allowed');
+    await flushPromises();
+    expect(env.fetchMock).not.toHaveBeenCalled();
+    expect(env.diagnostics.getState().uploading).toBe(false);
   });
 
   it('returns the reference code of the batch that carries the snapshot', async () => {

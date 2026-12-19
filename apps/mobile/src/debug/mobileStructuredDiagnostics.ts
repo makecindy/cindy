@@ -5,7 +5,7 @@ import { fetch as expoFetch } from 'expo/fetch';
 import i18n from 'i18next';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
-import { readPrivacyConsentPermission, subscribeAnalyticsConsent } from '@/analytics/analyticsConsentStore';
+import { getAnalyticsConsentState, readPrivacyConsentPermission, subscribeAnalyticsConsent } from '@/analytics/analyticsConsentStore';
 import { APP_BINARY_VERSION, AUTH_REGION, IS_TESTFLIGHT_BUILD } from '@/config/env';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { isTestFlightBuild } from '@/platform/appDistribution';
@@ -150,10 +150,10 @@ export function startMobileStructuredDiagnostics(): () => void {
   const supportsSampling = Platform.OS === 'android' && supportsCrashScene();
   let samplingEnabled = false;
   let revision = 0;
-  const syncSampling = (refresh = false) => {
+  const syncSampling = (consent?: boolean) => {
     if (!supportsSampling) return;
     const enabled = diagnostics.getState().enabled;
-    if (!refresh && enabled === samplingEnabled) return;
+    if (consent === undefined && enabled === samplingEnabled) return;
     samplingEnabled = enabled;
     const check = ++revision;
     const stopSampling = () => {
@@ -161,7 +161,7 @@ export function startMobileStructuredDiagnostics(): () => void {
       setCrashSceneReset(undefined);
       sceneSampler = undefined;
     };
-    if (!enabled) return stopSampling();
+    if (!enabled || consent === false) return stopSampling();
     void readPrivacyConsentPermission().catch(() => 'unknown').then(permission => {
       if (stopped || check !== revision) return;
       if (permission !== 'allowed') return stopSampling();
@@ -182,9 +182,13 @@ export function startMobileStructuredDiagnostics(): () => void {
       sceneSampler.observe(getEffectiveAppState(), currentRoute);
     });
   };
+  let previousConsent: boolean | undefined;
   const unsubscribeConsent = subscribeAnalyticsConsent(() => {
-    diagnostics.refreshCrashPermission();
-    syncSampling(true);
+    const { consent } = getAnalyticsConsentState();
+    if (previousConsent === consent) return;
+    previousConsent = consent;
+    diagnostics.refreshCrashPermission(consent);
+    syncSampling(consent);
   });
   const unsubscribeStatus = diagnostics.subscribe(() => {
     syncSampling();

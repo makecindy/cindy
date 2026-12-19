@@ -1,6 +1,15 @@
 const durations = [0, 1, 10, 100, 1000, 5000, 15000, 60000, 300000, 1800000];
 const counts = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256];
 
+export function crashObservationTime(): number | undefined {
+  try {
+    const now = performance.now();
+    return Number.isFinite(now) ? now : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function bucket(value: number | undefined, thresholds: number[]) {
   if (value === undefined || !Number.isFinite(value) || value < 0) return 'u';
   let index = 0;
@@ -10,7 +19,7 @@ function bucket(value: number | undefined, thresholds: number[]) {
 
 function createWindow(notify: () => void) {
   return {
-    notify, since: performance.now(), pending: 0, peak: 0, reconnects: 0, retries: 0,
+    notify, since: crashObservationTime(), pending: 0, peak: 0, reconnects: 0, retries: 0,
     maxWriteMs: undefined as number | undefined, timeouts: 0,
   };
 }
@@ -41,10 +50,13 @@ export function observeHistoryPending() {
 export function observeDiskWrite() {
   const current = windowState;
   if (!current) return;
-  const start = performance.now();
+  const start = crashObservationTime();
   return (failure?: unknown) => {
     if (current !== windowState) return;
-    current.maxWriteMs = Math.max(current.maxWriteMs ?? 0, performance.now() - start);
+    const end = crashObservationTime();
+    if (start !== undefined && end !== undefined && end >= start) {
+      current.maxWriteMs = Math.max(current.maxWriteMs ?? 0, end - start);
+    }
     try {
       const error = failure as { name?: unknown; code?: unknown } | undefined;
       if (error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' || error?.code === 'ERR_TIMEOUT') current.timeouts++;
@@ -64,9 +76,10 @@ export function sampleCrashWork(link: string | null): string {
   const state = windowState;
   if (!state) return '3uuuuuuu';
   const connection = link === 'stopped' ? 0 : link === 'connecting' ? 1 : link === 'online' ? 2 : 3;
-  const now = performance.now();
+  const now = crashObservationTime();
+  const elapsed = now !== undefined && state.since !== undefined ? now - state.since : undefined;
   const sample = [
-    connection, bucket(now - state.since, durations), bucket(state.pending, counts), bucket(state.peak, counts),
+    connection, bucket(elapsed, durations), bucket(state.pending, counts), bucket(state.peak, counts),
     bucket(state.reconnects, counts), bucket(state.retries, counts), bucket(state.maxWriteMs, durations),
     state.maxWriteMs === undefined ? 'u' : bucket(state.timeouts, counts),
   ].join('');

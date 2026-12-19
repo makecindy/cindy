@@ -1,3 +1,5 @@
+import { crashObservationTime } from './androidCrashWork';
+
 const actions = new Map([
   ['/', 'home'], ['/(auth)/login', 'auth'], ['/settings', 'settings'], ['/plugins', 'plugins'],
   ['/sessions/new', 'session'], ['/sessions/[sessionId]', 'session'],
@@ -26,8 +28,9 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
     timer = undefined;
     changeDue = workDue = false;
     last = Date.now();
-    if (backgroundAt === undefined) write(states.join('>'), recent.join('>'));
-    else write(states.join('>'), recent.join('>'), Math.floor(performance.now() - backgroundAt));
+    const now = backgroundAt === undefined ? undefined : crashObservationTime();
+    if (backgroundAt === undefined || now === undefined || now < backgroundAt) write(states.join('>'), recent.join('>'));
+    else write(states.join('>'), recent.join('>'), Math.floor(now - backgroundAt));
     if (states[states.length - 1] === 'active') timer = setTimeout(sample, 30_000);
   }
 
@@ -56,7 +59,7 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
       const action = actions.get(route ?? '') ?? 'other';
       const changed = states[states.length - 1] !== next;
       if (!changed && recent[recent.length - 1] === action) return;
-      if (changed) backgroundAt = next === 'background' ? performance.now() : undefined;
+      if (changed) backgroundAt = next === 'background' ? crashObservationTime() : undefined;
       append(states, next, 3);
       append(recent, action, 4);
       const elapsed = Date.now() - last;

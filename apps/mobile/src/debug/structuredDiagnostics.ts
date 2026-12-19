@@ -383,7 +383,11 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       getRoute: deps.getRoute,
       getLocale: deps.getLocale,
       getPlatformMeta: platformMeta,
-      canUpload: deps.readUploadPermission,
+      canUpload: async () => {
+        const epoch = crashEpoch;
+        const permission = await deps.readUploadPermission();
+        return epoch === crashEpoch ? permission : 'unknown';
+      },
       now: deps.now,
       randomId: deps.randomId,
       scheduleTimer: deps.scheduleTimer,
@@ -615,6 +619,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
         }
       }
     }
+    if (disposed || epoch !== crashEpoch || !effectiveEnabled()) return { kind: 'disabled' };
     if (!current.recordManualSnapshot({ ...snapshotCounters(), kind: 'auto' })) return { kind: 'failed' };
     let mapped: DiagnosticActionResult = { kind: 'failed' };
     for (let attempt = 0; attempt < MAX_SNAPSHOT_FLUSH_ATTEMPTS; attempt += 1) {
@@ -682,8 +687,12 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       }
     },
 
-    refreshCrashPermission(): void {
+    refreshCrashPermission(consent: boolean): void {
       invalidateCrashReads();
+      if (!consent) {
+        abortInFlight();
+        return;
+      }
       void syncUnreportedCrashes();
     },
 

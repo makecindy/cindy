@@ -64,6 +64,23 @@ beforeEach(() => {
   writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
+  it('keeps writes and original disk errors independent of a failing diagnostic clock', async () => {
+    const io = createHistoryDiskIO();
+    observeCrashWork(() => undefined);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => { throw new Error('clock unavailable'); });
+    try {
+      await io.write('view-clock.json', 'first');
+      expect(await io.read('view-clock.json')).toBe('first');
+      state.failWrite = true;
+      await expect(io.write('view-clock.json', 'second')).rejects.toThrow('write failed');
+      expect(await io.read('view-clock.json')).toBe('first');
+      expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+      observeCrashWork();
+    }
+  });
+
   it('preserves queued writes and disk failures when the diagnostic observer throws', async () => {
     const notify = vi.fn(() => { throw new Error('diagnostics unavailable'); });
     observeCrashWork(notify);

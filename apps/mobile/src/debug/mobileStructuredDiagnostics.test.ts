@@ -57,6 +57,7 @@ vi.mock('expo-network', () => ({
   getNetworkStateAsync: async () => ({ isConnected: true, isInternetReachable: true, type: 'WIFI' }),
 }));
 vi.mock('@/analytics/analyticsConsentStore', () => ({
+  getAnalyticsConsentState: () => ({ consent: env.consent === 'allowed' }),
   readPrivacyConsentPermission: async () => env.consent,
   subscribeAnalyticsConsent: (listener: () => void) => {
     env.consentListeners.add(listener);
@@ -148,7 +149,10 @@ describe('mobile structured diagnostics wiring', () => {
       await vi.waitFor(() => expect(update).toHaveBeenCalledWith('active', 'session', '1.2.3(2026121401)@embedded', expect.any(String)));
       env.consent = 'denied';
       env.consentListeners.forEach(listener => listener());
-      await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith('', '', expect.any(String), '3uuuuuuu'));
+      expect(update).toHaveBeenLastCalledWith('', '', expect.any(String), '3uuuuuuu');
+      wiring.setMobileDiagnosticsRoute('/plugins');
+      await vi.dynamicImportSettled();
+      expect(update).toHaveBeenCalledTimes(2);
       await wiring.setAutoDiagnosticsEnabled(false);
       env.consent = 'allowed';
       env.consentListeners.forEach(listener => listener());
