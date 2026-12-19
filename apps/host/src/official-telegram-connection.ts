@@ -129,6 +129,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       getAccountFingerprint: () => ports.accountFingerprint,
       store,
       log,
+      resolveTelegramDispatcher: (url, options) => hostOutbound.resolveOutboundDispatcher(url, options),
       getXUrl: unavailable,
       getFeishuUrl: ports.getFeishuUrl ?? unavailable,
       explicitFeishuBinding: true,

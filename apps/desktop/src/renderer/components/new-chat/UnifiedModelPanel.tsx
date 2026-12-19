@@ -287,6 +287,8 @@ export interface UnifiedModelPanelProps {
   configurationEnabled?: boolean | 'harness';
   recordRecentUsage?: boolean;
   rememberView?: boolean;
+  revealSelectedConfig?: number | null;
+  onRevealSelectedConfigConsumed?: (request: number) => void;
   isRouteDisabled?: (providerId: string, modelId: string, agent: AgentKind) => boolean;
   selectionPolicy?: 'personalized' | 'official';
   deviceId?: string;
@@ -463,6 +465,8 @@ function UnifiedModelPanelContent({
   configurationEnabled = true,
   recordRecentUsage = false,
   rememberView: _rememberView,
+  revealSelectedConfig = null,
+  onRevealSelectedConfigConsumed,
   selectionPolicy = 'personalized',
   deviceId,
   isRouteDisabled,
@@ -652,6 +656,7 @@ function UnifiedModelPanelContent({
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
+  const [revealPinAnchor, setRevealPinAnchor] = useState<UnifiedAnchor | null>(null);
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1585,7 +1590,7 @@ function UnifiedModelPanelContent({
     quickMenu.endScrub(anchor, outcome);
   };
 
-  const revealFlyout = (anchor: UnifiedAnchor, element: HTMLElement, toggle = false, force = false) => {
+  const revealFlyout = useCallback((anchor: UnifiedAnchor, element: HTMLElement, toggle = false, force = false) => {
     if ((!configurationEnabled && !force) || interactionDisabled) return;
     quickMenu.close();
     if (toggle && sameAnchor(flyAnchor, anchor)) {
@@ -1594,7 +1599,7 @@ function UnifiedModelPanelContent({
     }
     setFlyAnchorEl((current) => (current === element ? current : element));
     setFlyAnchor((current) => (sameAnchor(current, anchor) ? current : anchor));
-  };
+  }, [closeFlyout, configurationEnabled, flyAnchor, interactionDisabled, quickMenu]);
 
   const revealFlyoutForKeyboard = (anchor: UnifiedAnchor, element: HTMLElement, force = false) => {
     if ((!configurationEnabled && !force) || interactionDisabled) return;
@@ -1713,7 +1718,7 @@ function UnifiedModelPanelContent({
     scrollRef,
     listRef,
     searchRowRef,
-    flyAnchor: flyAnchor ?? quickMenu.active?.key ?? null,
+    flyAnchor: flyAnchor ?? revealPinAnchor ?? quickMenu.active?.key ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -1830,6 +1835,124 @@ function UnifiedModelPanelContent({
     observer.observe(el);
     return () => observer.disconnect();
   }, [ensureSelectedVisible]);
+
+  const handledRevealRequestRef = useRef<number | null>(null);
+  const switchedViewForRevealRef = useRef<number | null>(null);
+  const mountedAnchorAttemptRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (typeof revealSelectedConfig !== 'number' || revealSelectedConfig <= 0) {
+      setRevealPinAnchor(null);
+      return;
+    }
+    if (
+      handledRevealRequestRef.current === revealSelectedConfig ||
+      deferCatalog ||
+      remoteListPending ||
+      (waitingForWindow && !listRef.current?.contains(document.activeElement))
+    ) return;
+    const consume = () => {
+      setRevealPinAnchor(null);
+      handledRevealRequestRef.current = revealSelectedConfig;
+      onRevealSelectedConfigConsumed?.(revealSelectedConfig);
+    };
+    if (!configurationEnabled || interactionDisabled) {
+      consume();
+      return;
+    }
+    const targetRow = sections
+      .flatMap((section) => section.rows)
+      .find(
+        (row) =>
+          !row.favorite &&
+          !row.recent &&
+          !row.pluginEngine &&
+          !row.boundPluginOnly &&
+          !row.agentDeviceId &&
+          isSelectedRow(row.anchor, row.entry),
+      );
+    if (!targetRow) {
+      if (query.trim() !== '') {
+        consume();
+        return;
+      }
+      const canonicalEntry = [...entries, ...hiddenEntries].find(
+        (entry) =>
+          entryMatchesModelId(entry, selected.modelId) &&
+          (selected.providerId === null || selected.providerId === entry.providerId),
+      );
+      if (!canonicalEntry || switchedViewForRevealRef.current === revealSelectedConfig) {
+        consume();
+        return;
+      }
+      if (remoteSources?.active) {
+        if (remoteSources.active.providerId !== canonicalEntry.providerId) {
+          switchedViewForRevealRef.current = revealSelectedConfig;
+          railTouchedRef.current = true;
+          subTouchedRef.current = true;
+          restoredRailKeyRef.current = null;
+          remoteSources.onActivate({ deviceId: remoteSources.active.deviceId, providerId: canonicalEntry.providerId });
+        } else {
+          consume();
+        }
+        return;
+      }
+      switchedViewForRevealRef.current = revealSelectedConfig;
+      railTouchedRef.current = true;
+      subTouchedRef.current = true;
+      restoredRailKeyRef.current = null;
+      if (isSourceRouteProviderId(canonicalEntry.providerId) && hasModelGroupsView) {
+        setRail(ROUTE_CELL);
+        setSubPicks((previous) => ({ ...previous, [ROUTE_CELL_KEY]: canonicalEntry.providerId }));
+      } else if (railItems.some((item) => item.kind === 'provider' && item.providerId === canonicalEntry.providerId)) {
+        const targetRail: UnifiedRailFilter = { kind: 'provider', providerId: canonicalEntry.providerId };
+        const targetKey = railItemKey(targetRail);
+        setRail(targetRail);
+        setSubPicks((previous) => {
+          const next = { ...previous };
+          delete next[ALL_CELL_KEY];
+          delete next[targetKey];
+          return next;
+        });
+      } else {
+        setRail(RAIL_ALL);
+        setSubPicks((previous) => {
+          const next = { ...previous };
+          delete next[ALL_CELL_KEY];
+          return next;
+        });
+      }
+      return;
+    }
+    if (targetRow.unavailable || targetRow.entry.availability === 'requires_payment') {
+      consume();
+      return;
+    }
+    const targetAnchorKey = anchorKey(targetRow.anchor);
+    const anchorEl =
+      Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-unified-anchor]') ?? []).find(
+        (node) => node.getAttribute('data-unified-anchor') === targetAnchorKey,
+      ) ?? null;
+    if (!anchorEl) {
+      if (windowEnabled && mountedAnchorAttemptRef.current !== revealSelectedConfig) {
+        mountedAnchorAttemptRef.current = revealSelectedConfig;
+        setRevealPinAnchor(targetRow.anchor);
+        const index = modelWindow.items.findIndex((item) => item.row && anchorKey(item.row.anchor) === targetAnchorKey);
+        if (index >= 0) modelWindow.virtualizer.scrollToIndex(index, { align: 'center' });
+        return;
+      }
+      consume();
+      return;
+    }
+    consume();
+    anchorEl.scrollIntoView?.({ block: 'nearest' });
+    revealFlyout(targetRow.anchor, anchorEl, false, false);
+  }, [
+    configurationEnabled, deferCatalog, entries, hasModelGroupsView, hiddenEntries,
+    interactionDisabled, isSelectedRow, modelWindow.items, modelWindow.virtualItems,
+    modelWindow.virtualizer, onRevealSelectedConfigConsumed, query, railItems, remoteListPending,
+    remoteSources, revealFlyout, revealPinAnchor, revealSelectedConfig, sections,
+    selected.modelId, selected.providerId, waitingForWindow, windowEnabled,
+  ]);
 
   const showsSourceRow =
     listRail.kind === 'all' ||
@@ -2798,7 +2921,7 @@ function UnifiedModelPanelContent({
         )}
       </div>
 
-      {flyTarget && (configurationEnabled || flyTarget.boundPluginOnly) && (
+      {flyTarget && flyAnchorEl && (configurationEnabled || flyTarget.boundPluginOnly) && (
         <UnifiedFlyoutHost
           anchorEl={flyAnchorEl}
           panelElement={panelElement}

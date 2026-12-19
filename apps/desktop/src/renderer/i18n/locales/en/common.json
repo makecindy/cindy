@@ -1364,12 +1364,14 @@
   "remoteDesktop": {
     "windowsTitle": "Lock screen control",
     "windowsready": "Enabled for this Cindy process. Restarting Cindy requires administrator authorization again.",
-    "windowsmissing": "Allow control of the lock screen and administrator prompts. Administrator authorization is required.",
+    "windowsmissing": "Regular desktop access needs no extra permission. To control the lock screen or administrator prompts, approve the request on this PC. Approval expires when Cindy restarts or updates.",
     "windowsinstallRequired": "Cindy could not find its installation directory. Restart Cindy and try again.",
-    "windowsunavailable": "The system service is unavailable. Reinstall Cindy and try again.",
+    "windowsunavailable": "Could not verify lock screen control. Check again.",
     "windowsEnable": "Authorize",
     "windowsDisable": "Remove service",
     "windowsError": "Authorization was not completed. Try again on this computer.",
+    "windowsSettingsError": "Could not confirm the remote desktop setting. Try again.",
+    "windowsRemovalError": "Could not confirm removal of the lock screen service.",
     "windowsErrorDetail": "Error code {{code}}",
     "permissionsTitle": "Remote desktop permissions",
     "permissionsIntro": "On the Mac you want to connect to, allow screen recording to view the desktop. To use the keyboard and mouse, also allow {{app}} to control apps. Cindy checks again automatically.",
@@ -17737,6 +17739,7 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
         "fixed": "Fixed",
@@ -20963,6 +20966,7 @@
         "barShown": "Show",
         "barHidden": "Hide"
       },
+      "locateCurrentSession": "Locate current session",
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",
