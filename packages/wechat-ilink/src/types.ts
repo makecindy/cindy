@@ -139,9 +139,14 @@ export interface WechatSendResult {
   clientId: string;
 }
 
+export interface WechatUploadSource {
+  byteLength: number;
+  chunks(): AsyncIterable<Uint8Array>;
+}
+
 export interface WechatUploadRequest {
   peerId: string;
-  bytes: Uint8Array;
+  bytes: Uint8Array | WechatUploadSource;
   fileName: string;
   kind: WechatMediaRef["kind"];
 }

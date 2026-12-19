@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
 import type { BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/hooks/useControllableDevices', () => ({ useControllableDevices: () => mocks.devices }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: mocks.sessions }) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -253,6 +255,48 @@ describe('attached SSH project browser', () => {
     expect(listRemoteDir).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.doubleClick(screen.getByText('src')); });
     expect(listRemoteDir.mock.calls[1]).toEqual(['audit', root + '/src']);
+  });
+
+  it.each([
+    ['enter', '/link', 'listFailed'],
+    ['refresh', '/link/inner', 'listFailed'],
+    ['add', '/link/inner', 'addFailed'],
+  ])('rejects a listed link locally on %s and keeps browsing with the same grant', async (action, suffix, error) => {
+    const { input, statRemotePath, listRemoteDir, mkdirPRemote, onProjectAdded } = await browse();
+    const sibling = root + '/linked';
+    statRemotePath.mockReset().mockResolvedValueOnce({ kind: 'dir', resolvedPath: sibling });
+    fireEvent.change(input, { target: { value: root + suffix } });
+    await act(async () => {
+      if (action === 'enter') fireEvent.keyDown(input, { key: 'Enter' });
+      else if (action === 'refresh') fireEvent.click(screen.getByTitle('newChat.addRemoteProject.refresh'));
+      else fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+    });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('newChat.addRemoteProject.toast.' + error);
+    expect(statRemotePath).not.toHaveBeenCalled();
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    expect(mkdirPRemote).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(onProjectAdded).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue(root + suffix)).toBe(input);
+    expect(screen.getByText('src')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'link' }).hasAttribute('disabled')).toBe(true);
+
+    listRemoteDir.mockResolvedValueOnce({ resolvedPath: sibling, entries: [{ name: 'inner', kind: 'dir' }] });
+    fireEvent.change(input, { target: { value: sibling } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    expect(statRemotePath.mock.calls).toEqual([['audit', sibling]]);
+    expect(listRemoteDir.mock.calls.slice(1)).toEqual([['audit', sibling]]);
+    expect(screen.getByText('inner')).toBeTruthy();
+  });
+
+  it('requires another root selection when the host rejects an unknown path', async () => {
+    const { input, statRemotePath, listRemoteDir } = await browse();
+    statRemotePath.mockReset().mockRejectedValueOnce(new Error('[SSH_EXEC_FAILED]'));
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    expect(statRemotePath.mock.calls).toEqual([['audit', child]]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByTitle(root)).toBeTruthy();
   });
 
   it.each(['dir', 'missing'])('only adds the created child after a matching readback (%s)', async kind => {

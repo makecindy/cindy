@@ -10,7 +10,7 @@ import {
   resolveSessionRoot,
 } from './_paths.js';
 import { artifactMetadata, errorPayload, okPayload } from './_payload.js';
-import { markdownToDocxBuffer } from './markdownToDocx.js';
+import { markdownToDocxBuffer } from './loadMarkdownToDocx.js';
 import type { DocsMcpSessionCtx, WriteDocsOutputFn } from './types.js';
 
 export const DOCX_MAX_MARKDOWN_BYTES = 4 * 1024 * 1024;

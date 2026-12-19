@@ -33,8 +33,9 @@ test('official settings validate the manager view down to each binding and prese
     capabilityPending: false, binding: null, defaultWorkspace: null };
   const hook = { enabled: false, status: 'disabled', url: '', lastError: null, lifecycleAnnouncement: false,
     workspaces: { project: '/project' }, binding: null, bindings: [], pendingBind: null, serverMultiTeam: false,
-    telegram: lane, feishu: lane, discord: lane, x: lane, wecom: lane };
+    telegram: lane, feishu: lane, discord: lane, x: lane, wecom: lane, dingtalk: lane };
   const withoutWecom = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'wecom'));
+  const withoutDingtalk = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'dingtalk'));
   const codeOnly = { provider: 'wecom', state: 'pending', attemptId: 'attempt', bindingId: null, principalId: null,
     principalName: null, scopeId: null, scopeName: null, connectUrl: null, bindCode: 'ABCD-EFGH', expiresAt: 1,
     reason: null, remediationUrl: null, actions: ['cancel'] };
@@ -45,6 +46,9 @@ test('official settings validate the manager view down to each binding and prese
         { hook: { ...hook, wecom: { ...lane, binding: { provider: 'wecom', state: 'pending' } } } });
       contract(channel, { hook: { ...hook, wecom: { ...lane, enabled: true, binding: codeOnly } } },
         { hook: { ...hook, wecom: { ...lane, binding: { ...codeOnly, provider: 'wechat' } } } });
+      contract(channel, { hook: { ...hook, dingtalk: { ...lane, enabled: true, binding: { ...codeOnly, provider: 'dingtalk' } } } },
+        { hook: withoutDingtalk },
+        { hook: { ...hook, dingtalk: { ...lane, binding: { ...codeOnly, provider: 'dingding' } } } });
     }
   }
 });

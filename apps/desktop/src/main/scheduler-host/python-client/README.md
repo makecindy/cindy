@@ -35,6 +35,23 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `feishu.read` | `feishu_recent_chats(count≤50)` / `feishu_recent_messages(chat_id, count≤50, start_time?)` | 按活跃倒序列最近会话;拉指定会话最近消息(新→旧,含 sender_name,`start_time` 做增量游标)。走应用内飞书登录态,token 不下发脚本 |
 | `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息;新会话配置继承任务本身(agent/model/目录),脚本无法伪造;`silent=True` 时本轮静默(正常完成不通知、不进收件箱「待处理」) |
 
+## 查询同一自动化的投递记录
+
+向已有任务投递时，先保存每条消息的唯一键。为脚本授予已有的 `sessions.dispatch` 能力后，可用 `call_rpc` 查询。下例的两次调用可在同一自动化的不同轮次执行。
+
+```python
+identity = {"target_session_id": target_id, "idempotency_key": event_id}
+result = maker_client.call_rpc("sessions.dispatch", {**identity, "message": message})
+```
+
+即使发送脚本超时、没拿到 `delivery_id`，后续也只查询原键。若已保存 `delivery_id`，可一并传入核对。绑定任务可省略目标 ID。
+
+```python
+receipt = maker_client.call_rpc("sessions.delivery_status", identity)
+```
+
+`state` 为 `pending` 表示队列中仍有记录，`accepted` 表示已有持久化记录，`removed` 表示已取消或移除。遇到 `unknown` 或查询失败时，保留原键稍后再查，不能据此自动重发。记录不能证明模型执行完成、用户已读或手机收到通知。旧版可用 `host.capabilities` 检查查询方法是否可用。
+
 ## 必须遵守的约定
 
 - **stdout 只属于协议**:任何诊断输出走 stderr(宿主截留 64KB 进

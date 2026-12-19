@@ -7,7 +7,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -144,6 +149,17 @@ describe('Feishu parent-chat file reuse', () => {
     await Promise.all(
       tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
     );
+  });
+
+  it('routes only images within the file limit to attachment fallback when too large for a preview', async () => {
+    const image = await fileFixture('large.png', '');
+    await fs.truncate(image, 10 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toBeNull();
+    expect(mocks.createImage).not.toHaveBeenCalled();
   });
 
   it.each([

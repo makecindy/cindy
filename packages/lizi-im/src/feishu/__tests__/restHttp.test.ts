@@ -1,10 +1,16 @@
 import { inspect } from 'node:util';
 import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
 import { bindClient, openThread } from '../outbound.js';
 import { rememberTopicRoot } from '../storage.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 it('keeps the App Secret and bearer out of SDK logs and errors returned by the Host transport', async () => {
   const secret = 'synthetic_rest_app_secret_canary';

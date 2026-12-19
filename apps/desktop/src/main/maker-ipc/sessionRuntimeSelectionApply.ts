@@ -94,6 +94,27 @@ export type InternalRuntimeSelectionOptions = {
   modelGroupPickedKey?: string;
   routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 };
+
+export interface PiModelSelectionOptions {
+  source?: 'user' | 'agent';
+  refreshPiConfiguration?: boolean;
+  applyingUnattendedSelection?: boolean;
+  routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
+}
+
+export function piModelSelectionUnderLockOptions(
+  previousRoute: { model: string; providerId: string | null } | null,
+  options?: PiModelSelectionOptions,
+): InternalRuntimeSelectionOptions {
+  return {
+    source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+    ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
+    ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+    ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
+    ...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),
+  };
+}
+
 export type ApplySessionRuntimeSelection = (
   sessionId: string,
   model: string,
@@ -114,11 +135,13 @@ export type ApplySessionRuntimeSelection = (
   effectiveModelId?: string;
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
+  deferForAccountHandoff?: true;
   commitSubscriptionHandoff?: () => boolean;
 }>;
 
 export interface SessionRuntimeSelectionPorts {
   maker: Maker;
+  needsSubscriptionAccountHandoff: typeof import('../subscription-accounts/runtime.js').needsSubscriptionAccountHandoff | undefined;
   agentSwitchPending: PendingAgentSwitchRegistry;
   broadcastSessionRuntimeProjection: (sessionId: string, baselineOverride?: SessionRuntimeProfile) => Promise<void>;
   assertReviewSettingsUnlocked: (sessionId: string, sendLockHeld?: boolean) => Promise<void>;
@@ -196,6 +219,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
   ): ReturnType<ApplySessionRuntimeSelection> => {
     const {
       maker: makerPort,
+      needsSubscriptionAccountHandoff,
       agentSwitchPending,
       broadcastSessionRuntimeProjection: publishProjection,
       assertReviewSettingsUnlocked,
@@ -1526,8 +1550,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? codexSourceReselectionReceipt(codexReselection) : undefined;
         const modelChoiceCommit = pendingCommit && reselectionReceipt
           ? { ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit;
-        const canTransferThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
+        const retainedCodexThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
+        const deferForAccountHandoff = retainedCodexThread && internalOptions.applyingUserSelectionOnSend &&
+          !transferStatus.agentDeviceId && await needsSubscriptionAccountHandoff?.(sessionId, {
+            agentKind: 'codex', providerId: targetRouteProviderId, model, sdkSessionId: transferStatus.sdkSessionId,
+          });
+        const canTransferThread = retainedCodexThread && !deferForAccountHandoff;
         const assertTransferOwner = () => {
           assertRuntimeOwnerCurrent();
           if (!transferDb || !isDataOwnerBroadcastScopeCurrent(transferOwner) ||
@@ -1626,6 +1655,21 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               model,
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
+              assertSessionCloseSupported: (piTargetWindow) => {
+                if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
+                const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
+                const { contextTokensKnown, contextTokens } = resolveModelSwitchContextTokens(runtimeStatus, usage?.contextTokens);
+                if (!hasModelWindowContextToProtect(contextTokensKnown, contextTokens)) return;
+                if (!localWindowRebuild || runtimeStatus.remoteHostId) {
+                  throwIpcError('PRECONDITION_FAILED', 'Pi cannot reload this task outside the model-window transaction');
+                }
+                const verifiedWindow = resolveWindowForRoute('pi', model, targetRouteProviderId, 'required');
+                if (!modelSwitchPreservesContextWindow(usage?.contextWindow, piTargetWindow) ||
+                    !modelSwitchPreservesContextWindow(usage?.contextWindow, verifiedWindow)) {
+                  throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
+                    'Pi cannot reload this task without preserving its current context window');
+                }
+              },
               ...(canTransferThread ? {
                 requiresCodexThreadRelink: () => maker.requiresCodexThreadHostTransfer({
                   ...transferTarget, threadId: transferStatus.sdkSessionId!,
@@ -1642,7 +1686,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ? { thinkingEnabled: atomicSelection.thinking }
                 : {}),
               forceSessionRebuild:
-                !!codexReselection || rebuildLiveOrcaWorker ||
+                !!codexReselection || deferForAccountHandoff || rebuildLiveOrcaWorker ||
                 (atomicSelection?.effort === null && runtimeAgentKind !== 'pi') ||
                 (runtimeAgentKind !== 'pi' &&
                   sessionContextWindowBudget !== null &&
@@ -2115,6 +2159,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         return Object.assign(response, {
           generation,
+          ...(deferForAccountHandoff ? { deferForAccountHandoff: true as const } : {}),
           ...(commitSubscriptionHandoff ? { commitSubscriptionHandoff } : {}),
           ...(internalOptions.source === 'fallback' && persistedRoute ? { persistedRoute: true as const } : {}),
           effectiveModelId: model,

@@ -4,7 +4,7 @@ import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source'
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isTransientAttachmentFailure, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionMirrorRow {
   id: string;
@@ -140,6 +140,44 @@ export function splitMirrorText(text: string): string[] {
   return parts;
 }
 
+export function partialMirrorUploadTail(row: CompanionMirrorRow, uploaded: readonly { name: string }[]): string | null {
+  if (row.role !== 'user' || !uploaded.length) return null;
+  const names = attachmentNames(parse(row.content));
+  if (uploaded.length >= names.length) return null;
+  const available = mirrorAttachments(row).filter(file => file.size <= MIRROR_ATTACHMENT_MAX_BYTES);
+  for (const { name } of uploaded) {
+    const index = available.findIndex(file => mirrorUploadText(file.name).trim() === name);
+    if (index < 0) return null;
+    const [file] = available.splice(index, 1);
+    const at = names.indexOf(file!.name);
+    if (at < 0) return null;
+    names.splice(at, 1);
+  }
+  const text = mirrorMessageText(row, { placeholders: false });
+  if (text === null) return null;
+  const body = [text, ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+  return splitMirrorText(mirrorUploadText(body)).at(-1)?.trim() ?? null;
+}
+
+export function mirrorUploadTextPieces(row: CompanionMirrorRow): string[] {
+  const full = mirrorMessageText(row);
+  if (full === null) return [];
+  const pieces = new Set<string>();
+  const addPieces = (text: string) => {
+    for (const piece of splitMirrorText(mirrorUploadText(text))) {
+      const trimmed = piece.trim();
+      if (trimmed) pieces.add(trimmed);
+    }
+  };
+  addPieces(full);
+  const textOnly = mirrorMessageText(row, { placeholders: false }) ?? '';
+  if (textOnly !== full) {
+    if (textOnly) addPieces(textOnly);
+    else pieces.add('');
+  }
+  return [...pieces];
+}
+
 interface ImportMessage {
   sourceId: string; authorId: string; createdAt: string; content: Array<{ type: string; text?: string; mediaId?: string; caption?: string }>;
 }
@@ -175,13 +213,17 @@ export function createCompanionMirror(deps: {
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }),
+      );
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }),
+      );
     }
     if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
     assertWritable?.();

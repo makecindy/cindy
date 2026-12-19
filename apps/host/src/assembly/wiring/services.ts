@@ -12,6 +12,7 @@ import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cin
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
+import { createSqliteChatHistoryStore } from '../../../../desktop/src/main/maker-ipc/chatHistoryStore.js';
 import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupProjection,
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
@@ -44,6 +45,8 @@ import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { setPluginTransferRoutes } from './plugins.js';
+import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -372,6 +375,7 @@ export function createLiveRuntimePorts(source: {
       };
       const receipt = authorize.receipt;
       const scoped = Object.assign(check, { receipt: receipt && {
+        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
@@ -588,6 +592,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
   appPath: string;
   auxiliary: HostAuxiliaryModels;
   members: BatchTwoPorts['members'];
+  setupLink?: BatchTwoPorts['setupLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
 }): BatchTwoPorts {
   const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
@@ -631,6 +636,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
       getAppPath: () => source.appPath,
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
+    setupLink: source.setupLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
@@ -832,6 +838,14 @@ export function batchThreeSources(s: BatchSource, source: {
       },
     },
     groupEntry: source.groupEntry,
+    groupReads: {
+      endpoint,
+      chatHistoryStore(url, human, reader, current) {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner) missing();
+        return createSqliteChatHistoryStore(owner.client, url, human, reader, current);
+      },
+    },
     reads: { request, shares, log: message => s.hostLog.warn(message), untitledAttachment },
     async readIdentity(check, signal) {
       const api: ChatRequest = (route, method, body, actor) => request(route, signal, method, body, actor, check, true, undefined, check);
@@ -882,10 +896,15 @@ export function batchThreeSources(s: BatchSource, source: {
       tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
-        if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
+        if (channel === PLUGIN_PUBLISHER_PROGRESS_CHANNEL || life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
         return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
       },
     }),
+    publisherTransfers: {
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers);
+      },
+    },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),
     issues: {

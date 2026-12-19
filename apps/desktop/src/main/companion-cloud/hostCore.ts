@@ -5,6 +5,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } fr
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { RestoredBotOrigin } from '../localDb/ipc/botProfileWriterCore.js';
 import type { RestoredCloudAvatar } from './avatarRestore.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
@@ -483,6 +484,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     },
     rowsAfter: (sessionId, cursor, limit) => samplingRows(sessionId, () => readMirrorRowsAfter(sessionId, cursor, limit)),
     latestRows: (sessionId, limit, options) => samplingRows(sessionId, () => readLatestMirrorRows(sessionId, limit, options)),
+    pruneHotWindowBatch: args => runAsBackgroundDbRpc(() => getDbClient().tx('messages.pruneCompanionHotWindow', args)),
     replyAttachments: (_botId, sessionId, row, text) => replyArtifactAttachments(row, text, sessionId, {
       roots: readTaskFileRoots,
       blob: (url, sessionId) => readReplyBlob(input, url, sessionId),

@@ -1,14 +1,19 @@
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
-import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
+import { readTranscriptPage } from '../../../desktop/src/main/companion-cloud/room.js';
 import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import type { CompanionDeletionDisposition } from '../../../desktop/src/shared/companionCloud.js';
 import type { CompanionCloudSyncSetting } from '../../../desktop/src/shared/companionCloudSync.js';
 import { readCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
-  companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
+  companionAutomationRestoreIssues,
+  currentCompanionRequestGuard,
+  withoutCompanionRequestGuard,
+  type CompanionApi,
+  type CompanionAutomationRestoreIssue,
+  type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
@@ -116,6 +121,7 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   accountPreferenceChanged(key: string): void;
+  peerInboxChanged(): void;
   accountChangesResumed(missed: boolean): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, disposition: CompanionDeletionDisposition, assertRetired: () => void): Promise<void>;
@@ -257,40 +263,47 @@ export function startHostCompanionRuntime(ports: {
   }
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
   const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
-    assertActionAccess();
-    check();
-    gate.check();
-    const read = readAccess.getStore();
-    const scope = method === 'GET' ? scopeRoom(path, read) : undefined;
-    const action = actionAccess.getStore();
-    const explicitWrite = method !== 'GET' && action?.active === true;
-    let dispatched = false;
-    const beforeHop = read ? (method === 'GET' ? read.assertCurrent : read.assertWritable)
-      : action?.active ? () => { assertActionAccess(); check(); } : undefined;
-    const beforeDispatch = beforeHop && (() => {
-      beforeHop();
-      dispatched = true;
-    });
-    try {
-      const signal = explicitWrite ? action.signal ?? new AbortController().signal
-        : read ? AbortSignal.any([shutdown.signal, read.signal])
-        : action?.signal ? AbortSignal.any([shutdown.signal, action.signal]) : shutdown.signal;
-      const result = await ports.request<T>(path, signal, method, body, actorId,
-        beforeHop, read !== undefined || action?.active === true, undefined, beforeDispatch);
-      if (!explicitWrite) check();
-      read?.assertCurrent();
-      scope?.allowed();
-      return result;
-    } catch (error) {
-      scope?.denied(error);
-      gate.observe(error);
-      if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      const status = (error as { status?: number } | null)?.status;
-      if (explicitWrite && dispatched && (status === undefined || status >= 500)) {
-        throw Object.assign(new Error('Companion write result is unknown'), { code: 'REMOTE_RESULT_UNKNOWN' });
+    const requestGuard = currentCompanionRequestGuard();
+    return withoutCompanionRequestGuard(async () => {
+      assertActionAccess();
+      check();
+      requestGuard?.();
+      gate.check();
+      const read = readAccess.getStore();
+      const scope = method === 'GET' ? scopeRoom(path, read) : undefined;
+      const action = actionAccess.getStore();
+      const explicitWrite = method !== 'GET' && action?.active === true;
+      let dispatched = false;
+      const baseHop = read ? (method === 'GET' ? read.assertCurrent : read.assertWritable)
+        : action?.active ? () => { assertActionAccess(); check(); } : undefined;
+      const beforeHop = baseHop || requestGuard
+        ? () => { baseHop?.(); requestGuard?.(); }
+        : undefined;
+      const beforeDispatch = beforeHop && (() => {
+        beforeHop();
+        dispatched = true;
+      });
+      try {
+        const signal = explicitWrite ? action.signal ?? new AbortController().signal
+          : read ? AbortSignal.any([shutdown.signal, read.signal])
+          : action?.signal ? AbortSignal.any([shutdown.signal, action.signal]) : shutdown.signal;
+        const result = await ports.request<T>(path, signal, method, body, actorId,
+          beforeHop, read !== undefined || action?.active === true, undefined, beforeDispatch);
+        if (!explicitWrite) check();
+        read?.assertCurrent();
+        scope?.allowed();
+        return result;
+      } catch (error) {
+        scope?.denied(error);
+        gate.observe(error);
+        if (error instanceof RequestNotSentError) throw error.cause ?? error;
+        const status = (error as { status?: number } | null)?.status;
+        if (explicitWrite && dispatched && (status === undefined || status >= 500)) {
+          throw Object.assign(new Error('Companion write result is unknown'), { code: 'REMOTE_RESULT_UNKNOWN' });
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   };
   const media = ports.media(api, current);
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
@@ -909,6 +922,7 @@ export function startHostCompanionRuntime(ports: {
           const hints = new Map<string, string>();
           for (const change of event.changes) {
             if (change?.type === 'preference.changed' && typeof change.entityId === 'string') ports.accountPreferenceChanged(change.entityId);
+            if (change?.type === 'inbox.changed') ports.peerInboxChanged();
             if (change?.type !== 'work.available' || !Array.isArray(change.data?.work)) continue;
             for (const hint of change.data.work) if (typeof hint?.conversationId === 'string' && typeof hint?.botId === 'string')
               hints.set(hint.conversationId, hint.botId);
@@ -1077,7 +1091,6 @@ export function startHostCompanionRuntime(ports: {
           ? [[actor.externalId, { roomId: state.roomId, actorId: actor.id }] as const]
           : [];
       }));
-      const transcripts = createCompanionTranscriptCache();
       const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
       const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
       return {
@@ -1114,8 +1127,7 @@ export function startHostCompanionRuntime(ports: {
                   throw error;
                 }
               };
-              const result = await transcripts.read(room.roomId, before, () => readAllRoomMessages(api, room.roomId, room.actorId),
-                () => api(`/conversations/${room.roomId}/messages?limit=1`));
+              const result = await readTranscriptPage(api, room.roomId, room.actorId, before);
               assertCurrent();
               return result;
             },
