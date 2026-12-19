@@ -332,7 +332,7 @@ export interface BuiltInUnifiedListRow {
 }
 
 export type ModelDisplayEntry = Pick<UnifiedModelEntry,
-  'providerId' | 'modelId' | 'displayName' | 'description' | 'group' | 'sortOrder' | 'icon' | 'availability' | 'upstreamAccess' | 'capabilities'>;
+  'providerId' | 'modelId' | 'displayName' | 'description' | 'group' | 'sortOrder' | 'icon' | 'availability' | 'upstreamAccess' | 'upstreamGuide' | 'capabilities'>;
 
 export type BoundPluginDisplayEntry = ModelDisplayEntry & { recommended?: never };
 

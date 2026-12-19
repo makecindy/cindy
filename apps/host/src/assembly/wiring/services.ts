@@ -22,6 +22,7 @@ import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
+import { createHostSessionMovePorts } from '../../agent/session-move.js';
 import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
@@ -40,6 +41,7 @@ import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/m
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
+import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -425,6 +427,16 @@ type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market
   readonly mcpProviders?: readonly McpProvider[];
   readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
   readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
+  readonly hostSessionStop?: { readonly busy?: { forIdleClose(id: string): boolean } };
+  readonly interactionBroker?: {
+    findPending?(requestId: string): {
+      sessionId: string;
+      kind: string;
+      toolName?: string;
+      suggestions?: unknown[];
+      hostOwnedConfirmation?: boolean;
+    } | undefined;
+  };
 };
 
 function missing(): never {
@@ -704,6 +716,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
   members: BatchTwoPorts['members'];
   setupLink?: BatchTwoPorts['setupLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
+  captureSharedTaskTransport?: () => ReturnType<ReturnType<typeof createHostDeviceLink>['captureSharedTaskTransport']>;
+  configDir?: string;
 }): BatchTwoPorts {
   const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
   const check = () => {
@@ -784,6 +798,62 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
       publish,
       warn: message => s.hostLog.warn(message),
+    },
+    taskSharing: {
+      sessionBusy: () => s.hostSessionStop?.busy?.forIdleClose ?? null,
+      moveSession: createHostSessionMovePorts({
+        profileDir,
+        getMakerIfReady: () => s.agentGraph?.maker ?? null,
+        isTurnRunning: id => s.inputQueue.isTurnRunning(id),
+        closeRuntime: id => s.inputQueue.closeRuntime(id),
+        publish: event => s.eventHub.publish(event),
+      }).move,
+      publishSessionUpdated: (sessionId, patch, status, ownerStamp) => {
+        s.eventHub.publish({ type: 'session_changed', action: 'update', sessionId, patch, status, ownerStamp });
+      },
+      publishProjectAliasesChanged: ownerStamp => {
+        s.eventHub.publish({ type: 'plugin_push', channel: 'local-db:project-aliases:changed', payload: undefined, ownerStamp });
+      },
+      warn: (message, meta) => s.hostLog.warn(message, meta),
+      sharedTasks: {
+        deviceId: () => { check(); return s.currentDeviceId === device ? device : null; },
+        realm: () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion(),
+        credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
+        transport: () => source.captureSharedTaskTransport?.() ?? null,
+        network: createHostSharedTaskNetworkPorts({
+          profileDir,
+          current: source.current,
+          account: () => s.account,
+          accountUser: () => s.accountUser,
+          runtimeOwner: () => s.runtime.owner,
+          deviceId: () => (s.currentDeviceId === device ? device : null),
+          hasExplicitDeviceId: () => device !== undefined || s.currentDeviceId !== undefined,
+          endpointDir: () => source.configDir ?? (process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || s.layout?.configDir),
+          transport: () => source.captureSharedTaskTransport?.() ?? null,
+          credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
+          serverApi: s.serverApi,
+        }),
+        queue: (sessionId, clientId) => {
+          const items = queue?.projection?.(sessionId)?.items;
+          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
+          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
+        },
+        interaction: requestId => {
+          const match = s.interactionBroker?.findPending?.(requestId);
+          if (!match) return undefined;
+          const kind = match.kind;
+          if (kind !== 'permission' && kind !== 'ask_user_question' && kind !== 'plan_review') return undefined;
+          return {
+            sessionId: match.sessionId,
+            kind,
+            ...(typeof match.toolName === 'string' ? { toolName: match.toolName } : {}),
+            ...(Array.isArray(match.suggestions) ? { suggestions: match.suggestions } : {}),
+            ...(match.hostOwnedConfirmation === true ? { hostOwnedConfirmation: true } : {}),
+          };
+        },
+        changed: id => publish({ type: 'plugin_push', channel: 'shared-task:changed', payload: { sharedTaskId: id } }),
+        refreshFailed: error => s.hostLog.warn('shared task refresh failed', { error: error instanceof Error ? error.message : String(error) }),
+      },
     },
     async personal(name, payload, grant) {
       const runtime = original();
@@ -1049,6 +1119,9 @@ export function batchThreeSources(s: BatchSource, source: {
         const manifest = parseClientEndpointManifest(fs.readFileSync(file, 'utf8'));
         return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
       },
+    },
+    deviceTraffic: {
+      log: s.hostLog,
     },
   };
 }

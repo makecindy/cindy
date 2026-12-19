@@ -6,7 +6,15 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
-import { findHostIpcEntry, createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
+  createHostIpcDocumentPolicy,
+  findHostIpcEntry,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  hostIpcFingerprint,
+  type HostIpcEntry,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
@@ -104,7 +112,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
         started.emit('request', call);
         await gate.promise;
       }
-      return Response.json({ ok: true, result: call.operation ? 'ticket' : true });
+      return Response.json({ ok: true, result: call.operation === 'open' ? 'ticket' : true });
     },
   });
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
@@ -139,7 +147,14 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
     return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
-  return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+}
+
+function handoffAt(f: Awaited<ReturnType<typeof fixture>>, index: number) {
+  const result = f.open.mock.results[index];
+  const handoff = result?.type === 'return' ? result.value?.contributionHandoff : undefined;
+  if (!handoff) throw new Error(`open #${index} gave the ordinary window no contribution handoff`);
+  return handoff;
 }
 
 it('attests each original main and secondary document once, only at open, without forwarding renderer roles', async () => {
@@ -201,8 +216,7 @@ it('lets only the original document sign a contribution handoff bound to its Hos
   const f = await fixture();
   const page = f.page();
   await page.invoke();
-  const opened = f.open.mock.results[0]!;
-  const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
+  const handoff = handoffAt(f, 0);
   const binding = handoff.binding();
   expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
   const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
@@ -215,6 +229,51 @@ it('lets only the original document sign a contribution handoff bound to its Hos
   }
   page.destroy();
   expect(() => handoff.signContributionHandoff(unsigned)).toThrow();
+});
+
+it('after the capture branch still lets ordinary windows sign handoffs while capture, missing, retired and superseded windows cannot', async () => {
+  const f = await fixture();
+  const sealed = (binding: ReturnType<ReturnType<typeof handoffAt>['binding']>) => ({
+    version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43),
+    handoffId: 'handoff', journalDigest: 'none', sealedAt: 1 });
+  const secondary = f.page('secondary');
+  await secondary.invoke();
+  const secondaryHandoff = handoffAt(f, 0);
+  const secondaryReceipt = sealed(secondaryHandoff.binding());
+  expect(secondaryReceipt.windowRole).toBe('secondary');
+  expect(verify(null, Buffer.from(contributionHandoffMessage(secondaryReceipt)), nativeWindowPublicKey,
+    Buffer.from(secondaryHandoff.signContributionHandoff(secondaryReceipt), 'base64url'))).toBe(true);
+  expect(() => secondaryHandoff.signContributionHandoff({ ...secondaryReceipt, windowRole: 'main' as const })).toThrow('Original Host window retired');
+
+  const frame = { url: 'cindy-desktop-capture://capture/index.html?mode=direct', parent: null, detached: false, send: vi.fn(), isDestroyed: () => false };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const captureDoc = { id: '01950000-0000-7000-8000-000000000003', abort: new AbortController() };
+  onTestFinished(() => captureDoc.abort.abort());
+  f.proxy.captureTrafficWindow?.({ sender, senderFrame: frame } as unknown as IpcMainInvokeEvent, captureDoc, {
+    role: 'capture-direct', streams: [{ transport: 'direct-link', reporter: 'capture-direct:test', generation: 1, stream: 'stream-d' }],
+    check() {}, isRetiring: () => false,
+  });
+  await f.proxy.markCaptureTrafficRetiring?.({ id: captureDoc.id, signal: captureDoc.abort.signal }).catch(() => undefined);
+  const capture = f.open.mock.results.map(result => result.type === 'return' ? result.value : undefined)
+    .find(value => value && 'kind' in value && value.kind === 'capture-traffic');
+  expect(capture).toBeDefined();
+  expect(capture).not.toHaveProperty('contributionHandoff');
+
+  const [, , stream, owner, born, current] = f.open.mock.calls[0]!;
+  expect(f.roles.open('01950000-0000-7000-8000-000000000004', new AbortController().signal, stream, owner, born, current)).toBeUndefined();
+
+  const mainPage = f.page('main');
+  await mainPage.invoke();
+  const mainIndex = f.open.mock.results.length - 1;
+  const mainHandoff = handoffAt(f, mainIndex);
+  const mainReceipt = sealed(mainHandoff.binding());
+  expect(mainReceipt.windowRole).toBe('main');
+  mainHandoff.signContributionHandoff(mainReceipt);
+  const replacement = f.page('main');
+  await replacement.invoke();
+  expect(() => mainHandoff.signContributionHandoff(mainReceipt)).toThrow();
+  secondary.destroy();
+  expect(() => secondaryHandoff.signContributionHandoff(secondaryReceipt)).toThrow();
 });
 
 it('keeps the legacy document body when the stream has not negotiated progress', async () => {
@@ -320,6 +379,94 @@ it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'clos
   expect(a.frame.send).not.toHaveBeenCalled();
   if (!['close', 'owner', 'invalidate'].includes(change)) expect(b.frame.send).toHaveBeenCalledOnce();
   await Promise.allSettled([left.finish(), right.finish()]);
+});
+
+it('attests dedicated capture traffic windows with domain-separated open and retiring proofs while isolating them from main/secondary windows', async () => {
+  const f = await fixture();
+  const mainPage = f.page('main');
+  const mainDoc = { id: '01950000-0000-7000-8000-000000000001', abort: new AbortController() };
+  expect(() => f.proxy.captureTrafficWindow?.(mainPage.event, mainDoc, {
+    role: 'capture-direct',
+    streams: [{ transport: 'direct-link', reporter: 'spoof', generation: 1, stream: 's1' }],
+    check() {},
+    isRetiring: () => false,
+  })).toThrow(/PERMISSION_DENIED/);
+
+  let retiring = false;
+  let destroyed = false;
+  const frame = {
+    url: 'cindy-desktop-capture://capture/index.html?mode=direct',
+    parent: null,
+    detached: false,
+    send: vi.fn(),
+    isDestroyed: () => destroyed,
+  };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => destroyed });
+  const captureEvent = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  const captureDoc = { id: '01950000-0000-7000-8000-000000000002', abort: new AbortController() };
+  const streams = [
+    { transport: 'direct-link' as const, reporter: 'capture-direct:test', generation: 1, stream: 'stream-d' },
+    { transport: 'agent-net-rtc' as const, reporter: 'capture-direct:test', generation: 1, stream: 'stream-a' },
+  ];
+  f.proxy.captureTrafficWindow?.(captureEvent, captureDoc, {
+    role: 'capture-direct',
+    streams,
+    check() { if (destroyed) throw new Error('destroyed'); },
+    isRetiring: () => retiring,
+  });
+
+  expect(() => f.proxy.captureWindow?.(captureEvent, captureDoc)).toThrow(/PERMISSION_DENIED/);
+
+  await expect(f.proxy.markCaptureTrafficRetiring?.({ id: captureDoc.id, signal: captureDoc.abort.signal }))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+
+  retiring = true;
+  await f.proxy.markCaptureTrafficRetiring?.({ id: captureDoc.id, signal: captureDoc.abort.signal });
+  const openCall = f.calls.find(call => call.operation === 'open' && call.documentId === captureDoc.id);
+  const retireCall = f.calls.find(call => call.operation === 'mark-retiring' && call.documentId === captureDoc.id) as
+    | (typeof f.calls[number] & { ticket?: string; captureRetireProof?: { proof: string; kind: string; windowRole: string; connectionGeneration: number } })
+    | undefined;
+  expect(openCall?.windowBinding).toMatchObject({
+    version: 1,
+    kind: 'capture-traffic',
+    windowRole: 'capture-direct',
+    documentId: captureDoc.id,
+    streamId: f.streamId,
+    connectionGeneration: 1,
+  });
+  const openMessage = captureTrafficOpenSigningMessage({
+    instanceId: 'host',
+    streamId: f.streamId,
+    challenge: f.challenge,
+    connectionGeneration: 1,
+    documentId: captureDoc.id,
+    born: openCall!.born!,
+    owner: f.original,
+    windowRole: 'capture-direct',
+    streams,
+  });
+  expect(verify(null, Buffer.from(openMessage), nativeWindowPublicKey, Buffer.from(openCall!.windowBinding!.proof, 'base64url'))).toBe(true);
+  const businessMessage = JSON.stringify(['cindy-window-open', 1, 2, 'host', f.streamId, f.challenge, 1,
+    captureDoc.id, openCall!.born, f.original.dataOwnerId, f.original.ownerGeneration, 'main']);
+  expect(verify(null, Buffer.from(businessMessage), nativeWindowPublicKey, Buffer.from(openCall!.windowBinding!.proof, 'base64url'))).toBe(false);
+
+  expect(retireCall?.captureRetireProof).toMatchObject({
+    kind: 'capture-traffic-retire',
+    windowRole: 'capture-direct',
+    connectionGeneration: 1,
+  });
+  const retireMessage = captureTrafficRetireSigningMessage({
+    instanceId: 'host',
+    streamId: f.streamId,
+    challenge: f.challenge,
+    connectionGeneration: 1,
+    documentId: captureDoc.id,
+    ticket: retireCall!.ticket!,
+    owner: f.original,
+    windowRole: 'capture-direct',
+  });
+  expect(verify(null, Buffer.from(retireMessage), nativeWindowPublicKey, Buffer.from(retireCall!.captureRetireProof!.proof, 'base64url'))).toBe(true);
+  destroyed = true;
 });
 
 it('injects the quota target from the attested original window, never the renderer', async () => {
