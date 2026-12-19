@@ -150,6 +150,11 @@ describe('workspace', () => {
 });
 
 describe('permission ceiling', () => {
+  function expectedWorkspaceParent(): string {
+    const parent = path.dirname(project).replace(/\\/g, '/');
+    return process.platform === 'darwin' ? parent.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '') : parent;
+  }
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -326,6 +331,7 @@ describe('permission ceiling', () => {
 
     const bareMatch = gate.catastrophicDeleteTarget(bareAction);
     expect(bareMatch).not.toBeNull();
+    expect(bareMatch).toMatchObject({ resolvedPath: expectedWorkspaceParent(), reason: 'workspace-ancestor' });
     expect(gate.catastrophicDeleteTarget(slashAction)).toMatchObject({
       resolvedPath: bareMatch?.resolvedPath,
       reason: bareMatch?.reason,
@@ -399,7 +405,7 @@ describe('permission ceiling', () => {
         command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
       });
       expect(blockedPs.isError).toBe(true);
-      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+      expect(text(blockedPs)).toContain(`protected path "${expectedWorkspaceParent()}"`);
     } finally {
       await mappedExecutor.close();
     }
