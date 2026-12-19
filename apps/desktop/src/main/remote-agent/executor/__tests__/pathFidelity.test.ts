@@ -578,6 +578,20 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf "%s\\n" \${a:-\${b:-"${localWorkspace}"}}/marker.txt'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" \${dest:-"${SHADOW}"}/marker.txt'`))
         .toBe(`bash -c 'printf "%s\\n" \${dest:-"${localWorkspace}"}/marker.txt'`);
+      expect(workspace.mapCommand(`PATH=\${dest:-"${SHADOW}"}:$PATH tool`))
+        .toBe(`PATH=\${dest:-"${localWorkspace}"}:$PATH tool`);
+      expect(workspace.mapCommand(`PYTHONPATH=\${dest:-"${SHADOW}"}:/usr/lib python3`))
+        .toBe(`PYTHONPATH=\${dest:-"${localWorkspace}"}:/usr/lib python3`);
+      expect(workspace.mapCommand(`PATH=\${a:-\${b:-"${SHADOW}"}}:$PATH tool`))
+        .toBe(`PATH=\${a:-\${b:-"${localWorkspace}"}}:$PATH tool`);
+      expect(workspace.mapCommand(`bash -c 'PATH=\${dest:-"${SHADOW}"}:$PATH tool'`))
+        .toBe(`bash -c 'PATH=\${dest:-"${localWorkspace}"}:$PATH tool'`);
+      expect(workspace.mapCommand(`bash -c 'PATH=\${a:-\${b:-"${SHADOW}"}}:$PATH tool'`))
+        .toBe(`bash -c 'PATH=\${a:-\${b:-"${localWorkspace}"}}:$PATH tool'`);
+      expect(workspace.mapCommand(`bash -c "PATH=\\"\${dest:-'${SHADOW}'}\\":$PATH tool"`))
+        .toBe(`bash -c "PATH=\\"\${dest:-'${localWorkspace}'}\\":$PATH tool"`);
+      expect(workspace.mapCommand(`echo \${dest:-"${SHADOW}"}:foo`))
+        .toBe(`echo \${dest:-"${localSibling}"}:foo`);
       expect(workspace.resolve(SHADOW + '-backup')).toBe(path.join(parent, 'p-backup'));
     } finally {
       await executor.close();
@@ -603,6 +617,10 @@ describe('remote provider file paths', () => {
       expect(Buffer.from(single.output, 'base64').toString('utf8')).toBe(SHADOW + '/marker.txt\n');
       const nestedInShell = await executor.handle('exec.run', { command: `bash -c 'unset a b; printf "%s\\n" \${a:-\${b:-"${SHADOW}"}}/marker.txt'` }) as { output: string };
       expect(Buffer.from(nestedInShell.output, 'base64').toString('utf8')).toBe(SHADOW + '/marker.txt\n');
+      const pathList = await executor.handle('exec.run', { command: `unset dest; printf '%s\\n' \${dest:-"${SHADOW}"}:$PATH` }) as { output: string };
+      expect(Buffer.from(pathList.output, 'base64').toString('utf8').startsWith(`${SHADOW}:`)).toBe(true);
+      const nestedPathList = await executor.handle('exec.run', { command: `bash -c 'unset a b; printf "%s\\n" \${a:-\${b:-"${SHADOW}"}}:end'` }) as { output: string };
+      expect(Buffer.from(nestedPathList.output, 'base64').toString('utf8')).toBe(`${SHADOW}:end\n`);
     } finally {
       await executor.close();
     }

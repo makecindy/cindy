@@ -1186,15 +1186,21 @@ export class ExecutorWorkspace {
     const isSafeNestedTarget = (value: string, allowSpaces: boolean): boolean =>
       (allowSpaces ? /^[\p{L}\p{N}_./: +-]+$/u : /^[\p{L}\p{N}_./:+-]+$/u).test(value);
     const listSeparator = dialect === 'cmd' ? ';' : ':';
-    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
-      const afterExpansion = parameterExpansionEnd(text, nextIndex);
-      if (afterExpansion > nextIndex) return !quotedWordContinues(text, afterExpansion);
-      if (text[nextIndex] !== listSeparator) return false;
+    const pathListSeparatorAt = (text: string, index: number, start: number, state: ScannerState): boolean => {
+      if (text[index] !== listSeparator) return false;
       if (inPathList(state.wordStart, start)) return true;
-      if (!state.shellPayload || state.wordStart >= start) return false;
+      if (!(state.shellPayload || state.opaqueNested) || state.wordStart >= start) return false;
       let wordStart = state.wordStart;
       while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
       return inPathList(wordStart, start);
+    };
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
+      const afterExpansion = parameterExpansionEnd(text, nextIndex);
+      if (afterExpansion > nextIndex) {
+        if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
+        return !quotedWordContinues(text, afterExpansion);
+      }
+      return pathListSeparatorAt(text, nextIndex, start, state);
     };
     const isNestedQuoteBoundary = (
       text: string,
@@ -1266,9 +1272,10 @@ export class ExecutorWorkspace {
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
         if (afterExpansion > index + 1) {
+          if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
           return quotedWordContinues(text, afterExpansion) ? null : 'separator';
         }
-        if (text[index + 1] === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
+        if (pathListSeparatorAt(text, index + 1, start, stateAtStart)) return 'separator';
         return quotedWordContinues(text, index + 1) ? null : 'separator';
       }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
