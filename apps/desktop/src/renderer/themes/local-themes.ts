@@ -33,6 +33,7 @@ function mapWireTheme(theme: LocalThemeWire): Theme {
         ...(theme.brandBounds?.logo ? { visibleBounds: theme.brandBounds.logo } : {}),
       }
     : undefined;
+  const splash = theme.brand?.splash ? { src: toLocalFileUrl(theme.brand.splash, theme.brandRevisions?.splash) } : undefined;
   return {
     id: theme.id,
     name: theme.name,
@@ -44,8 +45,8 @@ function mapWireTheme(theme: LocalThemeWire): Theme {
       ...(theme.appearance ? { appearance: theme.appearance } : {}),
       ...(theme.decorations ? { decorations: theme.decorations } : {}),
     } : {}),
-    ...(icon || logo
-      ? { brand: { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}) } }
+    ...(icon || logo || splash
+      ? { brand: { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}), ...(splash ? { splash } : {}) } }
       : {}),
   };
 }

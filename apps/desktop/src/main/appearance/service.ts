@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseThemeSelection, type ThemeSelection } from '../../shared/appearanceDefinition.js';
 import { DEFAULT_APPEARANCE_SETTINGS, normalizeAppearanceSettings, type AppearanceOverrides, type AppearanceSettings } from '../../shared/appearanceSettings.js';
 import type { OverrideSettingsFile, OverrideSettingsState } from '../maker-host/override-settings-file.js';
+import { builtinThemeFamilies } from '../../shared/builtinThemeFamilies.js';
 import { LOCAL_THEME_SUFFIX } from '../../shared/local-themes.js';
 
 export const appearanceRevision = (value: AppearanceSettings) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -95,7 +96,7 @@ export class AppearanceService {
     }
     const selection = parseThemeSelection(raw);
     if (!selection) throw new Error('INVALID_PARAMS');
-    if (!selection.familyId.endsWith(LOCAL_THEME_SUFFIX)) throw new Error('INVALID_PARAMS');
+    if (!selection.familyId.endsWith(LOCAL_THEME_SUFFIX) && !builtinThemeFamilies.some(family => family.id === selection.familyId && (family.light?.appearance || family.dark?.appearance))) throw new Error('INVALID_PARAMS');
     const generation = ++this.selectionGeneration;
     const prepared = await this.prepare(selection);
     try {

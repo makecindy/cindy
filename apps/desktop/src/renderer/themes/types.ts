@@ -25,6 +25,7 @@ export interface ThemeBrandAsset {
 export interface ThemeBrand {
   icon?: ThemeBrandAsset;
   logo?: ThemeBrandAsset;
+  splash?: ThemeBrandAsset;
 }
 
 export interface Theme {

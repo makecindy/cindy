@@ -11,6 +11,7 @@ export function isLocalThemeId(id: string): boolean {
 export interface LocalThemeBrandConfig {
   icon?: string;
   logo?: string;
+  splash?: string;
 }
 
 export interface LocalThemeBrandBounds {
@@ -21,6 +22,7 @@ export interface LocalThemeBrandBounds {
 export interface LocalThemeBrandRevisions {
   icon?: string;
   logo?: string;
+  splash?: string;
 }
 
 export interface LocalThemeWire {
@@ -106,12 +108,13 @@ function asOptionalPath(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-function parseBrand(value: unknown): LocalThemeBrandConfig | undefined {
+function parseBrand(value: unknown, packageDocument: boolean): LocalThemeBrandConfig | undefined {
   if (!isRecord(value)) return undefined;
   const icon = asOptionalPath(value.icon);
   const logo = asOptionalPath(value.logo);
-  return icon || logo
-    ? { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}) }
+  const splash = packageDocument ? asOptionalPath(value.splash) : undefined;
+  return icon || logo || splash
+    ? { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}), ...(splash ? { splash } : {}) }
     : undefined;
 }
 
@@ -137,7 +140,7 @@ export function parseLocalThemeDocument(raw: unknown, packageDocument = false): 
     colors[key] = value;
   }
 
-  const brand = parseBrand(raw.brand);
+  const brand = parseBrand(raw.brand, packageDocument);
   const appearance = !packageDocument || raw.appearance === undefined ? undefined : parseAppearanceDefinition(raw.appearance);
   if (appearance === null) throw new Error("Invalid 'appearance': expected a supported appearance definition.");
   const decorations = !packageDocument || raw.decorations === undefined ? undefined : parseThemeDecorations(raw.decorations);
