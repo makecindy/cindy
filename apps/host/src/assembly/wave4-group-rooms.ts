@@ -1,4 +1,6 @@
-import type { BotGroupFailure, ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+import type {
+  BotGroupCreateResult, BotGroupFailure, BotGroupMutationResult, ChatServerApi,
+} from '@cindy/maker-shared/botGroupChat';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { ChatReadDeferred } from '../agent/wave4/chatServerReadsRuntime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
@@ -8,13 +10,25 @@ type Success<K extends keyof ChatServerApi> = ResultFields<Extract<Awaited<Retur
 const failure = {
   ok: 'required', errorCode: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional', message: 'optional',
 } as const;
+const groupFailure = {
+  ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
+} as const satisfies ResultFields<BotGroupFailure>;
 const planResult = {
   'result|0': { ok: 'required' },
-  'result|1': {
-    ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
-  } satisfies ResultFields<BotGroupFailure>,
+  'result|1': groupFailure,
+} as const;
+const groupMutation = {
+  'result|0': { ok: 'required', folderRepository: 'optional' } satisfies ResultFields<Extract<BotGroupMutationResult, { ok: true }>>,
+  'result|0.folderRepository': { repo: 'required', filled: 'required' },
+  'result|1': groupFailure,
 } as const;
 const fields = {
+  'maker:bot-group:continue': groupMutation,
+  'maker:bot-group:create': {
+    'result|0': { ok: 'required', groupId: 'required' } satisfies ResultFields<Extract<BotGroupCreateResult, { ok: true }>>,
+    'result|1': groupFailure,
+  },
+  'maker:bot-group:delete': groupMutation,
   'maker:bot-group:get': {
     'result|0': { ok: 'required', group: 'required' }, 'result|1': failure,
   },
@@ -23,6 +37,9 @@ const fields = {
   'maker:bot-group:plan-edit': planResult,
   'maker:bot-group:plan-retry': planResult,
   'maker:bot-group:plan-start': planResult,
+  'maker:bot-group:set-members': groupMutation,
+  'maker:bot-group:stop': groupMutation,
+  'maker:bot-group:update': groupMutation,
   'maker:chat-server:followThread': {
     'result|0': { ok: 'required', following: 'required' } satisfies Success<'followThread'>, 'result|1': failure,
   },
@@ -83,7 +100,7 @@ export const wave4GroupRoomsFamily = {
       if (!operation) throwIpcError('PERMISSION_DENIED', 'Original group document required');
       const input = channel === 'maker:bot-group:get'
         ? { groupId: args[0], ...(args[1] === undefined ? {} : { options: args[1] }) }
-        : args[0];
+        : channel === 'maker:bot-group:stop' && args.length > 1 ? args : args[0];
       try { return await operation(input); }
       catch (error) {
         if (error instanceof ChatReadDeferred) return { ok: false, errorCode: 'RATE_LIMITED', retryAt: error.retryAt };

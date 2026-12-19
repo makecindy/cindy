@@ -1352,12 +1352,14 @@
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
     "windowsready": "已為本次執行的 Cindy 啟用。重新啟動 Cindy 後需要再次由管理員授權。",
-    "windowsmissing": "允許操作鎖定畫面和管理員提示，需要管理員授權。",
+    "windowsmissing": "一般桌面不需額外授權。操作鎖定畫面或系統管理員提示前，請在這台電腦上確認授權。重新啟動或更新 Cindy 後需再次授權。",
     "windowsinstallRequired": "找不到 Cindy 的安裝位置，請重新啟動 Cindy 後重試。",
-    "windowsunavailable": "系統服務無法使用，請重新安裝 Cindy 後重試。",
+    "windowsunavailable": "無法確認鎖定畫面控制狀態，請重新偵測。",
     "windowsEnable": "授權啟用",
     "windowsDisable": "移除服務",
     "windowsError": "尚未完成授權，請在這台電腦上重試。",
+    "windowsSettingsError": "無法確認遠端桌面設定，請重試。",
+    "windowsRemovalError": "無法確認鎖定畫面控制服務已移除。",
     "windowsErrorDetail": "錯誤碼 {{code}}",
     "permissionsTitle": "遠端桌面權限",
     "permissionsIntro": "請在被控 Mac 上完成授權。檢視桌面需要螢幕錄製，使用鍵盤和滑鼠還需要允許 {{app}} 控制 App。授權後會自動檢查。",
@@ -1457,11 +1459,24 @@
       "checkFailed": "無法確認電腦狀態，請檢查這台電腦的網路連線。",
       "checkInterrupted": "暫時無法確認電腦狀態，再次查看時會自動重新檢查。",
       "unresponsive": "這台電腦暫時沒有回應，恢復後會自動重新檢查。",
-      "screenRecordingRequired": "請在遠端 Mac 的系統設定 → 隱私權與安全性中，為 Cindy 啟用螢幕錄製權限。如果系統要求，請重新開啟 Cindy。",
+      "screenRecordingRequired": "在受控的 Mac 上，為遠端桌面指引中顯示的 App 開啟螢幕錄製。若系統提示，請重新打開該 App。",
       "noDisplay": "這台電腦沒有可用的顯示器。"
     },
     "viewer": {
       "displayPanel": "影音",
+      "fileDropHere": "拖曳至此，儲存到本機下載資料夾",
+      "fileTransfer": "正在傳輸檔案…",
+      "fileCopied": "已複製到本機，可在資料夾內貼上",
+      "filePasted": "已傳送到遠端，請檢查貼上位置",
+      "fileDownloaded": "已儲存至本機下載資料夾",
+      "fileFailed": "檔案傳輸失敗，請檢查選取項目與權限後重試",
+      "filePausedDirect": "傳輸已暫停，請在 10 分鐘內恢復直連並繼續",
+      "filePaused": "傳輸已暫停，可在 10 分鐘內繼續",
+      "fileResume": "繼續傳輸",
+      "fileDropSaved": "已儲存到遠端目標資料夾",
+      "fileTargetFailed": "請拖到 Finder 或檔案總管中的資料夾、空白處或桌面",
+      "fileSpace": "接收端磁碟空間不足",
+      "fileTooLarge": "中繼或舊版每批最多 1 GiB、2048 項。請分批傳輸，或更新兩端後直接連線。",
       "clipboardPanel": "剪貼簿",
       "securityPanel": "安全",
       "controlGroup": "遠端操作",
@@ -1554,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上的開發版缺少簽名設定。請在 Mac 上設定簽名並重新啟動 Cindy，然後重試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證失敗，請重新輸入。",
     "credentialIdentityChanged": "無法確認電腦身分，不會向未經驗證的裝置傳送密碼。",
-    "credentialAccessibilityRequired": "請在被控 Mac 上檢查執行中的這份 Cindy 是否有控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "在受控的 Mac 上，確認遠端桌面指引中顯示的 App 有鍵盤與滑鼠控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "暫時無法安全解鎖這台 Mac。請在鎖定畫面選取你的帳號後重新連線；若仍失敗，請在電腦上手動解鎖。",
     "disconnecting": "正在中斷連線…",
     "loadingDisplayModes": "正在讀取解析度…",
@@ -1587,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
-    "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
+    "standbyIntro": "遠端桌面是獨立 App，與 Cindy 不共用權限。請在這台 Mac 上授權。",
+    "standbyScreenPurpose": "用來遠端檢視這台 Mac 的螢幕。",
+    "standbyControlPurpose": "在「輔助使用」中允許遠端操作鍵盤和滑鼠。",
+    "standbyFullControl": "需要控制整台 Mac。如果只允許部分 App，遠端鍵盤和滑鼠將無法使用。",
+    "standbyDragHint": "在系統設定中找到「{{app}}」並授權。如果列表中沒有，按住浮動視窗中有框線的 App，拖入列表再授權。",
+    "standbyAutoCheck": "授權後會自動檢查。",
+    "standbySteps": "查看詳細步驟",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
+    "listedAs": "在系統設定中找",
+    "revealInFinder": "在 Finder 中顯示",
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
@@ -8895,6 +8918,12 @@
         "groupPermissionHint": "群組裡 @ 機器人開新話題、發 /new 時用的權限"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "僅你可觸發",
+          "follow": "跟隨夥伴",
+          "permissionHint": "可為此群組設定更嚴格的審批方式，從下一則訊息開始生效。",
+          "membersHint": "開啟後，其他成員也能 @ 機器人提問。他們的請求最高按自動審批執行。"
+        },
         "title": "群組",
         "description": "為機器人所在的某個群組單獨指定專案、模型與權限，以及群組裡其他成員能不能提問。",
         "rules": "沒有單獨設定的項目：已選擇專案的群組跟隨「專案與模型」裡那個專案的設定，未選擇專案的群組跟隨機器人的「專案」，機器人也沒選專案時跟隨機器人的「模型」設定。群組主線與群組裡的話題共用同一個群組的設定。",
@@ -12650,6 +12679,77 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "oneDay": "和 Cindy 的這一天",
+      "fewDays": "和 Cindy 的這幾天",
+      "footprints": "一起留下的足跡",
+      "scrubDays": "點選日期，查看當天用量",
+      "details": "明細",
+      "poster": "複製年度海報",
+      "scrub": {
+        "models": "上下拖曳瀏覽模型排行",
+        "story": "沿曲線拖曳，查看當天的前三名",
+        "mountains": "左右拖曳山脊，細看相鄰日期",
+        "orbit": "沿外圈轉動，定位日期",
+        "train": "點選車站，跳到榜首交替日或起訖站",
+        "vinyl": "轉動唱片，前進或倒轉",
+        "pulse": "上下拖曳賽道，向上快轉",
+        "prism": "在光譜上點選或拖曳，比較全年走勢",
+        "lanterns": "點亮下方的月份燈籠，跳到該月"
+      },
+      "story": "我的 Cindy",
+      "report": "年度資料回顧",
+      "models": "模型用量分布",
+      "engines": "Harness 用量分布",
+      "daily": "每日模型前三",
+      "weekly": "近 7 天模型前三",
+      "pair": "最常用的組合",
+      "setup": "我的工作站",
+      "computers": "有用量記錄的電腦",
+      "providers": "模型供應商",
+      "accounts": "可識別的訂閱帳號",
+      "connected": "目前本機已連線",
+      "rest": "其他",
+      "empty": "暫無用量",
+      "tie": "並列",
+      "changes": "主力交替次數",
+      "share": "Token 佔比",
+      "lead": "連續領跑",
+      "weeks": "週",
+      "invite": "你的 {{year}} 年度回顧",
+      "daysTogether": "和 Cindy 一起的 {{days}} 天",
+      "dismissHint": "關閉後，可以在「{{page}}」再次開啟",
+      "mountains": "山海",
+      "orbit": "星際來信",
+      "train": "晚霞列車",
+      "vinyl": "黑膠派對",
+      "pulse": "光速隧道",
+      "prism": "液態光譜",
+      "lanterns": "萬燈之夜",
+      "portrait": "直式",
+      "landscape": "橫式",
+      "music": "匯出配樂",
+      "save": "儲存影片",
+      "cancel": "取消匯出",
+      "exportFailed": "無法製作影片，請重試或關閉配樂後再試。",
+      "watch": "{{year}} 年度回顧",
+      "title": "和 Cindy 的這一年",
+      "first": "第一筆用量紀錄",
+      "active": "活躍天數",
+      "cache": "快取讀取佔總用量",
+      "includesCache": "含快取讀寫",
+      "partial": "資料不完整",
+      "remote": "遠端裝置",
+      "streak": "最長連續活躍天數",
+      "peak": "用量最高的一天",
+      "prev": "上一幕",
+      "next": "下一幕",
+      "play": "播放",
+      "pause": "暫停",
+      "replay": "重播",
+      "year": "年份",
+      "copyFailed": "無法複製圖片，請重試"
+    },
     "description": "你各台電腦上 Cindy 內部產生的 token 用量，預設合併顯示，也可以只看某一台。其他電腦需要在線並允許遠端控制才能讀取，暫時讀不到時沿用上次讀到的資料。紀錄從該功能上線起累積，不回填更早的歷史。",
     "empty": "還沒有用量紀錄。跑過對話之後，這裡會開始累積。",
     "loadFailed": "無法載入用量歷史。請重新開啟設定後再試一次。",
@@ -14479,7 +14579,8 @@
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
-        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
+        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話",
+        "openOriginalSession": "查看原對話"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -17649,6 +17750,7 @@
       "retryRemoteModels": "重新讀取模型",
       "remoteEmpty": "這臺裝置沒有可用模型",
       "effortLabel": "推理強度",
+      "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
         "fixed": "固定",
@@ -19055,6 +19157,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "piRetryContextUnavailable": "這則訊息未送出。Pi 無法確認重試未完成的回覆所需的上下文空間。請壓縮目前任務，或在新任務中繼續。",
       "claudeSessionLoginMismatch": "目前的登入身分無法繼續這個 Claude Code 任務。請切回建立任務時的帳號或 API 金鑰，或建立新任務。",
       "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
@@ -20851,6 +20954,7 @@
         "barShown": "顯示",
         "barHidden": "隱藏"
       },
+      "locateCurrentSession": "定位目前任務",
       "foldAll": {
         "collapseGroups": "收起所有分組",
         "collapseProjects": "收起專案分組",
@@ -25226,6 +25330,7 @@
       "doneOrca": "已一併匯入 {{count}} 個協同 Worker",
       "conflictTitle": "該任務已存在",
       "conflictBody": "本機已存在相同標識的任務（此前匯入過，或原任務就在本機）。重新匯入將覆蓋已有任務，替換為此分享包中的內容。",
+      "conflictBodyReplaceUnavailable": "本機已存在相同標識的任務。目前裝置暫不支援覆蓋已有任務，已有任務保持不變。",
       "conflictOverwrite": "覆蓋匯入",
       "conflictCancel": "取消",
       "failed": "匯入失敗"
@@ -27441,6 +27546,37 @@
       },
       "start": "開始",
       "next": "接下來"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "把另一台電腦上的 Cindy 搬過來",

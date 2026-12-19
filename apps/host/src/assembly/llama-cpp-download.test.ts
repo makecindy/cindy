@@ -94,7 +94,7 @@ async function fixture(t: TestContext) {
   const executor = runtime.start();
   const token = randomUUID();
   const instanceId = randomUUID();
-  const sources = wireWave4Credentials({ llamaCppOwner: runtime.current, captureWave4: () => { throw Error('unexpected files call'); } });
+  const sources = wireWave4Credentials({ llamaCppOwner: runtime.current, captureWave4: () => { throw Error('unexpected files call'); } } as unknown as Parameters<typeof wireWave4Credentials>[0]);
   const bindings = llamaCppWindowFamily.bind(sources as HostAssemblyContext);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   assert.equal(entries.length, 7);

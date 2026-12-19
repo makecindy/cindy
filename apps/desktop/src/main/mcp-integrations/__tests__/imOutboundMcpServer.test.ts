@@ -720,6 +720,36 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect((await h.call('send_file', args)).body.ok).toBe(true);
   });
 
+  it('streams the authorized Telegram handle only when a negotiated limit allows it', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-telegram-stream-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    const length = 50 * 1024 ** 2 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    let bytes = 0;
+    let maximum = 50 * 1024 ** 2;
+    const h = await createHarness({ workingDir: root, adapter: {
+      maxFileBytes: () => maximum,
+      async sendFile(target, params) {
+        expect(params.bytes.length).toBe(0);
+        const stream = params.fileStream!;
+        for await (const part of stream.open()) {
+          expect(part.length).toBeLessThanOrEqual(1024 ** 2);
+          bytes += part.length;
+        }
+        stream.verify();
+        return { ok: true, deliveryState: 'sent', channel: target.channel, transport: target.transport,
+          messageId: 'file', target_id: encodeImTargetId(target) };
+      },
+    } });
+    const args = { path: file, target_id: 'official:telegram:bind:dm:123' };
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    maximum = 2_000_000_000;
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+    expect(bytes).toBe(length);
+  });
+
   it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
     cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
@@ -805,6 +835,25 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const missing = await bare.call('send_message', { target_id: peerTarget, text: 'hi' });
     expect(missing.isError).toBe(true);
     expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
+  });
+
+  it('preserves the source media type across renames and filename truncation', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'clip.mp4');
+    await fs.writeFile(file, 'video');
+    const h = await createHarness({ workingDir: root });
+    for (const name of ['年度回顾', 'x'.repeat(230), '视频'.repeat(110)]) {
+      const result = await h.call('send_file', {
+        target_id: 'official:telegram:bind-1:group:-100888', path: file, display_name: name,
+      });
+      expect(result.isError).toBe(false);
+      const sent = vi.mocked(h.adapter.sendFile).mock.calls.at(-1)![1];
+      expect(sent.mimeType).toBe('video/mp4');
+      expect(sent.fileName.endsWith('.mp4')).toBe(true);
+      expect(sent.fileName.length).toBeLessThanOrEqual(200);
+      expect(Buffer.byteLength(sent.fileName)).toBeLessThanOrEqual(255);
+    }
   });
 
   it('enforces local path security and forwards v2 send_file options', async () => {

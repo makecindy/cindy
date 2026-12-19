@@ -49,7 +49,14 @@ export function useLastTurnFilter(
   const [reloadingHistory, setReloadingHistory] = useState<string | null>(null);
   useEffect(() => {
     if (!historySession) return;
-    if (!makerChatStore.getSnapshot(historySession).historyLoaded) {
+    return makerChatStore.enterView(historySession);
+  }, [historySession]);
+  useEffect(() => {
+    if (!historySession) return;
+    if (
+      !makerChatStore.getSnapshot(historySession).historyLoaded
+      && !makerChatStore.isInitialHistoryLoading(historySession)
+    ) {
       makerChatStore.ensureInitialMessages(historySession);
     }
     setRequestedHistory(historySession);
@@ -102,12 +109,13 @@ export function useLastTurnFilter(
       || reloadingHistory === historySession
       || !loadedHistorySessions.current.has(historySession)
       || makerChatStore.getSnapshot(historySession).historyLoaded
-      || makerChatStore.isInitialHistoryLoading(historySession)
     ) {
       return;
     }
     setReloadingHistory(historySession);
-    makerChatStore.ensureInitialMessages(historySession);
+    if (!makerChatStore.isInitialHistoryLoading(historySession)) {
+      makerChatStore.ensureInitialMessages(historySession);
+    }
   }, [history, historySession, reloadingHistory]);
 
   const owner = getDataOwnerGeneration();

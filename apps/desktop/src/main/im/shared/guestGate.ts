@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { IMMessageEvent } from '@cindy/im';
 
 import {
@@ -7,6 +8,7 @@ import {
 } from '../../../shared/imChatSettings.js';
 import { createLogger } from '../../logger.js';
 import { imChatIdOfLane } from './chatLanes.js';
+import { readPersonalChannelChoice } from './personalChannelStore.js';
 import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
 import {
   imChatMembersAllowed,
@@ -52,6 +54,17 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
+export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+  if (!botId) return botId;
+  const companionId = readPersonalChannelChoice(channel).companionBotId;
+  if (!companionId) return botId;
+  return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
+}
+
+export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId);
+}
+
 export interface PersonalGuestGate {
   admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
   ownerSpoke(event: IMMessageEvent): void;
@@ -60,7 +73,7 @@ export interface PersonalGuestGate {
 export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
   return {
     async admit(event, notify) {
-      const botId = event.contextId;
+      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return false;
       void ensureImChatMembersSeeded(channel, botId);
@@ -85,7 +98,7 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       return true;
     },
     ownerSpoke(event) {
-      const botId = event.contextId;
+      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return;
       void ensureImChatMembersSeeded(channel, botId);
