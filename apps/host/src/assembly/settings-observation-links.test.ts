@@ -28,6 +28,7 @@ const ok = { ok: true, result: SHARE_CATALOG };
 const guard = { signal: new AbortController().signal, assertCurrent() {} };
 const target = shareHostRevocationTarget({ shareId: 'a', hostDeviceId: 'desk' });
 const unknown = { state: 'unknown', target, reason: 'evidence-unavailable' };
+const unavailable = { state: 'unknown', target, reason: 'settings-unavailable' };
 
 function documentId() {
   const time = Date.now().toString(16).padStart(12, '0');
@@ -212,11 +213,11 @@ for (const authority of ['host', 'desktop'] as const) {
     assert.equal(f.links().current(), undefined);
     assert.equal(f.current(), f.link);
     if (authority === 'host') assert.equal(f.link.settingsRevocation, null);
-    else {
+    else if (f.trusted) {
       assert.equal(f.reader().capture(target).state, 'current');
       f.evidence.format = undefined;
       assert.deepEqual(f.reader().capture(target), unknown);
-    }
+    } else assert.deepEqual(f.reader().capture(target), unavailable);
     await assert.rejects(f.openWindow().raw({ operation: 'open', observer: 'synthetic-observer', seq: 0 }), /NOT_FOUND/);
     await f.stopLink();
     assert.equal(f.links().current(), undefined);
@@ -460,7 +461,7 @@ test('a synchronous dispose during start leaves the new link fail-closed, untrac
   const orphan = await f.relink();
   assert.equal(f.state.hooks, 2);
   assert.equal(f.links().current(), undefined);
-  assert.deepEqual(orphan.settingsRevocation!.capture(target), unknown);
+  assert.deepEqual(orphan.settingsRevocation!.capture(target), f.trusted ? unknown : unavailable);
   await remoteControl(f, orphan);
   await assert.rejects(win.raw({ operation: 'open', observer: 'synthetic-observer', seq: 0 }), /PRECONDITION_FAILED/);
   await assert.rejects(f.relink(), /PRECONDITION_FAILED/);
