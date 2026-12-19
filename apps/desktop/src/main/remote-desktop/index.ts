@@ -4,6 +4,7 @@ import { readLinuxInputSupport } from './linuxInputHost';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import {
   app,
+  clipboard,
   desktopCapturer,
   ipcMain,
   nativeImage,
@@ -71,6 +72,10 @@ import { readDeviceLinkSettings, writeDeviceLinkSetting } from '../device-link/s
 import { throwIpcError } from '../utils/ipcValidate';
 import { RemoteDesktopController, type DesktopControllerDeps, type DesktopOfferIceContext } from './controller';
 import { getInputHandoffService } from '../input-handoff/service';
+import { dropCoordinates, resolveDropFolder } from './desktopDropTargetCore';
+import { desktopFileClipboard, fileClipboardSupported } from './fileClipboardCore';
+import { DesktopFileHost } from './desktopFilesTransportCore';
+import { resolveExplorerView } from './windowsExplorerFiles';
 import { ClipboardCounter } from './clipboardCounter';
 import { onQuit } from '../lifecycle';
 import {
@@ -473,6 +478,7 @@ const controlledOverlay = new ControlledOverlay(
   },
 );
 export interface RemoteDesktopControllerDirectory {
+  directFiles?(peer: string): boolean;
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
@@ -1662,6 +1668,23 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
 }
 
 export const remoteDesktop: RemoteDesktopController = new RemoteDesktopController({
+  directFiles: peer => controllerDirectory?.directFiles?.(peer) === true,
+  files: fileClipboardSupported ? new DesktopFileHost(
+    desktopFileClipboard(() => clipboardCounter.read(), () => clipboard.availableFormats()),
+    async (id, point) => {
+      const display = screen.getAllDisplays().find(item => String(item.id) === id);
+      if (!display) throw new Error('DESKTOP_DROP_TARGET');
+      const local = dropCoordinates(display.bounds, point);
+      return process.platform === 'win32'
+        ? resolveDropFolder(screen.dipToScreenPoint(local))
+        : resolveDropFolder(local, await resolveDesktopInputBinary());
+    },
+    process.platform === 'win32' ? async (id, action) => {
+      const display = screen.getAllDisplays().find(item => String(item.id) === id);
+      if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+      return resolveExplorerView(screen.dipToScreenRect(null, display.bounds), action);
+    } : undefined,
+  ) : undefined,
   prepare: async (current) => {
     if (nativeWayland() && (await supportsLinuxPrivacy())) {
       await prepareLinuxPrivacy(current, true).catch(() => {});
