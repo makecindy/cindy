@@ -31,6 +31,15 @@ const INVALID_ENCRYPTED_CONTENT_RE = /invalid_encrypted_content/i;
 const PAYMENT_REQUIRED_RE =
   /\bpayment\s+required\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b|(?:^|[\r\n])\s*402\s*:)/i;
 
+const PI_STARTUP_TEMP_DIAGNOSTICS_SUFFIX_RE =
+  /\r?\nPi extension load reported a space or quota error; the failing location is unknown\.\r?\n- Local system temp directory diagnostics \(for reference\):(?:\r?\n- free space on that volume: \d+(?:\.\d{2})? (?:GiB|MiB|B))?\r?\n- write probe: (?:ok|failed \([A-Z0-9_-]{1,32}\))\r?\n- JITI_FS_CACHE=0 disables jiti filesystem caching for this Pi session; extensions may still write to other locations\. Volume free space does not reflect per-user quotas\.[ \t\r\n]*$/;
+
+export function mobileErrorPresentationText(message: string): string {
+  return message.includes('\nPi startup stderr:')
+    ? message.replace(PI_STARTUP_TEMP_DIAGNOSTICS_SUFFIX_RE, '')
+    : message;
+}
+
 export function resolveMobileExternalProviderName({
   providerId,
   providerName,
@@ -141,7 +150,7 @@ export function resolveMobileErrorExplain(
   if (isMobileStreamInterruptedError(trimmed, reason)) {
     return buildMobileChatErrorExplain('streamInterrupted', t, { providerName: provider });
   }
-  if (isMobileOverloadError(trimmed, reason)) {
+  if (isMobileOverloadError(mobileErrorPresentationText(trimmed), reason)) {
     return buildMobileChatErrorExplain('overload', t, { providerName: provider });
   }
   const status = parseMobileUpstreamStatus(trimmed);
