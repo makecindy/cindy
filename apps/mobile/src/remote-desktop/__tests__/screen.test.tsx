@@ -27,7 +27,7 @@ import { goBackGuarded } from "@/utils/backGuard";
 import { resolveMobileInvokeTimeoutMs } from "@/device-link/invokeTimeouts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { withTiming } from "react-native-reanimated";
-import { darkColors, lightColors, motionDuration } from "@/theme/tokens";
+import { darkColors, lightColors, motionDuration, spacing } from "@/theme/tokens";
 
 const storage = vi.hoisted(() => {
   const items = new Map<string, string>();
@@ -274,6 +274,7 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => fixture.size,
     Animated: {
       View: view("div"),
+      ScrollView: view("div"),
       Value: class {
         setValue() {}
       },
@@ -9198,6 +9199,7 @@ describe("live screen controls", () => {
       maxTouches: 2,
     });
     openPanel();
+    expect(control("liveScreen.panelScroll")).toBeNull();
     expect(control("liveScreen.action.home")).not.toBeNull();
     expect(control("liveScreen.action.shake")).toBeNull();
     expect(control("liveScreen.action.volume-up")).toBeNull();
@@ -9275,6 +9277,36 @@ describe("live screen controls", () => {
 
     press("liveScreen.follow");
     expect(presses().at(-1)).toBe("orientation-landscape");
+  });
+
+  it("keeps the open Android live-screen controls scrollable in a short tablet split", async () => {
+    fixture.platform = "android";
+    fixture.displaySize = { width: 1100, height: 760 };
+    fixture.size = fixture.displaySize;
+    fixture.safe = { top: 24, bottom: 18, left: 0, right: 0 };
+    await open();
+    openPanel();
+    const viewer = control("remoteDesktop.viewer");
+    expect(viewer).not.toBeNull();
+    const viewport = control("liveScreen.panelScroll");
+    expect(viewport).not.toBeNull();
+    const frameStyle = () => Object.assign({}, ...fixture.views["liveScreen.panelScroll"].style.flat(Infinity).filter(Boolean));
+    expect(frameStyle().maxHeight).toBe(760 - 24 - 18 - spacing.sm * 2);
+    act(() => fixture.views["liveScreen.panelScroll"].onLayout({ nativeEvent: { layout: { height: 370 } } }));
+
+    fixture.size = { width: 900, height: 240 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(control("remoteDesktop.viewer")).toBe(viewer);
+    expect(control("liveScreen.panelScroll")).toBe(viewport);
+    const maxHeight = 240 - 24 - 18 - spacing.sm * 2;
+    expect(frameStyle().maxHeight).toBe(maxHeight);
+    const frame = frameStyle();
+    expect(frame.top).toBe(24 + spacing.sm);
+    expect(frame.top + maxHeight).toBe(240 - 18 - spacing.sm);
+    expect(viewport?.contains(control("liveScreen.settings"))).toBe(true);
+    expect(viewport?.contains(control("liveScreen.back"))).toBe(true);
+    act(() => control("liveScreen.settings")!.click());
+    expect(control("liveScreen.background")).not.toBeNull();
   });
 
   it("follows the window's shape on iPhone Duo's cover screen, whose bar is at the side", async () => {
