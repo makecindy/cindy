@@ -4623,8 +4623,9 @@ export function ChatInput({
     }
   }, [trigger, suppressedSlashAt, suppressedAtAt]);
 
-  const slashOpen = trigger.kind === 'slash' && suppressedSlashAt !== trigger.from &&
-    (!inlineSkill || filteredCommands.length > 0);
+  const slashTriggered = trigger.kind === 'slash' && suppressedSlashAt !== trigger.from;
+  const slashOpen = slashTriggered && !inlineSkill;
+  const paletteOpen = slashTriggered && (!inlineSkill || filteredCommands.length > 0);
   const typedAtOpen =
     effectiveAt?.activation === 'typed' && !isRemoteSession && suppressedAtAt !== effectiveAt.from;
   const syntheticAtOpen = effectiveAt?.activation === 'synthetic';
@@ -4639,11 +4640,11 @@ export function ChatInput({
   }, [effectiveAt, setSyntheticAtAnchor]);
 
   useEffect(() => {
-    if (!slashOpen || inlineSkill) return;
+    if (!slashOpen) return;
     reloadSlashCommands({ forceReload: true });
-  }, [slashOpen, inlineSkill, reloadSlashCommands]);
+  }, [slashOpen, reloadSlashCommands]);
   useEffect(() => {
-    if (!slashOpen) {
+    if (!paletteOpen) {
       piRuntimeRetryRef.current = 0;
       return;
     }
@@ -4664,7 +4665,7 @@ export function ChatInput({
     piRuntimeCommandStatus,
     reloadSlashCommands,
     sessionId,
-    slashOpen,
+    paletteOpen,
   ]);
 
   const panelBridgeRef = useRef<{
@@ -4691,10 +4692,10 @@ export function ChatInput({
           setInlineFocus(null);
           return true;
         }
-        if (!slashOpen && !atOpen) return false;
+        if (!paletteOpen && !atOpen) return false;
         switch (key) {
           case 'ArrowDown':
-            if (slashOpen && filteredCommands.length > 0) {
+            if (paletteOpen && filteredCommands.length > 0) {
               moveSlashFocus(1);
               return true;
             }
@@ -4704,7 +4705,7 @@ export function ChatInput({
             }
             return false;
           case 'ArrowUp':
-            if (slashOpen && filteredCommands.length > 0) {
+            if (paletteOpen && filteredCommands.length > 0) {
               moveSlashFocus(-1);
               return true;
             }
@@ -4715,7 +4716,7 @@ export function ChatInput({
             return false;
           case 'Enter':
           case 'Tab':
-            if (slashOpen) {
+            if (paletteOpen) {
               if (inlineSkill && e.key === 'Enter' && !inlineFocus?.keyboard) return false;
               const focusedCommand = filteredCommands[
                 focusedSlashIndex < 0 ? firstAvailableSlashCommandIndex(filteredCommands) : focusedSlashIndex
@@ -4745,7 +4746,7 @@ export function ChatInput({
             }
             return false;
           case 'Escape':
-            if (slashOpen && trigger.kind === 'slash') {
+            if (paletteOpen && trigger.kind === 'slash') {
               setSuppressedSlashAt(trigger.from);
               return true;
             }
@@ -8690,7 +8691,7 @@ export function ChatInput({
           }} />}
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
         entries={pluginUiCandidates.completion} sessionId={sessionId ?? null} onResult={setPluginCompletionResult}
-        request={pluginCompletionKey && !composerMutationLocked && (slashOpen || typedAtOpen) && trigger.kind !== 'none'
+        request={pluginCompletionKey && !composerMutationLocked && (paletteOpen || typedAtOpen) && trigger.kind !== 'none'
           ? { key: pluginCompletionKey, trigger: trigger.kind === 'at' ? '@' : '/', query: trigger.query, from: trigger.from } satisfies PluginUiCompletionRequest
           : null} />}
       {makePreflight && makePreflight.sessionId === sessionId && (
@@ -9486,7 +9487,7 @@ export function ChatInput({
           onMouseEnter={() => setPalettePanelHover(true)}
           onMouseLeave={() => setPalettePanelHover(false)}
         >
-          {slashOpen && trigger.kind === 'slash' && (
+          {paletteOpen && trigger.kind === 'slash' && (
             <SlashCommandPalette
               query={trigger.query}
               commands={paletteCommands}

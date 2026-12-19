@@ -5,6 +5,7 @@ import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
+import * as palette from '../SlashCommandPalette';
 import { MENU_CURRENT_ROW_ATTR } from '@/components/ui/dropdown-menu-highlight';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
@@ -71,7 +72,6 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => h.ghosts, readInstalledGhostsSnapshot: () => h.ghosts }));
 const roster = vi.hoisted(() => ({
-  showPalette: false,
   commands: null as null | readonly unknown[],
   onLoad: null as null | ((...args: unknown[]) => void),
 }));
@@ -159,15 +159,8 @@ vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addR
 vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
   ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
     <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null }));
-vi.mock('../SlashCommandPalette', async (original) => {
-  const { SlashCommandPalette } = await original<typeof import('../SlashCommandPalette')>();
-  return { SlashCommandPalette: (props: ComponentProps<typeof SlashCommandPalette>) => {
-    if (roster.showPalette) return <SlashCommandPalette {...props} />;
-    return h.showPluginChoices
-      ? <>{props.additionalCommands?.map(command => <button key={command.name} onClick={() => props.onSelect(command)}>Reference</button>)}</>
-      : null;
-  } };
-});
+vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
+  ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
@@ -2745,13 +2738,13 @@ describe('ChatInput inline Skill selection', () => {
     { kind: 'agent-skill', name: 'lib', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/lib/SKILL.md', runtimeStatus: 'loaded' },
   ] as const;
 
-  beforeEach(() => {
-    roster.showPalette = true;
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof palette>('../SlashCommandPalette');
+    vi.spyOn(palette, 'SlashCommandPalette').mockImplementation(actual.SlashCommandPalette);
     Element.prototype.scrollIntoView ??= () => {};
   });
 
   afterEach(() => {
-    roster.showPalette = false;
     window.electronAPI = api;
     clearDraft('inline-skill-draft-restore');
     roster.commands = null;
@@ -2777,6 +2770,25 @@ describe('ChatInput inline Skill selection', () => {
       editor.chain().insertContent(query).run();
     });
   }
+
+  it('reuses loaded Skills inline and reloads commands for the next leading slash', async () => {
+    await mount(vi.fn().mockResolvedValue(true));
+    const editor = h.editor!;
+    const reads = vi.fn();
+    roster.onLoad = reads;
+    await act(async () => {
+      editor.commands.setContent('<p>text</p>');
+      editor.commands.setTextSelection(5);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(document.body.contains(await screen.findByRole('button', { name: 'demo' }))).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+    await act(async () => {
+      editor.commands.setContent('<p>/</p>');
+      editor.commands.setTextSelection(2);
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+  });
 
   it.each(['正文', 'abc'])('inserts a selected Skill after %s and preserves text after the caret', async prefix => {
     const onSend = vi.fn().mockResolvedValue(true);
