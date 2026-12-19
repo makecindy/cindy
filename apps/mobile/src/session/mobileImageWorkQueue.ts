@@ -1,14 +1,15 @@
-import { i18n } from '@/i18n';
-
 let busy = false;
 const waiting = new Set<() => void>();
 
-function cancelled(): Error {
-  return new Error(i18n.t('composer.upload.cancelled'));
+export class MobileImageWorkCancelledError extends Error {
+  constructor() {
+    super('Image processing cancelled');
+    this.name = 'AbortError';
+  }
 }
 
 async function acquire(signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw cancelled();
+  if (signal?.aborted) throw new MobileImageWorkCancelledError();
   if (!busy) {
     busy = true;
     return;
@@ -21,7 +22,7 @@ async function acquire(signal?: AbortSignal): Promise<void> {
     };
     const cancel = () => {
       waiting.delete(start);
-      reject(cancelled());
+      reject(new MobileImageWorkCancelledError());
     };
     waiting.add(start);
     signal?.addEventListener('abort', cancel, { once: true });
@@ -46,7 +47,7 @@ export async function runMobileImageWork<T extends string | { uri: string }>(
   await acquire(signal);
   let result: T;
   try {
-    if (signal?.aborted) throw cancelled();
+    if (signal?.aborted) throw new MobileImageWorkCancelledError();
     result = await work();
   } finally {
     const next = waiting.values().next().value;
@@ -55,7 +56,7 @@ export async function runMobileImageWork<T extends string | { uri: string }>(
   }
   if (signal?.aborted) {
     await deleteGeneratedImage(typeof result === 'string' ? result : result.uri, original);
-    throw cancelled();
+    throw new MobileImageWorkCancelledError();
   }
   return result;
 }

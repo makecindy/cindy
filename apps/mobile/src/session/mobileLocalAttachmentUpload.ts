@@ -3,6 +3,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
+import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
 
 export type MobileLocalAttachmentKind = 'image' | 'file';
 
@@ -283,6 +284,11 @@ export function createMobileLocalAttachmentUploadController(
         : await step(deps.statSize(prepared.uri));
     deps.assertSize(size, task.candidate);
     return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
+    } catch (error) {
+      if (error instanceof MobileImageWorkCancelledError) {
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       if (preparationAbort) taskSignal.removeEventListener('abort', cancelPreparation);

@@ -1,4 +1,5 @@
 import { deleteAsync } from 'expo-file-system/legacy';
+import { MobileImageWorkCancelledError } from '@/session/mobileImageWorkQueue';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -207,7 +208,7 @@ describe('preprocessMobileImageForUpload', () => {
         },
         statSize,
       });
-      await expect(output).rejects.toThrow();
+      await expect(output).rejects.toBeInstanceOf(MobileImageWorkCancelledError);
       expect(statSize).not.toHaveBeenCalled();
       expect(vi.mocked(deleteAsync).mock.calls).toEqual([['file:///tmp/late.jpg', { idempotent: true }]]);
     } finally {

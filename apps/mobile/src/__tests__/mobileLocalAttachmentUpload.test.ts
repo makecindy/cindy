@@ -1361,17 +1361,18 @@ describe('Android upload image work', () => {
     work.releases.shift()!();
     await vi.advanceTimersByTimeAsync(0);
     expect(work.started).toEqual([candidate('busy.jpg').uri]);
-    expect(await preparing).toBeInstanceOf(Error);
+    expect(await preparing).toEqual(new Error(i18n.t('composer.upload.cancelled')));
     await holder.waitForIdle();
   });
 
   it('does not start a retry or an expired waiter on top of a timed-out native render', async () => {
     const work = imageWork();
-    const { deps, uploaded } = makeDeps({ preprocess: work.preprocess });
+    const { deps, uploaded, failed } = makeDeps({ preprocess: work.preprocess });
     const picker = createMobileLocalAttachmentUploadController(deps);
     picker.enqueue([candidate('a.jpg'), candidate('expired.jpg')], { token: 't' });
     await vi.advanceTimersByTimeAsync(180_000);
     expect(await picker.waitForIdle()).toEqual({ failedCount: 2 });
+    expect(failed).toEqual(Array.from({ length: 2 }, () => new Error(i18n.t('composer.upload.timeout'))));
     picker.retry(picker.claimableTasks()[0].localId, { token: 'new' });
     await vi.advanceTimersByTimeAsync(0);
     expect(work.started).toHaveLength(1);

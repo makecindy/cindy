@@ -5,8 +5,7 @@ import {
   UPLOAD_IMAGE_MIN_SHORT_EDGE,
   planUploadImageResize,
 } from '@cindy/maker-shared/upload-image-resize';
-import { i18n } from '@/i18n';
-import { deleteGeneratedImage, runMobileImageWork } from './mobileImageWorkQueue';
+import { deleteGeneratedImage, MobileImageWorkCancelledError, runMobileImageWork } from './mobileImageWorkQueue';
 
 export interface MobileImagePreprocessInput {
   uri: string;
@@ -125,10 +124,14 @@ export async function preprocessMobileImageForUpload(
         size,
       };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof MobileImageWorkCancelledError) {
+      await deleteGeneratedImage(generatedUri, input.uri);
+      throw error;
+    }
   }
   await deleteGeneratedImage(generatedUri, input.uri);
-  if (signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
+  if (signal?.aborted) throw new MobileImageWorkCancelledError();
   return original;
 }
 
