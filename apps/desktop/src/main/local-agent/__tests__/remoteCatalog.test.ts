@@ -52,6 +52,20 @@ describe('application remote catalog', () => {
       expect(models.map(model => model[LOCAL_AGENT_ROUTE]?.deviceId)).toEqual(
         state === 'available' ? [] : ['device', 'share:active']);
     });
+  it('does not widen an empty share scope or publish a directory after retirement', async () => {
+    setup();
+    mock.devices = [];
+    mock.shares = [{ status: 'active', shareId: 'single', providerId: '', owner: { displayName: 'Synthetic' } }];
+    expect(await remoteLocalAgentModels(() => true)).toEqual([]);
+    setup();
+    let current = true;
+    const invoke = mock.invoke.getMockImplementation()!;
+    mock.invoke.mockImplementation((...args) => {
+      current = false;
+      return invoke(...args);
+    });
+    expect(await remoteLocalAgentModels(() => current)).toEqual([]);
+  });
   it('uses remote runtime availability and keeps device/share identities and source names', async () => {
     setup();
     const models = await remoteLocalAgentModels(() => true);
@@ -59,6 +73,14 @@ describe('application remote catalog', () => {
     expect(models.map(m => m[LOCAL_AGENT_ROUTE])).toEqual([{ deviceId: 'device', providerId: 'openai' }, { deviceId: 'share:active', providerId: 'openai' }]);
     expect(models.every(m => m.engine === 'pi')).toBe(true);
     expect(new Set(mock.invoke.mock.calls.map(args => args[0]))).toEqual(new Set(['device', 'share:active']));
+  });
+  it('isolates an invalid model projection to the malformed peer', async () => {
+    setup();
+    const invoke = mock.invoke.getMockImplementation()!;
+    const malformed = { ...provider, models: { pi: [{ id: 'bad', name: 'Bad', efforts: {} }] } };
+    mock.invoke.mockImplementation((device, channel, ...args) => device === 'device' && channel === 'maker:provider:list'
+      ? Promise.resolve({ ok: true, result: { providers: [malformed] } }) : invoke(device, channel, ...args));
+    expect((await remoteLocalAgentModels(() => true)).map(m => m.providerLabel)).toEqual(['OpenAI · 来自 LiZi 的分享']);
   });
   it('drops one unavailable peer without dropping healthy suppliers', async () => {
     setup();

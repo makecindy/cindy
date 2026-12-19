@@ -40,6 +40,7 @@ import type { ModelPageConnection } from '../../../desktop/src/shared/officialMo
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { DEVICE_TRAFFIC_CHANNELS } from '../agent/wave4/deviceTrafficCore.js';
+import { createLocalAgentOwner, type InstalledLocalAgent } from '../agent/wave4/localAgentOwnerCore.js';
 import { createHostWindowKeyBinding, createWave4RuntimeOwners, type BatchThreePorts } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -1192,4 +1193,44 @@ test('wave4-device-traffic capture-window endorsement and plugin-ui original-win
   assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190 + 40);
   assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330 + 75);
   assert.equal(f.state.businessCalls, 0);
+});
+
+test('wave4-device-traffic one confirmations wiring hands ordinary windows to local applications and capture windows to traffic accounting', async (context: TestContext) => {
+  const f = await setupProductionLoopback(context);
+  const seen: Array<{ document: string; role: string }> = [];
+  const localApps = createLocalAgentOwner({
+    generation: () => ['wiring'],
+    install: async () => ({
+      bindings: {} as InstalledLocalAgent['bindings'],
+      registered: (registration, proof) => { seen.push({ document: registration.document, role: proof.windowRole }); },
+      close: async () => {},
+    }),
+    subscribe: () => () => {},
+    warn: code => assert.fail(code),
+  });
+  context.after(() => localApps.close());
+  localApps.sync();
+  const settle = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  const files = f.createCaptureWindow('files');
+  f.desktopBridge.register(files.port, files.event, 'file-peer');
+  await f.desktopBridge.sample(files.event, 'file-peer', 100, 200);
+  const filesDoc = f.trackAnyDoc()(files.sender);
+  const mainWin = f.createAppWindow('main');
+  assert.equal(await mainWin.invokeChannel(businessChannel), true);
+  const mainDoc = f.trackAnyDoc()(mainWin.sender);
+  await settle();
+
+  const ours = seen.filter(item => item.document === mainDoc.id || item.document === filesDoc.id);
+  assert.deepEqual(ours, [{ document: mainDoc.id, role: 'main' }]);
+
+  files.markRetiring();
+  await f.desktopBridge.takeFinal(files.sender)!.flush({ sent: 120, received: 240 });
+  files.destroy();
+  const hours = await f.readTrafficStore();
+  assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 120);
+  assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 240);
+  assert.equal(f.state.businessCalls, 1);
 });
