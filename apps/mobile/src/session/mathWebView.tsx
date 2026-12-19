@@ -148,7 +148,7 @@ export function MathFormulaWebView({
         }}
         style={[styles.webView, { height }]}
       /> : showSource ? (
-        <Text selectable style={[styles.source, { fontSize: typeScale.footnote * readingMultiplier, lineHeight: lineHeight.footnote * readingMultiplier }]}>
+        <Text selectable style={[styles.source, { fontSize: typeScale.footnote * readingMultiplier, lineHeight: lineHeight.caption * readingMultiplier }]}>
           {source.trim()}
         </Text>
       ) : null}
