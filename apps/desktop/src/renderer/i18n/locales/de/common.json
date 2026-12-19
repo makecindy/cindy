@@ -17824,7 +17824,11 @@
         "title": "Ein Konto muss eingerichtet werden",
         "description": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Beantrage es vorab.",
         "descriptionNoLink": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",
-        "dismiss": "Verstanden"
+        "dismiss": "Verstanden",
+        "customTitle": "Vor der Nutzung dieses Modells",
+        "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
+        "provider": "Anbieter: {{provider}}",
+        "destination": "Öffnet {{domain}}"
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",

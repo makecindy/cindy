@@ -17822,7 +17822,11 @@
         "title": "An account needs to be set up first",
         "description": "Before you can use {{model}}, we need to set up an account for you. Apply in advance.",
         "descriptionNoLink": "Before you can use {{model}}, we need to set up an account for you. Apply through your organization’s internal process.",
-        "dismiss": "Got it"
+        "dismiss": "Got it",
+        "customTitle": "Before using this model",
+        "customHint": "Application required before use. Click for details.",
+        "provider": "Provider: {{provider}}",
+        "destination": "Opens {{domain}}"
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",

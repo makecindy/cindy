@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
 } from "../byok.js";
@@ -426,5 +427,70 @@ describe("BYOK wire contract", () => {
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain("invalid-test-key");
     }
+  });
+});
+
+describe("BYOK upstream guide copy", () => {
+  const plugin = BYOK_PLUGIN_ENGINES_CAPABILITY;
+  const guide = BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY;
+  const both = [plugin, guide];
+  const access = { state: "requires_application", reason: "revoked" };
+  const provider = directory.providers[0]!;
+  const parse = (upstreamGuide: unknown) => parseByokProvidersResponse({ ...directory,
+    schemaVersion: 3, capabilities: [guide], providers: [{ ...provider, upstreamAccess: access, upstreamGuide }],
+  }, both);
+
+  it.each([1, 2, 3])("negotiates known capabilities in canonical order on v%i", schemaVersion => {
+    for (const [requested, echoed, confirmed] of [
+      [[], [], []], [both, [], []], [both, [plugin], [plugin]], [both, [guide], [guide]],
+      [both, both, both], [both, [guide, "future", guide, plugin, plugin], both],
+      [[plugin], both, [plugin]], [[guide], both, [guide]], [[], both, []],
+    ]) {
+      const capabilities = schemaVersion === 3 && confirmed!.length ? confirmed : undefined;
+      for (const providers of [[], [{ ...provider, upstreamGuide: { hint: "Ignored without a lock" } }]]) {
+        const result = parseByokProvidersResponse({ ...directory, schemaVersion, capabilities: echoed, providers }, requested);
+        expect(result.ok).toBe(true);
+        if (!result.ok) continue;
+        expect(result.value.capabilities).toEqual(capabilities);
+        expect(result.value.providers).toHaveLength(providers.length);
+        if (providers.length) expect(result.value.providers[0]).not.toHaveProperty("upstreamGuide");
+      }
+    }
+  });
+
+  it.each([
+    [[], [guide]], [[plugin], [guide, plugin]], [both, undefined], [both, [plugin]], [both, "invalid"],
+  ] as const)("retains the lock without a negotiated guide (%j, %j)", (requested, echoed) => {
+    const parsed = parseByokProvidersResponse({ ...directory, schemaVersion: 3, capabilities: echoed,
+      providers: [{ ...provider, upstreamAccess: access, upstreamGuide: { hint: "Custom" } }],
+    }, requested);
+    expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamGuide");
+  });
+
+  it("normalizes both fields, preserves LF in descriptions and counts Unicode code points", () => {
+    const hint = "🧪".repeat(100);
+    const description = "🧪".repeat(496) + "\na\nb";
+    expect(parse({ hint: " " + hint + "  ", description: " \r\n" + description.replace("\n", "\r\n").replace("a\n", "a\r") + " " }))
+      .toMatchObject({ ok: true, value: { providers: [{ upstreamGuide: { hint, description } }] } });
+  });
+
+  it.each(["\0", "\t", "\x1f", "\x7f", "\x85", "\u2028", "\u2029", "\u061c", "\u200e", "\u202e", "\u2067", "\ud800", "\udc00"])(
+    "drops a malformed field and retains its valid sibling and original lock (%j)", forbidden => {
+      const bad = "first" + forbidden + "second";
+      for (const field of ["hint", "description"] as const) {
+        const other = field === "hint" ? "description" : "hint";
+        const parsed = parse({ [field]: bad, [other]: "Keep me" });
+        expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+        if (parsed.ok) expect(parsed.value.providers[0]?.upstreamGuide).toEqual({ [other]: "Keep me" });
+      }
+    },
+  );
+
+  it.each([null, [], true, {}, { hint: " ", description: 0 }, { hint: "Long\r\nhint", description: "🧪".repeat(501) },
+    { hint: "🧪".repeat(101), description: "\n" }, { hint: "\rLeading", description: "Text\t" }])("omits guide copy when no field is usable (%j)", upstreamGuide => {
+    const parsed = parse(upstreamGuide);
+    expect(parsed).toMatchObject({ ok: true, value: { providers: [{ upstreamAccess: access }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamGuide");
   });
 });
