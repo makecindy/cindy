@@ -2542,6 +2542,7 @@ interface ElectronAPI {
     setSidebarVisibility?: (snapshot: import('../shared/agentIsland').AgentIslandSidebarVisibilityInput) => Promise<{ ok: true }>;
     setSoundSettings: (settings: AgentIslandSoundSettings) => Promise<{ ok: true }>;
     setMascotSkin: (skin: AgentIslandMascotSkin) => Promise<{ ok: true }>;
+    setHideInFullScreen: (enabled: boolean) => Promise<{ ok: true }>;
     setSubtleReminders: (enabled: boolean) => Promise<{ ok: true }>;
     setLiveActivity?: (enabled: boolean) => Promise<{ ok: true }>;
     getLiveActivitySupport?: () => Promise<{ ok: true; supported: boolean }>;

@@ -9,6 +9,17 @@ export default {
     subtle: { about: 'Subtle reminders enabled' },
   },
   async check(page, ui) {
+    const fullScreenToggle = page.getByRole('switch', {
+      name: await ui.t('settings.agentIsland.hideInFullScreenLabel'), exact: true,
+    });
+    if (await fullScreenToggle.getAttribute('aria-checked') !== 'false') {
+      throw new Error('Full-screen hiding should be off by default');
+    }
+    await fullScreenToggle.click();
+    await page.waitForFunction(() => localStorage.getItem('notifications.agentIslandHideInFullScreen') === 'true');
+    if (await fullScreenToggle.getAttribute('aria-checked') !== 'true') {
+      throw new Error('Full-screen hiding switch did not update');
+    }
     const toggle = page.getByRole('switch', { name: await ui.t('settings.agentIsland.subtleRemindersLabel'), exact: true });
     const before = await toggle.getAttribute('aria-checked');
     await toggle.click();
