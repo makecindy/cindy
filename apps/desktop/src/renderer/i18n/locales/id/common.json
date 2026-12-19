@@ -8944,6 +8944,12 @@
         "groupPermissionHint": "Digunakan saat seseorang menyebut bot dengan @ untuk memulai topik atau mengirim /new dalam grup"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Hanya Anda yang dapat memicu bot",
+          "follow": "Ikuti rekan",
+          "permissionHint": "Anda dapat memperketat aturan persetujuan untuk chat ini mulai dari pesan berikutnya.",
+          "membersHint": "Jika diaktifkan, anggota lain juga dapat menyebut bot. Permintaan mereka dibatasi hingga persetujuan otomatis."
+        },
         "title": "Obrolan grup",
         "description": "Beri grup tempat bot berada proyek, model, dan izin sendiri, serta pilih apakah anggota lain boleh bertanya.",
         "rules": "Yang tidak kamu atur: grup dengan proyek mengikuti proyek itu di Proyek dan model; grup tanpa proyek mengikuti Proyek bot, atau pengaturan Model bot bila tidak ada. Obrolan utama grup dan topiknya memakai satu pengaturan.",
