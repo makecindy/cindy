@@ -31,6 +31,7 @@ import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
 import { createHostImSources } from '../im-host-sources.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
 import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
+import { captureHookControl, hookControls } from './hookControlsCore.js';
 import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
@@ -71,6 +72,14 @@ import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShar
 import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperRuntime.js';
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
+import { createBotProfileUpdateCore, type BotProfileUpdateCorePorts } from './botProfileUpdateCore.js';
+import { createBotTopicsRuntime } from './botTopicsRuntime.js';
+import { createGroupBotSettingsCore, GROUP_BOT_SETTINGS_CHANNELS, type GroupBotSettingsCorePorts } from './groupBotSettingsCore.js';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { captureBotResourceRoot, runBotReadState } from '../../../../desktop/src/main/maker-ipc/botReadStateCore.js';
+import { createBotReadStateStorage } from '../../../../desktop/src/main/maker-ipc/botReadStateStorage.js';
+import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sessionWriteRuntime.js';
 import { getActiveAppSession, onAppSessionCommitted } from '../../../../desktop/src/main/appSessionState.js';
 import { createDeletionReplyOwner } from '../../ipc/document-lifetime.js';
@@ -210,7 +219,12 @@ export function createWave4WindowRegistrar<T extends WindowBinding = WindowBindi
 type Requests = WeakMap<Request, Wave4Scope>;
 type Market = Parameters<typeof createHostMarketServiceOwner>[0];
 type Model = Omit<Parameters<typeof createModelExecutionRuntime>[0], keyof ExecutionOwnerPorts>;
-type Bots = Omit<Parameters<typeof createBotCommitRuntime>[0], keyof ExecutionOwnerPorts>;
+type Bots = Omit<Parameters<typeof createBotCommitRuntime>[0], keyof ExecutionOwnerPorts> & {
+  publishReadState?(payload: BotReadStateChanged): void;
+  botUpdate?: Omit<BotProfileUpdateCorePorts, 'profileDir'>;
+  groupBotSettings?: Omit<GroupBotSettingsCorePorts, 'profileDir'>;
+  topics?: Omit<Parameters<typeof createBotTopicsRuntime>[0], 'profile' | 'lease' | 'holdGeneration' | 'assertWritable'>;
+};
 
 export interface BatchOnePorts {
   realm(): string;
@@ -248,6 +262,15 @@ const sshCommands = ['maker:remote-ssh:add', 'maker:remote-ssh:update', 'maker:r
 
 function isReceipt(name: string): name is 'auth:account-deletion:get-status' | 'auth:account-deletion:clear-receipt' {
   return name === 'auth:account-deletion:get-status' || name === 'auth:account-deletion:clear-receipt';
+}
+
+function isBatchOneReadOnly(area: ExternalArea, name: string, payload: unknown): boolean {
+  if (area !== 'records') return false;
+  if (name === 'maker:group-bot-settings:get') return true;
+  if (name !== 'maker:bot-read-state') return false;
+  const input = Array.isArray(payload) ? payload[0] : payload;
+  return !!input && typeof input === 'object' && Object.prototype.hasOwnProperty.call(input, 'action')
+    && (input as { action?: unknown }).action === 'snapshot';
 }
 
 function guestScope(req: Request, registration: DocumentRegistration, verify: Check) {
@@ -552,6 +575,33 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
   }), x => { targets.clear(); x.close(); });
   const model = once(() => createModelExecutionRuntime({ ...input.models!, ...execution }), x => x.dispose());
   const bots = once(() => createBotCommitRuntime({ ...input.records!, ...execution }), x => x.dispose());
+  const readState = once(() => createBotReadStateStorage({
+    currentOwner: () => {
+      const stamp = ports.readOwnerStamp();
+      return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+    },
+    boundaryPending: () => ports.isOwnerBoundaryPending(),
+    ownerRoot: () => ownerScopedPath(profile, ports.readOwnerStamp().dataOwnerId ?? retired(), 'bot-read-state'),
+    publish: event => { input.records!.publishReadState?.(event); },
+  }), x => x.retire());
+  const topics = () => {
+    verify();
+    return createBotTopicsRuntime({
+      ...input.records!.topics!,
+      profile,
+      lease: admission,
+      holdGeneration: ports.profileHoldGeneration,
+      assertWritable: ports.assertWritable,
+    });
+  };
+  const profileUpdate = once(() => createBotProfileUpdateCore({
+    ...input.records!.botUpdate!,
+    profileDir: profile,
+  }));
+  const groupBotSettings = once(() => createGroupBotSettingsCore({
+    ...input.records!.groupBotSettings!,
+    profileDir: profile,
+  }));
 
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const args = (payload: unknown): unknown[] => Array.isArray(payload) ? payload : payload === undefined ? [] : [payload];
@@ -636,6 +686,100 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
         if (typeof id !== 'string') retired();
         return bots().forDocument(req).setSync(id, enabled, options);
       };
+      if (name === 'maker:bot-read-state') return value => {
+        const docLifetime = getHostDocumentLifetime(req);
+        const assertWindow = () => {
+          const role = roles.get(grant.registration)?.role;
+          if (role !== 'main' && role !== 'secondary') {
+            throwIpcError('PERMISSION_DENIED', '此操作仅限 Cindy 完整应用窗口');
+          }
+          docLifetime.throwIfAborted();
+          grant.assertCurrent();
+        };
+        assertWindow();
+        req.registerReplyCheck?.(() => {
+          try { assertWindow(); return true; } catch { return false; }
+        });
+        const raw = args(value)[0];
+        const request = raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? { ...(raw as Record<string, unknown>) }
+          : raw;
+        const snapshot = !!request && typeof request === 'object'
+          && (request as { action?: unknown }).action === 'snapshot';
+        return runBotReadState(
+          readState(),
+          request,
+          assertWindow,
+          snapshot ? grant.assertCurrent : grant.assertBeforeCommit,
+          captureBotResourceRoot(profile),
+          grant.assertCurrent,
+        );
+      };
+      if ((name === 'local-db:bots:dm-thread:ensure' || name === 'local-db:bots:dm-thread:list') && input.records.topics) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          const caller = {
+            origin: 'document' as const,
+            document: grant.registration,
+            signal,
+            sharedTask: false as const,
+            owner: req.owner,
+            assertAuthorized(channel: string) {
+              if (channel !== name) retired();
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            registerReplyCheck(check: () => boolean) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          };
+          return topics().capture(caller, name)(args(value)[0]);
+        };
+      }
+      if (name === 'local-db:bots:update' && input.records.botUpdate) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          return profileUpdate().update(args(value)[0], {
+            signal,
+            assertDeliveryCurrent() {
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            assertWritable() {
+              signal.throwIfAborted();
+              grant.assertBeforeCommit();
+            },
+            registerReplyCheck(check) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          });
+        };
+      }
+      if (input.records.groupBotSettings && GROUP_BOT_SETTINGS_CHANNELS.some(key => key === name)) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          const callScope = {
+            signal,
+            assertDeliveryCurrent() {
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            assertWritable() {
+              signal.throwIfAborted();
+              grant.assertBeforeCommit();
+            },
+            registerReplyCheck(check: () => boolean) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          };
+          if (name === 'maker:group-bot-settings:get') return groupBotSettings().get(args(value)[0], callScope);
+          if (name === 'maker:group-bot-settings:set') return groupBotSettings().set(args(value)[0], callScope);
+          return groupBotSettings().resumeGuests(args(value)[0], callScope);
+        };
+      }
     }
     if (area === 'sessionTools' && input.sessions) {
       const session = () => forWindow(grant.registration)(req);
@@ -709,7 +853,7 @@ type BatchTwoNative = {
 const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 'telegramBot:disconnect',
   'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
 const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
-  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS]);
+  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS, ...hookControls]);
 const historyChannel = 'local-db:history:query';
 const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
   'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
@@ -956,6 +1100,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const control = area === 'im' && imKeys.has(name) ? hookControls.find(key => key === name) : undefined;
+    if (control) return value => enqueue(grant, captureHookControl(control, args(value), ctx, grant, {
+      connection, assertOwner: input.assertImOwner, publish: input.publish,
+      changeCompanion: payload => officialSettings(grant)['maker:hook-control:set-provider-companion']([payload], ctx),
+    }));
     const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
       isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
@@ -1671,9 +1820,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       const grant = origin ? remoteScope(req, origin) : scope(req);
       if (!grant) return null;
       capturedOnce = true;
-      const run = async <T>(operation: () => T | Promise<T>, confirm = false) => {
-        grant.assertBeforeCommit();
-        const result = Promise.resolve().then(() => { grant.assertBeforeCommit(); return operation(); });
+      const run = async <T>(operation: () => T | Promise<T>, confirm = false, readOnly = false) => {
+        const admit = readOnly ? grant.assertCurrent : grant.assertBeforeCommit;
+        admit();
+        const result = Promise.resolve().then(() => { admit(); return operation(); });
         calls.add(result);
         try {
           const value = await result;
@@ -1746,7 +1896,11 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           if (inputs) {
             batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
             const invoke = batch(area, name, req, grant);
-            if (invoke) return (payload: unknown) => run(() => invoke(payload), area === 'accountMarket' && name === confirmDeletion);
+            if (invoke) return (payload: unknown) => run(
+              () => invoke(payload),
+              area === 'accountMarket' && name === confirmDeletion,
+              isBatchOneReadOnly(area, name, payload),
+            );
           }
           const factory = sources.extensions?.[area];
           const op = factory?.(name, req, grant);

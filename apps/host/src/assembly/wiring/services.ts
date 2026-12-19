@@ -46,9 +46,13 @@ import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSet
 import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc/channels.js';
+import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
+import { MakerMemoryManager, type McpProvider } from '@cindy/maker-core';
+import { getOrCreateHostDeviceId } from '../../auth/device-identity.mjs';
+import type { BotProfileUpdateCorePorts, HostCustomMcpCatalogPort } from '../../agent/wave4/botProfileUpdateCore.js';
 import { setPluginTransferRoutes } from './plugins.js';
 import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
-import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import type { createCredentialStore } from '../../credentials/store.mjs';
@@ -404,6 +408,21 @@ type BatchModels = NonNullable<BatchOnePorts['models']>;
 type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market']>, 'inputQueue'> & {
   readonly currentDeviceId: string | null;
   readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
+  readonly companionProfilePorts?: {
+    readonly readEffectiveBotModelChain: BotProfileUpdateCorePorts['readEffectiveBotModelChain'];
+    readonly validateTaskModel: BotProfileUpdateCorePorts['validateTaskModel'];
+    readonly closeSession: BotProfileUpdateCorePorts['closeSession'];
+    readonly onProjectAliasesChanged: BotProfileUpdateCorePorts['onProjectAliasesChanged'];
+    readonly log: BotProfileUpdateCorePorts['log'];
+  };
+  readonly hostAutoTitle?: HostAssemblySources['titlePrompt'] & {
+    readonly createdTaskTitleWriter?: {
+      refine(sessionId: string, subject: string, creation?: { initialTitle?: string }): Promise<string | null>;
+    };
+  };
+  readonly publishCompanionProfileChanged?: (botId: string, change?: 'created' | 'updated') => void;
+  readonly pluginGateway?: { readonly customMcp: HostCustomMcpCatalogPort } | null;
+  readonly mcpProviders?: readonly McpProvider[];
   readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
   readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
 };
@@ -483,6 +502,11 @@ export function batchOneSources(s: BatchSource, source: {
   fallback: BatchModels['runtimeSelection']['fallback'];
   observeControl: BatchModels['projection']['observeControl'];
   invalidateBot(id: string): void;
+  deviceLink?: () => ({
+    getSelfDeviceId?(): string | null;
+    inboundDispatch?(): ReturnType<NonNullable<NonNullable<BatchOnePorts['records']>['topics']>['inboundDispatch']>;
+  }) | null | undefined;
+  groupEntry?: () => ({ readProjectDir?(groupId: string): string | null }) | null | undefined;
   discovery?: Partial<BatchModels['discovery']>;
   onClaudeModels?: BatchModels['onClaudeModels'];
   icons?: BatchOnePorts['icons'];
@@ -510,11 +534,84 @@ export function batchOneSources(s: BatchSource, source: {
   const database = getCurrentDbClientSnapshot();
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
+  const profilePorts = s.companionProfilePorts;
+  const botUpdate: NonNullable<BatchOnePorts['records']>['botUpdate'] = profilePorts && {
+    readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+    validateTaskModel: profilePorts.validateTaskModel,
+    closeSession: profilePorts.closeSession,
+    onProjectAliasesChanged: profilePorts.onProjectAliasesChanged,
+    log: profilePorts.log,
+    getMaker: () => (source.current() ? s.agentGraph?.maker ?? null : null),
+    getCustomMcp: () => (source.current() ? s.pluginGateway?.customMcp ?? null : null),
+    getMcpProviders: () => (source.current() ? s.mcpProviders ?? [] : []),
+    isTurnRunning: id => originalQueue.isTurnRunning(id),
+    broadcastSessionPatched: (sessionId, patch) => {
+      if (!source.current()) missing();
+      s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() });
+    },
+    refreshCompanionResources: sessionId => {
+      if (source.current()) originalQueue.refreshCompanionResources(sessionId);
+    },
+    onChanged: (botId, change) => {
+      if (!source.current()) missing();
+      if (s.publishCompanionProfileChanged) s.publishCompanionProfileChanged(botId, change);
+      else source.invalidateBot(botId);
+      s.companionAssembly?.refresh();
+    },
+  };
+  const groupBotSettings: NonNullable<BatchOnePorts['records']>['groupBotSettings'] = profilePorts && {
+    getGroupProjectDir: async groupId => {
+      if (!source.current()) missing();
+      return source.groupEntry?.()?.readProjectDir?.(groupId) ?? null;
+    },
+    readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+  };
+  let localDeviceId: string | undefined;
+  const localIdentity = Object.freeze({
+    getSelfDeviceId: () => s.currentDeviceId ?? (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir)),
+  });
+  const topicExecutor = Object.freeze({
+    autoResumeHistory: () => ({
+      flushAssistantSamplingMetadata: (sessionId: string, check?: () => void) =>
+        originalQueue.flushAssistantSamplingMetadata(sessionId, check),
+    }),
+  });
+  const topics: NonNullable<BatchOnePorts['records']>['topics'] = profilePorts && {
+    getMakerIfReady: () => (source.current() ? s.agentGraph?.maker ?? null : null),
+    broadcastSessionPatched: (sessionId, patch) => {
+      if (!source.current()) missing();
+      s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() });
+    },
+    readPrimaryRoute: async config => {
+      if (!source.current()) missing();
+      return (await profilePorts.readEffectiveBotModelChain(config))[0] ?? null;
+    },
+    onCreatedTopic: (id, subject, initialTitle) => {
+      if (!source.current()) missing();
+      void s.hostAutoTitle?.createdTaskTitleWriter?.refine(id, subject, { initialTitle });
+    },
+    executor: () => (source.current() && s.inputQueue === originalQueue ? topicExecutor : null),
+    deviceLink: () => {
+      if (!source.current()) return null;
+      const link = source.deviceLink?.();
+      if (link && typeof link.getSelfDeviceId === 'function') return link as { getSelfDeviceId(): string | null };
+      return getActiveAppSession().mode === 'local' ? localIdentity : null;
+    },
+    inboundDispatch: () => (source.current() ? source.deviceLink?.()?.inboundDispatch?.() ?? null : null),
+  };
   return {
     realm, market, account: source.account,
     icons: source.icons, plugin: () => s.plugins,
     sessions: { queue: () => s.inputQueue === originalQueue ? queue : null, orca: () => s.orca, publish },
-    records: { companion: () => s.companionAssembly, publish, invalidateBot: source.invalidateBot },
+    records: {
+      companion: () => s.companionAssembly,
+      publish,
+      publishReadState: (event: BotReadStateChanged) => publish(MAKER_PUSH.BOT_READ_STATE_CHANGED, event),
+      invalidateBot: source.invalidateBot,
+      botUpdate,
+      groupBotSettings,
+      topics,
+    },
     wallpaper: batchWallpaper(s, realm, source.current),
     cloud: {
       configDir: s.layout.configDir, outboundFetch: hostOutbound.outboundFetch,
