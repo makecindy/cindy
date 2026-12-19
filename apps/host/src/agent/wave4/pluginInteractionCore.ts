@@ -83,8 +83,8 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
       "SELECT id, status, remote_host_id AS remoteHostId, cleared_at AS clearedAt, created_at AS createdAt FROM sessions WHERE id=? AND status != 'deleted' LIMIT 1",
     ).get(id) as { id: string; status: string; remoteHostId: string | null; clearedAt: number | null; createdAt: number } | undefined);
     if (!row) return null;
-    const live = ports.getLiveSession(id);
-    const generation = live?.instanceId ?? `${db.clientEpoch}:${row.status}:${row.createdAt}:${row.clearedAt ?? ''}`;
+    const record = `${db.clientEpoch}:${row.status}:${row.createdAt}:${row.clearedAt ?? ''}`;
+    const generation = ports.getLiveSession(id)?.instanceId ?? record;
     return {
       id: row.id,
       remoteHostId: row.remoteHostId ?? null,
@@ -92,6 +92,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
       sharedTask: isSessionSharedTaskActive(id),
       sessionGeneration: generation,
       instance: generation,
+      record,
     };
   }
 

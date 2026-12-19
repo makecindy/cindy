@@ -11,6 +11,7 @@ import { findInstalledGhostForDeliveryTarget, installedGhostStoragePart } from '
 import { captureDomainAdmission } from '../../../assembly/domain-admission.js';
 import type { DocumentRegistration } from '../../../assembly/request-document.js';
 import type { SharedWiringServices } from '../../../assembly/wiring/services.js';
+import { createSessionRestoreClaim } from '../../sessionRestoreClaimCore.js';
 import { createWave4PluginOpsBridge, type PluginOpsPorts } from '../pluginOpsBridge.js';
 
 type Guard = Parameters<SharedWiringServices['capturePluginAnswer']>[3];
@@ -20,7 +21,7 @@ type Owner = Pick<PluginOpsPorts, 'profileDir' | 'lease' | 'readOwnerStamp' | 'i
   | 'profileHoldGeneration' | 'isHeldForDesktop' | 'plugins'>;
 
 export interface PluginAnswerPorts extends Owner, Pick<SharedWiringServices, 'capturePluginAnswer'> {
-  session(id: string): (Session & { id: string }) | null;
+  session(id: string): (Session & { id: string; record?: string }) | null;
   captureDocument: NonNullable<PluginOpsPorts['captureDocument']>;
   gateway: NonNullable<PluginOpsPorts['gateway']>;
   device: NonNullable<PluginOpsPorts['device']>;
@@ -94,7 +95,10 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     const { registration, signal } = scope;
     const { connection } = registration;
     const { stamp, current, registerReplyCheck } = capture(request);
-    const { instance, clearedAt } = session(id);
+    const captured = session(id);
+    const { clearedAt, record } = captured;
+    let { instance } = captured;
+    const restore = createSessionRestoreClaim(id);
     const gateway = ports.gateway() ?? changed();
     const plugins = ports.plugins() ?? changed();
     const { manager, dispatcher, profileDir } = plugins;
@@ -116,7 +120,11 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
           plugins.profileDir !== profileDir || plugins.manager !== manager || plugins.dispatcher !== dispatcher) changed();
       current();
       const row = session(id);
-      if (row.instance !== instance || row.clearedAt !== clearedAt ||
+      if (row.instance !== instance) {
+        if (!record || instance !== record || row.record !== record || !restore.owns(row.instance)) changed();
+        instance = row.instance;
+      }
+      if (row.clearedAt !== clearedAt ||
           (confirmed && (confirmed.clearedAt !== clearedAt || confirmed.remoteHostId))) changed();
       plugins.assertCurrent();
       delivery();
@@ -141,7 +149,7 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     write();
     registerReplyCheck(() => { try { check(); return true; } catch { return false; } });
     const call = ports.capturePluginAnswer(renderer(registration), id, input, Object.assign(write, { receipt })) ?? changed();
-    const result = await call();
+    const result = await restore.run(call);
     check();
     if (result.ok && !receipt.committed) changed();
     return result;
