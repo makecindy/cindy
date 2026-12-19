@@ -139,6 +139,62 @@ function entry(id: string, overrides: Partial<StructuredDiagnosticQueueEntry> = 
 }
 
 describe('diagnostic redaction', () => {
+  it.each(['key:', 'key (sha256):', 'key hash:'])('redacts next-line credentials before removing their labels (%s)', (label) => {
+    const message = `failed /tmp/private-project/customer-file.ts; ${label}\nsynthetic-secret`;
+    const event = sanitizeStructuredDiagnosticEvent({
+      ts: 1, level: 'error', category: 'runtime-error', code: 'RENDERER_ERROR',
+      message, stack: message, meta: { reason: message, line: 12 },
+    })!;
+    expect(JSON.stringify(event)).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(event).toMatchObject({ category: 'runtime-error', code: 'RENDERER_ERROR', meta: { line: 12 } });
+    expect(event.message).toContain('<redacted:path>');
+    expect(sanitizeStructuredDiagnosticEvent(event)).toEqual(event);
+  });
+
+  it.each([
+    '/Users/sample/private-project/customer-file.ts',
+    '/home/sample/private-project/customer-file.ts',
+    '/Volumes/work/private-project/customer-file.ts',
+    'D:\\work\\private-project\\customer-file.ts',
+    'D:/work/private-project/customer-file.ts',
+    '\\\\server\\private-project\\customer-file.ts',
+    'file:///Users/sample/private-project/customer-file.ts',
+    '/Users/John Smith/private project/customer file.ts',
+    "/Users/O'Connor/private-project/customer-file.ts",
+    "D:\\Users\\O'Connor\\private-project\\customer-file.ts",
+    "file:///Users/O'Connor/private-project/customer-file.ts",
+    '/tmp/private"project/customer"file.ts',
+    '/tmp/private`project/customer`file.ts',
+    '/tmp/private<project>/customer|file.ts',
+    './private-project/customer-file.ts',
+    '../private-project/customer-file.ts',
+    '.\\private-project\\customer-file.ts',
+    '..\\private-project\\customer-file.ts',
+    '~/private-project/customer-file.ts',
+    '/var/mobile/Containers/Data/Application/12345678-1234-1234-1234-123456789abc/private-project/customer-file.ts',
+    '/data/user/0/app/files/private-project/customer-file.ts',
+  ])('removes private paths from diagnostic event text (%s)', (path) => {
+    const event = sanitizeStructuredDiagnosticEvent({
+      ts: 1, level: 'error', category: 'runtime-error', code: 'RENDERER_ERROR',
+      message: `ENOENT: open '${path}'`,
+      stack: `Error: ENOENT\n    at load (${path}:12:3)`,
+      meta: { reason: path, line: 12, column: 3 },
+    })!;
+    expect(event).toMatchObject({
+      category: 'runtime-error', code: 'RENDERER_ERROR',
+      message: "ENOENT: open '<redacted:path>'",
+      stack: 'Error: ENOENT\n    at load (<redacted:path>)',
+      meta: { reason: '<redacted:path>', line: 12, column: 3 },
+    });
+    expect(redactDiagnosticText(JSON.stringify({ path }), MAX_MESSAGE_CHARS)).not.toMatch(/private[- ]project|customer[- ]file/);
+    expect(sanitizeStructuredDiagnosticEvent(event)).toEqual(event);
+  });
+
+  it('keeps diagnostic codes and network endpoints without local paths', () => {
+    const input = 'TypeError: load failed\n    at load (https://cdn.example.com/assets/app.js:12:3)\nECONNRESET';
+    expect(redactDiagnosticText(input, MAX_STACK_CHARS)).toBe(input);
+  });
+
   it('strips credentials, emails, home directories and URL query or hash', () => {
     const syntheticApiKey = `sk-ant-${'0'.repeat(32)}`;
     const input = [
@@ -200,7 +256,8 @@ describe('diagnostic redaction', () => {
     }
     expect(output).toContain('https://api.example.com/v1/items');
     expect(output).toContain('key <redacted:api-key>');
-    expect(output).toContain('/Users/<user>/Code/app.ts');
+    expect(output).toContain('at <redacted:path>');
+    expect(output).not.toContain('Code/app.ts');
   });
 
   it('truncates after redaction so a cut secret never survives', () => {
@@ -215,10 +272,10 @@ describe('diagnostic redaction', () => {
   });
 
   it.each([
-    ['at /Users/John Smith/app.ts:1:2', 'at /Users/<user>/app.ts:1:2'],
-    ['at /home/John\\ Smith/app.ts', 'at /home/<user>/app.ts'],
-    ['directory "/home/John Smith"', 'directory "/home/<user>"'],
-  ])('redacts the full POSIX home directory segment (%s)', (input, expected) => {
+    ['at /Users/John Smith/app.ts:1:2', 'at <redacted:path>'],
+    ['at /home/John\\ Smith/app.ts', 'at <redacted:path>'],
+    ['directory "/home/John Smith"', 'directory "<redacted:path>"'],
+  ])('redacts the full POSIX path (%s)', (input, expected) => {
     expect(redactDiagnosticText(input, MAX_MESSAGE_CHARS)).toBe(expected);
   });
 
@@ -229,7 +286,11 @@ describe('diagnostic redaction', () => {
   });
 
   it('redacts adversarial stacks in bounded time', () => {
-    const inputs = ['a-', 'token-', 'x', 'a@', 'password=', '?a', 'Bearer '].map((unit) => unit.repeat(Math.ceil(9000 / unit.length)));
+    const pathWithLongNonMatchingDelimiterRun = `failed /Users/sample/project/${'"'.repeat(7680)}x`;
+    const inputs = [
+      ...['a-', 'token-', 'x', 'a@', 'password=', '?a', 'Bearer '].map((unit) => unit.repeat(Math.ceil(9000 / unit.length))),
+      ...Array.from({ length: 20 }, () => pathWithLongNonMatchingDelimiterRun),
+    ];
     const started = performance.now();
     for (const input of inputs) redactDiagnosticText(input, MAX_STACK_CHARS);
     expect(performance.now() - started).toBeLessThan(250);
@@ -471,7 +532,7 @@ describe('persisted queue', () => {
     const raw = JSON.stringify({
       v: 1,
       entries: [
-        { id: 'ok', buildVersion: 'b', clientSessionId: 's', accountScope: 'a', event: { ts: 1, level: 'error', category: 'runtime-error', message: 'mail x.y@example.com' } },
+        { id: 'ok', buildVersion: 'b', clientSessionId: 's', accountScope: 'a', event: { ts: 1, level: 'error', category: 'runtime-error', message: 'mail x.y@example.com at /Users/<user>/private-project/customer-file.ts' } },
         { id: 'bad', buildVersion: 'b', clientSessionId: 's', accountScope: 'a', event: { ts: 1, level: 'fatal', category: 'runtime-error', message: 'x' } },
         { id: 'console', buildVersion: 'b', clientSessionId: 's', accountScope: 'a', event: { ts: 1, level: 'info', category: 'console', message: 'x' } },
       ],
@@ -479,6 +540,7 @@ describe('persisted queue', () => {
     const restored = restorePersistedDiagnosticQueue(raw);
     expect(restored.map((item) => item.id)).toEqual(['ok']);
     expect(restored[0].event.message).not.toContain('x.y@example.com');
+    expect(restored[0].event.message).not.toMatch(/private-project|customer-file/);
     expect(restorePersistedDiagnosticQueue('{not json')).toEqual([]);
   });
 });
@@ -499,6 +561,69 @@ describe('parseRetryAfterMs', () => {
 });
 
 describe('StructuredDiagnosticsReporter', () => {
+  it.each(['key:', 'key (sha256):', 'key hash:'])('keeps next-line credentials out of persisted and encoded events (%s)', async (label) => {
+    const { reporter, stored, sent } = createHarness();
+    await reporter.start();
+    const message = `failed /tmp/private-project/customer-file.ts; ${label}\nsynthetic-secret`;
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'RENDERER_ERROR', message, stack: message, meta: { reason: message } });
+    await reporter.whenPersisted();
+    const persisted = stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(persisted).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(restorePersistedDiagnosticQueue(persisted)[0].event.code).toBe('RENDERER_ERROR');
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'uploaded', count: 1 });
+    const encoded = encodeDiagnosticBatchForSls(sent[0], {
+      target: { region: 'cn', project: 'cindy-logs', logstore: 'client', endpointHost: 'cn-hangzhou.log.aliyuncs.com' },
+      uploadCode: 'CN-ABCD-EFGH', region: 'cn', platform: 'desktop-win32', appVersion: '1', osVersion: '11',
+    })!;
+    expect(encoded.body).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(sent[0].events[0]).toMatchObject({ category: 'runtime-error', code: 'RENDERER_ERROR' });
+  });
+
+  it('redacts private-key blocks before removing paths through persistence and upload encoding', async () => {
+    const { reporter, stored, sent } = createHarness();
+    await reporter.start();
+    const message = 'failed reading /tmp/client.pem: -----BEGIN PRIVATE KEY-----\nsynthetic-private-key-body\n-----END PRIVATE KEY-----';
+    reporter.record({ level: 'error', category: 'runtime-error', message, stack: message });
+    await reporter.whenPersisted();
+    expect(stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).not.toContain('synthetic-private-key-body');
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'uploaded', count: 1 });
+    const encoded = encodeDiagnosticBatchForSls(sent[0], {
+      target: { region: 'cn', project: 'cindy-logs', logstore: 'client', endpointHost: 'cn-hangzhou.log.aliyuncs.com' },
+      uploadCode: 'CN-ABCD-EFGH', region: 'cn', platform: 'desktop-win32', appVersion: '1', osVersion: '11',
+    })!;
+    expect(encoded.body).not.toContain('synthetic-private-key-body');
+    expect(encoded.body).not.toContain('client.pem');
+    expect(sent[0].events[0].message).toContain('<redacted:path>');
+  });
+
+  it.each([
+    ['runtime-error', "/Users/O'Connor/private-project/customer-file.ts"],
+    ['react-error', "D:\\Users\\O'Connor\\private-project\\customer-file.ts"],
+    ['runtime-error', '.\\private-project\\customer-file.ts'],
+    ['react-error', '..\\private-project\\customer-file.ts'],
+  ] as const)('removes local paths before persisting and encoding %s events (%s)', async (category, path) => {
+    const { reporter, stored, sent } = createHarness();
+    await reporter.start();
+    reporter.record({
+      level: 'error', category, code: 'RENDERER_ERROR',
+      message: `ENOENT '${path}'`,
+      stack: `Error: ENOENT\n    at load (${path}:12:3)`,
+      meta: { reason: path },
+    });
+    await reporter.whenPersisted();
+    const persisted = stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(persisted).not.toMatch(/private-project|customer-file/);
+    expect(restorePersistedDiagnosticQueue(persisted)[0].event.code).toBe('RENDERER_ERROR');
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'uploaded', count: 1 });
+    const encoded = encodeDiagnosticBatchForSls(sent[0], {
+      target: { region: 'cn', project: 'cindy-logs', logstore: 'client', endpointHost: 'cn-hangzhou.log.aliyuncs.com' },
+      uploadCode: 'CN-ABCD-EFGH', region: 'cn', platform: 'desktop-win32', appVersion: '1', osVersion: '11',
+    })!;
+    expect(encoded.body).not.toMatch(/private-project|customer-file/);
+    const uploaded = JSON.parse(JSON.parse(encoded.body).__logs__[0].msg);
+    expect(uploaded).toMatchObject({ category, code: 'RENDERER_ERROR', message: "ENOENT '<redacted:path>'" });
+  });
+
   it('records sanitized events with route and scope binding', async () => {
     const { reporter } = createHarness();
     await reporter.start();

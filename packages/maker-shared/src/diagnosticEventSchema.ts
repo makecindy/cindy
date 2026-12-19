@@ -114,6 +114,16 @@ interface DiagnosticRedactRule {
   replace: string | ((...args: string[]) => string);
 }
 
+function redactDiagnosticPath(match: string): string {
+  let suffixStart = match.length;
+  while (suffixStart > 0) {
+    const char = match[suffixStart - 1];
+    if (char !== '"' && char !== "'" && char !== '`' && char !== ')' && char !== ']') break;
+    suffixStart--;
+  }
+  return `<redacted:path>${match.slice(suffixStart)}`;
+}
+
 const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
   {
     pattern: /-----BEGIN[A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]{0,40}PRIVATE KEY-----|$)/g,
@@ -193,6 +203,21 @@ const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
   },
 ];
 
+const DIAGNOSTIC_PATH_REDACT_RULES: readonly DiagnosticRedactRule[] = [
+  {
+    pattern: /\bfile:\/\/[^\r\n]+/gi,
+    replace: redactDiagnosticPath,
+  },
+  {
+    pattern: /(?:\b[A-Za-z]:(?:\\+|\/+)|\\{2,})[^\r\n]+/g,
+    replace: redactDiagnosticPath,
+  },
+  {
+    pattern: /(^|[\s("'`=@])(?:~|\.{1,2})?[\\/][^\r\n]+/g,
+    replace: (match, prefix) => `${prefix}${redactDiagnosticPath(match)}`,
+  },
+];
+
 const PRE_REDACTION_SLACK_CHARS = 512;
 
 export function redactDiagnosticText(input: string, maxChars: number): string {
@@ -206,6 +231,9 @@ export function redactDiagnosticText(input: string, maxChars: number): string {
     text = text.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
   }
   text = redactSensitiveText(text).replace(/\b(basic)\s+[A-Za-z0-9+/]{2,}={0,2}/gi, '$1 <redacted:credential>');
+  for (const rule of DIAGNOSTIC_PATH_REDACT_RULES) {
+    text = text.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
+  }
   return truncateDiagnosticText(text, maxChars);
 }
 
