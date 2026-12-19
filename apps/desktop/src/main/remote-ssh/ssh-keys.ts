@@ -8,8 +8,24 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { findGitBashExecutableOnWindows } from '../terminal/shellResolver.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 
 const execFileP = promisify(execFile);
+
+function execFileWithSpawn(
+  file: string,
+  args: readonly string[],
+  options: { env?: NodeJS.ProcessEnv } | undefined,
+  onSpawn?: () => void,
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, [...args], options ?? {}, (error, stdout, stderr) => {
+      if (error) reject(error);
+      else resolve({ stdout: String(stdout), stderr: String(stderr) });
+    });
+    child.once('spawn', () => onSpawn?.());
+  });
+}
 
 export interface LocalSshKey {
   privateKeyPath: string;
@@ -30,7 +46,7 @@ export interface GenerateNewKeyResult {
 
 const SSH_DIR_DEFAULT = path.join(os.homedir(), '.ssh');
 
-export async function listLocalSshKeys(options?: { directory?: string; check(): void; agentCurrent?(): void; selected(key: SshKeySelection): void }): Promise<LocalSshKey[]> {
+export async function listLocalSshKeys(options?: { directory?: string; check(): void; agentCurrent?(): void; selected(key: SshKeySelection): void; skipAgentProbe?: boolean }): Promise<LocalSshKey[]> {
   const dir = options?.directory ?? SSH_DIR_DEFAULT;
   options?.check();
   if (!fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })) return [];
@@ -56,7 +72,9 @@ export async function listLocalSshKeys(options?: { directory?: string; check(): 
   }
 
   checkScan();
-  const agentFingerprints = await listAgentFingerprints(() => { current(); options?.agentCurrent?.(); });
+  const agentFingerprints = options?.skipAgentProbe
+    ? []
+    : await listAgentFingerprints(() => { current(); options?.agentCurrent?.(); });
 
   const keys: LocalSshKey[] = [];
   for (const selection of selections) {
@@ -86,7 +104,7 @@ export async function generateNewKey(opts: {
   name?: string;
   comment?: string;
   passphrase?: string;
-}, check?: () => void, dir = SSH_DIR_DEFAULT): Promise<GenerateNewKeyResult> {
+}, check?: () => void, dir = SSH_DIR_DEFAULT, onExecuted?: () => void): Promise<GenerateNewKeyResult> {
   const baseName = sanitizeFilename(opts.name ?? 'cindy');
   const comment = opts.comment ?? `cindy@${os.hostname()}`;
   const passphrase = opts.passphrase ?? '';
@@ -98,13 +116,13 @@ export async function generateNewKey(opts: {
 
   check?.();
   if ([privPath, pubPath].some(file => fsSync.lstatSync(file, { bigint: true, throwIfNoEntry: false }))) throw new Error('SSH key name was taken');
-  await execFileP('ssh-keygen', [
+  await execFileWithSpawn('ssh-keygen', [
     '-t', 'ed25519',
     '-f', privPath,
     '-N', passphrase,
     '-C', comment,
     '-q',
-  ]).catch(() => { throw new Error('SSH key generation failed'); });
+  ], undefined, onExecuted).catch(() => { throw new Error('SSH key generation failed'); });
 
   await fs.access(privPath);
   await fs.access(pubPath);
@@ -132,7 +150,7 @@ export interface AddKeyToAgentResult {
 export async function addKeyToAgent(opts: {
   privateKeyPath: string;
   passphrase?: string;
-}, check?: () => void): Promise<AddKeyToAgentResult> {
+}, check?: () => void, onExecuted?: () => void): Promise<AddKeyToAgentResult> {
   const { privateKeyPath, passphrase } = opts;
 
   try {
@@ -155,9 +173,10 @@ export async function addKeyToAgent(opts: {
     try {
       const args = sshAddArgs(privateKeyPath);
       check?.();
-      const result = await execFileP('ssh-add', args);
+      const result = await execFileWithSpawn('ssh-add', args, undefined, onExecuted);
       return { success: true, failureReason: null, errorHint: null, stderr: result.stderr };
     } catch (err) {
+      if (isIpcError(err)) throw err;
       return buildFailure(err);
     }
   }
@@ -193,9 +212,10 @@ export async function addKeyToAgent(opts: {
 
     check?.();
     if (!ownsPath()) throw new Error('Temporary helper changed');
-    const result = await execFileP('ssh-add', args, { env });
+    const result = await execFileWithSpawn('ssh-add', args, { env }, onExecuted);
     return { success: true, failureReason: null, errorHint: null, stderr: result.stderr };
   } catch (err) {
+    if (isIpcError(err)) throw err;
     return buildFailure(err);
   } finally {
     try {

@@ -3,21 +3,23 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
+import { MountOnFirstOpen } from "./MountOnFirstOpen";
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupChat';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { resolveAttachmentPreviewSource } from './messagePayload';
+import { resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
   PreviewFooter,
 } from "./PreviewChrome";
-import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { RemoteAttachmentPreview, attachmentDocumentPage } from "./RemoteAttachmentPreview";
 import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
@@ -60,7 +62,7 @@ import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { BotGroupQuote } from './BotGroupQuote';
 import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionReplyQuote';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
-import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
+import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import {
   observeMessageReadingPosition,
@@ -262,6 +264,7 @@ import {
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
 import {
+  attachmentSource,
   collectMobileMessageGalleryImages,
   galleryImageIndexForPayload,
   isLightboxMediaKind,
@@ -465,6 +468,7 @@ import {
   findMobileLatestTurnReply,
   findMobileTurnQuestionLead,
   isNearMessageListBottom,
+  measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -918,6 +922,15 @@ export function MessageRenderer({
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
   const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
+  const [fullscreenRow, setFullscreenRow] = useState<{ scope: string; key: string } | null>(null);
+  const pinFullscreen = useCallback((key: string) => {
+    const row = { scope: historyViewportKey, key };
+    setFullscreenRow(row);
+    return () => setFullscreenRow(current => current === row ? null : current);
+  }, [historyViewportKey]);
+  const alwaysRender = useMemo(() => fullscreenRow?.scope === historyViewportKey
+    ? { keys: [...new Set([...(tableDocuments.alwaysRender?.keys ?? []), fullscreenRow.key])] }
+    : tableDocuments.alwaysRender, [fullscreenRow, historyViewportKey, tableDocuments.alwaysRender]);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -1263,42 +1276,31 @@ export function MessageRenderer({
       ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
-    setPayload(next);
+    setPayload(asPreviewPayload(next));
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
     imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
       ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
-      const item = listDataRef.current.find(
-        (item) => item.key === sourceGroupKey,
-      );
-      const entries = item
-        ? collectMobileMessageAttachmentPayloads(
-            item,
-            chatFilePathContext?.workdir,
-            chatFilePathContext?.remoteHostId,
-            chatFilePathContext?.sessionId,
-          )
-        : [];
-      const at = entries.findIndex((entry) =>
-        entry.kind === "media" && next.kind === "media"
-          ? entry.media.url === next.media.url
-          : entry.kind === "file" &&
-            next.kind === "file" &&
-            entry.sourcePath === next.sourcePath,
-      );
-      setAttachmentPayloads(
-        at >= 0 &&
-          entries.some(
-            (entry) =>
-              entry.kind === "file" ||
-              (entry.kind === "media" && entry.media.kind === "audio"),
-          )
-          ? entries
-          : [],
-      );
-      setAttachmentIndex(Math.max(0, at));
-      setPayload(next);
+    const item = listDataRef.current.find(
+      (item) => item.key === sourceGroupKey,
+    );
+    const entries = item
+      ? collectMobileMessageAttachmentPayloads(
+          item,
+          chatFilePathContext?.workdir,
+          chatFilePathContext?.remoteHostId,
+          chatFilePathContext?.sessionId,
+        )
+      : [];
+    const source = attachmentSource(next);
+    const available = entries.filter(entry => !!attachmentSource(entry));
+    const at = source ? available.findIndex(entry => attachmentSource(entry) === source) : -1;
+    const mixed = available.some(entry => entry.kind === 'file' || (entry.kind === 'media' && entry.media.kind === 'audio'));
+    if (at >= 0) available[at] = next;
+    setAttachmentPayloads(at >= 0 && mixed && available.length > 1 ? available : []);
+    setAttachmentIndex(Math.max(0, at));
+    setPayload(asPreviewPayload(next));
   }, [chatFilePathContext]);
   useEffect(() => {
     if (!historyActive) setPayload(null);
@@ -1877,9 +1879,13 @@ export function MessageRenderer({
     lightboxImagesRef.current = next;
     return next;
   }, [galleryImages, imageLightboxOpen, listData, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
-  const initialLightboxImage = lightboxImages
+  const attachmentPages = useMemo(() => {
+    if (!historyActive || !payload || !attachmentPayloads.length || !onResolveRemoteMedia) return null;
+    return messageAttachmentPages(attachmentPayloads, lightboxImages ?? [], onResolveRemoteMedia, closePayload);
+  }, [attachmentPayloads, lightboxImages, onResolveRemoteMedia, closePayload, historyActive, payload]);
+  const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
-    : undefined;
+    : undefined);
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -2336,23 +2342,33 @@ export function MessageRenderer({
       explicitBottomOverrideKeyRef.current = null;
     }
 
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const effectiveContentHeight = Math.max(
+      contentHeight,
+      typeof listState?.contentLength === 'number' && Number.isFinite(listState.contentLength)
+        ? listState.contentLength
+        : 0,
+    );
     if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
-      replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
+      replyBaselineContentHeightRef.current = { key: reply.key, height: effectiveContentHeight };
     }
-    const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+    const replyGrowthDeltaPx = Math.max(0, effectiveContentHeight - replyBaselineContentHeightRef.current.height);
     const topOverlayInset = typeof topOverlayHeightRef !== 'undefined' && typeof topOverlayHeightRef.current === 'number' && Number.isFinite(topOverlayHeightRef.current)
       ? Math.max(0, topOverlayHeightRef.current)
       : (typeof topOverlayHeight === 'number' && Number.isFinite(topOverlayHeight) ? Math.max(0, topOverlayHeight) : 0);
-    const bottomOverlayInset = typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current) && listBottomPaddingRef.current > 0
-      ? listBottomPaddingRef.current
-      : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
+    const listBottomPaddingValue =
+      typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current)
+        ? Math.max(0, listBottomPaddingRef.current)
+        : 0;
+    const rawBottomOverlayValue =
+      typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
-        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
+    const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
     const unobscuredViewportHeight = Math.max(
       0,
       scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
     );
-    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
       && 'isFoldableBlockExpanded' in expandedBlockMemory
@@ -2361,6 +2377,7 @@ export function MessageRenderer({
         : undefined;
     const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
       isBlockExpanded: readBlockExpanded,
+      knownSizes: listState?.sizes instanceof Map ? listState.sizes : undefined,
       getMeasuredPositionAtIndex:
         listState && typeof listState.positionAtIndex === 'function'
           ? (idx) => listState.positionAtIndex(idx)
@@ -2374,15 +2391,17 @@ export function MessageRenderer({
       });
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
     const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
     const currentAnchoredTargetIndex =
@@ -2394,7 +2413,7 @@ export function MessageRenderer({
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
@@ -3252,7 +3271,31 @@ export function MessageRenderer({
 
   const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
     reconcileReopeningAnchor();
-    if (followingDisclosureKeyRef.current !== itemKey) return;
+    if (followingDisclosureKeyRef.current !== itemKey) {
+      if (
+        !readingOlderRef.current
+        && !processViewport.inspecting.current
+        && disclosureResizePendingRef.current.size === 0
+      ) {
+        const anchorState = listRef.current?.getState?.();
+        const latestHeight = Math.max(
+          scrollMetricsRef.current.contentHeight,
+          typeof anchorState?.contentLength === 'number' && Number.isFinite(anchorState.contentLength)
+            ? anchorState.contentLength
+            : 0,
+        );
+        const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+          ? checkTurnTopAnchorRef.current
+          : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+        if (latestHeight > 0 && typeof anchorChecker === 'function') {
+          const turnTopAction = anchorChecker(latestHeight);
+          if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+            acknowledgeCompanionReadRef.current();
+          }
+        }
+      }
+      return;
+    }
     const state = listRef.current?.getState();
     if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
     if (state.contentLength > state.scrollLength + 1) {
@@ -3745,6 +3788,8 @@ export function MessageRenderer({
     <RichContentContext.Provider value={richContent}>
     <HistoryImageFramesContext.Provider value={imageFrames}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
+    <InlinePreviewCovered.Provider value={!!payload}>
+    <PinFullscreenVideo.Provider value={pinFullscreen}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
@@ -3772,7 +3817,7 @@ export function MessageRenderer({
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
-        alwaysRender={tableDocuments.alwaysRender}
+        alwaysRender={alwaysRender}
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
@@ -3853,25 +3898,21 @@ export function MessageRenderer({
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         <ImageLightbox
           annotation={imageAnnotation}
-                      key={
-                        attachmentPayloads.length > 1
-                          ? attachmentIndex
-                          : undefined
-                      }
-                      images={
-                        attachmentPayloads.length > 1
-                          ? [
-                              {
-                                key: String(attachmentIndex),
-                                title: payload.title,
-                                url: payload.media.url,
-                                payload,
-                              },
-                            ]
-                          : lightboxImages}
+          images={attachmentPages ?? lightboxImages}
           imageOpen={imageOpen.current}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
+          onClose={closePayload}
+          onReleaseRemoteMedia={onReleaseRemoteMedia}
+          onResolveRemoteMedia={onResolveRemoteMedia}
+          onShareImage={onShareImage}
+        />
+      ) : attachmentPages && initialLightboxImage ? (
+        <ImageLightbox
+          annotation={imageAnnotation}
+          images={attachmentPages}
+          initialImageKey={initialLightboxImage.key}
+          initialUrl={initialLightboxImage.url}
           onClose={closePayload}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
@@ -3897,6 +3938,8 @@ export function MessageRenderer({
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
     </TableDocumentListContext.Provider>
+    </PinFullscreenVideo.Provider>
+    </InlinePreviewCovered.Provider>
     </MessageListVisibilityContext.Provider>
     </HistoryImageFramesContext.Provider>
     </RichContentContext.Provider>
@@ -4151,9 +4194,11 @@ const RenderListItemView = memo(function RenderListItemView({
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
     <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
+    <FullscreenVideoRow.Provider value={item.key}>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
+    </FullscreenVideoRow.Provider>
     </GeneratedImagesShownOutsideContext.Provider>
     </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
@@ -7256,6 +7301,8 @@ function MarkdownBodyBase({
   boundTextRuns = false,
   publicMediaOnly = false,
   groupExternalLinks,
+  inlineAttachmentIds,
+  onOpenInlineAttachment,
   markdownImageCacheKey,
   layout,
   onOpenPayload,
@@ -7272,6 +7319,8 @@ function MarkdownBodyBase({
   renderRichAnswers?: boolean;
   publicMediaOnly?: boolean;
   groupExternalLinks?: 'interactive' | 'static';
+  inlineAttachmentIds?: ReadonlySet<string>;
+  onOpenInlineAttachment?: (attachmentId: string) => void;
   richStateKey?: string;
   allowIosUITextView?: boolean;
   boundTextRuns?: boolean;
@@ -7453,6 +7502,8 @@ function MarkdownBodyBase({
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
         groupExternalLinks,
+        inlineAttachmentIds,
+        onOpenInlineAttachment,
         keyPrefix,
         onOpenImage: openMarkdownImage,
         renderManagedImage,
@@ -7464,7 +7515,7 @@ function MarkdownBodyBase({
         streaming,
       })
     ),
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, inlineAttachmentIds, onOpenInlineAttachment, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7917,6 +7968,8 @@ function renderInline(
   styles: ReturnType<typeof makeStyles>,
   ctx: {
     groupExternalLinks?: 'interactive' | 'static';
+    inlineAttachmentIds?: ReadonlySet<string>;
+    onOpenInlineAttachment?: (attachmentId: string) => void;
     baseStyle?: StyleProp<TextStyle>;
     keyPrefix?: string;
     onOpenImage?: (url: string, alt?: string) => void;
@@ -8013,6 +8066,22 @@ function renderInline(
             styles={styles}
             url={inline.url}
           />
+        );
+      }
+      const inlineAttachmentId = parseBotGroupAttachmentLinkHref(inline.url);
+      if (inlineAttachmentId) {
+        const canOpen = ctx.groupExternalLinks === 'interactive'
+          && Boolean(ctx.onOpenInlineAttachment)
+          && Boolean(ctx.inlineAttachmentIds?.has(inlineAttachmentId));
+        const onPress = canOpen ? () => ctx.onOpenInlineAttachment?.(inlineAttachmentId) : undefined;
+        return (
+          <SpanText
+            key={spanKey(`attachment:${index}:${inlineAttachmentId}`)}
+            onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle)}
+          >
+            {inline.text}
+          </SpanText>
         );
       }
       const openExternalUrl = () => {
@@ -8941,7 +9010,53 @@ function ToolResultPreview({
   );
 }
 
-export function MessagePayloadModal({
+function asPreviewPayload(entry: MessagePayload): MessagePayload {
+  if (entry.kind !== 'file' || !entry.sourcePath || attachmentPreviewKind(entry.title) !== 'image') return entry;
+  const url = toRemoteAttachmentUrl(entry.sourcePath);
+  return buildMediaPayload({ kind: 'image', url, previewable: isDirectPreviewableMediaUrl(url) }, entry.title);
+}
+
+export function messageAttachmentPages(
+  entries: readonly MessagePayload[], gallery: readonly MobileMessageGalleryImage[],
+  resolve: ResolveRemoteMediaFn, onClose: () => void,
+) {
+  const visuals = new Map(gallery.map(image => [image.url, image]));
+  return entries.flatMap((sourceEntry, index) => {
+    const entry = asPreviewPayload(sourceEntry);
+    if (entry.kind !== 'file' && entry.kind !== 'media') return [];
+    const key = 'attachment:' + index;
+    if (entry.kind === 'media' && isLightboxMediaKind(entry.media.kind)) {
+      const image = visuals.get(entry.media.url);
+      visuals.delete(entry.media.url);
+      return [image ?? { key, title: entry.title, url: entry.media.url, payload: entry }];
+    }
+    const audio = entry.kind === 'media' && entry.media.kind === 'audio';
+    const source = attachmentSource(entry);
+    if (!source) return [];
+    const kind = attachmentPreviewKind(entry.title);
+    const videoCompat = videoCompatForPlatform(source, Platform.OS) ?? videoCompatForPlatform(entry.title, Platform.OS);
+    return [attachmentDocumentPage(key, {
+      name: entry.title,
+      mediaKind: audio || kind === 'audio' ? 'audio' : kind === 'video' ? 'video' : undefined,
+      onClose,
+      onAudioPhaseChange: entry.onAudioPhaseChange,
+      resolve: (signal, force) => entry.preparedAudioSource && !force
+        ? Promise.resolve(entry.preparedAudioSource)
+        : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
+      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : undefined,
+    })];
+  });
+}
+
+export function MessagePayloadModal(props: ComponentProps<typeof MessagePayloadModalContent>) {
+  return (
+    <MountOnFirstOpen open={props.payload != null}>
+      {() => <MessagePayloadModalContent {...props} />}
+    </MountOnFirstOpen>
+  );
+}
+
+function MessagePayloadModalContent({
   payload,
   imageAnnotation,
   onClose,
@@ -11513,7 +11628,9 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible && visible}>{content}</MessageHeavyContentVisibilityContext.Provider>
   );
   const nativeProps = { ...props, androidTableSelection: false };
-  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  const gallery = useRef(new Map<string, NormalizedToolMedia>());
+  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(
+    <RichAnswerMedia node={node} body={nativeProps} gallery={gallery.current} />, visible);
   const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
   const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
     if (!resolveRemoteMedia) throw new Error('remote media unavailable');
@@ -11538,7 +11655,15 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   );
 }
 
-function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+function RichGalleryItem({ gallery, media }: { gallery: Map<string, NormalizedToolMedia>; media: NormalizedToolMedia }) {
+  const id = useId();
+  useLayoutEffect(() => { gallery.set(id, media); }, [gallery, id, media]);
+  useLayoutEffect(() => () => { gallery.delete(id); }, [gallery, id]);
+  return null;
+}
+
+function RichAnswerMedia({ node, body, gallery }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+  gallery: Map<string, NormalizedToolMedia>;
 }) {
   const styles = useMessageReadingStyles();
   const origin = useContext(ChatFilePathContext);
@@ -11561,6 +11686,9 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
     );
   const label = richString(node, 'alt', node.kind);
   const media: NormalizedToolMedia = { kind: node.kind, url, title: label, previewable: isDirectPreviewableMediaUrl(url) };
+  const open = body.onOpenPayload ? () => body.onOpenPayload!({
+    ...buildMediaPayload(media, label), galleryMedia: [...gallery.values()],
+  }) : undefined;
   const previewKey = JSON.stringify([origin?.deviceId, origin?.sessionId, body.richStateKey ?? body.markdownImageCacheKey, node.id, url]);
   const visual = richVisualStyle(node);
   const imageWidth = typeof visual.width === 'number' || typeof visual.width === 'string'
@@ -11575,15 +11703,18 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
     mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width),
     markdownTableAvailableWidth: Math.min(body.layout.markdownTableAvailableWidth, width) };
   return (
-    <View style={{ minWidth: 0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+    <View style={{ minWidth: 0 }} onLayout={({ nativeEvent: { layout } }) => {
+      if (layout.width > 0 || node.kind !== 'video') setWidth(layout.width);
+    }}>
+    {visible && isLightboxMediaKind(media.kind) ? <RichGalleryItem gallery={gallery} media={media} /> : null}
     {width > 0 && node.kind === 'video' ? (
         <InlineVideoPlayer key={previewKey} url={url} label={label}
       width={width} visible={visible} resolve={resolver}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} />
+      onOpen={open} />
       ) : width > 0 ? (
         <MediaPreview key={previewKey} layout={layout} media={media} label={label} onResolveRemoteMedia={resolver}
       usePreviewState={useState}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined}
+      onOpen={open}
       onOpenAudioPayload={body.onOpenPayload} />
       ) : null}
   </View>

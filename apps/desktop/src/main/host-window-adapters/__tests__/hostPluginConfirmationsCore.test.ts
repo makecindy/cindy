@@ -169,6 +169,36 @@ describe('hostPluginConfirmationsCore', () => {
     expect(winA.sent).toEqual([]);
   });
 
+  it('delivers attached publisher progress only to the original document window and never broadcasts it', () => {
+    const h = createHarness();
+    const winA = h.addWindow('a', 'doc-a');
+    const winB = h.addWindow('b', 'doc-b');
+    const progress = { transferId: 't-1', uploadId: null, stage: 'confirming' };
+    const routed = { ...progress, document: 'doc-a', streamId: 'stream-1', ownerStamp: h.owner };
+
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', routed)).toBe(true);
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', { ...routed, stage: 'succeeded' })).toBe(true);
+    expect(winA.sent).toEqual([
+      { channel: 'plugin-publisher:progress', payload: progress },
+      { channel: 'plugin-publisher:progress', payload: { ...progress, stage: 'succeeded' } },
+    ]);
+
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', progress)).toBe(false);
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', { ...routed, streamId: 'wrong-stream' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', { ...routed, document: 'retired-doc' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', {
+      ...routed,
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 4 },
+    })).toBe(false);
+    winA.documentId = 'doc-a2';
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', routed)).toBe(false);
+    h.abortStream();
+    winA.documentId = 'doc-a';
+    expect(h.bridge.handleHostPrompt('plugin-publisher:progress', routed)).toBe(false);
+    expect(winA.sent).toHaveLength(2);
+    expect(winB.sent).toEqual([]);
+  });
+
   it('forbids documentless prompts for form, model-picker and publisher while allowing global confirm/install fallback', () => {
     const h = createHarness();
     const winA = h.addWindow('a', 'doc-a');

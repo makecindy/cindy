@@ -8,6 +8,7 @@ import {
 } from '@cindy/agent-net/portable';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
+import { resetPlaybackRates } from './peerVideoQuality';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { apiFetchRaw } from '@/api/client';
@@ -145,6 +146,7 @@ export function mobileAgentNetDirectStalled(peer: string): void {
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
+    resetPlaybackRates();
     mobileWebRtc?.suspend();
     rememberedDirect.clear();
     lastKnownLocalIp = null;
@@ -327,6 +329,7 @@ export function verifyMobileAgentNetTransportProof(peer: string, requestId: stri
   return false;
 }
 export function stopMobileAgentNetRuntime(): void {
+  resetPlaybackRates();
   openAttempt++;
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;

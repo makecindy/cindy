@@ -7,6 +7,8 @@ import {
   HOOK_MESSAGE_TYPES,
   HOOK_PROVIDERS,
   HOOK_PROTOCOL_VERSION,
+  MAX_ATTACHMENT_UPLOADS,
+  TELEGRAM_LOCAL_LIMIT,
   MAX_INTERACTION_BUTTONS,
   PROVIDER_BEHAVIOR_PROVIDERS,
   QUERY_KINDS,
@@ -200,7 +202,9 @@ const X_MEDIA_ID_RE = /^\d{1,19}$/;
 function validateAttachments(v: unknown, label: string): string | null {
   if (v === undefined) return null;
   if (!Array.isArray(v)) return `${label}.attachments must be an array when present`;
-  if (v.length > MAX_ATTACHMENTS) {
+  if (v.length > MAX_ATTACHMENT_UPLOADS + MAX_ATTACHMENTS) return 'too many outstanding attachment references';
+  const relay = label === 'turn.end' && v.some(a => isPlainObject(a) && (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined));
+  if (v.length > MAX_ATTACHMENTS && (!relay || v.filter(a => !isPlainObject(a) || !(a.telegramUploadId || a.attachmentUploadId)).length > MAX_ATTACHMENTS)) {
     return `${label}.attachments must have at most ${MAX_ATTACHMENTS} items`;
   }
   for (let i = 0; i < v.length; i++) {
@@ -211,6 +215,24 @@ function validateAttachments(v: unknown, label: string): string | null {
     }
     if (!isNonEmptyString(a.mimeType)) {
       return `${label}.attachments[${i}].mimeType must be a non-empty string`;
+    }
+    if (a.telegramDownload !== undefined) {
+      const ref = a.telegramDownload;
+      if (label !== 'task.dispatch' || a.dataBase64 !== '' || a.telegramUploadId !== undefined ||
+          a.attachmentUploadId !== undefined || !isPlainObject(ref) || typeof ref.id !== 'string' ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(ref.id) ||
+          typeof ref.size !== 'number' || !Number.isSafeInteger(ref.size) || ref.size < 1 ||
+          ref.size > TELEGRAM_LOCAL_LIMIT) return 'invalid Telegram attachment download';
+      continue;
+    }
+    if (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined) {
+      const id = a.telegramUploadId ?? a.attachmentUploadId;
+      if ((a.telegramUploadId !== undefined && a.attachmentUploadId !== undefined)
+        || !relay || a.dataBase64 !== '' || typeof id !== 'string'
+        || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) {
+        return 'invalid attachment reference';
+      }
+      continue;
     }
     if (!isNonEmptyString(a.dataBase64)) {
       return `${label}.attachments[${i}].dataBase64 must be a non-empty string`;
@@ -291,6 +313,8 @@ function validateDispatch(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.prompt)) return 'task.dispatch.prompt must be a non-empty string';
   const optErr = validateDispatchOptions(p.options);
   if (optErr) return optErr;
+  if (Array.isArray(p.attachments) && p.attachments.some(a => isPlainObject(a) && a.telegramDownload !== undefined) &&
+      (!isPlainObject(p.source) || p.source.im !== 'telegram')) return 'invalid Telegram attachment provider';
   const attErr = validateAttachments(p.attachments, 'task.dispatch');
   if (attErr) return attErr;
   return validateSource(p.source);
@@ -982,7 +1006,10 @@ function validateProviderBindStatus(
     return `${label}.expiresAt must be non-null for active attempt state ${state}`;
   }
   const codeOnlyPending =
-    state === 'pending' && p.provider === 'wecom' && p.connectUrl === null && bindCode !== null;
+    state === 'pending' &&
+    (p.provider === 'wecom' || p.provider === 'dingtalk') &&
+    p.connectUrl === null &&
+    bindCode !== null;
   if (state === 'pending' && !codeOnlyPending && !isSafeHttpsUrl(p.connectUrl)) {
     return `${label}.connectUrl must be a safe HTTPS URL when state is pending`;
   }

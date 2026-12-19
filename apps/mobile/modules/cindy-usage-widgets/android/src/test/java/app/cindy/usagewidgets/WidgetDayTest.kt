@@ -23,6 +23,21 @@ class WidgetDayTest {
   }
 
   @Test
+  fun selectsTheMenuOverviewUnlessAccountsArePinnedOrHidden() {
+    val flat = """[{"id":"a","kind":"subscription","name":"A"},{"id":"b","kind":"subscription","name":"B"}]"""
+    val group = """{"id":"team","name":"Team","kind":"subscription","fill":0,"cycleFill":0.7,"accountCount":2}"""
+    val routing = """{"defaultScope":"merged","scopes":[{"id":"merged","sources":[$group]}]}"""
+    val state = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
+      "snapshot":{"usage":{},"sources":$flat,"routing":$routing}}"""))
+    fun shown(pinned: List<String> = emptyList(), hidden: List<String> = emptyList()) =
+      (state.arranged(pinned, hidden)?.first ?: state).snapshotOrNull!!.sources
+    assertEquals("×2", shown().single().countLabel)
+    assertEquals(0.7, shown().single().cycleFill!!, 0.001)
+    assertEquals(listOf("b", "a"), shown(pinned = listOf("b")).map { it.id })
+    assertEquals("a", shown(hidden = listOf("b")).single().id)
+  }
+
+  @Test
   fun readsAcpValueAndCoverageFromCurrentAndLegacySnapshots() {
     fun checkDay(
       quote: Double?, missing: Boolean?, expectedTotal: Double, expectedMissing: Boolean,

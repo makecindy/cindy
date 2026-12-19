@@ -37,6 +37,7 @@
 - network 详单格式错(hosts 缺失/裸 TLD/纯数字 IP 且未写成合法 origin/通配不在最左；完整 origin 支持自定义端口，HTTP/WS 仅限字面量私网/回环与 localhost 且不注入凭证；secret 缺 inject、
   inject.format 没有 {value} 占位、inject.header 用了 Host/Cookie 等协议关键头、
   inject.hosts 不是 hosts 声明条目的子集、
+  inject 数组为空/超过 4 项/同一凭证内请求头重复、oidc-token 或 gh-cli 写成数组(旧版 Cindy 不认数组写法)、
   secret.source 不是 "user"/"login-email"/"oauth"/"gh-cli"/"oidc-token"、
   source:"login-email" 或 source:"oidc-token" 声明了 url 或 exchange、
   公共插件声明 source:"oidc-token" 却同时声明了 source:"login-email" 或使用共享托管子域作接收域名(personal 范围始终禁止 oidc-token)、
