@@ -168,6 +168,7 @@ interface ActivePull {
   abort: AbortController;
   stopReason: 'pause' | 'cancel' | null;
   digests: Set<string>;
+  downloading: boolean;
 }
 
 export class PullAbortedError extends Error {
@@ -221,6 +222,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       if (ollamaModelRefsEqual(key, name)) return owner;
     }
     return undefined;
+  }
+
+  function recordUnclaimed(name: string, owner: LocalModelOwnerScope): void {
+    clearUnclaimed(name);
+    unclaimedByName.set(canonicalOllamaModelRef(name), owner);
   }
 
   function clearUnclaimed(name: string): void {
@@ -590,6 +596,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       abort: new AbortController(),
       stopReason: null,
       digests: new Set<string>(),
+      downloading: false,
     };
     actives.set(name, op);
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
@@ -636,6 +643,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         checkpoint();
       });
       emitter.push(op.lastProgress, true);
+      let pulled = false;
+      let sawSuccess = false;
       try {
         let alreadyLocal = false;
         try {
@@ -646,9 +655,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         }
         opts?.beforeDispatch?.();
         if (!alreadyLocal) {
+          op.downloading = true;
           await streamPull(
             name,
             (event) => {
+              if ((event.status ?? '').toLowerCase() === 'success') sawSuccess = true;
               if (event.digest) op.digests.add(event.digest);
               const fromStatus = /sha256:([a-f0-9]{64})/i.exec(event.status ?? '');
               if (fromStatus) op.digests.add(`sha256:${fromStatus[1]}`);
@@ -656,6 +667,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
             },
             opts?.signal ? AbortSignal.any([op.abort.signal, opts.signal]) : op.abort.signal,
           );
+          pulled = true;
         }
         disarmCheckpoint();
         await pendingCheckpoint;
@@ -663,6 +675,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         if (opts?.ownerStillActive?.() !== false) await forgetPaused(name, check);
         const { model, agents } = await describePulledModel(name);
         if (managedOllamaRemovalGeneration() !== removalGeneration) {
+          if (opts?.ownerStillActive?.() === false) {
+            if (opts?.owner && pulled) recordUnclaimed(name, opts.owner);
+            opts?.beforeDispatch?.();
+            throw new OwnerChangedError();
+          }
           log.info('skip managed upsert after provider removed during pull', { name });
           return;
         }
@@ -671,11 +688,12 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         });
         if (!upserted.ok) {
           if (upserted.code === 'OWNER_CHANGED') {
-            if (opts?.owner) unclaimedByName.set(name, opts.owner);
+            if (opts?.owner) recordUnclaimed(name, opts.owner);
             throw new OwnerChangedError();
           }
           throw new Error('MANAGED_ID_CONFLICT');
         }
+        clearUnclaimed(name);
         emitter.flush();
         const done: LocalModelPullProgress = {
           name,
@@ -687,7 +705,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         publish(done);
       } catch (error) {
         disarmCheckpoint();
-        const aborted = op.stopReason ?? (isAbortError(error) ? 'cancel' : null);
+        const ownerInactive = opts?.ownerStillActive?.() === false || error instanceof OwnerChangedError;
+        if (opts?.owner && ownerInactive && (pulled || sawSuccess)) {
+          recordUnclaimed(name, opts.owner);
+        }
+        const aborted = !pulled ? (op.stopReason ?? (isAbortError(error) ? 'cancel' : null)) : null;
         if (aborted) {
           emitter.flush();
           const stopped: LocalModelPullProgress = {
@@ -699,9 +721,15 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
             bytesPerSecond: undefined,
           };
           publish(stopped);
-          await pendingCheckpoint;
-          if (identity && partials) identity.partials = partials([...op.digests]);
-          await rememberPaused(op.lastProgress, [...op.digests], identity, check);
+          try {
+            await pendingCheckpoint;
+            if (identity && partials) identity.partials = partials([...op.digests]);
+            await rememberPaused(op.lastProgress, [...op.digests], identity, check);
+          } finally {
+            if (sawSuccess && opts?.owner && opts.ownerStillActive?.() === false) {
+              recordUnclaimed(name, opts.owner);
+            }
+          }
           throw new PullAbortedError(aborted);
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -898,6 +926,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     if (!current) return false;
     const named = tags.filter((tag) => {
       if (!isOllamaModelName(tag.name)) return false;
+      const active = findActive(tag.name);
+      if (active?.downloading && active.owner && (!owner || active.owner.dataOwnerId !== owner.dataOwnerId)) return false;
       const held = unclaimedOwner(tag.name);
       if (!held) return true;
       return Boolean(owner && held.dataOwnerId === owner.dataOwnerId);
