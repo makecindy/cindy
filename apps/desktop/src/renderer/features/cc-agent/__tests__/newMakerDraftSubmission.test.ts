@@ -139,11 +139,14 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
       callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
+    }
+    if (['workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore'].includes(name)) {
+      callbacks[name] = node.initializer.arguments[0];
     }
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect') {
