@@ -21,6 +21,7 @@ const native = vi.hoisted(() => ({
 }));
 
 type AnyProps = Record<string, any>;
+const subTabRail = vi.hoisted(() => ({ scrollTo: vi.fn(), props: null as AnyProps | null }));
 const flatStyle = (style: unknown): AnyProps => {
   const value = typeof style === "function" ? style({ pressed: false }) : style;
   if (Array.isArray(value)) return Object.assign({}, ...value.map(flatStyle));
@@ -28,7 +29,7 @@ const flatStyle = (style: unknown): AnyProps => {
 };
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => false, getCachedReduceMotionEnabled: () => false }));
 vi.mock("react-native", async () => {
-  const { createElement: el } = await import("react");
+  const { createElement: el, useImperativeHandle } = await import("react");
   const passthrough = ({ children }: AnyProps) => el("div", null, children);
   const View = ({
     children,
@@ -98,7 +99,12 @@ vi.mock("react-native", async () => {
         children,
       );
     },
-    ScrollView: passthrough,
+    ScrollView: (props: AnyProps) => {
+      const tabs = props.testID?.endsWith(".subTabs");
+      useImperativeHandle(tabs ? props.ref : null, () => ({ scrollTo: subTabRail.scrollTo }), []);
+      if (tabs) subTabRail.props = props;
+      return passthrough(props);
+    },
     FlatList: ({
       data,
       renderItem,
@@ -525,6 +531,55 @@ describe("Android unified model picker follows the iOS structure", () => {
     expect(byId("modelSheet.subTabs.google")!.textContent).toContain("Google");
     click("modelSheet.subTabs.google");
     expect(onSelect).toHaveBeenCalledWith("google");
+  });
+
+  it.each([true, false])("reveals the selected brand after an Android tablet split resize (tab first: %s)", (tabFirst) => {
+    const onSelect = vi.fn();
+    const tabs = ["all", "anthropic", "openai", "deepseek", "google"].map(key => ({ key, label: key }));
+    const draw = (active: string, query = "") => render(createElement(UnifiedModelPickerView, unifiedProps({
+      filter: "p1", query, subTabs: { label: "Brands", tabs, active, onSelect },
+    }) as never));
+    const layout = (x: number, width: number) => ({ nativeEvent: { layout: { x, width, y: 0 } } });
+    const resize = (width: number) => subTabRail.props?.onLayout?.(layout(0, width));
+    const scroll = (x: number) => subTabRail.props?.onScroll?.({ nativeEvent: { contentOffset: { x }, contentSize: { width: 470 } } });
+    const measure = () => {
+      native.layouts.get("modelSheet.subTabs.all:selectedRow")?.(layout(20, 54));
+      native.layouts.get("modelSheet.subTabs.openai:selectedRow")?.(layout(178, 78));
+      native.layouts.get("modelSheet.subTabs.google:selectedRow")?.(layout(356, 94));
+    };
+    subTabRail.scrollTo.mockClear();
+    draw("google");
+    if (tabFirst) measure();
+    resize(560);
+    if (!tabFirst) measure();
+    expect(subTabRail.scrollTo).not.toHaveBeenCalled();
+    resize(320);
+    expect(subTabRail.scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 130, animated: false });
+    scroll(130);
+    resize(360);
+    scroll(0);
+    resize(360);
+    measure();
+    expect(subTabRail.scrollTo).toHaveBeenCalledTimes(1);
+    scroll(110);
+    draw("all");
+    expect(subTabRail.scrollTo).toHaveBeenLastCalledWith({ x: 20, animated: false });
+    draw("all", "query");
+    expect(byId("modelSheet.subTabs.all")).toBeNull();
+    subTabRail.scrollTo.mockClear();
+    draw("google");
+    if (tabFirst) measure();
+    expect(subTabRail.scrollTo).not.toHaveBeenCalled();
+    resize(320);
+    if (!tabFirst) measure();
+    expect(subTabRail.scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 130, animated: false });
+    scroll(130);
+    draw("openai");
+    resize(200);
+    scroll(270);
+    resize(320);
+    expect(subTabRail.scrollTo).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   const rowQuick = () => ({

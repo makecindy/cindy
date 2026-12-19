@@ -801,8 +801,38 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     ) : tab.providerMark ? (
       <MobileProviderMark {...tab.providerMark} color={ink} />
     ) : null;
+  const subTabRail = useRef<ScrollViewInstance>(null);
+  const subTabViewport = useRef({ width: 0, offset: 0, contentWidth: 0 });
+  const subTabFrames = useRef(new Map<string, LayoutRectangle>());
+  const attachSubTabRail = useCallback((rail: ScrollViewInstance | null) => {
+    subTabRail.current = rail;
+    if (!rail) {
+      subTabViewport.current = { width: 0, offset: 0, contentWidth: 0 };
+      subTabFrames.current.clear();
+    }
+  }, []);
+  const revealActiveSubTab = useCallback(() => {
+    const frame = activeSubTab && subTabFrames.current.get(activeSubTab);
+    const { width, offset, contentWidth } = subTabViewport.current;
+    if (!isAndroid || !frame || !frame.width || !width) return;
+    const start = Math.max(0, Math.min(offset, contentWidth - width));
+    const x = Math.min(frame.x, Math.max(start, frame.x + frame.width - width));
+    if (x !== start) subTabRail.current?.scrollTo({ x, animated: false });
+  }, [activeSubTab, isAndroid]);
+  useEffect(revealActiveSubTab, [activeFilter, revealActiveSubTab]);
   const subTabs = p.subTabs && !searching ? (
     <ScrollView
+      ref={attachSubTabRail}
+      onLayout={({ nativeEvent: { layout } }) => {
+        if (subTabViewport.current.width === layout.width) return;
+        subTabViewport.current.width = layout.width;
+        revealActiveSubTab();
+      }}
+      onScroll={({ nativeEvent }) => {
+        subTabViewport.current.offset = nativeEvent.contentOffset.x;
+        subTabViewport.current.contentWidth = nativeEvent.contentSize.width;
+      }}
+      scrollEventThrottle={32}
       accessibilityLabel={p.subTabs.label}
       contentContainerStyle={styles.subTabs}
       horizontal
@@ -817,6 +847,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         return (
           <Pressable
             key={tab.key}
+            onLayout={({ nativeEvent: { layout } }) => {
+              const previous = subTabFrames.current.get(tab.key);
+              if (previous?.x === layout.x && previous.width === layout.width) return;
+              subTabFrames.current.set(tab.key, layout);
+              if (selected) revealActiveSubTab();
+            }}
             accessibilityLabel={tab.label}
             accessibilityRole="button"
             accessibilityState={{ selected, disabled: p.busy }}
