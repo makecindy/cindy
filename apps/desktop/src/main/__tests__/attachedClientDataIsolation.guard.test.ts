@@ -14,7 +14,7 @@ describe('attached client data isolation source contracts', () => {
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
     const prepareIdx = indexSrc.indexOf('prepareAttachedClientDataDir(');
     const loggerIdx = indexSrc.indexOf('initLogger({');
-    const configureUserDataIdx = indexSrc.indexOf("configureUserDataDir(app.getPath('userData'));");
+    const configureUserDataIdx = indexSrc.indexOf("configureUserDataDir(app.getPath('userData')");
     const applyIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
     const compileIdx = indexSrc.indexOf('startMainCompileCache({');
 

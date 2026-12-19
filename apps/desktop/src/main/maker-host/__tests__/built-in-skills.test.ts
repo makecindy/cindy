@@ -1236,6 +1236,60 @@ describe('built-in Skills', () => {
     expect(spoofed?.builtIn).toBeUndefined();
   });
 
+  it('keeps an isolated development profile from publishing into the shared production bundle', async () => {
+    const input = fixture();
+    const { configureUserDataDir } = await import('../../userDataPath');
+    const sharedManifest = path.join(input.appDataDir, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+    const isolatedUserDataDir = path.join(input.appDataDir, 'Cindy-dev2-issue-20156');
+    const production = await prepareAndProjectBuiltInSkills(input);
+    const sharedManifestBytes = fs.readFileSync(sharedManifest);
+
+    configureUserDataDir(isolatedUserDataDir, { isolated: true });
+    const isolated = await prepareBuiltInSkills({
+      ...input,
+      userDataDir: isolatedUserDataDir,
+      bundleVersion: BUILT_IN_SKILLS_BUNDLE_VERSION + 4,
+    });
+
+    expect(isolated.warnings).toEqual([]);
+    expect(isolated.descriptors[0]?.absolutePath).toBe(
+      path.join(isolatedUserDataDir, 'system-skills', '.active', 'cindy-skill-creator'),
+    );
+    expect(JSON.parse(fs.readFileSync(path.join(
+      isolatedUserDataDir, 'system-skills', '.cindy-system-skills.json',
+    ), 'utf8')).bundleVersion).toBe(BUILT_IN_SKILLS_BUNDLE_VERSION + 4);
+    expect(fs.existsSync(path.join(isolatedUserDataDir, 'Cindy'))).toBe(false);
+    expect(fs.readFileSync(sharedManifest)).toEqual(sharedManifestBytes);
+
+    const older = await prepareBuiltInSkills({ ...input, userDataDir: isolatedUserDataDir });
+    expect(older.persistentWarnings).toEqual([
+      `kept built-in Skill bundle ${BUILT_IN_SKILLS_BUNDLE_VERSION + 4}; this build only carries older bundle ${BUILT_IN_SKILLS_BUNDLE_VERSION}`,
+    ]);
+
+    configureUserDataDir(input.userDataDir);
+    const productionRestart = await prepareBuiltInSkills({ ...input, bundleVersion: BUILT_IN_SKILLS_BUNDLE_VERSION + 1 });
+    expect(productionRestart.warnings).toEqual([]);
+    expect(productionRestart.descriptors[0]?.absolutePath).toBe(production.descriptors[0]?.absolutePath);
+    expect(JSON.parse(fs.readFileSync(sharedManifest, 'utf8')).bundleVersion).toBe(BUILT_IN_SKILLS_BUNDLE_VERSION + 1);
+  });
+
+  it('does not remove production global Skill links from an isolated development profile', async () => {
+    const input = fixture();
+    const { configureUserDataDir } = await import('../../userDataPath');
+    const productionLearn = path.join(input.appDataDir, 'Cindy', 'shared-system-skills', '.active', 'learn');
+    const link = path.join(input.homeDir, '.claude', 'skills', 'learn');
+    await prepareAndProjectBuiltInSkills(input);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(productionLearn, link, process.platform === 'win32' ? 'junction' : 'dir');
+    configureUserDataDir(path.join(input.appDataDir, 'Cindy-dev2-links'), { isolated: true });
+
+    expect(await migrateBuiltInGlobalSkillLinks({
+      ...input, userDataDir: path.join(input.appDataDir, 'Cindy-dev2-links'),
+    })).toEqual([]);
+
+    expect(fs.readlinkSync(link)).toBe(productionLearn);
+  });
+
   it('removes disabled Cindy built-ins from the Agent roster without hiding user collisions', async () => {
     const input = fixture();
     const { descriptors } = await prepareBuiltInSkills(input);

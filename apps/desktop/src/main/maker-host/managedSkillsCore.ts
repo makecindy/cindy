@@ -8,7 +8,7 @@ import {
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
 import type { AgentDeps } from '@cindy/maker-core';
-import { builtInSkillDescriptorsAsync, sharedBuiltInSkillsRoot, type BuiltInSkillDescriptor } from './built-in-skills.js';
+import { builtInSkillDescriptorsAsync, type BuiltInSkillDescriptor, resolveBuiltInSkillsRoot } from './built-in-skills.js';
 import { hasTrustedFirstPartySource, isTrustedPublicCindyResource } from '../cindy-brain/ghostFirstPartyPrivilege.js';
 import type { GhostFirstPartyFactsLoad, GhostFirstPartyFactsPurpose } from '../cindy-brain/ghostFirstPartyFacts.js';
 import { installedGhostStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
@@ -127,7 +127,7 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
   const instanceToken = {};
 
   async function cindyManagedSkillRoots(): Promise<string[]> {
-    return [getUserDataDir(), sharedBuiltInSkillsRoot(getAppDataDir())];
+    return [getUserDataDir(), resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir())];
   }
 
   const computeCindyManagedSkills = async (owner: string): Promise<ManagedSkill[]> => {

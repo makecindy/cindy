@@ -17,6 +17,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
+import { builtInSkillRoots } from '../maker-host/built-in-skill-activation';
+import { getAppDataDir, getUserDataDir } from '../userDataPath';
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { getCurrentDataOwnerId } from '../authManager';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState';
@@ -263,10 +265,19 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       && !path.isAbsolute(relative)
     );
   };
+  const managedBuiltInRoots = (): string[] => {
+    try { return builtInSkillRoots(getUserDataDir(), getAppDataDir()); }
+    catch { return []; }
+  };
   const isBuiltInSkillPath = (targetPath: string): boolean => (
     (options.getBuiltInSkills?.() ?? []).some((skill) => {
       const root = realPathOrResolved(skill.absolutePath);
       return isSameOrInside(normalizePathForCompare(targetPath), normalizePathForCompare(skill.absolutePath))
+        || isSameOrInside(realPathOrResolved(targetPath), root);
+    })
+    || managedBuiltInRoots().some((managedRoot) => {
+      const root = realPathOrResolved(managedRoot);
+      return isSameOrInside(normalizePathForCompare(targetPath), normalizePathForCompare(managedRoot))
         || isSameOrInside(realPathOrResolved(targetPath), root);
     })
   );
