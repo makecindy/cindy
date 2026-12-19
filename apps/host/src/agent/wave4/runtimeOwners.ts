@@ -72,6 +72,7 @@ import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSo
 import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
+import { createSessionHistoryWrites, isSessionHistoryWriteChannel, type SessionHistoryWritePorts } from './sessionHistoryWriteCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createPublicKey, type KeyObject } from 'node:crypto';
 import {
@@ -180,7 +181,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'taskSharing' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'taskSharing' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'sessionHistory' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -972,6 +973,7 @@ export interface BatchTwoPorts {
   personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
   listAdoptable(): Promise<unknown>;
   assertImOwner(): void;
+  historyWrites?: Pick<SessionHistoryWritePorts, 'executor' | 'contextRecovery' | 'getMaker'>;
   taskArchive?: TaskArchiveHostPorts;
   taskSharing?: Omit<TaskSharingPorts, 'profileDir' | 'admission' | 'profileHoldGeneration' | 'assertWritable' | 'readOwnerStamp' | 'isOwnerBoundaryPending' | 'heldReason' | 'orca' | 'captureDeviceAuthority'>;
 }
@@ -1016,6 +1018,14 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let android: ReturnType<typeof createDeviceLocalRuntime> | undefined;
   let team: ReturnType<typeof createMemberControlRuntime> | undefined;
   let drafts: ReturnType<typeof createSessionRecordsRuntime> | undefined;
+  let historyWrites: ReturnType<typeof createSessionHistoryWrites> | undefined;
+  let historyEngine: { input: ReturnType<BatchTwoPorts['engine']>; engine: ReturnType<BatchTwoPorts['engine']> } | undefined;
+  const engine = () => {
+    const current = input.engine();
+    if (historyEngine?.input !== current) historyEngine = { input: current,
+      engine: current && { ...current, restoreWorkspace: current.restoreWorkspace ?? native.restoreWorkspace } };
+    return historyEngine.engine;
+  };
   let sharing: ReturnType<typeof createTaskSharingCore> | undefined;
   const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
   const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
@@ -1286,6 +1296,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-management:request': return value => collaboration.taskManagement(req, grant, args(value)[0]);
       }
     }
+    if (area === 'sessionHistory' && isSessionHistoryWriteChannel(name) && !remote) return value => (historyWrites ??= createSessionHistoryWrites({
+      profile, admission, readOwner: ports.readOwnerStamp, holdGeneration, engine, publish: input.publish,
+      executor: () => input.historyWrites?.executor() ?? null, contextRecovery: () => input.historyWrites?.contextRecovery() ?? null,
+      getMaker: () => input.historyWrites?.getMaker() ?? null,
+    }))(name, args(value), { request: req, document: grant.registration.document, signal: grant.signal, assertCurrent: grant.assertCurrent });
     if (area === 'workerLifecycle') {
       switch (name) {
         case 'maker:set-extra-dirs': return value => members().setExtraDirs(req, args(value)[0], args(value)[1]);
@@ -1298,11 +1313,6 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'maker:worker-roles:apply': return value => collaboration.nativeRoles(req, grant, 'maker:worker-roles:apply', args(value));
         case 'maker:worker:create': return value => collaboration.createWorker(req, grant, args(value)[0]);
         case 'maker:schedule:test-pre-run-hook': return value => collaboration.testPreRunHook(req, grant, args(value)[0]);
-        case 'maker:rewind:commit': return value => {
-          const original = input.engine();
-          const engine = original && { ...original, restoreWorkspace: original.restoreWorkspace ?? native.restoreWorkspace };
-          return createNodeRewindCommit({ ...origin, engine: () => input.engine() === original ? engine : null })(args(value), ctx);
-        };
         case 'maker:schedule:generate-pre-run-hook': return async value => {
           const payload = args(value)[0];
           const result = await createNodeHookGenerator({ ...input.scripts, ...origin })(payload, ctx);
