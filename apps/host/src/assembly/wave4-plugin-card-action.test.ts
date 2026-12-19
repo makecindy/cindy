@@ -1324,3 +1324,131 @@ test('concurrent sibling cancel, tamper rejection and purpose mismatch isolate c
   assert.equal(f.usageEventCount(), 2);
   assert.equal(f.state.mountCalls, 1);
 });
+
+test('a ticket begun for one draft card never commits another card, and a lost receipt is never resent or double counted', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+
+  async function makeDraft(suffix: string, body: string) {
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key);
+    const callId = `mail-${suffix}`;
+    const file = path.join(f.filesDir, `${suffix}.txt`);
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-${suffix}`));
+    await writeFile(file, body);
+    return { callId, file, body, values, actionId: `mail:attach:${key}` };
+  }
+  function selectionFor(file: string, document: string) {
+    const stat = fs.lstatSync(file, { bigint: true });
+    return { document, file, dev: String(stat.dev), ino: String(stat.ino), ctime: String(stat.ctimeNs), size: String(stat.size) };
+  }
+  async function begin(card: { callId: string; actionId: string; values: Record<string, string> }, target = win) {
+    const reply = await target.invokeRaw('ghosts:card:action', {
+      phase: 'begin-mail-pick',
+      callId: card.callId,
+      actionId: card.actionId,
+      formValues: card.values,
+    });
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    return (reply.body.result as { ticket: string }).ticket;
+  }
+  function commit(
+    ticket: string,
+    card: { callId: string; actionId: string; values: Record<string, string> },
+    file: string,
+    target = win,
+  ) {
+    return target.invokeRaw('ghosts:card:action', {
+      phase: 'commit-mail-pick',
+      ticket,
+      selection: selectionFor(file, target.docId),
+      callId: card.callId,
+      actionId: card.actionId,
+      formValues: card.values,
+    });
+  }
+
+  const cardA = await makeDraft('cross-a', 'cross-a-bytes');
+  const cardB = await makeDraft('cross-b', 'cross-b-bytes');
+  const ticketB = await begin(cardB);
+  const ticketA = await begin(cardA);
+
+  const crossCard = await commit(ticketA, cardB, cardB.file);
+  assert.notEqual(crossCard.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+  const reusedAfterCross = await commit(ticketA, cardA, cardA.file);
+  assert.notEqual(reusedAfterCross.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const ownB = await commit(ticketB, cardB, cardB.file);
+  assert.equal(ownB.status, 200, JSON.stringify(ownB.body));
+  assert.deepEqual(ownB.body.result, { ok: true });
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(f.host.cardEvents[0]!.event.callId, cardB.callId);
+  assert.equal(await readFile(f.host.cardEvents[0]!.event.mailAttachment!.path, 'utf8'), cardB.body);
+  assert.equal(f.host.cardEvents.some(item => item.event.callId === cardA.callId), false);
+  assert.equal(f.usageEventCount(), 1);
+
+  f.state.autoAck = false;
+  const cardC = await makeDraft('lost-c', 'lost-c-bytes');
+  const ticketC = await begin(cardC);
+  const before = f.host.cardEvents.length;
+  const pendingC = commit(ticketC, cardC, cardC.file);
+  const deliveredC = await f.host.waitNextCardEvent(before);
+  assert.equal(deliveredC.event.callId, cardC.callId);
+  assert.ok(deliveredC.event.clickId);
+
+  const replayedCommit = await commit(ticketC, cardC, cardC.file);
+  assert.notEqual(replayedCommit.status, 200);
+  const replayedBegin = await win.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId: cardC.callId,
+    actionId: cardC.actionId,
+    formValues: cardC.values,
+  });
+  assert.equal(replayedBegin.status, 200);
+  assert.deepEqual(replayedBegin.body.result, { ok: false });
+  assert.equal(f.host.cardEvents.length, before + 1);
+  assert.equal(f.usageEventCount(), 1);
+
+  await f.host.sendAck(deliveredC.event.clickId!, cardC.callId, 'accepted');
+  const settledC = await pendingC;
+  assert.equal(settledC.status, 200, JSON.stringify(settledC.body));
+  assert.deepEqual(settledC.body.result, { ok: true });
+  assert.equal(f.usageEventCount(), 2);
+  await f.host.sendAck(deliveredC.event.clickId!, cardC.callId, 'done');
+  await f.host.sendAck(deliveredC.event.clickId!, cardC.callId, 'done');
+  assert.equal(f.usageEventCount(), 2);
+  assert.equal(f.host.cardEvents.filter(item => item.event.callId === cardC.callId).length, 1);
+
+  const cardD = await makeDraft('lost-d', 'lost-d-bytes');
+  const ticketD = await begin(cardD);
+  const beforeD = f.host.cardEvents.length;
+  const pendingD = commit(ticketD, cardD, cardD.file).catch((error: unknown) => error);
+  const deliveredD = await f.host.waitNextCardEvent(beforeD);
+  assert.equal(deliveredD.event.callId, cardD.callId);
+  await f.host.shutdown();
+  await pendingD;
+  assert.equal(f.usageEventCount(), 2);
+
+  f.state.autoAck = true;
+  const restarted = await f.bootHost();
+  const fresh = await restarted.openWindow('main');
+  const staleD = await commit(ticketD, cardD, cardD.file, fresh);
+  assert.notEqual(staleD.status, 200);
+  assert.equal(restarted.cardEvents.length, 0);
+  assert.equal(f.usageEventCount(), 2);
+
+  installCardMailAttachmentPickerWindow({
+    window: () => fresh.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [cardD.file] }) },
+  });
+  const retriedD = await fresh.invokeActionThroughAdapter(cardD.callId, cardD.actionId, undefined, cardD.values);
+  assert.deepEqual(retriedD, { ok: true });
+  assert.equal(restarted.cardEvents.length, 1);
+  assert.equal(restarted.cardEvents[0]!.event.callId, cardD.callId);
+  assert.notEqual(restarted.cardEvents[0]!.event.clickId, deliveredD.event.clickId);
+  assert.equal(await readFile(restarted.cardEvents[0]!.event.mailAttachment!.path, 'utf8'), cardD.body);
+  assert.equal(f.usageEventCount(), 3);
+});
