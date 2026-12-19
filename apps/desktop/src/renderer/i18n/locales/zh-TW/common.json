@@ -22591,7 +22591,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "執行裝置"
+        "device": "執行裝置",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "執行任務",
@@ -22910,7 +22911,13 @@
       },
       "runSettings": "執行設定",
       "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
-      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",

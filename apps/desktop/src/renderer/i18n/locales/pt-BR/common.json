@@ -22988,7 +22988,8 @@
         "finishSendToGroup": "Enviar ao grupo da Cindy",
         "groupPickerPlaceholder": "Selecionar grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computador"
+        "device": "Computador",
+        "timezone": "Fuso horário"
       },
       "runSession": {
         "label": "Tarefa de execução",
@@ -23307,7 +23308,13 @@
       },
       "runSettings": "Configurações de execução",
       "deviceOfflineWarning": "{{device}} está offline. O rascunho foi mantido e poderá ser salvo quando ele reconectar.",
-      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino"
+      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino",
+      "timezone": {
+        "common": "Fusos horários comuns",
+        "all": "Todos os fusos horários",
+        "searchPlaceholder": "Buscar fusos horários…",
+        "noResults": "Nenhum fuso horário correspondente"
+      }
     },
     "chips": {
       "selectProject": "Selecionar projeto",

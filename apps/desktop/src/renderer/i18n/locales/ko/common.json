@@ -22591,7 +22591,8 @@
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
         "groupSenderAssistant": "@Cindy",
-        "device": "실행 기기"
+        "device": "실행 기기",
+        "timezone": "시간대"
       },
       "runSession": {
         "label": "실행 작업",
@@ -22910,7 +22911,13 @@
       },
       "runSettings": "실행 설정",
       "deviceOfflineWarning": "{{device}}가 오프라인입니다. 초안은 유지되며 다시 연결되면 저장할 수 있습니다.",
-      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력"
+      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력",
+      "timezone": {
+        "common": "자주 쓰는 시간대",
+        "all": "모든 시간대",
+        "searchPlaceholder": "시간대 검색…",
+        "noResults": "일치하는 시간대가 없습니다"
+      }
     },
     "chips": {
       "selectProject": "프로젝트 선택",
