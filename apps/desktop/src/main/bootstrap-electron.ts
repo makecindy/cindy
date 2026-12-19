@@ -65,6 +65,12 @@ import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
+import { configureHostRtcTrafficBridge } from './device-link/linkTraffic.desktop';
+import {
+  DEVICE_TRAFFIC_HOST_CHANNELS,
+  createDesktopHostTrafficBridge,
+  isDeviceTrafficHostChannel,
+} from './host-window-adapters/deviceTrafficHostBridgeCore.js';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
 import { installTaskMoveHost } from './task-migration/moveHost.desktop';
 import { hostSetupPluginEnable } from './setup-migration/apply.js';
@@ -572,10 +578,12 @@ import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
+import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
-import { createHostWindowRoles } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
@@ -1685,8 +1693,9 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
+import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, readDelegatedWorkspaceMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
+import { registerWorkspaceMigrationWindow } from './workspace-migration/startupWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -2128,12 +2137,24 @@ function installHostClientMode(): boolean {
     store: getGhostHandoffStore,
     openPath: dir => shell.openPath(dir),
   });
+  const feishuRegistrationPush = createFeishuRegistrationPushDelivery({
+    currentStream: () => modelConnection,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    owner: readMemberOwner,
+    isTrustedWindow: contents => {
+      const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+      return Boolean(win && isTrustedAppRendererWindow(win));
+    },
+  });
   const selectMainShellWindow = () => {
     const windows = BrowserWindow.getAllWindows().filter(
       win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  let captureTrafficDocument:
+    | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
+    | undefined;
   const maintenanceDirectoryPicker = createMaintenanceWindowPickerBridge<BrowserWindow>({
     readOwner: () => {
       const stamp = projectWindowOwnerStamp();
@@ -2163,6 +2184,9 @@ function installHostClientMode(): boolean {
       capturePickerDocument = track;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
+    },
+    trackCaptureDocument(track) {
+      captureTrafficDocument = track;
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
@@ -2353,6 +2377,21 @@ function installHostClientMode(): boolean {
             ? null : projectWindowOwnerStamp(),
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
+        });
+      }
+      if (entry.channel === 'feishuBot:registration-begin') {
+        return feishuRegistrationPush.invokeBegin(event, document, () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:hook-control:provider-open-action') {
+        return openHostOfficialProviderAction({
+          request: () => ipcProxy.invoke(entry, args, document),
+          readOwner: readMemberOwner,
+          admit: () => assertTrustedOfficialActionSender(event, contents => {
+            const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+            return Boolean(win && isTrustedAppRendererWindow(win));
+          }),
+          signal: document.signal,
+          openExternal: url => shell.openExternal(url),
         });
       }
       if (entry.channel === 'ghosts:model-picker:resolve' || entry.channel === 'ghosts:form:resolve') {
@@ -2554,7 +2593,25 @@ function installHostClientMode(): boolean {
   });
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
-  }, routed, negotiatedChannels);
+  }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);
+  for (const channel of DEVICE_TRAFFIC_HOST_CHANNELS) ipcMain.removeHandler(channel);
+  configureHostRtcTrafficBridge(createDesktopHostTrafficBridge({
+    readOwner: readMemberOwner,
+    registerCaptureWindow: (event, input) => captureTrafficDocument?.(event, input) ?? null,
+    markCaptureRetiring: document => {
+      if (!ipcProxy.markCaptureTrafficRetiring) {
+        throwIpcError('PRECONDITION_FAILED', 'Host capture traffic retirement unavailable');
+      }
+      return ipcProxy.markCaptureTrafficRetiring(document);
+    },
+    awaitCaptureDocumentRetired: documentId => ipcProxy.awaitCaptureTrafficDocumentRetired?.(documentId) ?? Promise.resolve(),
+    invoke(channel, frame, document) {
+      const entry = findHostIpcEntry(channel);
+      if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not registered`);
+      return ipcProxy.invoke(entry, [frame], document) as Promise<void>;
+    },
+    onError: message => hostIpcLog.warn(message),
+  }));
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
@@ -2857,6 +2914,10 @@ function installHostClientMode(): boolean {
     },
     onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (isDocumentScopedImPushChannel(channel)) {
+        feishuRegistrationPush.receive(channel, payload, ownerStamp);
+        return;
+      }
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
         return;
@@ -10750,15 +10811,21 @@ const registerIpcHandlers = () => {
         workspaceMigrationHandlers.restartForPending(botId),
       );
     });
-    ipcMain.handle('local-db:bots:workspace-migration:startup-progress', (event) => {
-      assertTrustedAppRendererEvent(event);
-      return workspaceMigrationHandlers.startupProgress();
-    });
-    subscribeWorkspaceMigrationStartupProgress(() => {
-      const target = mainWindowRef;
-      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, workspaceMigrationHandlers.startupProgress());
-    });
+    if (migrationDelegation) registerWorkspaceMigrationWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
+      readDelegatedWorkspaceMigrationScope, assertTrustedAppRendererEvent);
+    else {
+      ipcMain.handle('local-db:bots:workspace-migration:startup-progress', (event) => {
+        assertTrustedAppRendererEvent(event);
+        return workspaceMigrationHandlers.startupProgress();
+      });
+      subscribeWorkspaceMigrationStartupProgress(() => {
+        const target = mainWindowRef;
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+        target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, workspaceMigrationHandlers.startupProgress());
+      });
+    }
   }
 
   ipcMain.handle(

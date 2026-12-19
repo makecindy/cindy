@@ -143,7 +143,13 @@ export async function handleProviderGroupRemote(
         if (pick.kind === 'unavailable')
           return {
             kind: 'unavailable',
-            ...(pick.full ? { full: true as const } : pick.usageLimit ? { usageLimit: pick.usageLimit } : {}),
+            ...(pick.full
+              ? { full: true as const }
+              : pick.usageLimit
+                ? { usageLimit: pick.usageLimit }
+                : pick.cooling
+                  ? { cooling: pick.cooling }
+                  : {}),
             ...(request.reservePercent ? { reserveApplied: true as const } : {}),
           };
         const { key, kind, agentDeviceId, providerId: memberProviderId } = pick.member;
