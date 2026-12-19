@@ -3,6 +3,7 @@ import {
   type JS_ERROR_KINDS,
 } from "./diagnosticEvents";
 import { mobileDebugLog } from "./mobileDebugLog";
+import { persistLaunchWindowJsCrash } from "./nativeCrashDiagnostics";
 import { recordJsErrorDiagnostic } from "./structuredDiagnosticEvents";
 
 export const LAUNCH_WINDOW_MS = 20_000;
@@ -39,6 +40,12 @@ export function describeJsError(
 
 export function recordJsError(kind: JsErrorKind, error: unknown): void {
   const fields = describeJsError(error);
+  if (!launchSettled()) {
+    try {
+      persistLaunchWindowJsCrash(kind, fields);
+    } catch {
+    }
+  }
   mobileDebugLog("error", "lifecycle", "js error", {
     kind,
     ...fields,
@@ -49,6 +56,10 @@ export function recordJsError(kind: JsErrorKind, error: unknown): void {
 export function createJsErrorGuard(deps: {
   now(): number;
   record(kind: JsErrorKind, error: unknown): void;
+  recordLaunchCrash?: (
+    kind: JsErrorKind,
+    fields: Readonly<Record<string, number | string>>,
+  ) => void;
 }) {
   let committedAt: number | undefined;
   const launchSettled = (): boolean =>
@@ -62,6 +73,12 @@ export function createJsErrorGuard(deps: {
       const previous = errorUtils.getGlobalHandler();
       errorUtils.setGlobalHandler((error, isFatal) => {
         if (!isFatal || !launchSettled()) {
+          if (isFatal && !launchSettled()) {
+            try {
+              deps.recordLaunchCrash?.("uncaught", describeJsError(error));
+            } catch {
+            }
+          }
           previous(error, isFatal);
           return;
         }
@@ -75,6 +92,7 @@ export function createJsErrorGuard(deps: {
 const guard = createJsErrorGuard({
   now: () => performance.now(),
   record: recordJsError,
+  recordLaunchCrash: persistLaunchWindowJsCrash,
 });
 export const noteRootCommitted = guard.noteRootCommitted;
 export const launchSettled = guard.launchSettled;

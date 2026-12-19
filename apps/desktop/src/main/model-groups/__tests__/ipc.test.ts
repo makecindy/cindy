@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { MODEL_GROUPS_IPC } from '../../../shared/modelGroups.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { setBroadcastTapListener, tapWindowBroadcast } from '../../device-link/broadcast-tap.js';
 import { createModelGroupsChannel } from '../../instance-runtime/modelGroupsChannel.js';
 import {
@@ -23,6 +24,8 @@ const harness = vi.hoisted(() => ({
   directory: '',
   owner: { dataOwnerId: 'account-a', ownerGeneration: 1 },
   assertTrusted: vi.fn(),
+  resolve: vi.fn(),
+  readSharedRouteQuota: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -49,7 +52,9 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: harness.assertTrusted,
 }));
 vi.mock('../desktopResolver.js', () => ({
+  readSharedRouteQuota: harness.readSharedRouteQuota,
   desktopModelGroupRuntime: {
+    resolver: { resolve: harness.resolve },
     refreshAutoModelGroupRoutes: async () => undefined,
     autoModelPriorities: async () => undefined,
   },
@@ -173,4 +178,40 @@ it('keeps remote smart routing saves on the existing single notification path', 
   expect(readStoredName()).toBe('Renamed route');
   expect(writeModelGroupsConfig).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+});
+
+it('returns only authorized anonymous account windows for passive owner route previews', async () => {
+  const agentDeviceId = 'share:shared-openai';
+  const candidate = { ...ROUTE.candidates[0]!, agentDeviceId, state: 'standby', why: 'standby', quota: null };
+  const result = { outcome: 'unavailable', groupName: 'Group', trace: [
+    candidate, { ...candidate, model: 'another' }, { ...candidate, agentDeviceId: 'share:off', why: 'off' },
+  ] };
+  harness.resolve.mockResolvedValue(result);
+  const live = { kind: 'week', label: null, remainingPercent: 80, resetsAt: null, windowMinutes: 10080, models: ['gpt'] };
+  const account = { state: 'ready', windows: [live, { ...live, resetsAt: 1 }], updatedAt: 1, routing: { models: ['secret'] } };
+  const insights = {
+    capabilities: { quota: true }, status: { quota: 'ready' },
+    quota: { accounts: [account, { ...account, state: 'offline' }, account] },
+  };
+  harness.readSharedRouteQuota.mockReturnValue(insights);
+  const request = { selection: { type: 'route', id: 'route' }, dryRun: true, passiveQuota: true };
+  const channel = MODEL_GROUPS_IPC.RESOLVE;
+  const call = (raw: unknown) => harness.handles.get(channel)!(EVENT, raw);
+  const remote = (raw: unknown) => runDeviceLinkInvokeContext({ controllerDeviceId: 'owner-device', channel }, () => call(raw));
+  await expect(call(request)).resolves.toEqual(result);
+  await expect(remote({ ...request, dryRun: false })).resolves.toEqual(result);
+  await expect(remote({ ...request, passiveQuota: false })).resolves.toEqual(result);
+  expect(harness.readSharedRouteQuota).not.toHaveBeenCalled();
+  await expect(remote(request)).resolves.toEqual({ ...result, sharedQuotaAccounts: {
+    [agentDeviceId]: [{ state: 'ready', windows: [live] }, { state: 'offline', windows: [] }, { state: 'ready', windows: [live] }],
+  } });
+  expect(harness.readSharedRouteQuota).toHaveBeenCalledExactlyOnceWith('shared-openai', 'openai');
+  harness.resolve.mockImplementationOnce(async () => {
+    harness.owner = { ...harness.owner, ownerGeneration: 2 };
+    return result;
+  });
+  await expect(remote(request)).resolves.toEqual(result);
+  expect(harness.readSharedRouteQuota).toHaveBeenCalledTimes(1);
+  harness.readSharedRouteQuota.mockReturnValue({ ...insights, capabilities: { quota: false } });
+  await expect(remote(request)).resolves.toEqual(result);
 });

@@ -23,6 +23,7 @@ import {
   HOOK_BIND_REASON_ALREADY_BOUND,
   HOOK_BIND_REASON_APP_CHANGED,
   HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED,
+  HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED,
   HOOK_BIND_REASON_NOT_INSTALLED,
   HOOK_CHAT_WORKSPACE_ALIAS,
   slackHookInstallUrl,
@@ -33,7 +34,7 @@ import {
   type SlackHookView,
 } from '../../../shared/hookControlIpc';
 
-type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
+type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
@@ -44,19 +45,21 @@ import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useSettingsTarget } from './settingsTarget';
-import { WecomOrgPluginRow } from './WecomOrgPluginRow';
+import { OrgImPluginRow } from './OrgImPluginRow';
 import {
   clearOrgImConnectIntent,
   hasOrgImConnectIntent,
   nextOrgImConnectStep,
+  ORG_IM_CONNECT_PROVIDERS,
   subscribeOrgImConnectIntent,
+  type OrgImConnectProvider,
   type OrgImConnectStep,
 } from './orgImConnectIntent';
 import {
   TelegramBehaviorSettings,
 } from './TelegramBehaviorSettings';
 
-export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
+export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 
 export type OfficialImSummary = Partial<Record<CindyImCard, {
   visible: boolean;
@@ -188,7 +191,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const { entry, activation } = useSettingsSearchNavigation();
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
   const [hook, setHook] = useState<SlackHookView | null>(null);
-  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom'] as const).find(
+  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const).find(
     (card) => entry?.targetId === 'cindy-im-' + card || entry?.fallbackTargetId === 'cindy-im-' + card,
   ) ?? null;
   const [expandedCard, setExpandedCard] = useState<CindyImCard | null>(companion ? 'x' : targetCard);
@@ -523,7 +526,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     }
   };
 
-  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom') => {
+  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk') => {
     const code = (hook?.[provider] as ProviderHookView | undefined)?.binding?.bindCode;
     if (!code) return;
     try {
@@ -534,51 +537,53 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     }
   };
 
-  const [wecomConnectIntent, setWecomConnectIntent] = useState(false);
-  const wecomConnectStepRef = useRef<OrgImConnectStep | null>(null);
+  const [orgConnectProvider, setOrgConnectProvider] = useState<OrgImConnectProvider | null>(null);
+  const orgConnectStepRef = useRef<OrgImConnectStep | null>(null);
   useEffect(() => {
     if (deviceId !== null) return;
     const sync = () => {
-      if (!hasOrgImConnectIntent('wecom')) return;
-      setExpandedCard('wecom');
-      setWecomConnectIntent(true);
+      const provider = ORG_IM_CONNECT_PROVIDERS.find((candidate) => hasOrgImConnectIntent(candidate));
+      if (!provider) return;
+      setExpandedCard(provider);
+      setOrgConnectProvider(provider);
     };
     sync();
     return subscribeOrgImConnectIntent(sync);
   }, [deviceId]);
   useEffect(() => {
-    if (!wecomConnectIntent || hook === null) return;
+    if (orgConnectProvider === null || hook === null) return;
+    const provider = orgConnectProvider;
     const finish = () => {
-      clearOrgImConnectIntent('wecom');
-      wecomConnectStepRef.current = null;
-      setWecomConnectIntent(false);
+      clearOrgImConnectIntent(provider);
+      orgConnectStepRef.current = null;
+      setOrgConnectProvider(null);
     };
-    const wecom = hook.wecom as ProviderHookView | undefined;
-    if (!wecom || !hasOrgImConnectIntent('wecom')) {
+    const view = hook[provider] as ProviderHookView | undefined;
+    if (!view || !hasOrgImConnectIntent(provider)) {
       finish();
       return;
     }
-    const step = nextOrgImConnectStep(wecom);
+    const step = nextOrgImConnectStep(view);
     if (step === 'done') {
       finish();
       return;
     }
     if (step === 'copy') {
-      const code = wecom.binding?.bindCode;
+      const code = view.binding?.bindCode;
       finish();
       if (code) {
         void navigator.clipboard.writeText(code)
-          .then(() => toast.success(t('settings.remoteControl.hook.wecom.bindCode.copied')))
+          .then(() => toast.success(t(`settings.remoteControl.hook.${provider}.bindCode.copied`)))
           .catch(() => {});
       }
       return;
     }
-    if (step === 'wait' || wecomConnectStepRef.current === step) return;
-    wecomConnectStepRef.current = step;
+    if (step === 'wait' || orgConnectStepRef.current === step) return;
+    orgConnectStepRef.current = step;
     const requestedAtRevision = ++viewRevisionRef.current;
     void (step === 'enable'
-      ? hookControl.setProviderEnabled('wecom', true)
-      : hookControl.providerBindStart('wecom'))
+      ? hookControl.setProviderEnabled(provider, true)
+      : hookControl.providerBindStart(provider))
       .then((res) => {
         if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
       })
@@ -586,7 +591,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         finish();
         toast.error(extractIpcError(err)?.message ?? t('settings.remoteControl.hook.toast.actionFailed'));
       });
-  }, [wecomConnectIntent, hook, hookControl, applyView, t]);
+  }, [orgConnectProvider, hook, hookControl, applyView, t]);
 
   const handleProviderUnlink = async (provider: NeutralCardProvider, selectedBindingId?: string) => {
     const targetBindingId = selectedBindingId ?? (
@@ -810,7 +815,12 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               ? t(personalAccount
                 ? 'settings.remoteControl.hook.wecom.status.personalAccount'
                 : 'settings.remoteControl.hook.wecom.status.botNotConfigured')
-              : t(`settings.remoteControl.hook.${provider}.status.${state}`)
+              : provider === 'dingtalk' && state === 'failed' &&
+                  binding?.reason === HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED
+                ? t(personalAccount
+                  ? 'settings.remoteControl.hook.dingtalk.status.personalAccount'
+                  : 'settings.remoteControl.hook.dingtalk.status.botNotConfigured')
+                : t(`settings.remoteControl.hook.${provider}.status.${state}`)
         : null;
     const errorText =
       view.lastError === 'not logged in'
@@ -837,15 +847,16 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
   const discordView = hook.discord as ProviderHookView | undefined;
   const wecomView = hook.wecom as ProviderHookView | undefined;
+  const dingtalkView = hook.dingtalk as ProviderHookView | undefined;
   const projectsDefaultApplies =
     hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true || wecomView?.enabled === true ||
-    (hook.x.enabled && !hook.x.companionBotId);
+    dingtalkView?.enabled === true || (hook.x.enabled && !hook.x.companionBotId);
   const pluginsShareProjects = !companion && imPlugins.length > 0;
   const projectsSectionVisible = !companion && (hook.enabled || projectsDefaultApplies || pluginsShareProjects);
   const tablePicksDefault = projectsDefaultApplies && show !== 'projects';
   const sharedDefaultWorkspace =
     hook.feishu.defaultWorkspace ?? hook.telegram.defaultWorkspace ?? hook.x.defaultWorkspace ??
-    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? null;
+    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? dingtalkView?.defaultWorkspace ?? null;
   const setSharedDefaultWorkspace = (alias: string | null) =>
     void setProviderDefaultWorkspace('feishu', alias);
 
@@ -1134,7 +1145,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     </div>;
   };
 
-  const renderBindCode = (provider: 'feishu' | 'discord' | 'wecom', binding: ProviderBindingView, actions: string[]) => (
+  const renderBindCode = (
+    provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk', binding: ProviderBindingView, actions: string[],
+  ) => (
     <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-default)] p-2.5">
       <span className="text-11 text-[var(--text-tertiary)]">
         {t(`settings.remoteControl.hook.${provider}.bindCode.label`)}
@@ -1587,7 +1600,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         ? imBotSettings.cindyFeishu
         : provider === 'discord'
           ? imBotSettings.cindyDiscord
-          : provider === 'wecom' ? imBotSettings.cindyWecom : imBotSettings.cindyX;
+          : provider === 'wecom'
+            ? imBotSettings.cindyWecom
+            : provider === 'dingtalk' ? imBotSettings.cindyDingtalk : imBotSettings.cindyX;
     const view = hook[provider] as ProviderHookView | undefined;
     if (view === undefined) return null;
     const cs = providerCardState(provider, view);
@@ -1605,7 +1620,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
                 ? 'settings.tina.prefs.providerDiscord'
                 : provider === 'wecom'
                   ? 'settings.tina.prefs.providerWecom'
-                  : 'settings.tina.prefs.providerX',
+                  : provider === 'dingtalk'
+                    ? 'settings.tina.prefs.providerDingtalk'
+                    : 'settings.tina.prefs.providerX',
         )}
         description={t(`settings.remoteControl.hook.${provider}.description`)}
         routeSummary={companion ? null : cs.bindingLine}
@@ -1669,7 +1686,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           {provider === 'feishu' && cs.confirmed && !storeAccounts && view.binding ? workingDeviceHint(view.binding) : null}
 
-          {(provider === 'discord' || provider === 'wecom') && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
+          {(provider === 'discord' || provider === 'wecom' || provider === 'dingtalk') &&
+            view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
             ? renderBindCode(provider, cs.binding, cs.actions)
             : null}
 
@@ -1821,7 +1839,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               />
             </OfficialMoreSettings>
           ) : null}
-          {provider === 'wecom' && deviceId === null ? <WecomOrgPluginRow /> : null}
+          {(provider === 'wecom' || provider === 'dingtalk') && deviceId === null
+            ? <OrgImPluginRow provider={provider} />
+            : null}
           {view.enabled && !view.companionBotId && !show && !companion ? sharedSettingsPointer : null}
         </div>
       </ImChannelSettingsCard>
@@ -1857,7 +1877,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     slack: { visible: true, enabled: hook.enabled, linked: toggleChecked, tone: slackBadge.tone, label: slackBadge.label,
       companionBotId: hook.companionBotId ?? null },
   };
-  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'x'] as const) {
+  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
     const view = hook[provider] as ProviderHookView | undefined;
     if (!view) continue;
     const cs = providerCardState(provider, view);
@@ -1874,7 +1894,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const enabled = show === 'slack' ? hook.enabled : (hook[show] as ProviderHookView | undefined)?.enabled === true;
     const replyTarget = officialReplyTarget(show);
     const replySetting = {
-      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom', x: 'cindyX',
+      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom',
+      dingtalk: 'cindyDingtalk', x: 'cindyX',
     } as const;
     const showReply = enabled && replyTarget.supported;
     const showProject = enabled && show !== 'slack' && !replyTarget.companionBotId;
@@ -1914,6 +1935,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       {!companion ? renderProviderCard('feishu') : null}
       {!companion ? renderProviderCard('discord') : null}
       {!companion ? renderProviderCard('wecom') : null}
+      {!companion ? renderProviderCard('dingtalk') : null}
       {renderProviderCard('x')}
 
       {projectsSectionVisible ? renderProjectsSection() : null}

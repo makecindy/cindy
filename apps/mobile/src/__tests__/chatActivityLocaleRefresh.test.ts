@@ -87,6 +87,7 @@ describe('message activity wording refreshes with app language', () => {
       styles: {}, layout: { markdownBodyGap: 0 }, selectable: false, hasNestedLists: false, spanFor: () => undefined,
       onOpenSessionLink: undefined, openMarkdownImage: undefined, openMarkdownMedia: undefined,
       groupExternalLinks: undefined, publicMediaOnly: false,
+      inlineAttachmentIds: undefined, onOpenInlineAttachment: undefined,
       renderManagedImage: undefined, sessionLinkTitles: {}, streaming: false,
       isMobileMarkdownImageDirectUrl: () => false, clickableInlineStyle: () => undefined,
     });

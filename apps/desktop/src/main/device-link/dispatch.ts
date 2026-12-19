@@ -1,6 +1,6 @@
 import type { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
 import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
-import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppFileInvoke, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
@@ -1913,6 +1913,12 @@ function getUpdateRelaunchControllers(): ActiveController[] {
 
 function hasInFlightRemoteInvokes(): boolean {
   return inFlightRemoteInvokeCount > 0;
+}
+
+function maintenanceActiveCount(): number {
+  return Math.max(actualInboundExecutions.size, inFlightRemoteInvokeResults.size)
+    + remoteInvokeResultOutbox.size
+    + pendingSharedTaskOpens.size;
 }
 
 function notifyRemoteInvokeBusyChanged(busy: boolean): void {
@@ -5476,6 +5482,7 @@ function sendInvokeResultSafe(
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
+    && !isMcpAppFileInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -6656,6 +6663,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     if (isMcpAppPackageInvoke(channel, args) || (operation && typeof operation === 'object' &&
         'viewPackage' in operation && operation.viewPackage === 1))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    if (isMcpAppFileInvoke(channel, args)) throw new Error('MCP_APP_FILES_LOCAL_ONLY');
+    if (operation && typeof operation === 'object' && 'files' in operation) {
+      const { files: _files, ...rest } = operation as Record<string, unknown>;
+      args = [args[0], rest, ...args.slice(2)];
+    }
   }
   const templatePeer = templatePeerAtIngress(channel, src);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
@@ -8187,6 +8199,7 @@ const __testing = {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   controllerSupports: subscriptions.controllerSupports,
   optionalControllerCapabilities,
   sendInvokeResultSafe,
@@ -8320,6 +8333,7 @@ return {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   publishHostTaskActivity,
   pushSessionActivityToController,
   pushToTopicSubscribers,

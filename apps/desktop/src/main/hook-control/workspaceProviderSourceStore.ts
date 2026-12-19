@@ -9,16 +9,33 @@ import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSess
 import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 
 export type HookProviderChannel = HookWorkspaceProviderSourceEntry['channel'];
-export type WorkspaceProviderSourceEntry = HookWorkspaceProviderSourceEntry;
+export type WorkspaceProviderSourceEntry = HookWorkspaceProviderSourceEntry & { adoptionProof?: string };
 
-interface StoreFile {
+export interface WorkspaceProviderSourceStoreFile {
   entries: WorkspaceProviderSourceEntry[];
+  editedProofs?: Record<string, string>;
 }
 
+type StoreFile = WorkspaceProviderSourceStoreFile;
+
 const FILE_NAME = 'hook-workspace-provider-source.json';
+const PROOF_RE = /^[a-f0-9]{64}$/;
+const EDITED_PROOFS_MAX = 4096;
 
 function filePath(): string {
   return ownerScopedImUserDataPath(FILE_NAME);
+}
+
+function isEditedProofs(raw: unknown): raw is Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  return (
+    entries.length <= EDITED_PROOFS_MAX &&
+    entries.every(
+      ([workspace, proof]) =>
+        HOOK_WORKSPACE_ALIAS_RE.test(workspace) && typeof proof === 'string' && PROOF_RE.test(proof),
+    )
+  );
 }
 
 function isEntry(raw: unknown): raw is WorkspaceProviderSourceEntry {
@@ -37,25 +54,44 @@ function isEntry(raw: unknown): raw is WorkspaceProviderSourceEntry {
     r.providerId.length > 0 &&
     r.providerId.length <= 128 &&
     (r.agentDeviceId == null || (typeof r.agentDeviceId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(r.agentDeviceId))) &&
-    (r.modelGroup == null || (typeof r.modelGroup === 'string' && r.modelGroup.length > 0 && r.modelGroup.length <= 128))
+    (r.modelGroup == null || (typeof r.modelGroup === 'string' && r.modelGroup.length > 0 && r.modelGroup.length <= 128)) &&
+    (r.adoptionProof === undefined || (typeof r.adoptionProof === 'string' && PROOF_RE.test(r.adoptionProof)))
   );
 }
 
-function readFileEntries(fp: string): WorkspaceProviderSourceEntry[] {
+function readStoreFile(fp: string): StoreFile {
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(fp, 'utf-8'));
-    const entries = (raw as StoreFile | null)?.entries;
-    if (!Array.isArray(entries)) return [];
-    return entries.filter(isEntry);
+    if (!raw || typeof raw !== 'object') return { entries: [] };
+    const doc = raw as Record<string, unknown>;
+    const entries = Array.isArray(doc.entries) ? doc.entries.filter(isEntry) : [];
+    const editedProofs: Record<string, string> = {};
+    if (doc.editedProofs && typeof doc.editedProofs === 'object' && !Array.isArray(doc.editedProofs)) {
+      let count = 0;
+      for (const [workspace, proof] of Object.entries(doc.editedProofs as Record<string, unknown>)) {
+        if (count >= EDITED_PROOFS_MAX) break;
+        if (HOOK_WORKSPACE_ALIAS_RE.test(workspace) && typeof proof === 'string' && PROOF_RE.test(proof)) {
+          editedProofs[workspace] = proof;
+          count += 1;
+        }
+      }
+    }
+    return Object.keys(editedProofs).length > 0 ? { entries, editedProofs } : { entries };
   } catch {
-    return [];
+    return { entries: [] };
   }
 }
 
-function writeFileEntries(fp: string, entries: WorkspaceProviderSourceEntry[]): void {
+function writeStoreFile(
+  fp: string,
+  entries: WorkspaceProviderSourceEntry[],
+  editedProofs?: Record<string, string>,
+): void {
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   const tmp = `${fp}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ entries } satisfies StoreFile, null, 2), 'utf-8');
+  const doc: StoreFile =
+    editedProofs && Object.keys(editedProofs).length > 0 ? { entries, editedProofs } : { entries };
+  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2), 'utf-8');
   fs.renameSync(tmp, fp);
 }
 
@@ -66,8 +102,12 @@ const sameKey = (
   workspace: string,
 ): boolean => e.channel === channel && e.teamId === teamId && e.workspace === workspace;
 
+function publicRoutes(entries: WorkspaceProviderSourceEntry[]): HookWorkspaceProviderSourceEntry[] {
+  return entries.map(({ adoptionProof: _proof, ...entry }) => entry);
+}
+
 export function listWorkspaceProviderSources(): WorkspaceProviderSourceEntry[] {
-  return readFileEntries(filePath());
+  return publicRoutes(readStoreFile(filePath()).entries);
 }
 
 export function getWorkspaceProviderSource(
@@ -78,17 +118,51 @@ export function getWorkspaceProviderSource(
   return getWorkspaceProviderRoute(channel, teamId, workspace)?.providerId ?? null;
 }
 
-export function getWorkspaceProviderRoute(
+export function findWorkspaceProviderRoute(
+  entries: readonly WorkspaceProviderSourceEntry[],
   channel: HookProviderChannel,
   teamId: string | null,
   workspace: string,
 ): WorkspaceProviderSourceEntry | null {
-  const entries = readFileEntries(filePath());
   return (
     entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
     entries.find((e) => sameKey(e, channel, null, workspace)) ??
     null
   );
+}
+
+export function applyWorkspaceProviderSourceEntry(
+  entries: readonly WorkspaceProviderSourceEntry[],
+  channel: HookProviderChannel,
+  teamId: string | null,
+  workspace: string,
+  providerId: string | null,
+  agentDeviceId?: string | null,
+  modelGroup?: string | null,
+): WorkspaceProviderSourceEntry[] {
+  const rest = entries.filter((e) => !sameKey(e, channel, teamId, workspace));
+  const trimmedGroup = typeof modelGroup === 'string' && modelGroup.trim() ? modelGroup.trim() : null;
+  return providerId === null
+    ? rest
+    : [
+        ...rest,
+        {
+          channel,
+          teamId,
+          workspace,
+          providerId,
+          ...(agentDeviceId ? { agentDeviceId } : {}),
+          ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}),
+        },
+      ];
+}
+
+export function getWorkspaceProviderRoute(
+  channel: HookProviderChannel,
+  teamId: string | null,
+  workspace: string,
+): WorkspaceProviderSourceEntry | null {
+  return findWorkspaceProviderRoute(listWorkspaceProviderSources(), channel, teamId, workspace);
 }
 
 export function setWorkspaceProviderSource(
@@ -100,14 +174,20 @@ export function setWorkspaceProviderSource(
   modelGroup?: string | null,
 ): WorkspaceProviderSourceEntry[] {
   const fp = filePath();
-  const rest = readFileEntries(fp).filter((e) => !sameKey(e, channel, teamId, workspace));
-  const trimmedGroup = typeof modelGroup === 'string' && modelGroup.trim() ? modelGroup.trim() : null;
-  const next =
-    providerId === null ? rest : [...rest, { channel, teamId, workspace, providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}) }];
-  writeFileEntries(fp, next);
-  return next;
+  const store = readStoreFile(fp);
+  const next = applyWorkspaceProviderSourceEntry(
+    store.entries,
+    channel,
+    teamId,
+    workspace,
+    providerId,
+    agentDeviceId,
+    modelGroup,
+  );
+  const editedProofs = store.editedProofs ? { ...store.editedProofs } : undefined;
+  if (editedProofs && channel === 'shared' && teamId === null) delete editedProofs[workspace];
+  writeStoreFile(fp, next, editedProofs);
+  return publicRoutes(next);
 }
 
 interface WorkspaceRouteRow {
@@ -132,11 +212,18 @@ export function clearWorkspaceProviderSourcesForRemoteModelChanges(
   const changed = (e: WorkspaceProviderSourceEntry): boolean =>
     (routeBefore.get(keyOf(e)) ?? empty) !== (routeAfter.get(keyOf(e)) ?? empty);
   const fp = filePath();
-  const entries = readFileEntries(fp);
+  const store = readStoreFile(fp);
+  const entries = store.entries;
   const next = entries.filter((e) => e.channel !== channel || !changed(e));
   if (next.length === entries.length) return null;
-  writeFileEntries(fp, next);
-  return next;
+  const editedProofs = store.editedProofs ? { ...store.editedProofs } : undefined;
+  if (editedProofs && channel === 'shared') {
+    for (const entry of entries) {
+      if (entry.channel === channel && changed(entry)) delete editedProofs[entry.workspace];
+    }
+  }
+  writeStoreFile(fp, next, editedProofs);
+  return publicRoutes(next);
 }
 
 export function moveWorkspaceProviderSourcesToRenamed(
@@ -144,22 +231,29 @@ export function moveWorkspaceProviderSourcesToRenamed(
 ): WorkspaceProviderSourceEntry[] | null {
   if (renames.length === 0) return null;
   const fp = filePath();
-  let entries = readFileEntries(fp);
+  const store = readStoreFile(fp);
+  let entries = store.entries;
+  const editedProofs = store.editedProofs ? { ...store.editedProofs } : undefined;
   let changed = false;
   for (const { from, to } of renames) {
     if (from === to || !HOOK_WORKSPACE_ALIAS_RE.test(to)) continue;
+    if (editedProofs && editedProofs[from] !== undefined) {
+      delete editedProofs[from];
+      changed = true;
+    }
     for (const row of entries.filter((entry) => entry.workspace === from)) {
       const hasTarget = entries.some((entry) => sameKey(entry, row.channel, row.teamId, to));
+      const { adoptionProof: _proof, ...rest } = row;
       entries = [
         ...entries.filter((entry) => entry !== row),
-        ...(hasTarget ? [] : [{ ...row, workspace: to }]),
+        ...(hasTarget ? [] : [{ ...rest, workspace: to }]),
       ];
       changed = true;
     }
   }
   if (!changed) return null;
-  writeFileEntries(fp, entries);
-  return entries;
+  writeStoreFile(fp, entries, editedProofs);
+  return publicRoutes(entries);
 }
 
 export function clearWorkspaceProviderSourcesFor(
@@ -167,12 +261,23 @@ export function clearWorkspaceProviderSourcesFor(
 ): WorkspaceProviderSourceEntry[] | null {
   if (names.length === 0) return null;
   const fp = filePath();
-  const entries = readFileEntries(fp);
+  const store = readStoreFile(fp);
+  const entries = store.entries;
   const released = new Set(names);
   const kept = entries.filter((entry) => !released.has(entry.workspace));
-  if (kept.length === entries.length) return null;
-  writeFileEntries(fp, kept);
-  return kept;
+  const editedProofs = store.editedProofs ? { ...store.editedProofs } : undefined;
+  let proofsChanged = false;
+  if (editedProofs) {
+    for (const name of released) {
+      if (editedProofs[name] !== undefined) {
+        delete editedProofs[name];
+        proofsChanged = true;
+      }
+    }
+  }
+  if (kept.length === entries.length && !proofsChanged) return null;
+  writeStoreFile(fp, kept, editedProofs);
+  return publicRoutes(kept);
 }
 
 const hostSourceStore = createOverrideSettingsFile<StoreFile>({
@@ -180,6 +285,7 @@ const hostSourceStore = createOverrideSettingsFile<StoreFile>({
   preserveUnreadableFile: true, maxBytes: 1024 * 1024,
   validateOverrides: raw => {
     if (raw.entries !== undefined && (!Array.isArray(raw.entries) || raw.entries.length > 256 || !raw.entries.every(isEntry))) throw new Error('Invalid workspace sources');
+    if (raw.editedProofs !== undefined && !isEditedProofs(raw.editedProofs)) throw new Error('Invalid edited proofs');
   }, log: { info() {}, warn() {} }, label: 'hook-workspace-provider-source',
 });
 export const getHostWorkspaceProviderSourceStore = () => hostSourceStore;

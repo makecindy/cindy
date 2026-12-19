@@ -92,6 +92,7 @@ export function BotGroupMessageAttachments({
   onResolveRemoteMedia,
   resolveServerMedia,
   previewServerImages = true,
+  openRequest,
 }: {
   messageId: string;
   roomId?: string;
@@ -101,6 +102,7 @@ export function BotGroupMessageAttachments({
   onResolveRemoteMedia: ResolveRemoteMediaFn;
   resolveServerMedia?: ResolveChatServerMedia;
   previewServerImages?: boolean;
+  openRequest?: { id: string; nonce: number } | null;
 }) {
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
@@ -122,6 +124,25 @@ export function BotGroupMessageAttachments({
     [attachments],
   );
   const [deviceFile, setDeviceFile] = useState<BotGroupAttachment | null>(null);
+  const lastHandledOpenNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (resolveServerMedia || !openRequest || openRequest.nonce === lastHandledOpenNonce.current) return;
+    lastHandledOpenNonce.current = openRequest.nonce;
+    const target = attachments.find((item) => item.id === openRequest.id);
+    if (!target) return;
+    if (target.state) {
+      presentNativeInformationalAlert(
+        target.name,
+        t(target.state === "loading" ? "groupChat.files.loading" : "groupChat.files.unavailable"),
+      );
+      return;
+    }
+    if (!target.url && !target.path) {
+      presentNativeInformationalAlert(target.name, t("groupChat.files.onComputer"));
+      return;
+    }
+    setDeviceFile(target);
+  }, [attachments, openRequest, resolveServerMedia, t]);
   if (resolveServerMedia)
     return (
       <ServerAttachments
@@ -135,6 +156,7 @@ export function BotGroupMessageAttachments({
         align={align}
         layout={layout}
         resolve={resolveServerMedia}
+        openRequest={openRequest}
       />
     );
   const readyAttachments = attachments.filter(
@@ -355,6 +377,7 @@ function ServerAttachments({
   align,
   layout,
   resolve,
+  openRequest,
 }: {
   roomId?: string;
   historyRevision?: string;
@@ -365,6 +388,7 @@ function ServerAttachments({
   runs: ReturnType<typeof botGroupAttachmentRuns>;
   layout: ReturnType<typeof buildMessageContentLayout>;
   resolve: ResolveChatServerMedia;
+  openRequest?: { id: string; nonce: number } | null;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -563,6 +587,26 @@ function ServerAttachments({
   const readyAttachments = runs.flatMap((run) =>
     run.kind === "ready" ? run.attachments : [],
   );
+  const lastHandledOpenNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openRequest || openRequest.nonce === lastHandledOpenNonce.current) return;
+    lastHandledOpenNonce.current = openRequest.nonce;
+    const ready = readyAttachments.find((item) => item.id === openRequest.id);
+    if (ready) {
+      setFilePreview(ready.id);
+      return;
+    }
+    const pending = runs.find(
+      (run): run is Extract<ReturnType<typeof botGroupAttachmentRuns>[number], { kind: "pending" }> =>
+        run.kind === "pending" && run.attachment.id === openRequest.id,
+    );
+    if (pending) {
+      presentNativeInformationalAlert(
+        pending.attachment.name,
+        t(pending.attachment.state === "loading" ? "groupChat.files.loading" : "groupChat.files.unavailable"),
+      );
+    }
+  }, [openRequest, readyAttachments, runs, t]);
   const open = (id: string) => {
     const attachment = readyAttachments.find((item) => item.id === id);
     if (attachment) setFilePreview(id);
