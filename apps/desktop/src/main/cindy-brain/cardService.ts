@@ -200,6 +200,10 @@ export class GhostCardService {
 
   async flushWrites(): Promise<void> { await Promise.all(this.pendingWrites.keys()); }
 
+  pendingWriteCount(): number {
+    return this.pendingWrites.size;
+  }
+
   ownerOf(callId: string): string | null {
     return this.calls.get(callId)?.ghostId ?? null;
   }

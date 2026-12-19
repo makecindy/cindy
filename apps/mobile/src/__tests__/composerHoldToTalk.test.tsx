@@ -300,7 +300,10 @@ it.each([undefined, 'hold-1'])('drives one recording per native hold with unavai
     overlay.update({ settled: '云端', pending: '识别中', level: 0.6, phase: 'listening' });
     return null;
   });
-  const finish = vi.fn(async () => ({ kind: 'send' as const, text: '云端润色后的最终消息' }));
+  let complete!: () => void;
+  const finish = vi.fn(() => new Promise<{ kind: 'send'; text: string }>(resolve => {
+    complete = () => resolve({ kind: 'send', text: '云端润色后的最终消息' });
+  }));
   const cancel = vi.fn();
 
   const { state, onAction } = await mountHook({
@@ -332,6 +335,13 @@ it.each([undefined, 'hold-1'])('drives one recording per native hold with unavai
   expect(finish).toHaveBeenCalledTimes(1);
   expect(finish).toHaveBeenCalledWith('send');
   expect(dismissExternalOverlay).toHaveBeenCalledExactlyOnceWith(sessionId);
+  expect(state.current?.pendingSend).toBe('云端识别中');
+  expect(onAction).not.toHaveBeenCalled();
+  expect(bridge.props?.enabled).toBe(false);
+  await act(async () => { complete(); });
+  expect(state.current?.pendingSend).toBeNull();
+  expect(dismissExternalOverlay).toHaveBeenCalledTimes(1);
+  expect(onAction).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '云端润色后的最终消息' });
 });
 
@@ -505,12 +515,22 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   await act(async () => {
     expect(state.current?.openTapOverlay()).toBe(true);
   });
+  let resolveSend!: () => void;
+  finish.mockImplementationOnce(() => new Promise(resolve => {
+    resolveSend = () => resolve({ kind: 'send', text: '安卓混合完成' });
+  }));
   const tapSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(tapSnapshot?.tapMode).toBe(true);
   await act(async () => {
     overlayStore.chooseMobileVoiceOverlayAction(tapSnapshot!.sessionId, 'send');
   });
   expect(finish).toHaveBeenCalledWith('send');
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(state.current?.pendingSend).toBe('安卓混合中');
+  expect(state.current?.openTapOverlay()).toBe(false);
+  expect(onAction).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveSend(); });
+  expect(state.current?.pendingSend).toBeNull();
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '安卓混合完成' });
 });
 

@@ -296,6 +296,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:messages:work-details',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:subagent-runs:list',
@@ -438,17 +439,20 @@ export function normalizeRemoteListingArgsKey(
     if (rawArgs.length < 1 || rawArgs.length > 2 || typeof rawArgs[0] !== 'string') return null;
     const rawOptions = rawArgs[1];
     if (rawOptions !== undefined && !isPlainRecord(rawOptions)) return null;
+    const fresh = rawOptions?.forceReload === true;
     const entries: Array<[string, unknown]> = [];
     if (rawOptions) {
       for (const key of Object.keys(rawOptions).sort()) {
         const value = rawOptions[key];
         if (value === undefined) continue;
+        if (key === 'forceReload' && typeof value === 'boolean') continue;
         entries.push([key, value]);
       }
     }
     return serializeListingKey(
       channel,
       entries.length > 0 ? [rawArgs[0], Object.fromEntries(entries)] : [rawArgs[0]],
+      fresh,
     );
   }
   if (channel === 'maker:list-agent-skills') {

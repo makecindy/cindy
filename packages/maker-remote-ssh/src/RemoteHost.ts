@@ -3,7 +3,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
+import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
+import { loadSsh2 } from './loadSsh2.js';
 
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
@@ -1305,6 +1306,7 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let ssh2: typeof import('ssh2');
     let assertReconnectCurrent: (() => void) | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
@@ -1319,6 +1321,8 @@ export class RemoteHost {
         if (!isCurrentAttempt()) throw cancelledError();
         return passphrase ?? null;
       } : undefined);
+      if (!isCurrentAttempt()) throw cancelledError();
+      ssh2 = await loadSsh2();
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1343,7 +1347,7 @@ export class RemoteHost {
       attemptConfig.hostKeyAlias,
     );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
-    const client = new Client();
+    const client = new ssh2.Client();
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;

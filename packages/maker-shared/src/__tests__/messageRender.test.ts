@@ -604,6 +604,23 @@ describe('message render shared model', () => {
     expect(completedItems.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
   });
 
+  it.each([
+    { toolName: 'Task', acpKind: 'think' },
+    { toolName: 'Agent', acpLocations: [] },
+    { toolName: 'Task', acpKind: 'think', mcpToolName: 'mcp:tools:check' },
+  ])('only promotes ACP $toolName to a subagent when linked to an update', (content) => {
+    const call = source('call', content, 1);
+    call.toolUseId = 't1';
+    const tool = message({ kind: 'tool', source: call, secondaryBody: 'result' });
+    const ordinary = buildMessageRenderItems([tool]);
+    expect(expectType(ordinary[0], 'work_group').children).toMatchObject([
+      { type: 'tool_group', tools: [{ secondaryBody: 'result' }] },
+    ]);
+    const update = { taskId: 'child', provider: 'acp', status: 'completed' } as const;
+    const linked = buildMessageRenderItems([tool], {}, new Map([['t1', update]]));
+    expect(expectType(linked[0], 'work_group').children).toMatchObject([{ type: 'agent_task', update }]);
+  });
+
   it('renders a Task tool-call as an agent_task card linked to its live update by toolUseId', () => {
     const toolCall = source('task-tool', { toolName: 'Task', input: { description: 'Audit mobile parity', prompt: 'go' } }, 1);
     toolCall.toolUseId = 'tu-1';

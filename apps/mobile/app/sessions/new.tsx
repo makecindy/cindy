@@ -141,6 +141,7 @@ import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
+import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import {
@@ -443,7 +444,7 @@ import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoiding
 import { useComposerResize } from '@/session/useComposerResize';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import {
-  insertVoiceTranscriptDraftWithRange,
+  resolveVoiceDraftAtFinish,
   isMobileVoiceMicPermissionError,
   mobileVoiceMicPermissionError,
   mobileVoiceRealtimeAudioUnavailableError,
@@ -792,9 +793,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   newSessionPreferencesRef.current = newSessionPreferences;
   const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
-  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(
-    () => initialNewSessionPreferences.current !== null,
-  );
+  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(() => newSessionPreferences !== null);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const defaultDeviceScopeKey = [
     auth.deviceId ?? '',
@@ -829,7 +828,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
-  const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
+  const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId, { allowRetainedDisplay: true });
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
@@ -1315,13 +1314,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
     noteRestoredVoiceDictation(saved);
   }, [firstMessageStore, noteRestoredVoiceDictation, setFirstMessageSelection]);
+  function removeCollabDraft() {
+    setCollabDraft(null);
+    editRecoveredDraft({ collabDraft: null });
+  }
   const leaveForeignOutboxRecovery = useCallback(() => {
     const record = outboxRecoveryRef.current;
     if (!record || record.accountId === getMobileAuthOwner().accountKey) return false;
     router.replace('/devices');
     return true;
   }, [router]);
-  const hasRecoveryInput = () => !!(outboxRecoveryRef.current
+  const hasRecoveryInput = () => !!(outboxRecoveryRef.current || collabDraft
     || firstMessageRef.current || attachmentsRef.current.length || hasAttachmentInput()
     || incomingShareReceivedRef.current || userTouchedDeviceRef.current
     || userTouchedRuntimeRef.current || userTouchedWorkspaceRef.current);
@@ -1335,6 +1338,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     onRestore: (record) => {
       outboxRecoveryRef.current = record;
       userTouchedDeviceRef.current = true;
+      if (record.creation.collabDraft) {
+        collabDraftTargetRef.current = orcaCollabDraftTargetKey(
+          record.deviceId,
+          record.creation.draft.workspaceKind,
+          record.creation.draft.workingDir,
+        );
+        setCollabDraft(record.creation.collabDraft);
+      }
       restoreCreationDraft(record.creation.draft,
         creationEditorAttachments(record),
         { enabled: record.creation.planModeArm, restorePermissionMode: record.creation.restorePermissionMode },
@@ -1894,6 +1905,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
     && !activePluginEngineRaw;
   const creationPending = runtimePending || recoveredPluginEnginePending;
+  const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
   useEffect(() => {
@@ -2296,7 +2308,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [safeAreaInsets.top, windowDimensions.height],
   );
   const composerIncomingImageCount = pendingUploads.filter((item) => item.kind === 'image').length + pastePlaceholderCount;
-  const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const composerImageCount = attachments.filter((item) => item.category === 'image').length + composerIncomingImageCount;
   const { active: composerImageHoldActive, collapse: collapseComposerImages } = useComposerImageExpansion(composerImageCount, imageSelectionRevision);
   const composerCardMaxHeight = Math.max(COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT, windowDimensions.height
@@ -2332,6 +2343,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
+    initialAttachments: typeof attachments;
+    initialUploadCount: number;
     initialSelection: { start: number; end: number };
     insertedRange?: { start: number; end: number; text: string };
   } | null>(null);
@@ -2343,22 +2356,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const rawSelection = firstMessageSelectionRef.current;
     holdToTalkDraftSnapshotRef.current = {
       initialDraft,
+      initialAttachments: attachmentsRef.current,
+      initialUploadCount: getPendingUploadCount(),
       initialSelection: {
         start: Math.max(0, Math.min(initialDraft.length, rawSelection.start)),
         end: Math.max(0, Math.min(initialDraft.length, rawSelection.end)),
       },
     };
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
-    const fallbackDraft = firstMessageRef.current;
-    const snapshot = holdToTalkDraftSnapshotRef.current ?? {
-      initialDraft: fallbackDraft,
-      initialSelection: { start: fallbackDraft.length, end: fallbackDraft.length },
-    };
-    const merged = insertVoiceTranscriptDraftWithRange(
-      snapshot.initialDraft,
-      action.text,
-      snapshot.initialSelection,
+    const snapshot = holdToTalkDraftSnapshotRef.current;
+    if (!snapshot) return;
+    const merged = resolveVoiceDraftAtFinish(
+      snapshot,
+      firstMessageRef.current,
+      action,
+      snapshot.initialAttachments !== attachmentsRef.current
+        || snapshot.initialUploadCount !== getPendingUploadCount(),
     );
     if (!merged.insertion) return;
     holdToTalkDraftSnapshotRef.current = {
@@ -2366,7 +2380,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       insertedRange: merged.insertion,
     };
     const end = merged.insertion.end;
-    holdToTalkCreatePendingRef.current = action.type === 'send' ? merged.draft : null;
+    holdToTalkCreatePendingRef.current = merged.shouldSend ? merged.draft : null;
     patchDraft({ firstMessage: merged.draft });
     voiceDictationMarks.mark(NEW_SESSION_VOICE_DICTATION_SCOPE);
     firstMessageSelectionRef.current = { start: end, end };
@@ -2374,7 +2388,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
+  }, [composerPillOpen.onCollapsedPress, getPendingUploadCount, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
     failedVoiceRetry,
@@ -4669,7 +4683,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           exitAccessibilityLabel={t('session.collab.draftRemove')}
           icon={<UsersRound color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
           label={t('session.collab.draftChip')}
-          onExit={() => setCollabDraft(null)}
+          onExit={removeCollabDraft}
           onPress={() => {
             openCollabDraftForm();
             setContextSheetOpen(true);
@@ -4714,7 +4728,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               routed={Boolean(activeDraftSourceRouteId)}
             />
           ) : null
-        ) : activeSourceProvider ? (
+        ) : hasResolvedDraftModel && activeSourceProvider ? (
           <MobileModelIconMark
             color={colors.textSecondary}
             icon={catalogModel?.icon}
@@ -4733,7 +4747,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             effortTestID="newSession.effortIndicator"
             errorTone={Boolean(draftModelWarning)}
             fallbackFastOn={!activePluginEngine && !effectiveModelGroupId
-              ? (remoteAgentPick ? remoteAgentPick.fastMode : triggerFastOn)
+              ? (remoteAgentPick ? remoteAgentPick.fastMode : hasResolvedDraftModel && triggerFastOn)
               : false}
             label={composerEffortShortcut ? splitBaseLabel : pillModelSummary}
             leading={pillLeading}
@@ -4932,6 +4946,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [attachments, mediaAssetAttachments]);
   const resolveComposerMedia = useBotGroupRemoteMedia(selectedDeviceId ?? "");
+  const pendingImagePreview = useComposerPendingImagePreview(
+    { attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId },
+    { resolveRemoteMedia: resolveComposerMedia },
+  );
   const newSessionDraftSyncPaused = Boolean(
     outboxRecoveryRef.current ||
       params.recoverySessionId ||
@@ -5415,7 +5433,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ? { originalWorkingDir: effectiveDraft.workingDir, worktree: worktreeCreationIntent }
                   : {}),
                 ...(modelRouteIntent ? { modelRoute: modelRouteIntent } : {}),
-                ...(orcaEnable ? { orcaEnable } : {}),
+                ...(orcaEnable ? { orcaEnable, collabDraft } : {}),
               },
               item: buildOutboxItem({
                 clientId: fastClientId,
@@ -5606,6 +5624,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         prePlanPermissionModeRef,
         planModeCapability,
         planModeDraftOn,
+        collabDraft,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,
@@ -7612,6 +7631,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               collabForm.remember(collabForm.submission);
               collabDraftTargetRef.current = collabTargetKey;
               setCollabDraft(collabForm.submission);
+              editRecoveredDraft({ collabDraft: collabForm.submission });
               setContextSheetView('main');
               setContextSheetOpen(false);
             }}
@@ -7747,7 +7767,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   icon={<X color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
                   label={t('session.collab.draftRemove')}
                   onPress={() => {
-                    setCollabDraft(null);
+                    removeCollabDraft();
                     setContextSheetView('main');
                   }}
                   testID="newSession.collabDraftRemove"
@@ -7926,7 +7946,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             }
             : { remote: undefined }),
         }}
-        activeModelId={remoteAgentPick?.model ?? draft.model}
+        activeModelId={remoteAgentPick?.model ?? (hasResolvedDraftModel ? draft.model : '')}
         activePermissionMode={displayPermissionMode}
         agentKind={draft.agentKind}
         apiKeyStatus={deviceApiKeyStatus}
@@ -7955,7 +7975,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         providers={deviceProviders.providers}
         selectedEffort={remoteAgentPick?.effort ?? draft.effort}
         selectedFastMode={remoteAgentPick?.fastMode ?? draft.fastMode}
-        selectedProviderId={remoteAgentPick ? remoteAgentPick.providerId : draft.providerId}
+        selectedProviderId={remoteAgentPick ? remoteAgentPick.providerId : hasResolvedDraftModel ? draft.providerId : null}
         testID="newSession.modelSheet"
         visible={modelSheetOpen}
       />
@@ -8032,7 +8052,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {pendingImagePreview.host}
       <ComposerAttachmentPreview
         attachments={attachments}
-        images={composerGalleryImages}
+        images={composerGalleryImages} temporary={pendingImagePreview.temporary}
         selectedId={composerPreviewAttachmentId}
         annotation={composerAnnotations.trayAnnotation}
         resolveRemoteMedia={resolveComposerMedia}
@@ -8528,7 +8548,7 @@ function NewSessionComposerInput({
     || voiceState === 'listening'
     || voiceState === 'submitting'
     || voiceState === 'refining';
-  const canCreate = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
+  const canSubmitDraft = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
     && !creationPending
     && !creating
     && !voiceIsProcessing
@@ -8624,6 +8644,7 @@ function NewSessionComposerInput({
     hybridDriver: holdToTalkHybridDriver,
     testID: 'newSession.holdToTalk',
   });
+  const canCreate = canSubmitDraft && holdToTalk.pendingSend == null;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
   const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
@@ -8674,9 +8695,9 @@ function NewSessionComposerInput({
 
   useEffect(() => {
     const pending = holdToTalkCreatePendingRef.current;
-    if (pending === null || firstMessage !== pending) return;
+    if (pending === null) return;
     holdToTalkCreatePendingRef.current = null;
-    void create();
+    if (firstMessage === pending) void create();
   }, [create, firstMessage, holdToTalkCreatePendingRef]);
 
   const renderCreateButton = () => (
@@ -8818,6 +8839,7 @@ function NewSessionComposerInput({
 
   return (
     <>
+      {holdToTalk.pendingSend != null && <VoiceSendPreview text={holdToTalk.pendingSend} />}
       {voiceStatusVisible ? (
         <View style={styles.voiceStatusRow}>
           <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
