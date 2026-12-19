@@ -179,11 +179,12 @@
       "apps/desktop/src/preload/cloudLoginWindowPreload.ts": 4,
       "apps/desktop/src/preload/deviceTerminalPreload.ts": 5,
       "apps/desktop/src/preload/microphonePermissionSnapshot.ts": 1,
-      "apps/desktop/src/preload/preload.ts": 28,
+      "apps/desktop/src/preload/preload.ts": 20,
       "apps/desktop/src/preload/remoteDesktopViewerPreload.ts": 5,
       "apps/desktop/src/preload/resourceUsagePreload.ts": 4,
       "apps/desktop/src/preload/screenshotPageBridge.ts": 3,
       "apps/desktop/src/preload/sidebarWindowPreload.ts": 7,
+      "apps/desktop/src/preload/voiceInputBridge.ts": 8,
       "apps/desktop/src/preload/voiceInputDataSnapshot.ts": 1,
       "apps/desktop/src/preload/workerPrefsOwnerScope.ts": 1
     },

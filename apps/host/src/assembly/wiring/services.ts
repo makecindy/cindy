@@ -101,7 +101,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
@@ -1182,6 +1182,9 @@ export function batchThreeSources(s: BatchSource, source: {
         const manifest = parseClientEndpointManifest(fs.readFileSync(file, 'utf8'));
         return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
       },
+    },
+    deviceTraffic: {
+      log: s.hostLog,
     },
   };
 }
