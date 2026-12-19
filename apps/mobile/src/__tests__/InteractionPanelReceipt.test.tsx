@@ -1042,6 +1042,39 @@ it.each([true, false])('preserves edited plan and feedback through rejected rece
   expect(readPlanReviewDraft(requestId)).toBeNull();
 });
 
+it.each(['  改成只读，不要写入  ', '   ', ''])('uses the last plan feedback before a same-batch submit: %j', async (latest) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'plan_review', requestId, plan: '# Plan',
+  } }]);
+  await act(async () => root.render(<Harness />));
+  await click('interaction.plan.feedbackButton');
+  await type('interaction.plan.feedbackInput', '先写入');
+  resolveInteraction.mockResolvedValueOnce({ accepted: false });
+  evidence.keyboardDismiss.mockClear();
+  await act(async () => {
+    const input = host.querySelector<HTMLTextAreaElement>('[data-testid="interaction.plan.feedbackInput"]')!;
+    input.value = latest;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector<HTMLButtonElement>('[data-testid="interaction.plan.submitFeedbackButton"]')!.click();
+  });
+  if (!latest.trim()) {
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    expect(evidence.keyboardDismiss).not.toHaveBeenCalled();
+  } else {
+    expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, expect.objectContaining({
+      kind: 'plan_review', behavior: 'deny', reason: latest.trim(),
+    }));
+  }
+  expect(readPlanReviewDraft(requestId)?.feedback).toBe(latest);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="interaction.plan.feedbackInput"]')?.value).toBe(latest);
+  if (latest.trim()) {
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.plan.submitFeedbackButton');
+    expect(resolveInteraction.mock.calls[1]).toEqual(resolveInteraction.mock.calls[0]);
+    expect(readPlanReviewDraft(requestId)).toBeNull();
+  }
+});
+
 it.each([false, true])('restores the last answer after a rejected receipt and clears it after retry (companion=%s)', async (companion) => {
   let reply!: (receipt: { accepted: boolean }) => void;
   resolveInteraction.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
