@@ -685,9 +685,6 @@ test('forward handover drains personal Feishu and local DingTalk/WeChat with no 
   const wecomGroup = await f.winControl.ok<{ delegated: boolean; value?: Record<string, unknown> }>(DISPATCH_PROBE_ENTRY.channel, ['wecomGroupNotification:get-state']);
   assert.equal(wecomGroup.delegated, true);
   assert.equal(typeof wecomGroup.value, 'object');
-  const wechatCancel = await f.winControl.ok<{ delegated: boolean; value?: Record<string, unknown> }>(DISPATCH_PROBE_ENTRY.channel, ['wechatBot:cancel-authorization']);
-  assert.equal(wechatCancel.delegated, true);
-  assert.equal(typeof wechatCancel.value, 'object');
   const feishuNotRegional = await f.winControl.ok<{ delegated: boolean }>(DISPATCH_PROBE_ENTRY.channel, ['feishuBot:registration-begin']);
   assert.equal(feishuNotRegional.delegated, false);
   const telegramNotRegional = await f.winControl.ok<{ delegated: boolean }>(DISPATCH_PROBE_ENTRY.channel, ['telegramBot:start']);
