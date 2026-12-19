@@ -4991,6 +4991,32 @@ describe('mobile group threads', () => {
     expect(renderExport(buddy)).toBe('咪咪Visible card');
   });
 
+  it('cancels Android image selection instead of leaving the topic after a tablet resize', async () => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    const previous = h.window;
+    const topic = threadGroup({ messages: [rootMessage(), message('reply', 2, { threadRootId: rootId, content: 'Reply' })] });
+    try {
+      h.window = { ...previous, width: 1180, height: 820 };
+      await render(topic, 'ready', rootId, '');
+      await act(async () => h.row.onChangeText('Keep my draft'));
+      await openTopicMenu('reply');
+      await click('botGroup.thread.context.reply.action.image');
+      h.window = { ...previous, width: 680, height: 900 };
+      await render(topic, 'ready', rootId, '');
+      expect(shareSelectionStore.getSelectedIds()).toEqual(['reply']);
+      await act(async () => { expect(h.hardwareBack?.()).toBe(true); });
+      expect(h.replace).not.toHaveBeenCalled();
+      expect(h.leave).not.toHaveBeenCalled();
+      expect(byId('session.shareImage.bar')).toBeNull();
+      expect(shareSelectionStore.getSelectedIds()).toEqual([]);
+      expect(h.row.value).toBe('Keep my draft');
+      expect(h.sharedImage).not.toHaveBeenCalled();
+    } finally {
+      h.window = previous;
+    }
+  });
+
   it('restores selection when the system share sheet cannot open', async () => {
     h.chat.server = true;
     h.sharedImage.mockRejectedValueOnce(new Error('share unavailable'));
