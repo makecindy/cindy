@@ -810,10 +810,16 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
   await waitForChildReady(started);
   if (!started.ok) throw new Error('start should succeed');
   let pendingCallback: ((confirmed: boolean) => void) | undefined;
+  let attempts = 0;
   kill.mockClear();
-  kill.mockImplementation((_pid, _child, callback) => {
-    if (failure === 'missing callback') pendingCallback = callback;
-    else callback?.(failure === 'success without exit');
+  kill.mockImplementation((pid, child, callback, options) => {
+    attempts += 1;
+    if (attempts === 1) {
+      if (failure === 'missing callback') pendingCallback = callback;
+      else callback?.(failure === 'success without exit');
+      return;
+    }
+    kill.real(pid, child, callback, options);
   });
   try {
     const first = service.dispose();
@@ -825,7 +831,6 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(capture).not.toHaveBeenCalled();
     expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'settled' });
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
-    kill.mockImplementation(kill.real);
     await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
       { runId: started.runId, state: 'discarded' },
     ]), { timeout: 15_000 });
@@ -839,7 +844,6 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(kill).toHaveBeenCalledTimes(2);
   } finally {
     pendingCallback?.(false);
-    kill.mockImplementation(kill.real);
     await service.dispose();
     kill.restore();
   }

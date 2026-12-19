@@ -823,7 +823,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const capPoll = setInterval(() => {
         owner.checkScopeRelease();
         checkLogCap();
-        if ((disposed || outputCapped || timedOut || terminalWait) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
+        if (!disposal && (disposed || outputCapped || timedOut || terminalWait) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
           void requestTermination();
         }
         if (entry.terminalRecorded) return;
