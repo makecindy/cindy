@@ -133,15 +133,25 @@ export class McpAppView {
       }, sessionId, clientId,
       (message) => {
         if (this.disposed) return;
+        if (this.closing) {
+          if (
+            message.method === 'ui/resource-teardown' ||
+            (message.method === undefined && ('result' in message || 'error' in message) && !this.files?.hasTokens(message))
+          ) {
+            this.deliver(message);
+          }
+          return;
+        }
         const files = this.files;
         if (files) {
           this.delivery = this.delivery.then(async () => {
+            if (this.disposed || this.closing) return;
             const resolved = await files.resolve(message);
             if (!this.disposed && !this.closing) this.deliver(resolved);
           }).catch(() => {});
           return;
         }
-        if (!this.closing && hasExecutionComputerFile(message)) {
+        if (hasExecutionComputerFile(message)) {
           this.localFilesUnavailable();
           return;
         }
@@ -197,7 +207,7 @@ export class McpAppView {
   }
 
   private deliver(message: AppRpc): void {
-    if (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled') {
+    if (!this.closing && (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled')) {
       this.resultDelivered = true;
       this.scheduleMeasurementFallback();
     }
