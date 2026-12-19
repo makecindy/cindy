@@ -7,7 +7,6 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER,
@@ -103,6 +102,9 @@ async function pairedKey(instanceId: string) {
   ));
   return receiveHostWindowKey(instanceId, host);
 }
+
+type PickerEvent = Parameters<typeof invokeCardActionWithMailPicker>[0];
+type PickerWindow = NonNullable<ReturnType<NonNullable<Parameters<typeof installCardMailAttachmentPickerWindow>[0]>['window']>>;
 
 interface CardEventRecord {
   key: string;
@@ -440,8 +442,8 @@ async function createFixture(context: TestContext) {
         url: `file:///index.html${role === 'secondary' ? '?secondaryWindow=1' : ''}`,
       };
       const sender = { mainFrame: frame, isDestroyed: () => false };
-      const win = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
-      const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+      const win = { webContents: sender, isDestroyed: () => false } as unknown as PickerWindow;
+      const event = { sender, senderFrame: frame } as unknown as PickerEvent;
       const roles = createHostWindowRoles({
         main: () => (role === 'main' ? win : null),
         fromSender: () => win,
