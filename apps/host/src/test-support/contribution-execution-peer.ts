@@ -24,6 +24,7 @@ import type { User } from '../../../desktop/src/shared/authUser.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { CONTRIBUTION_HANDOFF_CHANNELS } from '../agent/wave4/plugin43/contributionHandoffSourceCore.js';
+import type { ContributionAccountPorts } from '../agent/wave4/plugin43/contributionAccountCore.js';
 import { createHostWindowKeyBinding, createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
 import { createHostAssemblyContext } from '../assembly/context.js';
 import { pluginAuthorFamily, type HostPluginAuthorAssemblyPorts } from '../assembly/plugin-author.js';
@@ -69,6 +70,8 @@ export interface ContributionBootOptions {
   wrapDeviceContext?: boolean;
   customFetch?: typeof globalThis.fetch;
   onManager?: (manager: ReturnType<typeof createHostGhostManager>) => Promise<void>;
+  account?: Pick<ContributionAccountPorts, 'session' | 'accountScoped'>;
+  routeLimit?: number;
   registerCleanup: (fn: () => Promise<unknown> | unknown) => void;
   state: ContributionFixtureState;
 }
@@ -261,6 +264,8 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
         pluginEndpoint: () => backendOrigin,
         authEndpoint: () => backendOrigin,
       }),
+      ...(opts.account ? { contributionAccount: { ...third.contributionAccount!, ...opts.account } } : {}),
+      ...(opts.routeLimit ? { contributionRouteLimit: opts.routeLimit } : {}),
       ...(opts.withExecution === false || opts.windowHandoff ? {} : {
         contributionExecution: {
           assertDesktopDrained() { assert.ok(state.drained, 'Desktop not drained'); },

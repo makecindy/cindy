@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { writeTestCindyPackage } from '../../../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { createGhostGateway } from '../../../../../desktop/src/main/mcp-integrations/ghost.js';
 import { installedGhostStoragePart } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { resolveHostRegion } from '../../../profile-path.mjs';
@@ -47,7 +48,7 @@ interface LiveSession {
   allowed: boolean;
 }
 
-export async function createSessionHarness(context: TestContext) {
+export async function createSessionHarness(context: TestContext, options: { routeLimit?: number } = {}) {
   const t = lifoCleanup(context);
   const backend = await httpDouble(context);
   const ownerId = 'fixture';
@@ -74,6 +75,8 @@ export async function createSessionHarness(context: TestContext) {
     afterFetch: async () => {}, beforeReply: async () => {},
   };
   let instanceId = '';
+  const sessions = new Map<string, LiveSession>();
+  const sessionObjects = new Map<string, { readonly instanceId: string }>();
   const boot = await bootContributionHostFixture({
     root, profile, importSource, tempDir, backendOrigin: backend.origin, ownerId,
     instancePrefix: 'host-session-', execChannel: 'test:contribution-session',
@@ -92,13 +95,20 @@ export async function createSessionHarness(context: TestContext) {
       assert.ok(!('rejection' in installed), JSON.stringify(installed));
       instanceId = installedGhostStoragePart(installed.ghost);
     },
+    ...(options.routeLimit ? { routeLimit: options.routeLimit } : {}),
+    account: {
+      session: id => sessionObjects.get(id),
+      accountScoped: id => [...sessions.entries()].some(([key, live]) => key.startsWith(`${id}/`) && live.allowed),
+    },
     registerCleanup: t.after, state,
   });
+  const database = () => getCurrentDbClientSnapshot()?.client ?? assert.fail('Expected the owner database');
 
-  const sessions = new Map<string, LiveSession>();
   const decisions: Decision[] = [];
   const confirmations: Array<{ sessionId: string; input: Record<string, unknown>; metadata: unknown }> = [];
   let onConfirm: () => void = () => {};
+  const { contributionAccountAllowed, ...contributionPorts } = createContributionSessionGatewayPorts(
+    () => boot.owners.sessionContribution(), (id, instance) => hostDeps.getLiveSessionGrantState(id, instance));
   const hostDeps = {
     getLiveSessionGrantState(id: string, instance: string) {
       const live = sessions.get(`${id}/${instance}`);
@@ -106,7 +116,7 @@ export async function createSessionHarness(context: TestContext) {
       return {
         permissionMode: live.permissionMode, remoteHostId: null,
         isCurrent: () => live.current,
-        contributionAccountAllowed: async () => live.allowed,
+        contributionAccountAllowed: contributionAccountAllowed(id, instance),
       };
     },
     async requestHostPermission(sessionId: string, _instance: string, request: { input: Record<string, unknown>; metadata?: unknown }) {
@@ -117,8 +127,7 @@ export async function createSessionHarness(context: TestContext) {
     },
   };
   const gateway = createGhostGateway({
-    ...createContributionSessionGatewayPorts(() => boot.owners.sessionContribution(),
-      (id, instance) => hostDeps.getLiveSessionGrantState(id, instance)),
+    ...contributionPorts,
     getGhostManager: () => boot.plugins.manager,
     t: boot.plugins.authorization.i18n.t,
   } as never);
@@ -126,11 +135,18 @@ export async function createSessionHarness(context: TestContext) {
     const sessionInstanceId = `${sessionId}-instance`;
     const live: LiveSession = { permissionMode, current: true, allowed: true };
     sessions.set(`${sessionId}/${sessionInstanceId}`, live);
+    sessionObjects.set(sessionId, { instanceId: sessionInstanceId });
+    const row = database().exec('INSERT OR IGNORE INTO sessions(id,created_at,updated_at,working_dir) VALUES (?,1,1,?)', [sessionId, root]);
     const deps = gateway.getCindyGhostsMcpDeps({ sessionId, sessionInstanceId, agentKind: 'claude-code', workingDir: root } as never,
       hostDeps as never);
-    const call = (input: Record<string, unknown>) => deps.communityContribution!(input as never) as Promise<Record<string, any>>;
+    const call = async (input: Record<string, unknown>) => {
+      await row;
+      return deps.communityContribution!(input as never) as Promise<Record<string, any>>;
+    };
     return {
       live,
+      replace: () => sessionObjects.set(sessionId, { instanceId: sessionInstanceId }),
+      restrict: () => database().exec('DELETE FROM sessions WHERE id = ?', [sessionId]),
       prepare: () => call({ action: 'prepare', ghostId: 'sample', namespace: 'local' }),
       submit: (id: string) => call({ action: 'submit', id }),
       status: (id: string) => call({ action: 'status', id }),

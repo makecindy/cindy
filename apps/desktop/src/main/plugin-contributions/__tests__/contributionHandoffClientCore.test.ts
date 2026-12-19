@@ -86,3 +86,26 @@ it('only a lost-handoff refusal hands writes back; other refusals keep the Host 
   expect(desktop.current().receipt?.documentId).toBe('doc-2');
   expect(peer.calls.filter(channel => channel.endsWith('handoff-return'))).toHaveLength(1);
 });
+
+it('a window that goes stale before the Host answers is refused as unavailable and keeps Desktop writes sealed', async () => {
+  const desktop = writers();
+  const client = createContributionHandoffClient({ writers: desktop, account: () => account });
+  const unavailable = { code: 'PERMISSION_DENIED', message: expect.stringContaining('Original Host window unavailable') };
+
+  const issueDropped = host();
+  await expect(client.ensure(window(), async (channel, arg) => {
+    if (channel === 'plugin-contributions:handoff-issue') return undefined;
+    return issueDropped.call(channel, arg);
+  })).rejects.toMatchObject(unavailable);
+  expect(desktop.current().state).toBe('open');
+
+  const acceptDropped = host();
+  await expect(client.ensure(window(), async (channel, arg) => {
+    if (channel === 'plugin-contributions:handoff-issue') return acceptDropped.call(channel, arg);
+    acceptDropped.calls.push(channel);
+    return undefined;
+  })).rejects.toMatchObject(unavailable);
+  expect(acceptDropped.calls).toEqual(['plugin-contributions:handoff-issue', 'plugin-contributions:handoff-accept',
+    'plugin-contributions:handoff-return']);
+  expect(() => desktop.enter()).toThrow('Contribution writes moved to the execution Host');
+});

@@ -15,6 +15,8 @@ import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/node
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
 import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
+import { createContributionSessionGatewayPorts } from './agent/wave4/plugin43/contributionSessionGatewayCore.ts';
+import { liveSessionContribution } from './assembly/wave4-contribution-live.ts';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
@@ -317,6 +319,7 @@ test('page tools accept a null task without changing task-bound context', async 
       return { callGhostTool: (...args) => completeTool(...args) };
     } }),
     pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
   };
   const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });

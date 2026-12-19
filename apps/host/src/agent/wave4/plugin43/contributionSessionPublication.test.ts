@@ -152,3 +152,73 @@ test('an upload whose receipt is lost is never sent again after the Host exits a
     t.diagnostic(`peer-reconcile pid=${next.pid} seed=${sf.seed} positive=${sf.positiveCount} maxMs=${sf.maxMs}`);
   }
 });
+
+test('the Host account check refuses a task without its own account record, a guest input and a replaced task before any write', async t => {
+  const f = await createSessionHarness(t);
+  const author = f.session('author', 'bypassPermissions');
+  const listed = await author.list();
+  assert.notEqual(listed.errorCode, 'PERMISSION_DENIED', 'the account gate admits the owner task');
+
+  await author.restrict();
+  assert.equal((await author.prepare()).errorCode, 'PERMISSION_DENIED', 'a task the account database does not know is refused');
+  assert.equal((await author.list()).errorCode, 'PERMISSION_DENIED');
+
+  const guest = f.session('guest', 'bypassPermissions');
+  guest.live.allowed = false;
+  assert.equal((await guest.prepare()).errorCode, 'PERMISSION_DENIED', 'a task whose input is not the account owner is refused');
+
+  const replaced = f.session('replaced');
+  const id = (await replaced.prepare()).result.preparedId as string;
+  f.decisions.push('allow');
+  f.onConfirm(() => replaced.replace());
+  const refused = await replaced.submit(id);
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  f.onConfirm(() => {});
+  assert.equal(f.prepares(), 0);
+  assert.equal(f.backend.uploads.length, 0);
+  assert.equal(f.commits(), 0);
+});
+
+type Harness = Awaited<ReturnType<typeof createSessionHarness>>;
+type Author = ReturnType<Harness['session']>;
+const midFlight: ReadonlyArray<readonly [string, (f: Harness, author: Author) => unknown]> = [
+  ['the task loses its account record', (_f, author) => author.restrict()],
+  ['the task is replaced', (_f, author) => author.replace()],
+  ['the account switches away and back', f => { f.boot.auth.switchAccount('someone-else'); f.boot.auth.switchAccount(f.ownerId); }],
+  ['the account signs out', f => f.boot.auth.signOut()],
+];
+for (const [name, revoke] of midFlight) {
+  test(`an accepted AI task submission stops before uploading when ${name} after the service prepares it`, async t => {
+    const f = await createSessionHarness(t);
+    const author = f.session('author', 'bypassPermissions');
+    const revoked: unknown[] = [];
+    f.backend.hooks.set('POST /api/plugin-contributions/prepare', () => { revoked.push(revoke(f, author)); });
+
+    const id = (await author.prepare()).result.preparedId as string;
+    assert.equal((await author.submit(id)).ok, true);
+    await f.tempEmpty();
+    await Promise.all(revoked);
+    assert.equal(f.prepares(), 1, 'the service saw the prepare before the account changed');
+    assert.equal(f.backend.uploads.length, 0, 'nothing is uploaded once the task account no longer matches');
+    assert.equal(f.commits(), 0);
+  });
+}
+
+test('a finished submission nobody polls is evicted once the route table is full instead of growing for the Host lifetime', async t => {
+  const f = await createSessionHarness(t, { routeLimit: 1 });
+  const author = f.session('author', 'bypassPermissions');
+
+  const first = (await author.prepare()).result.preparedId as string;
+  assert.equal((await author.submit(first)).ok, true);
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline && (f.backend.statusCalls < 1 || f.journal() === null || fs.readFileSync(f.journal()!, 'utf8') !== '[]'))
+    await new Promise<void>(resolve => setImmediate(resolve));
+  await f.tempEmpty();
+
+  const second = (await author.prepare()).result.preparedId as string;
+  assert.equal((await author.submit(second)).ok, true);
+  const evicted = await author.status(first);
+  assert.equal(evicted.ok, false, `the unpolled finished route is evicted: ${JSON.stringify(evicted)}`);
+  assert.equal((await f.settled(author, second)).operation?.status, 'succeeded');
+  assert.equal(f.commits(), 2);
+});

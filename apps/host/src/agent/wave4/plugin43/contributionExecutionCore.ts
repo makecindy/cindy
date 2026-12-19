@@ -8,6 +8,7 @@ import type { HostTaskWriteAdmissionDeps } from '../../provisional-session-commi
 import type { HostPluginContribPorts, HostPluginContribRuntime } from '../pluginContribRuntime.js';
 import type { ContributionReleaseView } from '../../../../../desktop/src/shared/pluginContributions.js';
 import type { RemotePluginManagementDeps } from '../../../../../desktop/src/main/cindy-brain/remotePluginManagement.js';
+import { captureContributionAccount, type ContributionAccountCheck, type ContributionAccountPorts } from './contributionAccountCore.js';
 import { createContributionDeviceOrigins } from './contributionDeviceOriginCore.js';
 import { createContributionSessionOrigins, type ContributionSessionCaller, type ContributionSessionConfirmation } from './contributionSessionOriginCore.js';
 import { createContributionOwnerCore } from './contributionOwnerCore.js';
@@ -48,6 +49,8 @@ export interface ContributionExecutionPorts {
   pluginSource(): Pick<HostPluginContribPorts, 'session' | 'ownerScopeKey' | 'ownerDataDir' | 'manager'>;
   life: AbortSignal;
   sendWindow?: (registration: DocumentRegistration, channel: string, payload: unknown) => boolean;
+  account?: ContributionAccountPorts;
+  routeLimit?: number;
 }
 
 function unavailable(): never {
@@ -59,6 +62,7 @@ export type ContributionDevicePublication = NonNullable<RemotePluginManagementDe
 export interface ContributionSessionPublication {
   ownerKey(): string;
   assertOwner(owner: string): void;
+  accountAllowed(sessionId: string, sessionInstanceId: string): ContributionAccountCheck | undefined;
   prepare(session: ContributionSessionCaller, instanceId: string): Promise<unknown>;
   summary(session: ContributionSessionCaller, preparedId: string): unknown;
   submit(session: ContributionSessionCaller, preparedId: string, confirmed: ContributionSessionConfirmation): Promise<unknown>;
@@ -164,6 +168,7 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
   };
   const owner = createContributionOwnerCore({
     transfers,
+    routeLimit: ports.routeLimit,
     authority: ports.authority,
     device: createContributionDeviceOrigins(originPorts),
     session: createContributionSessionOrigins(originPorts),
@@ -240,6 +245,11 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
       assertOwner(key) {
         if (retired || executionLife.signal.aborted) unavailable();
         ports.runtime().prepared.assertContributionOwner(key);
+      },
+      accountAllowed(sessionId, sessionInstanceId) {
+        const live = () => !retired && !executionLife.signal.aborted;
+        const check = live() ? captureContributionAccount(ports.account, sessionId, sessionInstanceId) : undefined;
+        return check && (async acceptedOperation => live() && await check(acceptedOperation) && live());
       },
       prepare: (session, instanceId) => owner.session.prepare(session, instanceId),
       summary: (session, preparedId) => owner.session.summary(session, preparedId),

@@ -122,7 +122,9 @@ export function createContributionOwnerCore(ports: {
   writer(): Writer | null;
   device?: Origins;
   session?: ReturnType<typeof createContributionSessionOrigins>;
+  routeLimit?: number;
 }) {
+  const routeLimit = ports.routeLimit ?? 256;
   const drafts = new WeakMap<object, Map<string, Draft>>();
   const deviceRoutes = new Map<string, {
     peer: string; settled: boolean; owned(): void; status(): ContributionTransferView; cancel(): void;
@@ -149,6 +151,27 @@ export function createContributionOwnerCore(ports: {
     return work;
   }
 
+  function routeFinished(route: { settled: boolean; status(): ContributionTransferView }) {
+    if (route.settled) return true;
+    try {
+      const view = route.status();
+      route.settled = view.stage === 'complete' && (!view.operation || terminal(view.operation.status));
+    } catch {}
+    return route.settled;
+  }
+
+  function expireDrafts() {
+    const now = Date.now();
+    for (const [id, item] of [...unstarted]) {
+      if (item.draft.expiresAt > now || item.draft.started || item.draft.starting) continue;
+      item.draft.detach();
+      if (item.table.get(id) === item.draft) item.table.delete(id);
+      unstarted.delete(id);
+      deviceDrafts.delete(id);
+      void releaseArtifact(item.runtime, id);
+    }
+  }
+
   function track<T>(work: () => Promise<T>): Promise<T> {
     assertActive();
     const promise = work();
@@ -159,6 +182,7 @@ export function createContributionOwnerCore(ports: {
 
   function capture(ctx: HostIpcHandlerContext, publishing: boolean): Request {
     assertActive();
+    expireDrafts();
     ports.device?.sweep();
     ports.session?.sweep();
     if (getDeviceLinkInvokeContext() || ctx.caller !== 'local' || !ctx.callerDocument) unavailable();
@@ -197,6 +221,7 @@ export function createContributionOwnerCore(ports: {
 
   function captureSource(origins: Origins | undefined, caller: ContributionDeviceCaller, publishing: boolean): Request {
     assertActive();
+    expireDrafts();
     const origin = (origins ?? unavailable()).capture(caller);
     const { runtime, link, admit, delivery } = origin;
     const writer = ports.writer() ?? unavailable();
@@ -229,8 +254,8 @@ export function createContributionOwnerCore(ports: {
         scope: { registration: link },
         contribution(id, guard) {
           if (deviceRoutes.has(id)) unavailable();
-          if (deviceRoutes.size >= 256) {
-            const oldest = [...deviceRoutes].find(([, route]) => route.settled);
+          if (deviceRoutes.size >= routeLimit) {
+            const oldest = [...deviceRoutes].find(([, route]) => routeFinished(route));
             if (oldest) deviceRoutes.delete(oldest[0]);
           }
           deviceRoutes.set(id, {
@@ -312,7 +337,7 @@ export function createContributionOwnerCore(ports: {
         grant.assertDeliveryCurrent();
       });
   }
-  function submit(request: Capture, raw: unknown) {
+  function submit(request: Capture, raw: unknown, assertCaller?: () => Promise<void>) {
       return track(async () => {
         const { origin, current, draft, id, runtime, grant, writer, table } = owned(request, raw);
         const api = runtime.contributions;
@@ -439,7 +464,8 @@ export function createContributionOwnerCore(ports: {
           const claim = claims.get(draft.ghostId)!;
           let preAdmissionRejected = false;
           try {
-            const started = await api.submitContribution(id, reconcile, {
+            const checks = [reconcile, assertCaller].filter(check => check !== undefined);
+            const started = await api.submitContribution(id, checks.length ? async () => { for (const check of checks) await check(); } : undefined, {
               assertCurrent() { live(); grant.assertCurrent(); writer.assertInstallationReadable(draft.ghostId); },
               assertDeliveryCurrent() { live(); grant.assertDeliveryCurrent(); },
             }, {
@@ -483,7 +509,8 @@ export function createContributionOwnerCore(ports: {
         return result;
       },
       async submit(caller: ContributionDeviceCaller, raw: unknown,
-        confirm?: (summary: ReturnType<HostPluginContribRuntime['prepared']['getPreparedContribution']>['summary']) => void) {
+        confirm?: (summary: ReturnType<HostPluginContribRuntime['prepared']['getPreparedContribution']>['summary']) => void,
+        assertCaller?: () => Promise<void>) {
         (origins ?? unavailable()).assertSource(caller);
         const id = key.safeParse(raw);
         try {
@@ -491,7 +518,7 @@ export function createContributionOwnerCore(ports: {
             const request = captureSource(origins, caller, publishing);
             if (confirm && id.success) confirm(request.runtime.prepared.getPreparedContribution(id.data).summary);
             return request;
-          }, raw);
+          }, raw, assertCaller);
         } catch (error) {
           if (id.success) await release(caller.peer, id.data);
           throw error;
@@ -571,7 +598,7 @@ export function createContributionOwnerCore(ports: {
         return sourceApi(sessions, 'ai').submit(caller, id, summary => {
           if (summary.ghostId !== confirmed.ghostId || summary.version !== confirmed.version || summary.sha256 !== confirmed.sha256)
             throwIpcError('CONTRIBUTION_REVISION_STALE', 'The confirmed contribution changed; prepare it again');
-        });
+        }, session.assertAccepted);
       },
       status(session: ContributionSessionCaller, raw: unknown) {
         const sessions = ports.session ?? unavailable();

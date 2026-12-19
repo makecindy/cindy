@@ -19,6 +19,10 @@ export interface ContributionHandoffClientPorts {
   account(): { accountDigest: string; profile: string };
 }
 
+function windowUnavailable(): never {
+  throwIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
+}
+
 export function createContributionHandoffClient(ports: ContributionHandoffClientPorts) {
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -51,11 +55,15 @@ export function createContributionHandoffClient(ports: ContributionHandoffClient
     window.assertCurrent();
     if (holds(window)) return;
     if (!await release(window, call)) throwIpcError('PRECONDITION_FAILED', 'Contribution writes are still held by another Host');
-    const grant = issued.parse(await call('plugin-contributions:handoff-issue'));
+    const challenge = await call('plugin-contributions:handoff-issue');
+    if (challenge === undefined) windowUnavailable();
+    const grant = issued.parse(challenge);
     if (grant.instance !== window.binding().instance) throwIpcError('PRECONDITION_FAILED', 'Contribution Host changed');
     const receipt = await ports.writers.seal(window, ports.account(), grant.challenge);
-    if (accepted.parse(await call('plugin-contributions:handoff-accept', receipt)).accepted) return;
+    const decision = await call('plugin-contributions:handoff-accept', receipt);
+    if (decision !== undefined && accepted.parse(decision).accepted) return;
     await reclaim(call).catch(() => false);
+    if (decision === undefined) windowUnavailable();
     throwIpcError('PRECONDITION_FAILED', 'Contribution Host refused the writer handoff');
   }
 

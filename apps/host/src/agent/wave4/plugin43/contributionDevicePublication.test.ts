@@ -319,3 +319,20 @@ test('an unknown commit result keeps the ledger, never resends, and a late Host 
     t.diagnostic(`peer-reconcile pid=${next.pid} seed=${sf.seed} positive=${sf.positiveCount} maxMs=${sf.maxMs}`);
   }
 });
+
+test('an expired phone draft is released by the Host when another device triggers the cleanup', async t => {
+  const f = await createDeviceHarness(t);
+  const phone = f.device(PHONE);
+  const tablet = f.device(TABLET);
+
+  const expiring = (await phone.prepare()).preview;
+  assert.ok(expiring?.preparedId);
+  await f.tempCount(1, 'the phone holds one prepared artifact');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 31 * 60_000 });
+  await tablet.snapshot();
+  t.mock.timers.reset();
+  await f.tempEmpty();
+  await assert.rejects(phone.submit(expiring.preparedId), /no longer available/);
+  assert.equal(f.prepares(), 0);
+  assert.equal(f.backend.uploads.length, 0);
+});

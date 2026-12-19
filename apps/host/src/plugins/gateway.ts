@@ -200,6 +200,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     pluginFiles: runtime.files,
   });
   apps.setMcpAppsHost(host);
+  const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
+    createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -226,8 +229,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
-    ...createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
-      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId)),
+    contributionSource, contributionOwnerKey, assertContributionOwner,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
@@ -237,7 +239,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
       return { ...snapshot, permissionMode: permissionModeOrAsk(snapshot.permissionMode), isCurrent: () => runtime.current() && !snapshot.planModeEnabled
-        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true };
+        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true,
+      contributionAccountAllowed: contributionAccountAllowed(id, instanceId) };
     },
   };
   registry.setPluginPageToolRunner(async (grant, args, signal) => {

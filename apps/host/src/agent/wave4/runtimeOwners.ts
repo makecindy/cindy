@@ -1,4 +1,5 @@
 import { createContributionExecutionBridge, isContributionExecutionChannel, type ContributionExecutionSource } from './plugin43/contributionExecutionCore.js';
+import type { ContributionAccountPorts } from './plugin43/contributionAccountCore.js';
 import { createContributionHandoffSource, isContributionHandoffChannel } from './plugin43/contributionHandoffSourceCore.js';
 import { createPluginReviewSource } from './plugin43/reviews.js';
 import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
@@ -1375,6 +1376,8 @@ export interface BatchThreePorts {
   publisherTransfers?: PluginPublisherTransferSource;
   contributionExecution?: ContributionExecutionSource;
   contributionHandoff?: { windowKey(): KeyObject | undefined; onTransfers?: ContributionExecutionSource['onTransfers'] };
+  contributionAccount?: ContributionAccountPorts;
+  contributionRouteLimit?: number;
   groupEntry: GroupEntryPort;
   groupReads?: Pick<HostBotGroupReadPorts, 'endpoint' | 'chatHistoryStore'>;
   reads: Pick<ChatServerReadsPorts, 'request' | 'log' | 'untitledAttachment'> & {
@@ -1560,6 +1563,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     runtime: publisher,
     pluginSource,
     life,
+    account: input.contributionAccount,
+    routeLimit: input.contributionRouteLimit,
     sendWindow(registration, channel, payload) {
       const send = roles.get(registration)?.send;
       if (!send) return false;

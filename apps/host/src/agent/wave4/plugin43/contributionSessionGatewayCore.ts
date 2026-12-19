@@ -56,5 +56,7 @@ export function createContributionSessionGatewayPorts(
     contributionSource: source,
     contributionOwnerKey: () => current().ownerKey(),
     assertContributionOwner: (owner: string) => current().assertOwner(owner),
+    contributionAccountAllowed: (sessionId: string, sessionInstanceId: string) =>
+      executor()?.accountAllowed(sessionId, sessionInstanceId),
   };
 }
