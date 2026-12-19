@@ -11,7 +11,12 @@ export const pluginUiFamily = {
   family: 'plugin-ui',
   ports: { subscribePluginUi: 'lazy' },
   resultFields: {
-    [PLUGIN_UI_NATIVE_INTEREST]: { result: { updates: 'required' } },
+    [PLUGIN_UI_NATIVE_INTEREST]: {
+      result: { updates: 'required' },
+      'result.updates[]': { key: 'required', revision: 'required', state: 'required' },
+      'result.updates[].state': { disabled: 'optional', items: 'optional', title: 'optional', value: 'optional', visible: 'optional' },
+      'result.updates[].state.items[]': { disabled: 'optional', icon: 'optional', id: 'required', title: 'required', visible: 'optional' },
+    },
   },
   bind: ctx => ({
     [PLUGIN_UI_NATIVE_INTEREST]: (args, request) => ctx.subscribePluginUi(args, request),
