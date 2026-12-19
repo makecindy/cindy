@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, searchCompanionRooms } from '../room.js';
+import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, readRoomMessage, searchCompanionRooms } from '../room.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
 
@@ -294,8 +294,10 @@ describe('readRecentRoomMessages', () => {
     expect(complete.messages).toHaveLength(40);
   });
 
-  it('stops after crossing sinceCreatedAt in incremental mode and filters out older rows', async () => {
-    const rows = Array.from({ length: 250 }, (_, i) => message(250 - i, now - i * 60_000));
+  it('scans within maxPages without stopping early at out-of-order backfilled timestamps in incremental mode', async () => {
+    const backfilledPage1 = Array.from({ length: 100 }, (_, i) => message(200 - i, now - (90 + i) * dayMs));
+    const recentPage2 = Array.from({ length: 6 }, (_, i) => message(100 - i, now - i * 60_000));
+    const rows = [...backfilledPage1, ...recentPage2];
     const { api, calls } = fakeApi((route) => {
       const before = /before=(\d+)/.exec(route)?.[1];
       return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
@@ -305,9 +307,40 @@ describe('readRecentRoomMessages', () => {
       sinceCreatedAt: now - 5 * 60_000,
       maxPages: 5,
     });
-    expect(calls).toHaveLength(1);
-    expect(result.hasMoreOlder).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(result.hasMoreOlder).toBe(false);
     expect(result.truncated).toBe(false);
-    expect(result.messages.map(m => m.seq)).toEqual(['245', '246', '247', '248', '249', '250']);
+    expect(result.messages.map(m => m.seq)).toEqual(['95', '96', '97', '98', '99', '100']);
+
+    const deepRows = Array.from({ length: 300 }, (_, i) => message(300 - i, now - (90 + i) * dayMs));
+    const { api: deepApi, calls: deepCalls } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return deepRows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+    });
+    const truncated = await readRecentRoomMessages(deepApi, 'room', 'bot', {
+      maxMessages: 200,
+      sinceCreatedAt: now - 5 * 60_000,
+      maxPages: 2,
+    });
+    expect(deepCalls).toHaveLength(2);
+    expect(truncated.hasMoreOlder).toBe(true);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.messages).toEqual([]);
+  });
+
+  it('readRoomMessage distinguishes found, missing, and gone responses and rethrows transient errors', async () => {
+    const target = message(42, now);
+    const { api } = fakeApi((route) => {
+      if (route === '/conversations/room/messages/m42') return target;
+      if (route === '/conversations/room/messages/mismatch') return { ...target, id: 'other' };
+      if (route === '/conversations/room/messages/missing') throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+      if (route === '/conversations/room/messages/gone') throw Object.assign(new Error('GONE'), { status: 410 });
+      throw Object.assign(new Error('SERVER_ERR'), { status: 503 });
+    });
+    expect(await readRoomMessage(api, 'room', 'm42')).toEqual({ status: 'found', message: target });
+    expect(await readRoomMessage(api, 'room', 'mismatch')).toEqual({ status: 'missing' });
+    expect(await readRoomMessage(api, 'room', 'missing')).toEqual({ status: 'missing' });
+    expect(await readRoomMessage(api, 'room', 'gone')).toEqual({ status: 'gone' });
+    await expect(readRoomMessage(api, 'room', 'err')).rejects.toThrow('SERVER_ERR');
   });
 });

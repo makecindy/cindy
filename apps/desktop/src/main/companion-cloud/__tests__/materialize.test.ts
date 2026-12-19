@@ -999,4 +999,31 @@ describe('skill files on take-over', () => {
     expect(local.host.insertHistory).not.toHaveBeenCalled();
     expect(state.bot(actor.externalId)).toBeNull();
   });
+
+  it('imports newer incremental messages even when preceded by a full page of backfilled older rows', async () => {
+    const now = 1_800_000_000_000;
+    const backfilled = Array.from({ length: 100 }, (_, i) =>
+      roomMessage(`old-${200 - i}`, 200 - i, 'human', 'backfilled old', now - (90 + i) * 86_400_000));
+    const fresh = [
+      roomMessage('report-new', 100, actor.id, 'private report', now - 30_000),
+      roomMessage('recent-user', 99, 'human', 'recent question', now - 60_000),
+    ];
+    const { api } = cloud([profilePref], [...backfilled, ...fresh]);
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'incremental',
+      sinceCreatedAt: now - 600_000,
+    });
+    expect(outcome.inserted).toBe(2);
+    expect(outcome.hasMoreOlder).toBe(false);
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:recent-user',
+      'cloud-history:report-new',
+    ]);
+  });
 });

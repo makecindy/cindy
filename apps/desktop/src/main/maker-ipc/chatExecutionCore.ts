@@ -1572,7 +1572,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const reportId = masked.privateReportId, bot = localBot(actorId);
       if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId && !importingMaskReports.has(actorId)) {
         importingMaskReports.add(actorId);
-        void ports.companion.receivePrivateReport(bot.id).then(imported => {
+        void ports.companion.receivePrivateReport(bot.id, reportId).then(imported => {
           if (imported && current()) importedMaskReports.set(actorId, reportId);
         }).catch(() => undefined).finally(() => importingMaskReports.delete(actorId));
       }
