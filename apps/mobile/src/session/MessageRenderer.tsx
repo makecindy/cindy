@@ -9684,8 +9684,8 @@ function DiffPayloadBody({
     loadPreview();
   }, [loadPreview]);
 
-  return (
-    <View style={styles.payloadBody} testID="message.diffPayloadBody">
+  const details = (
+    <>
       <View style={[styles.payloadDiffHeaderBlock, { padding: layout.bodyPadding }]}>
         <Text selectable style={styles.payloadDiffPath} numberOfLines={2}>
           {view.filePath}
@@ -9728,6 +9728,7 @@ function DiffPayloadBody({
             {textPreviewStatusText(previewState, canPreview, previewKind)}
           </Text>
           <ScrollView
+            nestedScrollEnabled
             style={[styles.payloadDiffFilePreviewScroll, { maxHeight: layout.filePreviewMaxHeight }]}
             contentContainerStyle={[styles.payloadScrollContent, { padding: layout.bodyPadding }]}
           >
@@ -9739,6 +9740,14 @@ function DiffPayloadBody({
           </ScrollView>
         </View>
       ) : null}
+    </>
+  );
+
+  return (
+    <View style={styles.payloadBody} testID="message.diffPayloadBody">
+      {Platform.OS === 'android'
+        ? <ScrollView style={styles.payloadDiffDetails}>{details}</ScrollView>
+        : details}
       <ScrollView
         style={styles.payloadDiffScroll}
         contentContainerStyle={[
@@ -11459,6 +11468,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   payloadText: { color: colors.textPrimary, fontSize: typeScale.bodyLarge, lineHeight: lineHeight.bodyLarge },
   payloadMonoText: { fontFamily: monoFont, fontSize: typeScale.footnote, lineHeight: lineHeight.bodySmall },
+  payloadDiffDetails: { flexGrow: 0, maxHeight: '60%' },
   payloadDiffHeaderBlock: {
     borderBottomColor: colors.border,
     borderBottomWidth: StyleSheet.hairlineWidth,
