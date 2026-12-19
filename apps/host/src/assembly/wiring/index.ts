@@ -1,7 +1,9 @@
+import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
+import { wireDatabaseMaintenance, type DatabaseMaintenanceServices } from './database-maintenance.js';
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
@@ -50,8 +52,10 @@ type HostWiringServices =
   & RemoteSshServices
   & SessionsServices
   & WorktreesServices
+  & AccountRestoredNoticeServices
   & AccountsCompanionsServices
   & CatalogsCredentialsServices
+  & DatabaseMaintenanceServices
   & DevicesOrcaServices
   & ImConnectionsServices
   & PluginOperationsServices
@@ -89,8 +93,10 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireIm(ports),
     ...wireProfileModels(ports),
     ...wireCore(ports),
+    ...wireAccountRestoredNotice(ports),
     ...wireAccountsCompanions(ports),
     ...wireCatalogsCredentials(ports),
+    ...wireDatabaseMaintenance(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
     ...wirePluginOperations(ports),
