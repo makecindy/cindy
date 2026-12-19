@@ -200,6 +200,15 @@ export class MobilePluginPages {
     page.confirms.clear();
     void this.deps.disconnect(page.plugin, page.id).catch(() => {});
   }
+  hasActivePage(instanceId: string): boolean {
+    if (this.pages.size === 0) return false;
+    let active = false;
+    for (const page of [...this.pages.values()]) {
+      if (page.plugin !== instanceId) continue;
+      if (this.retainLivePage(page)) active = true;
+    }
+    return active;
+  }
   invalidateConfirmations(instanceId: string) {
     for (const page of this.pages.values()) {
       if (page.plugin !== instanceId) continue;
@@ -591,14 +600,22 @@ export class MobilePluginPages {
     )
       return fail();
   }
-  private sweep() {
-    for (const page of this.pages.values()) {
-      try {
-        this.check(page);
-        if (this.idleExpired(page)) this.close(page);
-      } catch {
-        if (this.pages.has(page.id)) this.close(page);
+  private retainLivePage(page: Page): boolean {
+    try {
+      this.check(page);
+      if (this.idleExpired(page)) {
+        this.close(page);
+        return false;
       }
+      return true;
+    } catch {
+      if (this.pages.has(page.id)) this.close(page);
+      return false;
+    }
+  }
+  private sweep() {
+    for (const page of [...this.pages.values()]) {
+      this.retainLivePage(page);
     }
   }
   async confirm(pageId: string, params: GhostConfirmShowParams): Promise<boolean> {

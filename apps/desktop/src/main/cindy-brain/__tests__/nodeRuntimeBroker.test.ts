@@ -3891,7 +3891,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const reaper = new GhostIdleReaper({
         listRuntimeStates: () => runtime.listStates(), getGhost: () => ghost,
         stopRuntime: id => runtime.stop(id), isEventSubscribed: () => false,
-        hasActivePanel: () => false, isBusy: id => broker.hasPendingRequestsFor(id),
+        hasActivePanel: () => false, hasActiveMobilePage: () => false, isBusy: id => broker.hasPendingRequestsFor(id),
         getLastActivityAt: () => null, now: () => now,
       });
       let starting: Promise<NodeWorkerProcess> | undefined;

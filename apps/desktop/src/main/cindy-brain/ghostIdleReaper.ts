@@ -11,6 +11,7 @@ export interface GhostIdleReaperDeps {
   stopRuntime(id: string): void;
   isEventSubscribed(id: string): boolean;
   hasActivePanel(id: string): boolean;
+  hasActiveMobilePage(id: string): boolean;
   isBusy(id: string): boolean;
   getLastActivityAt(id: string): number | null;
   idleTimeoutMs?: number;
@@ -69,6 +70,7 @@ export class GhostIdleReaper {
       if (isResidentBrowserGhost(ghost.manifest)) continue;
       if (ghost.manifest.routineEvents && this.deps.isEventSubscribed(id)) continue;
       if (this.deps.hasActivePanel(id)) continue;
+      if (this.deps.hasActiveMobilePage(id)) continue;
       if (this.deps.isBusy(id)) continue;
 
       const startedAt = this.runningSince.get(id) ?? nowMs;

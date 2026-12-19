@@ -2949,6 +2949,7 @@ function getGhostIdleReaper(): GhostIdleReaper {
     stopRuntime: (id) => { runtimeSingleton?.stop(id); },
     isEventSubscribed: (id) => subscribedEventPluginIds().has(id),
     hasActivePanel: (id) => panelGuestRegistrySingleton?.hasActiveHolderForInstance(id) === true,
+    hasActiveMobilePage: (id) => mobilePluginPages?.hasActivePage(id) === true,
     isBusy: (id) =>
       hasPendingGhostCalls(id) ||
       hasAdditionalGhostActivity(id) ||
@@ -10223,10 +10224,14 @@ export function registerGhostIpc(
     bundle: listMobilePageFiles,
     asset: readMobilePageChunk,
     connect: async (ghost, pageId, channels) => {
+      noteGhostRuntimeActivity(installedGhostStoragePart(ghost));
       await runtime.spawn(ghost);
       await invokeGhostMobileRelay(ghost, { op: 'connect', pageId, channels });
     },
-    post: async (ghost, pageId, channel, data, sourceId) => { await invokeGhostMobileRelay(ghost, { op: 'post', pageId, channel, data, sourceId }); },
+    post: async (ghost, pageId, channel, data, sourceId) => {
+      noteGhostRuntimeActivity(installedGhostStoragePart(ghost));
+      await invokeGhostMobileRelay(ghost, { op: 'post', pageId, channel, data, sourceId });
+    },
     poll: async (ghost, pageId, after) => await invokeGhostMobileRelay(ghost, { op: 'poll', pageId, after }) as PluginPagePoll['events'],
     disconnect: async (id, pageId) => {
       const ghost = findGhostForPhysicalStoragePart(id);
