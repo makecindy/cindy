@@ -640,6 +640,7 @@ test('WeCom-Hook-manager-joint: setSlackCommunications / setTelegramBehavior / s
   let wecomSendFn: ((m: HookMessage) => boolean) | null = null;
   const manager = createHookControlManager({
     store,
+    resolveTelegramDispatcher: async () => assert.fail('Unexpected Telegram attachment download'),
     log: { info() {}, warn() {} },
     getAccountFingerprint: () => 'fp-wecom-mgr',
     accountInitiallyActive: false,
