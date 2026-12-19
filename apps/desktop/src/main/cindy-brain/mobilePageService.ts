@@ -3,6 +3,8 @@ import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.j
 import { createHash, randomUUID } from 'node:crypto';
 import {
   PLUGIN_COLLECTION,
+  PLUGIN_PAGE_INLINE_BYTES,
+  PLUGIN_PAGE_INLINE_FILES,
   PLUGIN_PAGE_MAX_MESSAGE_BYTES,
   isPluginPageSurface,
   parsePluginMobileDeclaration,
@@ -831,6 +833,22 @@ export class MobilePluginPages {
           const files = await this.deps.bundle(ghost, entry);
           this.check(page);
           page.files = files;
+          let assetBundle: PluginPageDocument['assetBundle'];
+          if (input.assetBundleVersion === 1 && surface !== 'settings' &&
+              files.length <= PLUGIN_PAGE_INLINE_FILES &&
+              files.every(f => f.size <= 48 * 1024) &&
+              files.reduce((sum, f) => sum + f.size, 0) <= PLUGIN_PAGE_INLINE_BYTES) {
+            const data = await Promise.all(files.map(async file => {
+              const chunk = await this.deps.asset(ghost, file, 0);
+              this.check(page);
+              if (chunk.mime !== file.mime || chunk.base64.length !== 4 * Math.ceil(file.size / 3))
+                throw new Error('PLUGIN_ASSET_INVALID');
+              return chunk.base64;
+            }));
+            this.check(page);
+            const revision = createHash('sha256').update(JSON.stringify([entry, files, data])).digest('hex');
+            assetBundle = { version: 1, revision, ...(input.cachedAssetRevision === revision ? {} : { data }) };
+          }
           try {
             await this.deps.connect(ghost, page.id, mobile.channels);
             this.check(page);
@@ -847,6 +865,7 @@ export class MobilePluginPages {
             entry,
             channels: mobile.channels,
             files,
+            ...(assetBundle ? { assetBundle } : {}),
             unreadAt: page.unreadAt,
           };
           return { effects: [], result };
