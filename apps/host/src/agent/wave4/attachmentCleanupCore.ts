@@ -29,9 +29,23 @@ type RecordOfFile = { file: string; identity: string };
 type Check = () => void;
 
 const legacy = /^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})-\d+\.(png|jpg|jpeg|webp|gif)$/;
+const uuidToken = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const anyUuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi;
+const escapedText = /\\(?:u[0-9a-f]{4}|\/)/i;
+const encodedAscii = /%[0-7][0-9a-f]/i;
+const maxEntryBytes = 8 * 1024 * 1024;
+const messageScanChunkSize = 512;
+const messageScanChunkBytes = 2 * 1024 * 1024;
+const maxMessageScanAttempts = 3;
 const suffix = '.xdt-meta.json';
 const safeSession = /^[a-zA-Z0-9_-]{1,256}$/;
 const incomplete = 'attachment-inventory:incomplete';
+type ReferenceTargets = { ids: ReadonlySet<string>; session: string | null };
+type HistoryScanSnapshot = {
+  stamp: string;
+  protectedIds: Set<string>;
+  protectedSession: boolean;
+};
 export const cleanupChannels = ['chat-attachment:cleanup', 'image-cache:cleanup-files', 'image-cache:cleanup-session'] as const;
 
 function unavailable(): never {
@@ -61,64 +75,229 @@ function verifySingleOwner(profile: string, database: string) {
   }
 }
 
-function references(db: Database.Database, links: readonly string[], ownerRoot: string, ownerId: string) {
-  const protectedSessions = new Set<string>();
+function databaseStamp(db: Database.Database) {
+  const dataVersion = db.pragma('data_version', { simple: true });
+  const schemaVersion = db.pragma('schema_version', { simple: true });
+  const changes = db.prepare('SELECT total_changes()').pluck().get();
+  return [dataVersion, schemaVersion, changes].join('/');
+}
+
+function createReferenceMatcher(targets: ReferenceTargets) {
+  const targetIds = new Set<string>();
+  for (const id of targets.ids) {
+    const normalized = id.toLowerCase();
+    if (uuidToken.test(normalized)) targetIds.add(normalized);
+  }
+  const targetSession = targets.session ? targets.session.toLowerCase() : null;
+  if (targetSession !== null && !safeSession.test(targetSession)) unavailable();
+  const sessionPattern = targetSession !== null ? new RegExp('xdt-image://' + targetSession + '/', 'i') : null;
+  const idPattern = targetIds.size === 0 ? null
+    : targetIds.size <= 512 ? new RegExp([...targetIds].join('|'), 'gi') : anyUuid;
   const protectedIds = new Set<string>();
-  let remaining = 8 * 1024 * 1024;
-  let rows = 0;
-  function collect(value: unknown) {
-    if (typeof value !== 'string' || value === incomplete) unavailable();
-    remaining -= Buffer.byteLength(value);
-    if (remaining < 0 || ++rows > 8192) unavailable();
+  let protectedSession = false;
+
+  function scan(value: unknown) {
+    if (typeof value !== 'string') unavailable();
+    if (value.length > maxEntryBytes / 3 && Buffer.byteLength(value) > maxEntryBytes) unavailable();
+    const needSession = sessionPattern !== null && !protectedSession;
+    const needIds = idPattern !== null && protectedIds.size < targetIds.size;
+    if (!needSession && !needIds) return;
     let text = value;
-    text = text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))).replace(/\\\//g, '/');
-    if (text.includes('%')) {
-      text = text.replace(/(?:%[0-9a-fA-F]{2})+/g, part => decodeURIComponent(part));
+    if (escapedText.test(text)) {
+      text = text
+        .replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+        .replace(/\\+\/?/g, part => (part.endsWith('/') ? '/' : part));
     }
-    for (const match of text.matchAll(/xdt-image:\/\/([a-z0-9_-]+)\//gi)) protectedSessions.add(match[1].toLowerCase());
-    for (const token of text.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi) ?? []) {
-      protectedIds.add(token.toLowerCase());
+    if (encodedAscii.test(text)) {
+      text = text.replace(/(?:%[0-7][0-9a-f])+/gi, part => decodeURIComponent(part));
+    }
+    if (needSession && sessionPattern.test(text)) protectedSession = true;
+    if (needIds) {
+      for (const token of text.match(idPattern) ?? []) {
+        const id = token.toLowerCase();
+        if (targetIds.has(id)) protectedIds.add(id);
+      }
     }
   }
-  for (const item of links) collect(item);
-  for (const link of pendingGroupAttachments(ownerRoot, ownerId)) collect(link);
-  for (const link of activeGroupOutboxLinks(path.join(ownerRoot, 'bot-group-outbox'))) collect(link);
-  const groups = db.prepare(`
-    SELECT CASE WHEN length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END AS items,
-           CASE WHEN length(CAST(files_json AS BLOB)) <= 8388608 THEN files_json END AS files
-    FROM bot_group_messages WHERE attachments_json <> '[]' OR files_json <> '[]'
-      OR attachments_json IS NULL OR files_json IS NULL
-    UNION ALL
-    SELECT CASE WHEN length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END, '[]'
-    FROM bot_group_plans WHERE attachments_json <> '[]' OR attachments_json IS NULL`);
-  for (const { items, files } of groups.iterate() as Iterable<{ items: string; files: string }>) {
-    if (typeof items !== 'string' || typeof files !== 'string') unavailable();
-    remaining -= Buffer.byteLength(items) + Buffer.byteLength(files);
-    if (remaining < 0 || ++rows > 8192) unavailable();
-    const values = JSON.parse(items);
-    const paths = JSON.parse(files);
-    if (!Array.isArray(values) || parseAttachments(items).length !== values.length ||
-        !Array.isArray(paths) || paths.some(item => typeof item !== 'string')) unavailable();
-    for (const link of groupAttachmentLinks(values)) collect(link);
-    for (const file of paths) collect(file);
-  }
-  const queued = db.prepare('SELECT CASE WHEN length(CAST(payload AS BLOB)) <= 8388608 THEN payload END FROM agent_input_queue_snapshots').pluck();
-  for (const payload of queued.iterate()) {
-    collect(payload);
-    const items: unknown = JSON.parse(String(payload));
-    if (!Array.isArray(items) || items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) unavailable();
-  }
-  const messages = db.prepare('SELECT CASE WHEN length(CAST(content AS BLOB)) + ' +
-    'coalesce(length(CAST(agent_meta AS BLOB)), 0) <= 8388608 THEN content END AS content, ' +
-    'CASE WHEN length(CAST(agent_meta AS BLOB)) <= 8388608 THEN agent_meta END AS agent_meta FROM messages');
-  for (const { content, agent_meta } of messages.iterate() as Iterable<{ content: string; agent_meta: string | null }>) {
-    collect(content);
-    if (agent_meta !== null) collect(agent_meta);
-  }
+
   return {
-    file: (file: string) => protectedIds.has(path.basename(file).slice(0, 36).toLowerCase()),
-    session: (id: string) => protectedSessions.has(id.toLowerCase()),
+    protectedIds,
+    isSessionProtected: () => protectedSession,
+    merge(snapshot: HistoryScanSnapshot) {
+      if (snapshot.protectedSession) protectedSession = true;
+      for (const id of snapshot.protectedIds) {
+        if (targetIds.has(id)) protectedIds.add(id);
+      }
+    },
+    scan,
+    result() {
+      return {
+        file: (file: string) => {
+          const id = path.basename(file).slice(0, 36).toLowerCase();
+          if (!targetIds.has(id)) unavailable();
+          return protectedIds.has(id);
+        },
+        session: (id: string) => {
+          if (targetSession !== id.toLowerCase()) unavailable();
+          return protectedSession;
+        },
+      };
+    },
   };
+}
+
+async function scanHistorySnapshot(
+  withMemberDatabase: <T>(fn: (db: Database.Database) => T) => T,
+  file: string,
+  targets: ReferenceTargets,
+  check: Check,
+): Promise<HistoryScanSnapshot | null> {
+  const matcher = createReferenceMatcher(targets);
+  let startStamp = '';
+  let firstChunk = true;
+
+  async function scanTable<Row extends { rowid: bigint }>(
+    firstSql: string,
+    nextSql: string,
+    visit: (row: Row) => number,
+  ): Promise<boolean> {
+    let lastRowId: bigint | null = null;
+    while (true) {
+      check();
+      const state = withMemberDatabase(db => {
+        if (fs.realpathSync.native(db.name) !== file || db.inTransaction) unavailable();
+        const stamp = databaseStamp(db);
+        if (firstChunk) {
+          startStamp = stamp;
+        } else if (stamp !== startStamp) {
+          return 'changed' as const;
+        }
+        const stmt = db.prepare(lastRowId === null ? firstSql : nextSql).safeIntegers(true);
+        const iter = (lastRowId === null ? stmt.iterate() : stmt.iterate(lastRowId)) as IterableIterator<Row>;
+        let rows = 0;
+        let bytes = 0;
+        let yielded = false;
+        try {
+          for (const row of iter) {
+            bytes += visit(row);
+            lastRowId = row.rowid;
+            if (++rows >= messageScanChunkSize || bytes >= messageScanChunkBytes) {
+              yielded = true;
+              break;
+            }
+          }
+        } finally {
+          iter.return?.();
+        }
+        if (databaseStamp(db) !== startStamp) return 'changed' as const;
+        return yielded ? ('more' as const) : ('done' as const);
+      });
+      firstChunk = false;
+      if (state === 'changed') return false;
+      if (state === 'done') return true;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
+  const groupMessagesOk = await scanTable<{
+    rowid: bigint;
+    items: string | null;
+    files: string | null;
+  }>(
+    "SELECT rowid, CASE WHEN typeof(attachments_json) = 'text' AND length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END AS items, " +
+      "CASE WHEN typeof(files_json) = 'text' AND length(CAST(files_json AS BLOB)) <= 8388608 THEN files_json END AS files " +
+      "FROM bot_group_messages WHERE attachments_json <> '[]' OR files_json <> '[]' OR attachments_json IS NULL OR files_json IS NULL ORDER BY rowid",
+    "SELECT rowid, CASE WHEN typeof(attachments_json) = 'text' AND length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END AS items, " +
+      "CASE WHEN typeof(files_json) = 'text' AND length(CAST(files_json AS BLOB)) <= 8388608 THEN files_json END AS files " +
+      "FROM bot_group_messages WHERE (attachments_json <> '[]' OR files_json <> '[]' OR attachments_json IS NULL OR files_json IS NULL) AND rowid > ? ORDER BY rowid",
+    row => {
+      if (typeof row.items !== 'string' || typeof row.files !== 'string') unavailable();
+      const values = JSON.parse(row.items);
+      const paths = JSON.parse(row.files);
+      if (!Array.isArray(values) || parseAttachments(row.items).length !== values.length ||
+          !Array.isArray(paths) || paths.some(item => typeof item !== 'string')) unavailable();
+      for (const link of groupAttachmentLinks(values)) matcher.scan(link);
+      for (const item of paths) matcher.scan(item);
+      return row.items.length + row.files.length;
+    },
+  );
+  if (!groupMessagesOk) return null;
+
+  const messagesOk = await scanTable<{
+    rowid: bigint;
+    content: string | null;
+    meta_type: string;
+    agent_meta: string | null;
+  }>(
+    "SELECT rowid, CASE WHEN typeof(content) = 'text' AND length(CAST(content AS BLOB)) + " +
+      'coalesce(length(CAST(agent_meta AS BLOB)), 0) <= 8388608 THEN content END AS content, ' +
+      'typeof(agent_meta) AS meta_type, ' +
+      "CASE WHEN typeof(agent_meta) = 'text' AND length(CAST(agent_meta AS BLOB)) <= 8388608 THEN agent_meta END AS agent_meta " +
+      'FROM messages ORDER BY rowid',
+    "SELECT rowid, CASE WHEN typeof(content) = 'text' AND length(CAST(content AS BLOB)) + " +
+      'coalesce(length(CAST(agent_meta AS BLOB)), 0) <= 8388608 THEN content END AS content, ' +
+      'typeof(agent_meta) AS meta_type, ' +
+      "CASE WHEN typeof(agent_meta) = 'text' AND length(CAST(agent_meta AS BLOB)) <= 8388608 THEN agent_meta END AS agent_meta " +
+      'FROM messages WHERE rowid > ? ORDER BY rowid',
+    row => {
+      matcher.scan(row.content);
+      if (row.meta_type !== 'null') matcher.scan(row.agent_meta);
+      return (row.content?.length ?? 0) + (row.agent_meta?.length ?? 0);
+    },
+  );
+  if (!messagesOk) return null;
+
+  return {
+    stamp: startStamp,
+    protectedIds: matcher.protectedIds,
+    protectedSession: matcher.isSessionProtected(),
+  };
+}
+
+function references(
+  db: Database.Database,
+  links: readonly string[],
+  ownerRoot: string,
+  ownerId: string,
+  targets: ReferenceTargets,
+  historySnapshot: HistoryScanSnapshot,
+) {
+  if (databaseStamp(db) !== historySnapshot.stamp) unavailable();
+  const matcher = createReferenceMatcher(targets);
+  matcher.merge(historySnapshot);
+
+  for (const item of links) {
+    if (item === incomplete) unavailable();
+    matcher.scan(item);
+  }
+  for (const link of pendingGroupAttachments(ownerRoot, ownerId)) matcher.scan(link);
+  for (const link of activeGroupOutboxLinks(path.join(ownerRoot, 'bot-group-outbox'))) matcher.scan(link);
+  const plans = db.prepare(
+    "SELECT CASE WHEN typeof(attachments_json) = 'text' AND length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END AS items " +
+    "FROM bot_group_plans WHERE attachments_json <> '[]' OR attachments_json IS NULL",
+  );
+  let lockedRemaining = maxEntryBytes;
+  let lockedRows = 0;
+  for (const { items } of plans.iterate() as Iterable<{ items: string }>) {
+    if (typeof items !== 'string') unavailable();
+    lockedRemaining -= Buffer.byteLength(items);
+    if (lockedRemaining < 0 || ++lockedRows > 8192) unavailable();
+    const values = JSON.parse(items);
+    if (!Array.isArray(values) || parseAttachments(items).length !== values.length) unavailable();
+    for (const link of groupAttachmentLinks(values)) matcher.scan(link);
+  }
+  const queued = db.prepare(
+    "SELECT CASE WHEN typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= 8388608 THEN payload END FROM agent_input_queue_snapshots",
+  ).pluck();
+  for (const payload of queued.iterate()) {
+    if (typeof payload !== 'string') unavailable();
+    lockedRemaining -= Buffer.byteLength(payload);
+    if (lockedRemaining < 0 || ++lockedRows > 8192) unavailable();
+    const items: unknown = JSON.parse(payload);
+    if (!Array.isArray(items) || items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) unavailable();
+    matcher.scan(payload);
+  }
+  return matcher.result();
 }
 
 function cacheEntries(directory: string, session: string, selected: ReadonlySet<string> | null,
@@ -158,13 +337,32 @@ function discard(records: readonly RecordOfFile[], check: Check) {
   }
 }
 
-function cleanupImages(profile: string, db: Database.Database, value: unknown, sessionOnly: boolean,
-  referenced: ReturnType<typeof references>, check: Check) {
+function sessionFileIds(profile: string, store: ReturnType<typeof createImageCacheStore>, session: string) {
+  const ids = new Set<string>();
+  try {
+    const pin = pinDirectory(profile, store.getSessionDir(session));
+    try {
+      const names = fs.readdirSync(pin.path);
+      if (names.length > 512) return ids;
+      for (const name of names) {
+        if (legacy.test(name)) ids.add(name.slice(0, 36).toLowerCase());
+      }
+    } finally { pin.close(); }
+  } catch {
+    return ids;
+  }
+  return ids;
+}
+
+function prepareImageCleanup(profile: string, db: Database.Database, value: unknown, sessionOnly: boolean) {
   const store = createImageCacheStore(() => profile);
   const sessions = new Map<string, Set<string>>();
+  const ids = new Set<string>();
+  let targetSession: string | null = null;
   if (sessionOnly) {
     if (typeof value !== 'string') unavailable();
     sessions.set(value, new Set());
+    targetSession = value;
   } else {
     if (!Array.isArray(value)) unavailable();
     for (const url of value) {
@@ -173,11 +371,28 @@ function cleanupImages(profile: string, db: Database.Database, value: unknown, s
       const names = sessions.get(parsed.sessionId) ?? new Set();
       names.add(parsed.filename);
       sessions.set(parsed.sessionId, names);
+      ids.add(parsed.filename.slice(0, 36).toLowerCase());
     }
   }
   const owns = db.prepare('SELECT 1 FROM sessions WHERE id = ?');
-  for (const [session, files] of sessions) {
+  for (const session of sessions.keys()) {
     if (!safeSession.test(session) || !owns.get(session) || store.isReservedImageUrl('xdt-image://' + session + '/x.png')) unavailable();
+  }
+  if (sessionOnly && targetSession !== null) {
+    for (const id of sessionFileIds(profile, store, targetSession)) ids.add(id);
+  }
+  return { store, sessions, targets: { ids, session: targetSession } satisfies ReferenceTargets };
+}
+
+function cleanupImages(
+  profile: string,
+  store: ReturnType<typeof createImageCacheStore>,
+  sessions: ReadonlyMap<string, ReadonlySet<string>>,
+  sessionOnly: boolean,
+  referenced: ReturnType<typeof references>,
+  check: Check,
+) {
+  for (const [session, files] of sessions) {
     if (sessionOnly && referenced.session(session)) continue;
     const dir = store.getSessionDir(session);
     const parent = pinDirectory(profile, store.getCacheRoot(), { allowChildChanges: true });
@@ -206,7 +421,12 @@ function cleanupImages(profile: string, db: Database.Database, value: unknown, s
   }
 }
 
-function inventoryFor(ports: Ports, first: Wave4Scope, roster: ReturnType<typeof readMediaRoster>) {
+function inventoryFor(
+  ports: Ports,
+  first: Wave4Scope,
+  roster: ReturnType<typeof readMediaRoster>,
+  unwrapRequest: (ctx: Request) => Request,
+) {
   const docs = new WeakMap<object, MediaDocument>();
   const current = (scope: Wave4Scope, request: Request) => {
     const life = getHostDocumentLifetime(request);
@@ -215,7 +435,10 @@ function inventoryFor(ports: Ports, first: Wave4Scope, roster: ReturnType<typeof
     return scope.document;
   };
   const inventory = createMediaProtectionInventory({
-    ...ports, captureDocument: ctx => current(ports.capture(ctx), ctx),
+    ...ports, captureDocument: ctx => {
+      const original = unwrapRequest(ctx);
+      return current(ports.capture(original), original);
+    },
     activeDocuments() {
       const { revision, entries } = roster();
       const documents = entries.map(entry => docs.get(entry.signal) ?? {
@@ -232,6 +455,8 @@ function inventoryFor(ports: Ports, first: Wave4Scope, roster: ReturnType<typeof
 export function createAttachmentCleanup(ports: Ports) {
   const profile = ports.profile;
   const staged = new WeakMap<object, Map<string, string>>();
+  const wrappedRequests = new WeakMap<Request, Request>();
+  const unwrapRequest = (ctx: Request) => wrappedRequests.get(ctx) ?? ctx;
   let shared: ReturnType<typeof inventoryFor> | undefined;
   function capture(scope: Wave4Scope, request: Request) {
     const roster = readMediaRoster(getHostDocumentLifetime(request));
@@ -239,7 +464,7 @@ export function createAttachmentCleanup(ports: Ports) {
         shared.client !== getCurrentDbClientSnapshot() || shared.lease !== ports.admission() ||
         shared.hold !== ports.authority.profileHoldGeneration() ||
         shared.owner.ownerGeneration !== scope.registration.owner.ownerGeneration) {
-      shared = inventoryFor(ports, scope, roster);
+      shared = inventoryFor(ports, scope, roster, unwrapRequest);
     }
     return shared;
   }
@@ -256,43 +481,99 @@ export function createAttachmentCleanup(ports: Ports) {
     if (!client || !client.client.withMemberDatabase) unavailable();
     const file = ownerDatabasePath(profile, client.userId);
     const original = databaseIdentity(file);
-    await inventory.withSnapshot(request, async snapshot => {
-      if (!snapshot.complete) unavailable();
-      const check = () => {
-        scope.assertBeforeCommit();
-        snapshot.assertCurrent();
-        if (client !== getCurrentDbClientSnapshot() || databaseIdentity(file) !== original) unavailable();
-        verifySingleOwner(profile, file);
-      };
-      check();
-      const links = [...snapshot.urls, ...snapshot.stagedPaths, ...snapshot.groupLinks,
-        ...getHostProtectedDraftMediaUrlsSync(client.userId)];
-      client.client.withMemberDatabase!(db => {
-        if (fs.realpathSync.native(db.name) !== file || db.inTransaction) unavailable();
-        db.transaction(() => {
-          check();
-          const referenced = references(db, links, ownerScopedPath(profile, client.userId), client.userId);
-          if (channel !== 'chat-attachment:cleanup') {
-            cleanupImages(profile, db, value, channel === 'image-cache:cleanup-session', referenced, check);
-            return;
-          }
-          const receipts = staged.get(scope.registration);
-          if (!receipts || !Array.isArray(value)) return;
-          const directory = chatAttachmentOwnerCacheRoot(profile, client.userId);
-          for (const candidate of new Set(value)) {
-            if (typeof candidate !== 'string' || !receipts.has(candidate) || referenced.file(candidate)) continue;
-            if (path.dirname(candidate) !== directory) unavailable();
-            const pin = pinDirectory(profile, directory);
-            try {
-              const target = path.join(pin.path, path.basename(candidate));
-              discard([{ file: target, identity: receipts.get(candidate)! }], check);
-              receipts.delete(candidate);
-            } finally { pin.close(); }
-          }
-        }).immediate();
+    const checkDatabase = () => {
+      scope.assertBeforeCommit();
+      if (client !== getCurrentDbClientSnapshot() || databaseIdentity(file) !== original) unavailable();
+      verifySingleOwner(profile, file);
+    };
+    let activeReplyChecks: Array<() => boolean> = [];
+    request.registerReplyCheck?.(() => activeReplyChecks.every(fn => fn()));
+    for (let attempt = 0; attempt < maxMessageScanAttempts; attempt++) {
+      checkDatabase();
+      const sessionOnly = channel === 'image-cache:cleanup-session';
+      const prepared = channel !== 'chat-attachment:cleanup'
+        ? client.client.withMemberDatabase(db => {
+          if (fs.realpathSync.native(db.name) !== file || db.inTransaction) unavailable();
+          return prepareImageCleanup(profile, db, value, sessionOnly);
+        })
+        : null;
+      const receipts = channel === 'chat-attachment:cleanup' ? staged.get(scope.registration) : undefined;
+      const candidates = channel === 'chat-attachment:cleanup' && receipts && Array.isArray(value)
+        ? [...new Set(value)].filter((item): item is string => typeof item === 'string' && receipts.has(item))
+        : [];
+      const targets: ReferenceTargets = prepared
+        ? prepared.targets
+        : { ids: new Set(candidates.map(item => path.basename(item).slice(0, 36).toLowerCase())), session: null };
+      const hasTargets = targets.ids.size > 0 || targets.session !== null;
+      const historySnapshot = hasTargets
+        ? await scanHistorySnapshot(client.client.withMemberDatabase, file, targets, checkDatabase)
+        : null;
+      if (hasTargets && !historySnapshot) continue;
+      let stale = false;
+      const attemptReplyChecks: Array<() => boolean> = [];
+      const attemptRequest: Request = request.registerReplyCheck
+        ? {
+          ...request,
+          registerReplyCheck: fn => {
+            attemptReplyChecks.push(fn);
+          },
+        }
+        : request;
+      if (attemptRequest !== request) wrappedRequests.set(attemptRequest, request);
+      await inventory.withSnapshot(attemptRequest, async snapshot => {
+        if (!snapshot.complete) unavailable();
+        const check = () => {
+          checkDatabase();
+          snapshot.assertCurrent();
+        };
+        check();
+        const links = [...snapshot.urls, ...snapshot.stagedPaths, ...snapshot.groupLinks,
+          ...getHostProtectedDraftMediaUrlsSync(client.userId)];
+        if (!hasTargets) {
+          for (const item of links) if (typeof item !== 'string' || item === incomplete) unavailable();
+          return;
+        }
+        client.client.withMemberDatabase!(db => {
+          if (fs.realpathSync.native(db.name) !== file || db.inTransaction) unavailable();
+          db.transaction(() => {
+            check();
+            if (databaseStamp(db) !== historySnapshot!.stamp) {
+              stale = true;
+              return;
+            }
+            const ownerRoot = ownerScopedPath(profile, client.userId);
+            const referenced = references(db, links, ownerRoot, client.userId, targets, historySnapshot!);
+            if (prepared) {
+              const owns = db.prepare('SELECT 1 FROM sessions WHERE id = ?');
+              for (const session of prepared.sessions.keys()) {
+                if (!owns.get(session)) unavailable();
+              }
+              cleanupImages(profile, prepared.store, prepared.sessions, sessionOnly, referenced, check);
+              return;
+            }
+            if (candidates.length === 0) return;
+            const directory = chatAttachmentOwnerCacheRoot(profile, client.userId);
+            for (const candidate of candidates) {
+              const expectedIdentity = receipts!.get(candidate);
+              if (!expectedIdentity || referenced.file(candidate)) continue;
+              if (path.dirname(candidate) !== directory) unavailable();
+              const pin = pinDirectory(profile, directory);
+              try {
+                const target = path.join(pin.path, path.basename(candidate));
+                discard([{ file: target, identity: expectedIdentity }], check);
+                receipts!.delete(candidate);
+              } finally { pin.close(); }
+            }
+          }).immediate();
+        });
       });
-    });
-    scope.assertCurrent();
+      if (!stale) {
+        activeReplyChecks = attemptReplyChecks;
+        scope.assertCurrent();
+        return;
+      }
+    }
+    unavailable();
   }
 
   return {

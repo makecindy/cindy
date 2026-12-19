@@ -1200,3 +1200,90 @@ test('attachment cleanup keeps only the files still referenced by the other wind
   assert.equal((await b.send([])).status, 200);
   await f.removed();
 });
+
+test('attachment cleanup scales past 8 MiB and 8192 historical messages while protecting trailing references', async t => {
+  const f = await cleanupFixture(t);
+  const kept = await f.staged();
+  const dropped = await f.staged();
+  const keptImage = await f.image();
+  const droppedImage = await f.image();
+  const filler = 'x'.repeat(1200);
+  const insert = f.raw.prepare('INSERT INTO messages VALUES (?, ?)');
+  f.raw.transaction(() => {
+    for (let i = 0; i < 8500; i++) insert.run(filler, null);
+    insert.run(JSON.stringify({ path: kept }), JSON.stringify({ url: keptImage.url }));
+  })();
+  const stagedResult = await f.a.invoke(discardStage, [kept, dropped]);
+  assert.equal(stagedResult.status, 200, JSON.stringify(stagedResult.body));
+  assert.equal(await fs.readFile(kept, 'utf8'), 'synthetic');
+  assert.equal(syncFs.existsSync(dropped), false);
+  const imageResult = await f.a.invoke(discardFiles, [keptImage.url, droppedImage.url]);
+  assert.equal(imageResult.status, 200, JSON.stringify(imageResult.body));
+  assert.deepEqual(await fs.readFile(keptImage.file), png);
+  assert.equal(syncFs.existsSync(droppedImage.file), false);
+});
+
+test('attachment cleanup tolerates invalid percent sequences and literal incomplete sentinel in messages while decoding adjacent references', async t => {
+  const f = await cleanupFixture(t);
+  const kept = await f.image();
+  const dropped = await f.image();
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('attachment-inventory:incomplete', 'git log --format=%ad %FF %C0%AF %E0%A4');
+  f.raw.prepare('INSERT INTO messages VALUES (?, NULL)').run('%FF%2F' + encodeURIComponent(kept.url));
+  const result = await f.a.invoke(discardFiles, [kept.url, dropped.url]);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(await fs.readFile(kept.file), png);
+  assert.equal(syncFs.existsSync(dropped.file), false);
+  f.raw.exec('DELETE FROM messages');
+  f.raw.prepare('INSERT INTO messages VALUES (?, NULL)').run('xdt-image%3A%2F%2Fsession%2F%FFfile.png');
+  assert.equal((await f.a.invoke(discardSession, 'session')).status, 200);
+  assert.deepEqual(await fs.readFile(kept.file), png);
+});
+
+test('attachment cleanup still fails closed on oversized or non-text message metadata', async t => {
+  const f = await cleanupFixture(t);
+  const file = await f.staged();
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('ok', Buffer.from('binary'));
+  assert.notEqual((await f.a.invoke(discardStage, [file])).status, 200);
+  assert.equal(await fs.readFile(file, 'utf8'), 'synthetic');
+  f.raw.exec('DELETE FROM messages');
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('ok', 'a'.repeat(8 * 1024 * 1024 + 1));
+  assert.notEqual((await f.a.invoke(discardStage, [file])).status, 200);
+  assert.equal(await fs.readFile(file, 'utf8'), 'synthetic');
+});
+
+test('attachment cleanup normalizes long backslash runs, scans min rowid, retries concurrent updates and handles overlapping cleanup', async t => {
+  const f = await cleanupFixture(t);
+  const minRowKept = await f.staged();
+  const kept = await f.staged();
+  const lateKept = await f.staged();
+  const dropped = await f.staged();
+  const backslashes = '\\'.repeat(100_000) + 'x';
+  const densePercent = encodeURIComponent(' '.repeat(100_000));
+  const insert = f.raw.prepare('INSERT INTO messages(rowid, content, agent_meta) VALUES (?, ?, ?)');
+  f.raw.transaction(() => {
+    insert.run(-9223372036854775808n, JSON.stringify({ path: minRowKept }), null);
+    for (let i = 1; i <= 600; i++) insert.run(i, 'row-' + i, null);
+    insert.run(601, backslashes + '\\/' + kept, densePercent);
+  })();
+  let injected = false;
+  const originalPrepare = f.raw.prepare.bind(f.raw);
+  const prepareSpy = t.mock.method(f.raw, 'prepare', (sql: string) => {
+    if (!injected && sql.includes('FROM messages WHERE rowid > ?')) {
+      injected = true;
+      originalPrepare('UPDATE messages SET content = ? WHERE rowid = 1').run(JSON.stringify({ path: lateKept }));
+    }
+    return originalPrepare(sql);
+  });
+  const [first, second] = await Promise.all([
+    f.a.invoke(discardStage, [minRowKept, kept, lateKept, dropped]),
+    f.a.invoke(discardStage, [dropped, kept]),
+  ]);
+  prepareSpy.mock.restore();
+  assert.equal(injected, true);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(await fs.readFile(minRowKept, 'utf8'), 'synthetic');
+  assert.equal(await fs.readFile(kept, 'utf8'), 'synthetic');
+  assert.equal(await fs.readFile(lateKept, 'utf8'), 'synthetic');
+  assert.equal(syncFs.existsSync(dropped), false);
+});
