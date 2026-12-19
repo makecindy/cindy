@@ -1,8 +1,9 @@
 import type { ViewInstance } from 'react-native';
 import type { BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { spacing } from '@/theme/tokens';
 import { useTheme } from '@/theme';
 import { BotGroupAvatar, BOT_GROUP_MENTION_AVATAR_SIZE } from './BotGroupAvatars';
@@ -18,15 +19,21 @@ export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
   const { mode } = useTheme();
   const surface = useRef<ViewInstance>(null);
   const { width, height } = useWindowDimensions();
-  const viewport = useRef({ width, height, mode });
+  const pane = usePaneViewport();
+  const viewport = useRef({ width, height, mode, pane });
   const [position, setPosition] = useState<{ anchor: BotGroupMentionPoint; x: number; y: number; width: number } | null>(null);
   const presentedPosition = anchor && position?.anchor === anchor ? position : null;
   useNativeSheetPresentation({ kind: 'action-menu', name: 'group-mention-profile', visible: !!member && !!presentedPosition });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = viewport.current;
-    viewport.current = { width, height, mode };
-    if (member && (previous.width !== width || previous.height !== height || previous.mode !== mode)) onClose();
-  }, [width, height, mode, member, onClose]);
+    viewport.current = { width, height, mode, pane };
+    if (!member) return;
+    const paneChanged = Platform.OS === 'android' && (
+      previous.pane.x !== pane.x || previous.pane.y !== pane.y
+      || previous.pane.width !== pane.width || previous.pane.height !== pane.height
+    );
+    if (paneChanged || previous.width !== width || previous.height !== height || previous.mode !== mode) onClose();
+  }, [width, height, mode, pane, member, onClose]);
   useLayoutEffect(() => {
     if (!member || !anchor) return;
     let cancelled = false;

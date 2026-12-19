@@ -67,6 +67,7 @@ const h = vi.hoisted(() => ({
   uuid: 0,
   scroll: null as any,
   nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number },
+  measureSurface: null as null | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
@@ -160,6 +161,7 @@ vi.mock('react-native', () => {
         if (node) {
           node.nativeLayout = onLayout ? (event: any) => { node.mockLayout = event.nativeEvent.layout; h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined;
           node.measureInWindow = (callback: any) => {
+            if (h.measureSurface) return h.measureSurface(callback);
             const native = h.nativeMentionLayout;
             if (native && testID === 'botGroup.original.' + native.id) {
               const offset = native.staleOffset ?? native.offset;
@@ -888,6 +890,66 @@ describe('group timeline', () => {
     expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
     expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 201, y: 406 });
+  });
+
+  it.each([false, true])('dismisses the Android mention profile across a pane resize, including pending measurement (%s)', async pending => {
+    const { PaneViewportProvider } = await import('@/platform/AdaptiveWindowContext');
+    const { sessionPaneLayout } = await import('@/session/sessionPaneLayout');
+    const previous = h.window;
+    h.platform.OS = 'android';
+    h.window = { ...previous, width: 840, height: 720 };
+    onTestFinished(() => { h.window = previous; h.measureSurface = null; });
+    h.chat.state = { kind: 'ready', group: group() };
+    const geometry = { ...h.window, insets: h.insets, regularWidth: true, regularHeight: true,
+      barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+    const screen = async (sidebar: number) => {
+      const { detail } = sessionPaneLayout(geometry, sidebar);
+      await act(async () => root.render(el(GeometryContext.Provider, { value: geometry },
+        el(PaneViewportProvider, { value: { ...detail, height: geometry.height } },
+          el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' })))));
+      return detail;
+    };
+    const measurements: Array<() => void> = [];
+    const tap = async (x: number, pane: ReturnType<typeof sessionPaneLayout>['detail'], defer: boolean) => {
+      const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
+      const touch = new Event('touchstart', { bubbles: true });
+      Object.defineProperties(touch, { pageX: { value: x }, pageY: { value: 246 } });
+      h.measureSurface = callback => {
+        const deliver = () => callback(pane.x, 62, pane.width, pane.height);
+        if (defer) measurements.push(deliver);
+        else deliver();
+      };
+      await act(async () => { mention.dispatchEvent(touch); mention.click(); });
+      h.measureSurface = null;
+    };
+    const wide = await screen(300);
+    await tap(780, wide, pending);
+    await screen(300);
+    if (pending) expect(measurements).toHaveLength(1);
+    else expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 480 });
+    const narrow = await screen(420);
+    await act(async () => measurements.forEach(deliver => deliver()));
+    expect(byId('botGroup.mention.identity')).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
+    await tap(540, narrow, false);
+    expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 120 });
+    await click('botGroup.mention.identity.close');
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
+  it('keeps the Android phone mention profile across ordinary updates until rotation', async () => {
+    h.platform.OS = 'android';
+    const previous = h.window;
+    onTestFinished(() => { h.window = previous; });
+    await render();
+    const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
+    await act(async () => mention.click());
+    await render();
+    expect(byId('botGroup.mention.identity')).not.toBeNull();
+    h.window = { ...previous, width: previous.height, height: previous.width };
+    await render();
+    expect(byId('botGroup.mention.identity')).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
   });
 
   it('shows a 引用回复 block from the loaded original, and only the author once it is deleted', async () => {
