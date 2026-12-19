@@ -35,12 +35,18 @@ vi.mock('lucide-react-native', async () => {
   return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {}, backHandlers: new Set<() => boolean>() }));
 vi.mock("react-native", () => {
-  const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
-    createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
+  const View = ({ children, accessibilityLabel, accessibilityRole, pointerEvents }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string; pointerEvents?: string }) =>
+    createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole, 'data-pointer-events': pointerEvents }, children);
   return {
     View,
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        h.backHandlers.add(listener);
+        return { remove: () => h.backHandlers.delete(listener) };
+      },
+    },
     KeyboardAvoidingView: View,
     ActivityIndicator: () => createElement("span", { role: "progressbar" }),
     Pressable: ({
@@ -1811,4 +1817,40 @@ it('opens the current task shortcut once through the card lease and removes stop
   running = true;
   await act(async () => root.render(<Task id="other" />));
   expect(container.textContent).toBe('');
+});
+
+it('uses box-none on the shortcut wrapper and dismisses failed shortcut dialogs via Cancel or hardware back', async () => {
+  vi.useFakeTimers();
+  h.backHandlers.clear();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1', blocks: [block] };
+    throw new Error('open failed');
+  });
+  function Task() {
+    const { shortcuts, overlay } = useTaskPluginShortcuts({ deviceId: 'device', sessionId: 'task', enabled: true });
+    return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
+  }
+  await act(async () => root.render(<Task />));
+  await act(async () => { container.querySelector('button')!.click(); });
+  expect(container.querySelector('[data-pointer-events="box-none"]')).not.toBeNull();
+  expect(container.textContent).toContain('plugins.actionFailed');
+  expect(h.backHandlers.size).toBe(1);
+  let backHandled: boolean[] = [];
+  await act(async () => { backHandled = [...h.backHandlers].map(fn => fn()); });
+  expect(backHandled).toEqual([true]);
+  expect(h.backHandlers.size).toBe(0);
+  expect(container.textContent).toBe('Play · Moon');
+
+  await act(async () => { container.querySelector('button')!.click(); });
+  expect(container.textContent).toContain('plugins.actionFailed');
+  const cancelButton = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'plugins.cancel');
+  expect(cancelButton).toBeDefined();
+  await act(async () => { cancelButton!.click(); });
+  expect(container.textContent).toBe('Play · Moon');
+  expect(h.backHandlers.size).toBe(0);
 });

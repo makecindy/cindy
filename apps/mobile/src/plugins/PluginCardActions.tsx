@@ -25,6 +25,7 @@ import {
   ActivityIndicator,
   Animated,
   AppState,
+  BackHandler,
   Linking,
   KeyboardAvoidingView,
   Modal,
@@ -774,6 +775,15 @@ function CardControls({
   const shortcutSent = useRef(false);
   const waitingForShortcut = !!onDismissShortcut && !previewIntent && !pluginNotice &&
     !actionFailed && !unknown && !confirm && !modelRequest;
+  const shortcutDialogVisible = Boolean(onDismissShortcut && !previewIntent && !confirm && !modelRequest);
+  useEffect(() => {
+    if (!shortcutDialogVisible || !onDismissShortcut) return;
+    const subscription = BackHandler?.addEventListener?.('hardwareBackPress', () => {
+      onDismissShortcut();
+      return true;
+    });
+    return () => subscription?.remove?.();
+  }, [shortcutDialogVisible, onDismissShortcut]);
   useEffect(() => {
     if (!waitingForShortcut) return;
     const timer = setTimeout(() => setUnknown(true), GHOST_CARD_PENDING_UNCONFIRMED_MS);
@@ -894,7 +904,10 @@ function CardControls({
     </View>;
   }
   return (
-    <View style={onDismissShortcut ? styles.shortcutLayer : [styles.root, mail && !history && styles.mailCard]}>
+    <View
+      pointerEvents={onDismissShortcut ? 'box-none' : undefined}
+      style={onDismissShortcut ? styles.shortcutLayer : [styles.root, mail && !history && styles.mailCard]}
+    >
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
         <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
