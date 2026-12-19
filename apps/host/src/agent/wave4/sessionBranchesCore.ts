@@ -95,7 +95,23 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
   let runtime: { graph: Graph; executor: Executor; value: HistoryRuntime } | undefined;
   let opened: { snapshot: Snapshot; lease: Lease; hold: number; sources: Promise<Sources>; isolation?: HistoryWriteIsolation } | undefined;
   let retiring = Promise.resolve();
+  let unwatchHolds: (() => void) | undefined;
   const settledForks = new Map<string, SettledFork>();
+
+  function watchHolds() {
+    unwatchHolds ??= ports.profileHolds?.subscribe?.(() => {
+      const previous = opened;
+      opened = undefined;
+      unwatch();
+      if (previous) retireInBackground(previous);
+    });
+  }
+
+  function unwatch() {
+    const stop = unwatchHolds;
+    unwatchHolds = undefined;
+    stop?.();
+  }
 
   function historyRuntime(): HistoryRuntime {
     const graph = ports.agentGraph;
@@ -176,18 +192,16 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
       });
     })();
     opened = next;
+    watchHolds();
     next.sources.catch(() => {
-      if (opened === next) opened = undefined;
+      if (opened === next) {
+        opened = undefined;
+        unwatch();
+      }
       retireInBackground(next);
     });
     return next.sources;
   }
-
-  ports.profileHolds?.subscribe?.(() => {
-    const previous = opened;
-    opened = undefined;
-    if (previous) retireInBackground(previous);
-  });
 
   function admitWindow(request: HostIpcHandlerContext) {
     if (getDeviceLinkInvokeContext() || request.caller !== 'local' || !request.callerDocument
@@ -245,6 +259,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
     async close() {
       const previous = opened;
       opened = undefined;
+      unwatch();
       if (previous) await retire(previous);
       await retiring;
     },

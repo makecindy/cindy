@@ -110,7 +110,13 @@ export async function fixture(context: TestContext, options: { productionReader?
   const confirmations = owners.bindConfirmations(original);
   const events = createEventHub();
   const refusal = () => queue.profileHoldReason();
-  const holds = createProfileHoldNotifier();
+  const notifier = createProfileHoldNotifier();
+  const holdListeners = new Set<() => void>();
+  const holds = { notify: notifier.notify, subscribe(listener: () => void) {
+    const stop = notifier.subscribe(listener), handle = () => { holdListeners.delete(handle); stop(); };
+    holdListeners.add(handle);
+    return handle;
+  } };
   const control = createSessionControlAdmission(occupancy.admission,
     () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
   t.after(() => control?.dispose());
@@ -191,7 +197,8 @@ export async function fixture(context: TestContext, options: { productionReader?
   const children = () => client.drizzle.select({ id: sessions.id, parent: sessions.parentSessionId, workingDir: sessions.workingDir,
     projectDir: sessions.projectDir, sdk: sessions.sdkSessionId }).from(sessions).all()
     .filter(row => row.parent !== null && row.parent !== undefined);
-  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, control: control!, client, profile, root, rows, reads };
+  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, holdListeners: () => holdListeners.size,
+    control: control!, client, profile, root, rows, reads };
 }
 
 export async function body(response: Response) {
