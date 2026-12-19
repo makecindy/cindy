@@ -40,7 +40,8 @@ function relay(operation: MobileRelayOperation) {
         } catch {
           return;
         }
-        if (bytes > 49_152 || target.events.length >= 256 || target.bytes + bytes > 1_048_576) {
+        if (bytes > 49_152) return;
+        if (target.events.length >= 256 || target.bytes + bytes > 1_048_576) {
           target.overflow = true;
           return;
         }
