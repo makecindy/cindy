@@ -127,6 +127,27 @@ describe('history FTS ranking through production search', () => {
     ].sort());
   });
 
+  it.each([false, true])('keeps tied context in transcript order (page budget: %s)', async historyToolPageBudget => {
+    add('q-too-early', 'a', 'user', 7000);
+    add('z-question', 'a', 'user', 7000);
+    add('y-context', 'a', 'assistant', 7000);
+    add('tool', 'a', 'tool_result', 7000);
+    add('m-anchor', 'a', 'assistant', 7000, 'syncneedle');
+    add('other-session', 'b', 'user', 7000);
+    add('s-rewound', 'a', 'user', 7000, 'discarded', 8000);
+    add('b-followup', 'a', 'user', 7000);
+    add('a-answer', 'a', 'assistant', 7000);
+    add('h-too-late', 'a', 'user', 7000);
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults, query: 'syncneedle', roles: ['user', 'assistant'], contextRadius: 2, historyToolPageBudget,
+    });
+
+    expect(result.hits[0].context.map(row => [row.id, row.isHit])).toEqual([
+      ['z-question', false], ['y-context', false], ['m-anchor', true], ['b-followup', false], ['a-answer', false],
+    ]);
+  });
+
   it('keeps messages at the clear timestamp excluded', async () => {
     db.prepare("UPDATE sessions SET cleared_at=2000 WHERE id='cleared'").run();
     const result = await searchChatHistoryHybrid({ ...defaults, sessionIds: ['cleared'], excludeCleared: true });
