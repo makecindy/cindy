@@ -1,3 +1,4 @@
+import { MEDIA_MIME, mediaDisplayName } from '@cindy/im/media';
 import { DISCORD_CREATE_MESSAGE_MAX_BYTES, MAX_DINGTALK_FILE_BYTES, WECOM_MAX_MEDIA_BYTES } from '@cindy/im/outboundLimits';
 import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { createHash, randomUUID } from 'node:crypto';
@@ -627,11 +628,7 @@ export interface ImOutboundMcpDeps {
 }
 
 const EXT_TO_MIME: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
+  ...MEDIA_MIME,
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
@@ -642,12 +639,6 @@ const EXT_TO_MIME: Record<string, string> = {
   '.htm': 'text/html',
   '.xml': 'application/xml',
   '.zip': 'application/zip',
-  '.mp4': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.wav': 'audio/wav',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel',
@@ -663,7 +654,7 @@ export function inferMimeType(fileName: string): string {
 
 function sanitizeDisplayName(raw: string): string {
   const base = path.posix.basename(raw.replace(/\\/g, '/')).replace(/[\r\n\0]/g, '').trim();
-  return base.length > 0 ? base.slice(0, 200) : 'attachment';
+  return base || 'attachment';
 }
 
 function jsonResult(data: unknown, isError = false) {
@@ -760,7 +751,7 @@ const IM_SEND_FILE_SCHEMA = z.object({
   caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
   thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
   reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-  as_document: z.boolean().optional().describe('Send images (Telegram, Feishu) or MP4 videos (Telegram) as document attachments.'),
+  as_document: z.boolean().optional().describe('Send media as document attachments on Telegram or Feishu.'),
   silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
   idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
 });
@@ -974,8 +965,9 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         const handle = await fs
           .open(realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
           .catch(rejectFileError);
-        const fileName = sanitizeDisplayName(display_name ?? path.basename(realFile));
-        const mimeType = inferMimeType(fileName);
+        const sourceName = path.basename(realFile);
+        const fileName = mediaDisplayName(sourceName, sanitizeDisplayName(display_name ?? sourceName));
+        const mimeType = inferMimeType(sourceName);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
 
         const send = (bytes: Buffer, fileStream?: OutboundFileStream) => deps.adapter.sendFile(
