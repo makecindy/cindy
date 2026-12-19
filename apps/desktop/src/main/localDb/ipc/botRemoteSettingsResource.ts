@@ -13,7 +13,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 type Settings = Awaited<ReturnType<typeof getBotRemoteSettingsSource>>;
 type Operation = 'profile' | 'models' | 'memory' | 'permissions' | 'restart' | 'delete' | 'resume';
 type Grant = { owner: string; controller: string; botId: string; version: number; revision: string; operation: Operation; expires: number };
-type BoundGrant = { owner: string; controller: string; ref: NonNullable<RemoteActionInvokeRequest['resourceRef']>; expires: number; check: () => Promise<void>; run: (request: RemoteActionInvokeRequest, assertAccess: () => void) => Promise<RemoteActionInvokeResponse> };
+type BoundGrant = { owner: string; controller: string; ref: NonNullable<RemoteActionInvokeRequest['resourceRef']>; expires: number; check: (request: RemoteActionInvokeRequest) => Promise<void | 'avatar-revision-changed'>; run: (request: RemoteActionInvokeRequest, assertAccess: () => void) => Promise<RemoteActionInvokeResponse> };
 export interface BotRemoteSettingsDeps {
   owner(): string;
   assertOwner(owner: string): void;
@@ -106,9 +106,13 @@ export function createBoundBotResourceActions(
     if (submitting.has(lock)) throwIpcError('PRECONDITION_FAILED', 'Resource is being updated');
     submitting.add(lock);
     try {
-      await external.check();
+      const check = await external.check(request);
       assertAccess();
       if (bound.get(request.actionId) !== external || external.expires <= now()) throwIpcError('PRECONDITION_FAILED', 'Action already submitted or expired');
+      if (check === 'avatar-revision-changed') {
+        deps.assertOwner(external.owner);
+        throw new RemoteResourceRegistryError('PRECONDITION_FAILED', 'Avatar settings changed; refresh before retrying');
+      }
       bound.delete(request.actionId);
       const response = await external.run(request, assertAccess);
       deps.assertOwner(external.owner);
@@ -148,15 +152,19 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
   const submitting = new Set<string>();
   const bound = createBoundBotResourceActions(deps, submitting);
   const bindResource = async (context: RemoteResourceHostContext, resource: RemoteResource,
-    readRevision: () => Promise<string>, run: (request: RemoteActionInvokeRequest) => Promise<RemoteActionInvokeResponse>) => {
+    readRevision: () => Promise<string>, run: (request: RemoteActionInvokeRequest) => Promise<RemoteActionInvokeResponse>,
+    options?: { avatarRevisionConflict: (request: RemoteActionInvokeRequest) => boolean }) => {
     const owner = deps.owner();
     deps.assertOwner(owner);
     const revision = resource.revision;
     if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed while reading');
     deps.assertOwner(owner);
-    return bound.bind(context, resource, async () => {
+    return bound.bind(context, resource, async request => {
       deps.assertOwner(owner);
-      if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed; refresh before retrying');
+      if (await readRevision() !== revision) {
+        if (options?.avatarRevisionConflict(request)) return 'avatar-revision-changed';
+        throwIpcError('PRECONDITION_FAILED', 'Resource changed; refresh before retrying');
+      }
       deps.assertOwner(owner);
     }, request => run(request));
   };
