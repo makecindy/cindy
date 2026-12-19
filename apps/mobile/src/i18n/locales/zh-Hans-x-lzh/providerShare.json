@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "{{owner}} 所分享",
+    "sessionOn": "差事之机：{{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "已不可用之分享",
     "offline": "{{name}} · 暂离线",
