@@ -12,6 +12,10 @@ import {
 } from '@cindy/maker-shared/composer-palette';
 import { cn } from '@/lib/utils';
 import { ListComposerTextarea } from '@/components/new-chat/ListComposerTextarea';
+import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
+import { useAttachments } from '@/hooks/useAttachments';
+import { splitPastedAttachments } from '@/lib/fileDrop';
+import type { AttachedFile } from '@/lib/fileTypes';
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
@@ -20,7 +24,12 @@ import {
   tryRequestFollowLatest,
 } from '@/components/chat/autoFollowIntent';
 import { commitEditAndResendWithRunningRetry } from '@/lib/editLastUserMessage';
-import type { RewindDraftImage } from '@/lib/rewindDraftAttachments';
+import {
+  buildRewindDraftAttachments,
+  dropMissingAnnotationSources,
+  hasRestorableAnnotationSources,
+  type RewindDraftImage,
+} from '@/lib/rewindDraftAttachments';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -49,6 +58,7 @@ interface UserMessageEditBoxProps {
   onSent: () => void;
   onCommitOverride?: (submission: {
     text: string;
+    attachments?: readonly AttachedFile[];
     quotesEncoded?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
@@ -90,6 +100,40 @@ export function UserMessageEditBox({
     { kind: 'files'; count: number } | { kind: 'conversation-only' } | null
   >(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const {
+    attachments,
+    addFiles,
+    addClipboardImage,
+    removeFile,
+    updateFile,
+    restoreFiles,
+    rejections,
+    dismissRejection,
+  } = useAttachments(sessionId, undefined, { ephemeral: true });
+  const seededRef = useRef(false);
+  const [attachmentsSeeded, setAttachmentsSeeded] = useState(false);
+
+  useEffect(() => {
+    if (seededRef.current) return;
+    seededRef.current = true;
+    const originalImages = images ?? [];
+    const seed = (restorableImages: readonly RewindDraftImage[]) => {
+      restoreFiles(
+        buildRewindDraftAttachments({ images: restorableImages, files }).map((file) => ({
+          ...file,
+          cacheUrlShared: true,
+          stagedPathShared: true,
+        })),
+      );
+      setAttachmentsSeeded(true);
+    };
+    if (!hasRestorableAnnotationSources(originalImages)) {
+      seed(originalImages);
+      return;
+    }
+    void dropMissingAnnotationSources(originalImages).then(seed);
+  }, [images, files, restoreFiles]);
 
   const voice = useFieldVoiceInput({
     draftKey: `user-msg-edit:${sessionId}:${messageClientId}`,
@@ -133,9 +177,9 @@ export function UserMessageEditBox({
     el.style.height = `${el.scrollHeight}px`;
   }, [voice.displayText]);
 
-  const hasAttachments = (images?.length ?? 0) > 0 || (files?.length ?? 0) > 0;
+  const hasAttachments = attachments.length > 0;
   const busy = submitting || stoppingVoice;
-  const canSend = (voice.displayText.trim().length > 0 || hasAttachments) && !busy;
+  const canSend = (voice.displayText.trim().length > 0 || hasAttachments) && !busy && attachmentsSeeded;
 
   const startWaitTimeout = useCallback((kind: 'persist' | 'stop') => {
     if (waitTimeoutRef.current) clearTimeout(waitTimeoutRef.current);
@@ -197,6 +241,7 @@ export function UserMessageEditBox({
       if (onCommitOverride) {
         await onCommitOverride({
           text: submitText,
+          attachments,
           ...(preserveQuoteMetadata ? { quotesEncoded: true } : {}),
           ...(preservedAgentReferences ? { agentReferences: preservedAgentReferences } : {}),
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
@@ -207,8 +252,7 @@ export function UserMessageEditBox({
           sessionId,
           clientId: messageClientId,
           text: submitText,
-          images,
-          files,
+          attachments,
           fallbackWorkingDir: workingDir,
           ...(preserveQuoteMetadata ? { quotesEncoded: true } : {}),
           ...(preservedAgentReferences ? { agentReferences: preservedAgentReferences } : {}),
@@ -241,7 +285,7 @@ export function UserMessageEditBox({
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, t]);
+  }, [sessionId, messageClientId, text, initialText, initialSubmitText, attachments, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, t]);
 
   const handleSend = useCallback(async () => {
     if (!canSend || submittingRef.current) return;
@@ -330,6 +374,20 @@ export function UserMessageEditBox({
     [voice.isBusy, busy, onCancel, handleSend],
   );
 
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      if (submitting) return;
+      const pasted = splitPastedAttachments(e.clipboardData, (file) =>
+        window.electronAPI.getFilePath(file),
+      );
+      if (pasted.files.length === 0 && pasted.images.length === 0) return;
+      e.preventDefault();
+      if (pasted.files.length > 0) void addFiles(pasted.files);
+      for (const image of pasted.images) void addClipboardImage(image);
+    },
+    [submitting, addFiles, addClipboardImage],
+  );
+
   return (
     <div
       className={cn(
@@ -340,12 +398,23 @@ export function UserMessageEditBox({
         'px-4 pt-3 pb-2.5',
       )}
     >
+      {attachments.length > 0 && (
+        <ThumbnailStrip
+          attachments={attachments}
+          onRemove={busy ? () => undefined : removeFile}
+          onUpdate={busy ? () => undefined : updateFile}
+        />
+      )}
+      {rejections.length > 0 && (
+        <AttachmentRejectionStrip rejections={rejections} onDismiss={dismissRejection} />
+      )}
       <ListComposerTextarea
         ref={textareaRef}
         value={voice.displayText}
         readOnly={voice.isBusy}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
         disabled={submitting}
         spellCheck={false}
         rows={1}

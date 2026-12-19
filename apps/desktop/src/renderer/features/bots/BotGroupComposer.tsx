@@ -40,6 +40,7 @@ import {
   subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { splitPastedAttachments } from '@/lib/fileDrop';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -689,22 +690,8 @@ export function BotGroupComposer({
 
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     if (disabled || sendingRef.current) return;
-    const items = event.clipboardData?.items;
-
-    const filesWithPath: File[] = [];
-    const clipboardImages: File[] = [];
-    for (const item of Array.from(items ?? [])) {
-      if (item.kind !== 'file') continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      if (item.webkitGetAsEntry?.()?.isDirectory) continue;
-      if (filePathOf(file)) {
-        filesWithPath.push(file);
-      } else if (item.type.startsWith('image/')) {
-        clipboardImages.push(file);
-      }
-    }
-    if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
+    const pastedAttachments = splitPastedAttachments(event.clipboardData, filePathOf);
+    if (addDraftAttachments(pastedAttachments.files, pastedAttachments.images)) { event.preventDefault(); return; }
     if (sending || voice.isBusy || richText) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;

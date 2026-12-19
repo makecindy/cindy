@@ -15925,6 +15925,7 @@ async function resendBlockedMessage(
   clientId: string,
   newText: string,
   opts?: {
+    attachments?: readonly AttachedFile[];
     quotesEncoded?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
@@ -15938,6 +15939,7 @@ async function resendBlockedMessage(
   if (!msg) throw new Error('resendBlockedMessage: message not found');
   const finishAgentSendDispatch = tryBeginAgentSendDispatch(sessionId);
   if (!finishAgentSendDispatch) throw new Error('Agent switch is still in progress');
+  const editedAttachments = opts?.attachments ? [...opts.attachments] : msg.retryFiles;
   resendBlockedInFlight.add(clientId);
   try {
     const row = await sessionService.get(sessionId);
@@ -15955,7 +15957,7 @@ async function resendBlockedMessage(
         row.effort ?? 'medium',
         row.permissionMode ?? 'default',
         row.workingDir,
-        msg.retryFiles,
+        editedAttachments,
         msg.retryMentions,
         opts?.quotesEncoded ||
           opts?.agentReferences?.length ||

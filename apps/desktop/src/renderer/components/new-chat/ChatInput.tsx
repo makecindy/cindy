@@ -131,6 +131,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import {
   classifyUnclassifiedDroppedItems,
   getDroppedFileItems,
+  splitPastedAttachments,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
 import {
@@ -2118,45 +2119,24 @@ export function ChatInput({
         const leadingSlash = (view.state.selection.from <= 1 && pastedStart
           ? pastedStart : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
-        const items = event.clipboardData?.items;
-        if (items && items.length > 0) {
-          const filesWithPath: File[] = [];
-          let handledAny = false;
-          for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            if (item.kind !== 'file') continue;
-            const file = item.getAsFile();
-            if (!file) continue;
-            const entry = item.webkitGetAsEntry?.();
-            if (entry?.isDirectory) {
-              let folderPath = '';
-              try {
-                folderPath = window.electronAPI.getFilePath(file);
-              } catch {
-              }
-              if (folderPath) {
-                addFolderPathRef.current(folderPath, file);
-                handledAny = true;
-              }
-              continue;
-            }
-            let realPath = '';
-            try {
-              realPath = window.electronAPI.getFilePath(file);
-            } catch {
-            }
-            if (realPath) {
-              filesWithPath.push(file);
-              handledAny = true;
-            } else if (item.type.startsWith('image/')) {
-              addClipboardImageRef.current(file);
-              handledAny = true;
-            }
-          }
-          if (filesWithPath.length > 0) addFilesRef.current(filesWithPath);
-          if (handledAny) {
-            return true;
-          }
+        const pasted = splitPastedAttachments(event.clipboardData, (file) =>
+          window.electronAPI.getFilePath(file),
+        );
+        let handledAny = false;
+        for (const folder of pasted.folders) {
+          addFolderPathRef.current(folder.path, folder.file);
+          handledAny = true;
+        }
+        if (pasted.files.length > 0) {
+          addFilesRef.current(pasted.files);
+          handledAny = true;
+        }
+        for (const image of pasted.images) {
+          addClipboardImageRef.current(image);
+          handledAny = true;
+        }
+        if (handledAny) {
+          return true;
         }
         const text = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');

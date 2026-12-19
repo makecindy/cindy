@@ -899,3 +899,30 @@ describe('useAttachments inline rejections', () => {
     clearDraft('empty-paste');
   });
 });
+
+describe('useAttachments ephemeral scope', () => {
+  it('keeps pasted images in memory without touching the session composer draft', async () => {
+    const sessionId = 'ephemeral-edit-scope';
+    const cacheImageFromBuffer = vi.fn(async () => ({ url: 'xdt-image://cache/pasted.png' }));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.cacheImageFromBuffer =
+      cacheImageFromBuffer;
+
+    const { result, unmount } = renderHook(() =>
+      useAttachments(sessionId, undefined, { ephemeral: true }),
+    );
+    await act(async () => {
+      await result.current.addClipboardImage(
+        new BrowserBlob([new Uint8Array(4)], { type: 'image/png' }) as unknown as Blob,
+      );
+    });
+
+    expect(result.current.attachments.map((file) => file.url)).toEqual(['xdt-image://cache/pasted.png']);
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, mimeType: 'image/png' }),
+    );
+    expect(getDraft(sessionId) ?? null).toBeNull();
+
+    unmount();
+    expect(getDraft(sessionId) ?? null).toBeNull();
+  });
+});
