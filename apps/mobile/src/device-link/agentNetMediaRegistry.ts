@@ -1,6 +1,7 @@
 interface MediaUpload {
   deviceId?: string; size: number; contentType: string;
   read(offset: number, length: number): Promise<Uint8Array>;
+  fileUri?: string;
   signal?: AbortSignal; assertCurrent?(): void;
 }
 export type MobileMediaPreparation = Pick<MediaUpload, 'deviceId' | 'signal' | 'assertCurrent'>;

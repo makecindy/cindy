@@ -923,6 +923,47 @@ describe('Agent-Net preferences readiness before attachment upload', () => {
       uninstall();
     }
   });
+
+  it('forwards fileUri to encrypted media upload for file:// snapshots when no custom reader is injected', async () => {
+    let seenFileUri: string | undefined;
+    const uninstall = installMobileAgentNetMedia({
+      available: device => device === 'mac-native',
+      requiresEncryption: () => true,
+      async upload(options) {
+        seenFileUri = options.fileUri;
+        return { key: 'agent-net-v3/native-file-encrypt', sha256: 'd'.repeat(64) };
+      },
+    });
+    try {
+      await uploadMobileAttachmentFromFile(
+        { name: 'movie.mp4', size: 12, mimeType: 'video/mp4' },
+        'file:///cache/movie.mp4',
+        {
+          token: 'token-1',
+          deviceId: 'mac-native',
+          deps: {
+            snapshotFile: async uri => ({ uri, size: 12 }),
+          },
+        },
+      );
+      expect(seenFileUri).toBe('file:///cache/movie.mp4');
+
+      await uploadMobileAttachmentFromFile(
+        { name: 'movie.mp4', size: 12, mimeType: 'video/mp4' },
+        'content://media/movie.mp4',
+        {
+          token: 'token-1',
+          deviceId: 'mac-native',
+          deps: {
+            snapshotFile: async uri => ({ uri, size: 12 }),
+          },
+        },
+      );
+      expect(seenFileUri).toBeUndefined();
+    } finally {
+      uninstall();
+    }
+  });
 });
 
 describe('retryable upload error metadata', () => {

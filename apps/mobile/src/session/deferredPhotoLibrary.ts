@@ -1,5 +1,16 @@
 import { i18n } from '@/i18n';
-import { buildMobileImageAttachmentCandidate, type MobileImagePickerAssetLike } from './mobileImageAttachment';
+import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
+import {
+  MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY,
+  buildMobileImageAttachmentCandidate,
+  type MobileImagePickerAssetLike,
+} from './mobileImageAttachment';
+import {
+  MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+  MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
+  MOBILE_IMAGE_UPLOAD_MAX_PIXELS,
+  MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE,
+} from './mobileImagePreprocess';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
 
 interface PhotoSelection {
@@ -11,12 +22,44 @@ interface PhotoSelection {
   height?: number;
 }
 
+export interface DeferredPhotoLoadOptions {
+  maxLongEdge?: number;
+  minShortEdge?: number;
+  maxPixels?: number;
+  jpegQuality?: number;
+  transcodeJpegQuality?: number;
+}
+
+export interface PickDeferredLibraryPhotosOptions {
+  original?: boolean;
+}
+
+interface DeferredLoadedPhotoAsset extends MobileImagePickerAssetLike {
+  optimized?: boolean;
+}
+
 interface DeferredPhotoPicker {
   pick(limit: number): Promise<PhotoSelection[]>;
   pickMedia?: (limit: number) => Promise<PhotoSelection[]>;
-  load(id: string): Promise<MobileImagePickerAssetLike>;
+  load(id: string): Promise<DeferredLoadedPhotoAsset>;
+  loadWithOptions?: (id: string, options: DeferredPhotoLoadOptions) => Promise<DeferredLoadedPhotoAsset>;
   cancel(id: string): Promise<void>;
   release(id: string): Promise<void>;
+}
+
+function buildNativePhotoLoadOptions(
+  photo: PhotoSelection,
+  options?: PickDeferredLibraryPhotosOptions,
+): DeferredPhotoLoadOptions | undefined {
+  if (options?.original) return undefined;
+  const resizeTarget = planUploadImageResize(photo.width, photo.height);
+  return {
+    maxLongEdge: resizeTarget?.longEdge ?? MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
+    minShortEdge: MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE,
+    maxPixels: MOBILE_IMAGE_UPLOAD_MAX_PIXELS,
+    jpegQuality: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    transcodeJpegQuality: MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY,
+  };
 }
 
 function throwLocalizedPhotoError(error: unknown, isVideo = false): never {
@@ -35,6 +78,7 @@ async function cleanupLocalUris(uris: readonly string[]): Promise<void> {
 
 export async function pickDeferredLibraryPhotos(
   limit: number,
+  options?: PickDeferredLibraryPhotosOptions,
 ): Promise<MobileLocalAttachmentUploadCandidate[] | null> {
   const { requireOptionalNativeModule } = await import('expo-modules-core');
   const native = requireOptionalNativeModule<DeferredPhotoPicker>('CindyPhotoPicker');
@@ -61,7 +105,11 @@ export async function pickDeferredLibraryPhotos(
       resolve: async (signal?: AbortSignal) => {
         if (signal?.aborted || released) throw new Error(i18n.t('composer.upload.cancelled'));
         const cancel = () => { void native.cancel(photo.id).catch(() => undefined); };
-        const loaded = native.load(photo.id).catch((error) => throwLocalizedPhotoError(error, isVideo));
+        const loadOptions = !isVideo ? buildNativePhotoLoadOptions(photo, options) : undefined;
+        const loaded = (typeof native.loadWithOptions === 'function' && loadOptions
+          ? native.loadWithOptions(photo.id, loadOptions)
+          : native.load(photo.id)
+        ).catch((error) => throwLocalizedPhotoError(error, isVideo));
         signal?.addEventListener('abort', cancel, { once: true });
         let uri: string | undefined;
         try {
@@ -74,7 +122,9 @@ export async function pickDeferredLibraryPhotos(
               size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
           }
           const candidate = buildMobileImageAttachmentCandidate({ ...photo, ...asset }, index);
-          if (!candidate.resolve) return candidate;
+          if (!candidate.resolve) {
+            return asset.optimized === true ? { ...candidate, skipPreprocess: true } : candidate;
+          }
           const converted = await candidate.resolve();
           if (uri && converted.uri !== uri) void cleanupLocalUris([uri]).catch(() => undefined);
           return { ...candidate, ...converted };
