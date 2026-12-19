@@ -870,7 +870,7 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
-  it.each(['stop', 'unavailable', 'unconfirmed'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
+  it.each(['stop', 'graceful stop', 'unavailable', 'unconfirmed'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
     const agent = createFakeAgent({ configOptions: modelOptions(quote) });
     const outcome = deferred<'ready' | 'unavailable' | 'unconfirmed'>();
     const recoverVerification = vi.fn(() => outcome.promise);
@@ -880,13 +880,15 @@ describe('AcpSession turns', () => {
     agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ Verification Required' } });
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5 } });
     await vi.waitFor(() => expect(recoverVerification).toHaveBeenCalledOnce());
+    const stopped = action === 'stop' || action === 'graceful stop';
     if (action === 'stop') await session.abort();
-    outcome.resolve(action === 'stop' ? 'ready' : action);
-    const terminalType = action === 'stop' ? 'done' : 'error';
+    if (action === 'graceful stop') await session.requestGracefulStop();
+    outcome.resolve(stopped ? 'ready' : action);
+    const terminalType = stopped ? 'done' : 'error';
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminalType));
     expect(events.at(-1)?.data).toMatchObject({
       type: 'acp/prompt_end', usagePrice: quote, usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      ...(action === 'stop' ? { stopReason: 'cancelled' }
+      ...(stopped ? { stopReason: 'cancelled' }
         : { isTerminal: true, reason: 'acp-auth-required', message: 'Google account verification is required.' }),
     });
     expect(agent.prompts).toHaveLength(1);
@@ -1000,6 +1002,25 @@ describe('AcpSession turns', () => {
       });
     }
     await session.close();
+  });
+
+  it('reports a license failure when a provider completes instead of confirming a graceful stop', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: LICENSE_WARNING } });
+      const stop = session.requestGracefulStop();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(stop).rejects.toThrow('not confirmed');
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error', data: { isTerminal: true, reason: 'acp-auth-required' },
+      }));
+      expect(events.some(event => event.type === 'done')).toBe(false);
+    } finally {
+      await session.close();
+    }
   });
 
   it('recognizes a lone license warning split by an idle text flush', async () => {
@@ -2291,6 +2312,103 @@ describe('AcpSession per-turn permission gate', () => {
 });
 
 describe('AcpSession stop and failure', () => {
+  async function openControlledSession() {
+    const agent = createFakeAgent();
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, cancelGraceMs: 100,
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    return { session, agent, events };
+  }
+
+  it('requests a graceful stop once for a hanging prompt and reuses the session after confirmation', async () => {
+    const { session, agent, events } = await openControlledSession();
+    try {
+      await session.send('go');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'already posted' } });
+      const first = session.requestGracefulStop();
+      const second = session.requestGracefulStop();
+      await vi.waitFor(() => expect(agent.sent.filter(message => message.method === 'session/cancel')).toEqual([
+        { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 'sess-1' } },
+      ]));
+      expect(session.getTurnControlSnapshot().gracefulStopState).toBe('requesting');
+      expect(session.isTurnRunning()).toBe(true);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { status: 'requested', turnGeneration: 1 }, { status: 'requested', turnGeneration: 1 },
+      ]);
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+      expect(session.isTurnRunning()).toBe(false);
+      await session.send('again');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(2));
+      expect(agent.methods().filter(method => method === 'session/new')).toHaveLength(1);
+      expect(agent.closedByClient).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('reports an unconfirmed graceful stop without retiring an unresponsive endpoint or forcing a terminal event', async () => {
+    vi.useFakeTimers();
+    const { session, agent, events } = await openControlledSession();
+    try {
+      await session.send('go');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const stop = session.requestGracefulStop();
+      await vi.advanceTimersByTimeAsync(5_100);
+      await expect(stop).resolves.toMatchObject({ status: 'unconfirmed', reason: 'provider-confirmation-timeout' });
+      expect(agent.methods()).toContain('session/cancel');
+      expect(agent.closedByClient).toBe(false);
+      expect(session.isTurnRunning()).toBe(true);
+      expect(events.some(event => event.type === 'done' || event.type === 'error')).toBe(false);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } });
+      expect(session.isTurnRunning()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('does not mistake a normal completion for a cancellation receipt', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const stop = session.requestGracefulStop();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await expect(stop).rejects.toThrow('not confirmed');
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { stopReason: 'end_turn' } }));
+    expect(agent.closedByClient).toBe(false);
+    await session.close();
+  });
+
+  it('allows hard abort after an unconfirmed graceful stop and denies permissions during cancellation', async () => {
+    vi.useFakeTimers();
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { cancelGraceMs: 100, permissionMode: 'bypassPermissions' });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const controller = new AbortController();
+    const stop = session.requestGracefulStop({ signal: controller.signal });
+    controller.abort();
+    await expect(stop).rejects.toThrow('not confirmed');
+    await expect(agent.requestPermission({
+      toolCall: { toolCallId: 'late', title: 'Write' }, options: PERMISSION_OPTIONS,
+    })).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    await session.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(agent.closedByClient).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } });
+  });
+
   it('stop while a permission prompt is open: cancels the prompt, answers cancelled, ends the turn as cancelled', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
