@@ -76,7 +76,8 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     setEntry(current => current?.owner === owner ? null : current);
   }, []);
   const context = useMemo(() => ({ persistent, mounted, publish, unpublish, host }), [persistent, publish, unpublish]);
-  const { beginResize, commitWidth } = usePersistentTaskSidebarWidth(Platform.OS === 'android' && persistent, setSidebarWidth);
+  const android = Platform.OS === 'android';
+  const { beginResize, chooseWidth, abandonResize, commitWidth } = usePersistentTaskSidebarWidth(android && persistent, setSidebarWidth);
   const resizeSnapshot = useRef<{ width: number | null } | null>(null);
   const startSidebarResize = useCallback(() => {
     resizeSnapshot.current = { width: sidebarWidth };
@@ -86,25 +87,27 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     const previous = resizeSnapshot.current;
     resizeSnapshot.current = null;
     if (previous) setSidebarWidth(previous.width);
-  }, []);
+    abandonResize();
+  }, [abandonResize]);
   const commitSidebarResize = useCallback((width: number) => {
     resizeSnapshot.current = null;
     commitWidth(width);
   }, [commitWidth]);
   const resizeSidebar = useCallback((width: number) => {
-    beginResize();
+    resizeSnapshot.current = null;
+    chooseWidth();
     setSidebarWidth(width);
-  }, [beginResize]);
+  }, [chooseWidth]);
   const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: resizeSidebar }), [sidebarWidth, resizeSidebar]);
   useLayoutEffect(() => {
     mounted.current = !!entry;
   }, [entry]);
   const divider = useSessionPaneDivider({
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
-    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: resizeSidebar,
-    onStartResize: Platform.OS === 'android' ? startSidebarResize : beginResize,
+    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: android ? setSidebarWidth : resizeSidebar,
+    onStartResize: android ? startSidebarResize : undefined,
     onResizeCommitted: commitSidebarResize,
-    onResizeAbandoned: Platform.OS === 'android' ? abandonSidebarResize : undefined,
+    onResizeAbandoned: android ? abandonSidebarResize : undefined,
   });
   return <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>

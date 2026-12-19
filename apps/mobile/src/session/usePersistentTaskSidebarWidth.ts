@@ -13,6 +13,8 @@ function validWidth(width: number): boolean {
 export function usePersistentTaskSidebarWidth(enabled: boolean, setWidth: (width: number) => void) {
   const touched = useRef(false);
   const restored = useRef(false);
+  const resizing = useRef(false);
+  const deferredRestore = useRef<number | null>(null);
 
   useEffect(() => {
     if (!enabled || touched.current || restored.current) return;
@@ -22,17 +24,30 @@ export function usePersistentTaskSidebarWidth(enabled: boolean, setWidth: (width
       restored.current = true;
       if (raw === null || !/^\d+$/.test(raw)) return;
       const saved = Number(raw);
-      if (validWidth(saved)) setWidth(saved);
+      if (!validWidth(saved)) return;
+      if (resizing.current) deferredRestore.current = saved;
+      else setWidth(saved);
     }).catch(() => undefined);
     return () => { active = false; };
   }, [enabled, setWidth]);
 
-  const beginResize = useCallback(() => { touched.current = true; }, []);
+  const beginResize = useCallback(() => { resizing.current = true; }, []);
+  const chooseWidth = useCallback(() => {
+    touched.current = true;
+    resizing.current = false;
+    deferredRestore.current = null;
+  }, []);
+  const abandonResize = useCallback(() => {
+    resizing.current = false;
+    const saved = deferredRestore.current;
+    deferredRestore.current = null;
+    if (saved !== null && !touched.current) setWidth(saved);
+  }, [setWidth]);
   const commitWidth = useCallback((next: number) => {
     if (!enabled || !validWidth(next)) return;
-    beginResize();
+    chooseWidth();
     storageWrites = storageWrites.then(() => AsyncStorage.setItem(STORAGE_KEY, String(next))).catch(() => undefined);
-  }, [beginResize, enabled]);
+  }, [chooseWidth, enabled]);
 
-  return { beginResize, commitWidth };
+  return { beginResize, chooseWidth, abandonResize, commitWidth };
 }

@@ -681,3 +681,54 @@ it('does not replace a clamped Android preference when a completed drag ends wit
   await pane.render();
   expect(pane.width()).toBe(410);
 });
+
+it.each(['before', 'after'])('resumes the Android width restore when the first drag is cancelled and storage resolves %s cancellation', async timing => {
+  let finishRead!: (value: string | null) => void;
+  sidebarStorage.getItem.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  expect(pane.width()).toBe(400);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onUpdate({ translationX: -55 }));
+  expect(pane.width()).toBe(345);
+  if (timing === 'before') {
+    await act(async () => finishRead('365'));
+    expect(pane.width()).toBe(345);
+  }
+  act(() => state.pan.handlers.onFinalize({}, false));
+  if (timing === 'after') {
+    expect(pane.width()).toBe(400);
+    await act(async () => finishRead('365'));
+  }
+  expect(pane.width()).toBe(365);
+  expect(sidebarStorage.getItem).toHaveBeenCalledTimes(1);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+});
+
+it('keeps the remembered Android width when an accessibility increment is already at the temporary boundary', async () => {
+  sidebarStorage.getItem.mockResolvedValue('410');
+  const pane = mountSavedAndroidTaskWidth();
+  state.width = 860;
+  await pane.render();
+  expect(pane.width()).toBe(380);
+  await act(async () => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+  expect(pane.width()).toBe(380);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+  state.width = 1000;
+  await pane.render();
+  expect(pane.width()).toBe(410);
+});
+
+it('honors a completed Android drag over a storage response that finishes afterward', async () => {
+  let finishRead!: (value: string | null) => void;
+  sidebarStorage.getItem.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  act(() => state.pan.handlers.onStart());
+  await act(async () => state.pan.handlers.onEnd({ translationX: -32 }));
+  expect(pane.width()).toBe(368);
+  await act(async () => finishRead('365'));
+  expect(pane.width()).toBe(368);
+  expect(sidebarStorage.getItem).toHaveBeenCalledTimes(1);
+  expect(sidebarStorage.setItem.mock.calls.map(([, value]) => value)).toEqual(['368']);
+});

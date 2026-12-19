@@ -117,6 +117,7 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
       const direction = nativeEvent.actionName === 'increment' ? 1 : nativeEvent.actionName === 'decrement' ? -1 : 0;
       if (direction) {
         const next = Math.max(bounds.min, Math.min(bounds.max, width + direction * spacing.xl));
+        if (next === width && onResizeAbandoned) return;
         onResize(next);
         if (next !== width) onResizeCommitted?.(next);
       }
