@@ -1,10 +1,13 @@
 import { GIFEncoder, applyPalette, quantize } from 'gifenc';
 import { MAX_RECORDING_BYTES } from '../../../shared/regionCapture';
 
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 export class GifEncoding {
   private readonly gif = GIFEncoder();
   private histogram = new Uint32Array(4096 * 4);
   private nextHistogram = new Uint32Array(4096 * 4);
+  private readonly paletteBins = new Uint16Array(4096);
   private palette: number[][] | null = null;
   private previous: { pixels: Uint8ClampedArray; index: Uint8Array; palette: number[][]; at: number } | null = null;
 
@@ -25,7 +28,7 @@ export class GifEncoding {
     }
     [this.histogram, this.nextHistogram] = [bins, this.histogram];
     const palette = this.palette;
-    this.previous = { pixels, palette, index: applyPalette(pixels, palette, 'rgb444'), at };
+    this.previous = { pixels, palette, index: indexGifFrame(pixels, palette, this.paletteBins), at };
     return this.gif.bytesView().length > MAX_RECORDING_BYTES - 4 * 1024 * 1024;
   }
 
@@ -44,6 +47,38 @@ export class GifEncoding {
     if (bytes.length > MAX_RECORDING_BYTES) throw new Error('Recording size limit');
     return bytes;
   }
+}
+
+function indexGifFrame(pixels: Uint8ClampedArray, palette: number[][], bins: Uint16Array): Uint8Array {
+  if (palette.length > 64 || !littleEndian || pixels.byteOffset !== 0 || pixels.byteLength !== pixels.buffer.byteLength
+    || pixels.byteLength % 4 !== 0) return applyPalette(pixels, palette, 'rgb444');
+  const rgba = new Uint32Array(pixels.buffer);
+  const indices = new Uint8Array(rgba.length);
+  bins.fill(0);
+  for (let i = 0; i < rgba.length; i++) {
+    const color = rgba[i];
+    const key = ((color & 0xf0) << 4) | ((color >>> 8) & 0xf0) | ((color >>> 20) & 0xf);
+    let index = bins[key];
+    if (index === 0) {
+      const r = color & 0xff;
+      const g = (color >>> 8) & 0xff;
+      const b = (color >>> 16) & 0xff;
+      let distance = Infinity;
+      index = 1;
+      for (let j = palette.length - 1; j >= 0; j--) {
+        const rgb = palette[j];
+        const dr = rgb[0] - r, dg = rgb[1] - g, db = rgb[2] - b;
+        const squared = dr * dr + dg * dg + db * db;
+        if (squared < distance) {
+          distance = squared;
+          index = j + 1;
+        }
+      }
+      bins[key] = index;
+    }
+    indices[i] = index - 1;
+  }
+  return indices;
 }
 
 function samePixels(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {
