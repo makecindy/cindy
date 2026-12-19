@@ -45,6 +45,7 @@ import {
   type GhostVideoResultParams,
   type InstalledGhost,
   ghostCindyModelActionApproved,
+  hasGhostUiPermission,
 } from '../../shared/ghost.js';
 import type { CindyProxySearchService } from '../mcp-integrations/cindyProxySearch.js';
 import type { LegacyMediaKind, LegacyMediaResult } from '../cindy-media/legacyMediaInvocation.js';
@@ -158,6 +159,11 @@ export interface CindySlotDeps {
   >;
   resolveOneshotModel?(modelId: string): { providerId: string; agentKind: AgentKind; model: string } | null;
   getPendingCallSignal?(ghostId: string, callId: string): AbortSignal | null;
+  getPendingCallSessionId?(ghostId: string, callId: string): string | null;
+  resolveIdleSurfaceSessionId?(ghostId: string): string | null;
+  resolveSessionOneshotModel?(
+    sessionId: string,
+  ): Promise<{ providerId: string; agentKind: AgentKind; model: string } | null>;
   holdPipeCall?(ghostId: string, callId: string, budgetMs: number): void;
   releasePipeCall?(ghostId: string, callId: string): void;
   claimPipeCall?(
@@ -498,7 +504,7 @@ export class GhostCindySlot {
     }
     if (p?.kind === 'oneshot_text') {
       try {
-        return await this.handleOneshotText(ghostId, payload);
+        return await this.handleOneshotText(ghostId, payload, sessionId);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         this.deps.log?.warn('ghost cindy-request oneshot_text unexpected failure', {
@@ -1245,9 +1251,26 @@ export class GhostCindySlot {
     }
   }
 
+  private resolveOneshotBoundSessionId(
+    ghost: InstalledGhost,
+    ghostId: string,
+    rawCallId: unknown,
+    sourceSessionId?: string,
+  ): string | null {
+    if (typeof rawCallId === 'string') {
+      return sourceSessionId ?? this.deps.getPendingCallSessionId?.(ghostId, rawCallId) ?? null;
+    }
+    const hasInteractiveUiSurface = Boolean(
+      ghost.manifest.taskView || ghost.manifest.panel || hasGhostUiPermission(ghost),
+    );
+    if (!hasInteractiveUiSurface) return null;
+    return this.deps.resolveIdleSurfaceSessionId?.(ghostId) ?? null;
+  }
+
   private async handleOneshotText(
     ghostId: string,
     payload: unknown,
+    sourceSessionId?: string,
   ): Promise<GhostPipeModelResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost || !ghost.enabled) {
@@ -1273,6 +1296,7 @@ export class GhostCindySlot {
       prompt?: unknown;
       expectJson?: unknown;
       maxTokens?: unknown;
+      useSessionModel?: unknown;
       callId?: unknown;
     };
     if (typeof p.prompt !== 'string' || p.prompt.trim().length === 0) {
@@ -1287,6 +1311,9 @@ export class GhostCindySlot {
     }
     if (p.expectJson !== undefined && typeof p.expectJson !== 'boolean') {
       return { ok: false, message: 'expectJson 必须是布尔值(或不传)', errorCode: 'INVALID_PARAMS' };
+    }
+    if (p.useSessionModel !== undefined && typeof p.useSessionModel !== 'boolean') {
+      return { ok: false, message: 'useSessionModel 必须是布尔值(或不传)', errorCode: 'INVALID_PARAMS' };
     }
     if (p.maxTokens !== undefined && !isPositiveIntWithin(p.maxTokens, Number.MAX_SAFE_INTEGER)) {
       return {
@@ -1326,14 +1353,29 @@ export class GhostCindySlot {
       const prompt = expectJson
         ? `${p.prompt}\n\n(只输出 JSON 本体,不要任何解释、前后缀或代码围栏)`
         : p.prompt;
+      const useSessionModel = p.useSessionModel === true;
       const selected = this.deps.getOneshotModelSelection?.(ghostId) ?? null;
       let route: OneshotRoute | undefined;
+      let usedSessionModel = false;
       if (selected) {
         route = { kind: 'catalog', ...selected };
       } else {
-        const declaredModel = ghost.manifest.cindy?.oneshotModel;
-        const resolved = declaredModel ? this.deps.resolveOneshotModel?.(declaredModel) : null;
-        if (resolved) route = { kind: 'catalog', ...resolved };
+        let sessionRoute: { providerId: string; agentKind: AgentKind; model: string } | null = null;
+        if (useSessionModel && this.deps.resolveSessionOneshotModel) {
+          const boundSessionId = this.resolveOneshotBoundSessionId(ghost, ghostId, p.callId, sourceSessionId);
+          if (boundSessionId) {
+            sessionRoute = await this.deps.resolveSessionOneshotModel(boundSessionId).catch(() => null);
+          }
+          if (signal?.aborted) return cancelled();
+        }
+        if (sessionRoute) {
+          route = { kind: 'catalog', ...sessionRoute };
+          usedSessionModel = true;
+        } else {
+          const declaredModel = ghost.manifest.cindy?.oneshotModel;
+          const resolved = declaredModel ? this.deps.resolveOneshotModel?.(declaredModel) : null;
+          if (resolved) route = { kind: 'catalog', ...resolved };
+        }
       }
       const transientAtStart = this.isModelAccessTransient();
       const outcome = await oneshot({
@@ -1394,7 +1436,12 @@ export class GhostCindySlot {
         callId,
         chars: text.length,
       });
-      return { ok: true, text, ...(outcome.model !== undefined ? { model: outcome.model } : {}) };
+      return {
+        ok: true,
+        text,
+        ...(outcome.model !== undefined ? { model: outcome.model } : {}),
+        ...(useSessionModel ? { usedSessionModel } : {}),
+      };
     } catch (error) {
       if (signal?.aborted) return cancelled();
       throw error;
