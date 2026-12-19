@@ -1,6 +1,8 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { currentUnattended, serviceStatus } from './unattended/cli.ts';
+import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
@@ -308,6 +310,7 @@ import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/
 import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleProjectSearch } from './assembly/project-search.js';
+import { wireHostRelayOwner } from './assembly/self-hosted-relay-owner-wiring.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -521,6 +524,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
   return value as PermissionMode;
 }
 
+const unattended = currentUnattended();
 const command = process.argv[2];
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
@@ -569,6 +573,10 @@ if (command === 'providers') {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
   });
+} else if (command === 'unattended' && unattended) {
+  const status = await serviceStatus(unattended);
+  console.log(JSON.stringify(status, null, 2));
+  if (!status.ready) process.exitCode = 1;
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -706,6 +714,7 @@ if (command === 'providers') {
 } else if (command === 'login') {
   try {
     await proxyWarmup;
+    if (unattended) await assertUnattendedDesktopIdle(unattended);
     await runLoginCommand(process.argv.slice(3));
   } catch (error) {
     process.exitCode = reportLoginCommandFailure(error);
@@ -718,6 +727,9 @@ const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
 configureUserDataDir(profileDir);
+if (unattended) await assertUnattendedDesktopIdle(unattended);
+if (unattended && !(await readAdoptedSessionState({ userDataDir: profileDir })).authenticated)
+  throw new Error('Sign in to the unattended Host before enabling the service. See cindy-host help unattended.');
 registerUserDataMarkers(profileDir);
 registerPiUserDataMarkers(profileDir);
 configureAppDataDir(resolveHostAppDataDir());
@@ -746,7 +758,7 @@ let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
-  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
     if (exitCode !== undefined) process.exit(exitCode);
     throw error;
@@ -959,7 +971,7 @@ async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
 }
 
 async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
-  if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
+  if (unattended || !isHostRemoteDaemonOptIn() || !deviceLink) return;
   const activeDeviceLink = deviceLink;
   const epoch = daemonEpoch;
   const ownerAtAttach = activeOwner;
@@ -2560,6 +2572,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
+  selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3303,6 +3316,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   migrationProgress.finish();
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
+  void selfHostedRelayOwner.retire();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   startupResume.cancel();
@@ -3941,6 +3955,9 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
 };
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
+const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
+  { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
@@ -4931,6 +4948,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
+  await selfHostedRelayOwner.releaseOwnerRuntime();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
@@ -6554,7 +6572,14 @@ async function disableShareAvailability(shareId: string) {
   const baseUrl = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
   if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
   await serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
-    baseUrl, method: 'POST', body: {}, redactErrorDetails: true,
+    baseUrl,
+    method: 'POST',
+    body: {},
+    timeoutMs: 15_000,
+    cache: 'no-store',
+    allowedRedactedErrorCodes: ['NOT_FOUND'],
+    logLabel: '/api/device-link/provider-shares/availability',
+    redactErrorDetails: true,
   });
 }
 
@@ -6569,7 +6594,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   if (!address || typeof address === 'string') throw new Error('Host listener address is unavailable');
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
-    if (profileOccupancy.admission) {
+    if (profileOccupancy.admission || unattended) {
       closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
@@ -6648,6 +6673,10 @@ server.listen(PORT, '127.0.0.1', async () => {
     runtime.detail = error instanceof Error ? error.message : String(error);
     runtime.unavailable = classifyHostStartFailure(error);
     console.error('cindy-host initialization failed:', runtime.detail);
+    if (unattended && !shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
+      process.exitCode = 1;
+      stop();
+    }
   }).finally(() => {
     startupSettled = true;
     migrationProgress.finish();
@@ -6694,6 +6723,7 @@ const stop = () => {
       commitVolatileAppSession('signed-out', null, true);
       releaseMaintenanceOwner();
       releaseMaintenanceHold();
+      void selfHostedRelayOwner.dispose();
       maintenanceLifecycle.dispose();
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();

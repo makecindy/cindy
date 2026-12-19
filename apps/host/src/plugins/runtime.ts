@@ -270,6 +270,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       options.publish(channel, payload, ownerStamp);
     }
   };
+  let nextRosterWarningAt = 0;
+  const refreshRoster = (admitted: () => void) => {
+    try { admitted(); } catch { return; }
+    try {
+      if (canWritePluginProjection()) publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) });
+    } catch {
+      const now = Date.now();
+      if (now < nextRosterWarningAt) return;
+      nextRosterWarningAt = now + 60_000;
+      try { log.warn('plugin roster refresh failed after history write'); } catch {}
+    }
+  };
   const findGhost = (id: string) => current() ? options.manager.findInstalledInstance(id)
     ?? findInstalledGhostByInstanceId(options.manager.list(), id) ?? null : null;
   const getGhost = (id: string) => {
@@ -1663,7 +1675,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           const logicalPart = pluginStoragePart({ namespace: existing.namespace ?? null, ghostId: existing.manifest.id });
           if (logicalPart !== id) await revokeForgeInstallAutoConsent(logicalPart, revokeCheck);
         } catch { log.warn('plugin forge auto consent cleanup unavailable'); }
-        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(check); }
         catch { log.warn('ghost update history unavailable'); }
         suspended.delete(id);
         runtime.resetFuse(id);
@@ -1756,7 +1768,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   return {
     mountCardDelivery: cardDelivery.mount,
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
+    list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
     readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),
     readPluginLastAutonomousActivityAt: (id: string) => (closed ? null : (lastAutonomousActivityAt.get(id) ?? null)),
     cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,

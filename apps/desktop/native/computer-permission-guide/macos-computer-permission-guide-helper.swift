@@ -7,9 +7,11 @@ private let hostSize = NSSize(width: 500, height: 226)
 private let cardFrame = NSRect(x: 68, y: 12, width: 432, height: 152)
 private let switchGuideSize = NSSize(width: 196, height: 44)
 private let switchTargetGap: CGFloat = 28
+private let remoteDesktopBundle = "CindyRemoteDaemon.app"
 private let trackingInterval: TimeInterval = 0.16
+private let settingsPaneSettleInterval: TimeInterval = 3
 
-private enum GuideLocale: String {
+private enum GuideLocale: String, CaseIterable {
     case zhCN = "zh-CN"
     case zhTW = "zh-TW"
     case en
@@ -25,6 +27,9 @@ private enum GuideLocale: String {
 }
 
 private struct GuideCopy {
+    static let recordingWithAudio = "录屏与系统录音"
+    static let protectionOverrideTitle = "System & App Protection Override"
+
     let close: String
     let turnThisOn: String
     let pointsToSwitch: String
@@ -38,8 +43,9 @@ private struct GuideCopy {
     let dragTitle: String
     let dragHint: String
 
-    func interpolated(_ template: String, permission: String) -> String {
+    func interpolated(_ template: String, permission: String, app: String) -> String {
         template.replacingOccurrences(of: "{{permission}}", with: permission)
+            .replacingOccurrences(of: "{{app}}", with: app)
     }
 
     static func resolve(_ locale: GuideLocale) -> GuideCopy {
@@ -54,9 +60,9 @@ private struct GuideCopy {
                 completeEyebrow: "权限已完成",
                 readyTitle: "Computer Use 已就绪",
                 step: "打开自动操作电脑",
-                turnOnAppTitle: "在「{{permission}}」中打开 CuaDriver",
+                turnOnAppTitle: "在「{{permission}}」中打开 {{app}}",
                 waiting: "等待你开启",
-                dragTitle: "将 CuaDriver 拖入「{{permission}}」",
+                dragTitle: "将 {{app}} 拖入「{{permission}}」",
                 dragHint: "拖拽"
             )
         case .zhTW:
@@ -69,9 +75,9 @@ private struct GuideCopy {
                 completeEyebrow: "權限設定完成",
                 readyTitle: "Computer Use 已準備就緒",
                 step: "開啟電腦自動操作",
-                turnOnAppTitle: "在「{{permission}}」中開啟 CuaDriver",
+                turnOnAppTitle: "在「{{permission}}」中開啟 {{app}}",
                 waiting: "等待你開啟",
-                dragTitle: "將 CuaDriver 拖曳至「{{permission}}」",
+                dragTitle: "將 {{app}} 拖曳至「{{permission}}」",
                 dragHint: "拖曳"
             )
         case .ja:
@@ -84,9 +90,9 @@ private struct GuideCopy {
                 completeEyebrow: "権限の設定完了",
                 readyTitle: "Computer Use の準備ができました",
                 step: "コンピュータ操作を有効にする",
-                turnOnAppTitle: "「{{permission}}」で CuaDriver をオンにする",
+                turnOnAppTitle: "「{{permission}}」で {{app}} をオンにする",
                 waiting: "操作待ち",
-                dragTitle: "CuaDriver を「{{permission}}」にドラッグ",
+                dragTitle: "{{app}} を「{{permission}}」にドラッグ",
                 dragHint: "ドラッグ"
             )
         case .ko:
@@ -99,9 +105,9 @@ private struct GuideCopy {
                 completeEyebrow: "권한 설정 완료",
                 readyTitle: "Computer Use 준비 완료",
                 step: "컴퓨터 자동화 켜기",
-                turnOnAppTitle: "{{permission}}에서 CuaDriver 켜기",
+                turnOnAppTitle: "{{permission}}에서 {{app}} 켜기",
                 waiting: "켜기 대기",
-                dragTitle: "CuaDriver를 {{permission}}으로 드래그",
+                dragTitle: "{{app}}를 {{permission}}으로 드래그",
                 dragHint: "드래그"
             )
         case .es:
@@ -114,9 +120,9 @@ private struct GuideCopy {
                 completeEyebrow: "Permisos completados",
                 readyTitle: "Computer Use está listo",
                 step: "Abrir automatización del equipo",
-                turnOnAppTitle: "Activa CuaDriver en {{permission}}",
+                turnOnAppTitle: "Activa {{app}} en {{permission}}",
                 waiting: "Esperando tu acción",
-                dragTitle: "Arrastra CuaDriver a {{permission}}",
+                dragTitle: "Arrastra {{app}} a {{permission}}",
                 dragHint: "Arrastrar"
             )
         case .fr:
@@ -129,9 +135,9 @@ private struct GuideCopy {
                 completeEyebrow: "Autorisations accordées",
                 readyTitle: "Computer Use est prêt",
                 step: "Ouvrir l’automatisation de l’ordinateur",
-                turnOnAppTitle: "Activez CuaDriver dans {{permission}}",
+                turnOnAppTitle: "Activez {{app}} dans {{permission}}",
                 waiting: "En attente de votre intervention",
-                dragTitle: "Faites glisser CuaDriver dans {{permission}}",
+                dragTitle: "Faites glisser {{app}} dans {{permission}}",
                 dragHint: "Faire glisser"
             )
         case .de:
@@ -144,9 +150,9 @@ private struct GuideCopy {
                 completeEyebrow: "Berechtigungen vollständig erteilt",
                 readyTitle: "Computer Use ist bereit",
                 step: "Computerautomatisierung öffnen",
-                turnOnAppTitle: "Aktiviere CuaDriver unter {{permission}}",
+                turnOnAppTitle: "Aktiviere {{app}} unter {{permission}}",
                 waiting: "Warte auf dich",
-                dragTitle: "Ziehe CuaDriver in {{permission}}",
+                dragTitle: "Ziehe {{app}} in {{permission}}",
                 dragHint: "Ziehen"
             )
         case .ptPT:
@@ -159,9 +165,9 @@ private struct GuideCopy {
                 completeEyebrow: "Permissões concluídas",
                 readyTitle: "Computer Use está pronto",
                 step: "Abrir automatização do computador",
-                turnOnAppTitle: "Ative o CuaDriver em {{permission}}",
+                turnOnAppTitle: "Ative o {{app}} em {{permission}}",
                 waiting: "À sua espera",
-                dragTitle: "Arraste o CuaDriver para {{permission}}",
+                dragTitle: "Arraste o {{app}} para {{permission}}",
                 dragHint: "Arrastar"
             )
         case .ptBR:
@@ -174,9 +180,9 @@ private struct GuideCopy {
                 completeEyebrow: "Permissões concluídas",
                 readyTitle: "Computer Use está pronto",
                 step: "Abrir automação do computador",
-                turnOnAppTitle: "Ative o CuaDriver em {{permission}}",
+                turnOnAppTitle: "Ative o {{app}} em {{permission}}",
                 waiting: "Aguardando você",
-                dragTitle: "Arraste o CuaDriver para {{permission}}",
+                dragTitle: "Arraste o {{app}} para {{permission}}",
                 dragHint: "Arrastar"
             )
         case .lzh:
@@ -189,9 +195,9 @@ private struct GuideCopy {
                 completeEyebrow: "權柄已備",
                 readyTitle: "Computer Use 已備",
                 step: "啟電腦自動操作",
-                turnOnAppTitle: "於「{{permission}}」中開啟 CuaDriver",
+                turnOnAppTitle: "於「{{permission}}」中開啟 {{app}}",
                 waiting: "待君開啟",
-                dragTitle: "將 CuaDriver 拖曳至「{{permission}}」",
+                dragTitle: "將 {{app}} 拖曳至「{{permission}}」",
                 dragHint: "拖曳"
             )
         case .lzhHans:
@@ -204,9 +210,9 @@ private struct GuideCopy {
                 completeEyebrow: "权柄已备",
                 readyTitle: "Computer Use 已备",
                 step: "启电脑自动操作",
-                turnOnAppTitle: "于「{{permission}}」中打开 CuaDriver",
+                turnOnAppTitle: "于「{{permission}}」中打开 {{app}}",
                 waiting: "待君打开",
-                dragTitle: "将 CuaDriver 拖入「{{permission}}」",
+                dragTitle: "将 {{app}} 拖入「{{permission}}」",
                 dragHint: "拖拽"
             )
         case .en:
@@ -219,9 +225,9 @@ private struct GuideCopy {
                 completeEyebrow: "Permissions complete",
                 readyTitle: "Computer Use is ready",
                 step: "Open computer automation",
-                turnOnAppTitle: "Turn on CuaDriver in {{permission}}",
+                turnOnAppTitle: "Turn on {{app}} in {{permission}}",
                 waiting: "Waiting for you",
-                dragTitle: "Drag CuaDriver into {{permission}}",
+                dragTitle: "Drag {{app}} into {{permission}}",
                 dragHint: "Drag"
             )
         }
@@ -263,6 +269,10 @@ private final class PassthroughHostView: NSView {
         let parentPoint = interactiveView.convert(localPoint, to: interactiveView.superview)
         return interactiveView.hitTest(parentPoint)
     }
+}
+
+private final class DragHintView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 private final class NonactivatingCloseButton: NSButton {
@@ -347,9 +357,9 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         guard hypot(dx, dy) >= 4 else { return }
         didBeginDrag = true
 
-        NSRunningApplication.runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier)
-            .first?
-            .activate()
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != systemSettingsBundleIdentifier {
+            NSRunningApplication.runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier).first?.activate()
+        }
 
         let item = NSDraggingItem(pasteboardWriter: appURL as NSURL)
         let imageSize = NSSize(width: 64, height: 64)
@@ -507,27 +517,43 @@ private final class PermissionCardController: NSViewController {
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
-    private let appNameLabel = NSTextField(labelWithString: "CuaDriver")
-    private let dragCoach = NSView()
+    private let appNameLabel = NSTextField(labelWithString: "")
+    private let remoteDesktop: Bool
+    private let locale: GuideLocale
+    private let protectionOverride: Bool
+    var onClose: (() -> Void)?
+    private let dragCoach = DragHintView()
     private let dragCoachIcon = NSImageView()
     private let dragCoachPill = NSVisualEffectView()
     private let dragCoachLabel = NSTextField(labelWithString: "")
     private let appIconView = NSImageView()
     private let appRow: DraggableApplicationView
     private var permission: Permission = .accessibility
+    var requestedPane: SettingsTarget.Pane? {
+        switch permission {
+        case .accessibility: return protectionOverride ? .protectionOverride : .accessibility
+        case .screenRecording: return .screenRecording
+        case .complete: return nil
+        }
+    }
     private var hasBeenDragged = false
     private var closeTimer: Timer?
     var onComplete: (() -> Void)?
     var onDragBegan: ((Permission) -> Void)?
     var onDragEnded: ((Permission, NSDragOperation) -> Void)?
 
-    init(appURL: URL, locale: GuideLocale) {
+    init(appURL: URL, locale: GuideLocale, remoteName: String? = nil, protectionOverride: Bool = CommandLine.arguments.contains("--protection-override")) {
+        self.protectionOverride = protectionOverride
+        self.remoteDesktop = remoteName != nil
+        self.locale = locale
         self.appURL = appURL
         self.copy = GuideCopy.resolve(locale)
         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: 64, height: 64)
         self.appRow = DraggableApplicationView(appURL: appURL, appIcon: icon)
         super.init(nibName: nil, bundle: nil)
+        appNameLabel.stringValue = remoteName ?? "CuaDriver"
+        if let remoteName { appRow.setAccessibilityLabel(remoteName) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -548,11 +574,24 @@ private final class PermissionCardController: NSViewController {
         materialView.layer?.borderWidth = 0.5
         materialView.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
         root.addSubview(materialView)
+        if remoteDesktop {
+            let close = NonactivatingCloseButton(frame: NSRect(x: cardFrame.width - 34, y: cardFrame.height - 30, width: 26, height: 26))
+            close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: copy.close)
+            close.isBordered = false
+            close.setAccessibilityLabel(copy.close)
+            close.target = self
+            close.action = #selector(closeRequested)
+            root.addSubview(close)
+        }
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = .systemFont(ofSize: 20, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: remoteDesktop ? 16 : 20, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
+        if remoteDesktop {
+            titleLabel.maximumNumberOfLines = 2
+            titleLabel.lineBreakMode = .byWordWrapping
+        }
         materialView.addSubview(titleLabel)
 
         eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -592,7 +631,7 @@ private final class PermissionCardController: NSViewController {
             titleLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: 16),
             titleLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -16),
             titleLabel.topAnchor.constraint(equalTo: eyebrowLabel.bottomAnchor, constant: 3),
-            titleLabel.heightAnchor.constraint(equalToConstant: 28),
+            titleLabel.heightAnchor.constraint(equalToConstant: remoteDesktop ? 39 : 28),
 
             eyebrowLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: 16),
             eyebrowLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -16),
@@ -629,7 +668,7 @@ private final class PermissionCardController: NSViewController {
         }
         appRow.onDragEnded = { [weak self] operation in
             guard let self else { return }
-            hasBeenDragged = true
+            hasBeenDragged = operation.contains(.copy)
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 self.materialView.animator().alphaValue = 1
@@ -673,7 +712,7 @@ private final class PermissionCardController: NSViewController {
 
         dragCoachIcon.translatesAutoresizingMaskIntoConstraints = false
         dragCoachIcon.image = NSImage(
-            systemSymbolName: "cursorarrow",
+            systemSymbolName: remoteDesktop ? "arrow.up" : "cursorarrow",
             accessibilityDescription: nil
         )
         dragCoachIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
@@ -715,14 +754,24 @@ private final class PermissionCardController: NSViewController {
         ])
     }
 
+    @objc private func closeRequested() { onClose?() }
+
     private func updateCopy() {
         guard isViewLoaded else { return }
         let permissionName: String
         switch permission {
         case .accessibility:
-            permissionName = copy.accessibility
+            if remoteDesktop && protectionOverride {
+                permissionName = GuideCopy.protectionOverrideTitle
+            } else {
+                permissionName = copy.accessibility
+            }
         case .screenRecording:
-            permissionName = copy.screenRecording
+            if remoteDesktop && (locale == .zhCN || locale == .lzhHans) && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 {
+                permissionName = GuideCopy.recordingWithAudio
+            } else {
+                permissionName = copy.screenRecording
+            }
         case .complete:
             permissionName = ""
         }
@@ -737,12 +786,12 @@ private final class PermissionCardController: NSViewController {
             return
         }
 
-        eyebrowLabel.stringValue = copy.step
-        appRow.dragEnabled = !hasBeenDragged
+        eyebrowLabel.stringValue = remoteDesktop ? permissionName : copy.step
+        appRow.dragEnabled = remoteDesktop || !hasBeenDragged
         if hasBeenDragged {
             titleLabel.stringValue = copy.interpolated(
                 copy.turnOnAppTitle,
-                permission: permissionName
+                permission: permissionName, app: appNameLabel.stringValue
             )
             statusLabel.stringValue = copy.waiting
             dragCoach.isHidden = true
@@ -750,12 +799,21 @@ private final class PermissionCardController: NSViewController {
         } else {
             titleLabel.stringValue = copy.interpolated(
                 copy.dragTitle,
-                permission: permissionName
+                permission: permissionName, app: appNameLabel.stringValue
             )
             statusLabel.stringValue = ""
             dragCoachLabel.stringValue = copy.dragHint
             dragCoach.isHidden = false
             startDragCoachAnimation()
+        }
+        if remoteDesktop && permission == .accessibility && protectionOverride {
+            titleLabel.stringValue = locale == .zhCN
+                ? "请核对权限范围，远程键鼠需要整机控制"
+                : "Review access before allowing control of your entire Mac"
+        } else if remoteDesktop && locale == .zhCN {
+            titleLabel.stringValue = hasBeenDragged ? "打开「\(appNameLabel.stringValue)」旁的开关" : "将应用拖入「\(permissionName)」并打开开关"
+        } else if remoteDesktop && locale == .en {
+            titleLabel.stringValue = hasBeenDragged ? "Turn on \(appNameLabel.stringValue)" : "Drag the app into \(permissionName), then turn it on"
         }
     }
 
@@ -769,12 +827,13 @@ private final class PermissionCardController: NSViewController {
         view.layoutSubtreeIfNeeded()
         let base = dragCoach.layer?.position ?? .zero
 
+        let target = remoteDesktop ? CGPoint(x: base.x, y: base.y + 10) : CGPoint(x: base.x - 32, y: base.y + 62)
         let position = CAKeyframeAnimation(keyPath: "position")
         position.values = [
             NSValue(point: base),
             NSValue(point: CGPoint(x: base.x - 5, y: base.y + 9)),
-            NSValue(point: CGPoint(x: base.x - 32, y: base.y + 62)),
-            NSValue(point: CGPoint(x: base.x - 32, y: base.y + 62)),
+            NSValue(point: target),
+            NSValue(point: target),
             NSValue(point: base),
         ]
         position.keyTimes = [0, 0.12, 0.46, 0.62, 1]
@@ -817,6 +876,7 @@ private final class PermissionGuideCoordinator {
     private let switchPanel: PermissionAccessoryPanel
     private let hostView: PassthroughHostView
     private let cardController: PermissionCardController
+    private let remoteDesktop: Bool
     private let switchGuideController: SwitchGuideController
     private var timer: Timer?
     private var hasActivatedSettings = false
@@ -824,6 +884,7 @@ private final class PermissionGuideCoordinator {
     private var didNotifySettingsClosed = false
     private var isDragging = false
     private var presentation: Presentation = .hidden
+    private var target = SettingsTarget()
     private var switchTarget: NSPoint?
     private var switchWindowSize: NSSize?
     private var authSheetVisible = false
@@ -831,7 +892,8 @@ private final class PermissionGuideCoordinator {
     private var knownFallbackWindowIDs = Set<CGWindowID>()
     private var fallbackModalWindowIDs = Set<CGWindowID>()
 
-    init(appURL: URL, locale: GuideLocale) {
+    init(appURL: URL, locale: GuideLocale, remoteName: String?) {
+        remoteDesktop = remoteName != nil
         panel = PermissionAccessoryPanel(
             contentRect: NSRect(origin: .zero, size: hostSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -845,7 +907,7 @@ private final class PermissionGuideCoordinator {
             defer: false
         )
         hostView = PassthroughHostView(frame: NSRect(origin: .zero, size: hostSize))
-        cardController = PermissionCardController(appURL: appURL, locale: locale)
+        cardController = PermissionCardController(appURL: appURL, locale: locale, remoteName: remoteName)
         switchGuideController = SwitchGuideController(locale: locale)
 
         panel.isOpaque = false
@@ -890,6 +952,7 @@ private final class PermissionGuideCoordinator {
             self?.dismiss(reason: "close-requested")
             emit(["type": "close-requested"])
         }
+        cardController.onClose = switchGuideController.onClose
         cardController.onComplete = { [weak self] in
             self?.dismiss(reason: "permissions-complete")
             emit(["type": "completed"])
@@ -968,9 +1031,8 @@ private final class PermissionGuideCoordinator {
     }
 
     private func refreshAttachment() {
-        guard let settingsApp = NSRunningApplication
-            .runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier)
-            .first,
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier)
+        guard let settingsApp = apps.first(where: { $0.isActive }) ?? apps.first,
               let settingsInfo = systemSettingsWindowInfo(pid: settingsApp.processIdentifier)
         else {
             if !isDragging {
@@ -1004,7 +1066,7 @@ private final class PermissionGuideCoordinator {
 
         if !hasActivatedSettings {
             hasActivatedSettings = true
-            settingsApp.activate()
+            if !remoteDesktop { settingsApp.activate() }
         }
 
         let frontmostBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -1029,6 +1091,13 @@ private final class PermissionGuideCoordinator {
             return
         }
 
+        if remoteDesktop && !isDragging && presentation != .hidden &&
+            !target.accepts(pid: settingsApp.processIdentifier, window: settingsInfo.windowNumber,
+                            title: settingsInfo.title, requested: cardController.requestedPane) {
+            panel.orderOut(nil)
+            switchPanel.orderOut(nil)
+            return
+        }
         switch presentation {
         case .hidden, .complete:
             panel.orderOut(nil)
@@ -1135,7 +1204,7 @@ private final class PermissionGuideCoordinator {
     private func attachedPanelFrame(settingsFrame: NSRect) -> NSRect {
         var origin = NSPoint(
             x: settingsFrame.maxX - hostSize.width,
-            y: settingsFrame.midY - cardFrame.midY
+            y: remoteDesktop ? settingsFrame.minY - cardFrame.maxY - 8 : settingsFrame.midY - cardFrame.midY
         )
         if let screen = NSScreen.screens.first(where: { $0.frame.intersects(settingsFrame) }) {
             origin.x = min(max(origin.x, screen.visibleFrame.minX), screen.visibleFrame.maxX - hostSize.width)
@@ -1182,7 +1251,51 @@ private final class PermissionGuideCoordinator {
     }
 }
 
+private struct SettingsTarget {
+    enum Pane {
+        case screenRecording, accessibility, protectionOverride
+    }
+
+    private static let recordingTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).screenRecording })
+        .union([GuideCopy.recordingWithAudio, "Screen & System Audio Recording", "Screen and System Audio Recording"])
+    private static let accessibilityTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).accessibility })
+
+    private var process: pid_t?
+    private var number: Int?
+    private var page: String?
+    private var startedAt: Date?
+
+    private func matchesRequest(_ title: String, requested: Pane?) -> Bool {
+        switch requested {
+        case .screenRecording: return Self.recordingTitles.contains(title)
+        case .accessibility: return Self.accessibilityTitles.contains(title)
+        case .protectionOverride: return title == GuideCopy.protectionOverrideTitle
+        case nil: return false
+        }
+    }
+
+    mutating func accepts(pid: pid_t, window: Int, title: String?,
+                          requested: Pane?, at now: Date = Date()) -> Bool {
+        if let process, process != pid || number != window { return false }
+        if process == nil {
+            process = pid
+            number = window
+            startedAt = now
+        }
+        guard let title else { return true }
+        if let page, page != title {
+            guard !matchesRequest(page, requested: requested),
+                  let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
+                return false
+            }
+        }
+        if !title.isEmpty { page = title }
+        return true
+    }
+}
+
 private struct SystemSettingsWindowInfo {
+    let title: String?
     let frame: NSRect
     let windowNumber: Int
     let axHasModalSheet: Bool?
@@ -1290,6 +1403,7 @@ private func systemSettingsAttachedSheetCandidates(
 private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
     guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] else { return nil }
+    var bestTitle: String?
     var bestArea: CGFloat = 0
     var bestRect: CGRect?
     var bestWindowID: CGWindowID = 0
@@ -1308,11 +1422,13 @@ private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
         let area = rect.width * rect.height
         guard area > bestArea else { continue }
         bestArea = area
+        bestTitle = info[kCGWindowName as String] as? String
         bestRect = rect
         bestWindowID = cgWindowID
     }
     guard let cgFrame = bestRect else { return nil }
     return SystemSettingsWindowInfo(
+        title: bestTitle,
         frame: appKitRect(fromQuartz: cgFrame),
         windowNumber: Int(bestWindowID),
         axHasModalSheet: systemSettingsHasModalPresentation(pid: pid),
@@ -1375,7 +1491,17 @@ private final class PermissionGuideApplicationDelegate: NSObject, NSApplicationD
             NSApp.terminate(nil)
             return
         }
-        let coordinator = PermissionGuideCoordinator(appURL: appURL, locale: locale)
+        let remoteName = appURL.lastPathComponent == remoteDesktopBundle ? CommandLine.arguments.dropFirst(3).first : nil
+        if remoteName != nil {
+            guard let bundle = Bundle(url: appURL),
+                  bundle.bundleIdentifier?.hasSuffix(".remote-daemon") == true,
+                  bundle.executableURL?.lastPathComponent == "CindyRemoteDaemon" else {
+                emit(["type": "error", "message": "Remote desktop app unavailable."])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+        let coordinator = PermissionGuideCoordinator(appURL: appURL, locale: locale, remoteName: remoteName)
         self.coordinator = coordinator
         coordinator.start()
         beginReadingCommands()

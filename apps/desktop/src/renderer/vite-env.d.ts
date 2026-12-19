@@ -1306,6 +1306,12 @@ interface ElectronAPI {
   };
 
   hostClientMode?: boolean;
+  firstServiceConnection?: boolean;
+  unattendedService?: {
+    readonly active: boolean;
+    openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
+  readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
@@ -2581,6 +2587,7 @@ interface ElectronAPI {
   ccSetDebugNet: (enabled: boolean) => Promise<{ ok: true }>;
   /** 网关凭据自动下发(model-access,类型见 shared/modelAccess.ts)。 */
   modelAccess: {
+    getByokGroupQuota: () => Promise<import('../shared/modelAccess').ByokGroupQuotaSnapshot | null>;
     getByokStatus: () => Promise<import('../shared/modelAccess').ByokStatus>;
     retryByok: (pluginId?: string) => Promise<import('../shared/modelAccess').ByokRetryStatus>;
     getStatus: () => Promise<ModelAccessStatusPayload>;

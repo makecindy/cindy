@@ -58,6 +58,7 @@ import {
   type RestoredBindings,
   type TaskMoveBindingsBundle,
 } from './moveBindingsBundle';
+import type { TaskMoveBindingBasis } from './moveBindingsBasisCore';
 import {
   snapshotWorkspace,
   restoreWorkspace,
@@ -117,7 +118,10 @@ export interface TaskMoveHost {
   writeDivider(sessionId: string, clientId: string, divider: TaskMoveDivider): Promise<void>;
   bindings: {
     list(sessionIds: string[]): Promise<TaskMoveBinding[]>;
-    pack(sessionIds: string[], moveId: string): Promise<TaskMoveBindingsBundle>;
+    pack(
+      sessionIds: string[],
+      moveId: string,
+    ): Promise<{ bundle: TaskMoveBindingsBundle; basis: TaskMoveBindingBasis }>;
     restore(
       bundle: TaskMoveBindingsBundle,
       members: ReadonlyMap<string, MovedBindingTarget>,
@@ -125,6 +129,7 @@ export interface TaskMoveHost {
     settle(
       sessionIds: string[],
       restored: RestoredBindings | undefined,
+      basis: TaskMoveBindingBasis | undefined,
     ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }>;
     resumeGoals(sessionIds: string[]): Promise<void>;
   };
@@ -767,6 +772,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         await sourceBoundary!.drain();
         if (JSON.stringify(await sourceGroup(scope, record.sessionId)) !== sourceRevision)
           throw new Error('MIGRATION_SOURCE_CHANGED');
+        const packed =
+          record.move && moveHost
+            ? await moveHost.bindings.pack(
+                members.map((member) => member.id),
+                record.id,
+              )
+            : null;
+        record.bindingBasis = packed?.basis;
         const workspace: WorkspaceBundle = {
           ...snapshots[0],
           destination: copyDestination(members[0]),
@@ -777,14 +790,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                   ...(moveHost ? { sourceDeviceName: moveHost.selfName() } : {}),
                   sourceWorkingDir: members[0].workingDir,
                   prefs: await readMovedPrefs(scope, members),
-                  ...(moveHost
-                    ? {
-                        bindings: await moveHost.bindings.pack(
-                          members.map((member) => member.id),
-                          record.id,
-                        ),
-                      }
-                    : {}),
+                  ...(packed ? { bindings: packed.bundle } : {}),
                 },
               }
             : {}),
@@ -1227,7 +1233,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     scope.assertCurrent();
     let settled: { moved: TaskMoveBinding[]; paused: TaskMoveBinding[] } = { moved: [], paused: [] };
     try {
-      settled = await withDeviceOperation(scope.assertCurrent, () => host.bindings.settle(members, record.restoredBindings));
+      settled = await withDeviceOperation(scope.assertCurrent, () => host.bindings.settle(members, record.restoredBindings, record.bindingBasis));
     } catch (error) {
       log.warn('task move could not settle bindings', { moveId: record.id, error });
     }

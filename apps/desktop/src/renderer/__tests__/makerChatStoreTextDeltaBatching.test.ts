@@ -816,6 +816,28 @@ describe('makerChatStore text delta batching', () => {
     expect(sessionService.update).not.toHaveBeenCalled();
   });
 
+  it.each(['push', 'sticky'])('mirrors a remote SDK id without a local write (%s)', (origin) => {
+    const payload = { sessionId: SESSION_ID, event: { type: 'session_id', source: 'codex', data: 'remote-sdk' } };
+    if (origin === 'push') {
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      onRemotePush?.({ deviceId: 'device-1', channel: 'maker:event', payload });
+    } else {
+      remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      remoteProjectsStore.__resetPinnedOriginsForTest();
+      onEvent?.(payload);
+    }
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBe('remote-sdk');
+    expect(sessionService.update).not.toHaveBeenCalled();
+  });
+
+  it('persists the SDK id for a locally owned task running over SSH', () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { remoteHostId: 'ssh-host' });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'session_id', source: 'codex', data: 'ssh-sdk' } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).sdkSessionId).toBe('ssh-sdk');
+    expect(sessionService.update).toHaveBeenCalledWith(SESSION_ID, { sdkSessionId: 'ssh-sdk' });
+  });
+
   it.each([false, true])('updates the SDK id mirror but persists only in the primary window (sidebar=%s)', async (sidebar) => {
     Object.defineProperty(window, 'location', {
       configurable: true,

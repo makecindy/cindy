@@ -3,6 +3,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
+import { MountOnFirstOpen } from "./MountOnFirstOpen";
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -9022,7 +9023,15 @@ export function messageAttachmentPages(
   });
 }
 
-export function MessagePayloadModal({
+export function MessagePayloadModal(props: ComponentProps<typeof MessagePayloadModalContent>) {
+  return (
+    <MountOnFirstOpen open={props.payload != null}>
+      {() => <MessagePayloadModalContent {...props} />}
+    </MountOnFirstOpen>
+  );
+}
+
+function MessagePayloadModalContent({
   payload,
   imageAnnotation,
   onClose,
