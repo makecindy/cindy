@@ -518,6 +518,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,
   [CREATE_SESSION_AND_ENQUEUE_CHANNEL]: 120_000,
+  'maker:session:enable-orca': 120_000,
+  'maker:worker:create': 120_000,
   'worktree:sync-branch': 90_000,
   'worktree:discard-precreated': 60_000,
   'worktree:cancel-precreated': 60_000,
