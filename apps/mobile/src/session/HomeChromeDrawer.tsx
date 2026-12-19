@@ -1,5 +1,5 @@
 import type { ViewInstance } from 'react-native';
-import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
+import { Building2, Globe, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -76,6 +76,7 @@ export function HomeChromeDrawer({
   onOpenAccounts,
   onOpenAutomations,
   onOpenDevices,
+  onOpenBrowser,
   onOpenPlugins,
   onOpenSettings,
   onOpenTestFlightUpdate,
@@ -94,6 +95,7 @@ export function HomeChromeDrawer({
   onOpenAccounts(): void;
   onOpenAutomations?(): void;
   onOpenDevices(): void;
+  onOpenBrowser?(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
   onOpenTestFlightUpdate?(target: TestFlightUpdateTarget): void;
@@ -381,6 +383,12 @@ export function HomeChromeDrawer({
                 <Text numberOfLines={1} style={styles.menuLabel}>{t('automations.title')}</Text>
               </Pressable>
             ) : null}
+
+            {onOpenBrowser ? <Pressable accessibilityRole="button" accessibilityLabel={t('devices.list.menu.browser')}
+              onPress={onOpenBrowser} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]} testID="home.chromeDrawer.browser">
+              <Globe color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <Text numberOfLines={1} style={styles.menuLabel}>{t('devices.list.menu.browser')}</Text>
+            </Pressable> : null}
 
             {onOpenPlugins ? <Pressable accessibilityRole="button" accessibilityLabel={t('plugins.title')}
               onPress={onOpenPlugins} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]} testID="home.chromeDrawer.plugins">

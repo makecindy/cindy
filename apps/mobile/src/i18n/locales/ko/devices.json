@@ -611,6 +611,7 @@
       "switchConfirm": "계속"
     },
     "menu": {
+      "browser": "브라우저",
       "groupDialogue": "채팅",
       "groupAutomation": "자동화",
       "dialogueFolder": "채팅",

@@ -611,6 +611,7 @@
       "switchConfirm": "Continue"
     },
     "menu": {
+      "browser": "Browser",
       "groupDialogue": "Chat",
       "groupAutomation": "Automation",
       "dialogueFolder": "Chat",
