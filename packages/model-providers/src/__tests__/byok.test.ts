@@ -471,7 +471,7 @@ describe("BYOK upstream guide copy", () => {
   it("normalizes both fields, preserves LF in descriptions and counts Unicode code points", () => {
     const hint = "🧪".repeat(100);
     const description = "🧪".repeat(496) + "\na\nb";
-    expect(parse({ hint: " " + hint + "  ", description: " \r\n" + description.replace("\n", "\r\n").replace("a\n", "a\r") + " " }))
+    expect(parse({ hint: " " + hint + "  ", description: " \r\n" + "🧪".repeat(496) + "\r\na\rb " }))
       .toMatchObject({ ok: true, value: { providers: [{ upstreamGuide: { hint, description } }] } });
   });
 
