@@ -6,7 +6,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { schedule?: string }) =>
+      key === 'scheduler.chips.timingMode.intervalChip' ? options?.schedule : key,
+    i18n: { language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: undefined }) }));
@@ -78,6 +82,71 @@ it.each([28, 59])('still lets an exact %i-minute interval explicitly enter the s
   onChange.mockClear();
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.intervalMinutes' }));
   expect(onChange).not.toHaveBeenCalled();
+});
+
+const daysMenu = 'scheduler.chips.scheduleMenu.intervalDays';
+const daysInput = () => screen.getByRole<HTMLInputElement>('textbox', {
+  name: 'scheduler.chips.scheduleField.intervalDays',
+});
+
+it('offers days only for relative intervals and keeps the Cron metadata when setting a week', () => {
+  const onChange = renderChip('0 9 * * *');
+  expect(screen.queryByRole('button', { name: daysMenu })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.chips.timingMode.interval' }));
+  fireEvent.click(screen.getByRole('button', { name: daysMenu }));
+  expect(daysInput().value).toBe('1');
+  fireEvent.change(daysInput(), { target: { value: '7' } });
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '*/5 * * * *', intervalMs: 604_800_000 });
+  expect(screen.getByRole('button', { name: '7 days' })).toBeTruthy();
+});
+
+it.each([1, 7, 100])('opens and closes a saved %i-day interval without replacing it', (days) => {
+  const onChange = renderChip('0 */8 * * *', days * 86_400_000);
+  expect(daysInput().value).toBe(String(days));
+  expect(screen.queryByText('scheduler.chips.timingMode.intervalUnsupportedHint')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: daysMenu }));
+  fireEvent.pointerDown(scheduleChipColumns());
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it('leaves invalid day drafts out of the schedule and restores the last valid value on blur', () => {
+  const onChange = renderChip('0 9 * * *', 604_800_000);
+  for (const value of ['', '0', '-1', '1.5', '1e2', '100000000']) {
+    fireEvent.change(daysInput(), { target: { value } });
+    if (value) expect(daysInput().getAttribute('aria-invalid')).toBe('true');
+    fireEvent.blur(daysInput());
+    expect(daysInput().value).toBe('7');
+  }
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.change(daysInput(), { target: { value: '14' } });
+  expect(onChange).toHaveBeenCalledWith({ cronExpr: '0 9 * * *', intervalMs: 1_209_600_000 });
+});
+
+it('keeps the 23-hour preset and can switch back from days to hours and minutes', () => {
+  const onChange = renderChip('0 */8 * * *', 23 * 3_600_000);
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('23');
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: daysMenu }));
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '0 */8 * * *', intervalMs: 86_400_000 });
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.interval' }));
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '0 */1 * * *', intervalMs: 3_600_000 });
+  fireEvent.click(screen.getByRole('button', { name: daysMenu }));
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.intervalMinutes' }));
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '*/5 * * * *', intervalMs: 300_000 });
+});
+
+it.each([
+  [25 * 3_600_000, '25 hours'],
+  [604_800_001, '604,800,001 milliseconds'],
+] as const)('preserves the exact %i ms interval until days are chosen', (intervalMs, summary) => {
+  const onChange = renderChip('0 9 * * *', intervalMs);
+  expect(screen.getByRole('button', { name: summary })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.timingMode.currentExact' }));
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: daysMenu }));
+  expect(onChange).toHaveBeenCalledWith({ cronExpr: '0 9 * * *', intervalMs: 86_400_000 });
 });
 
 const staleCronValues = ['*/20 * * * *', '0 */8 * * *', '*/28 * * * *', '30 9 * * *'];

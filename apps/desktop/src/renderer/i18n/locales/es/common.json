@@ -23329,9 +23329,9 @@
         "label": "Modo de programación",
         "cronHint": "Se ejecuta en horarios fijos del calendario.",
         "intervalHint": "Espera este tiempo después de que finalice la ejecución anterior.",
-        "intervalUnsupportedHint": "Se conserva este intervalo exacto. Si eliges una opción predefinida de minutos u horas, lo reemplazarás.",
+        "intervalUnsupportedHint": "El intervalo exacto se conserva hasta que elijas otro.",
         "currentExact": "Actual · {{schedule}}",
-        "exactIntervalPanelHint": "Elige una opción predefinida de minutos u horas a la izquierda solo si quieres reemplazar este intervalo exacto.",
+        "exactIntervalPanelHint": "Para cambiarlo, elige minutos, horas o días a la izquierda.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "Después de finalizar · {{schedule}}"
       },
@@ -23339,6 +23339,7 @@
         "custom": "Cron personalizado",
         "intervalMinutes": "Minutos (cada N minutos)",
         "interval": "Por hora (cada N horas)",
+        "intervalDays": "Días (cada N días)",
         "daily": "Diariamente (todos los días)",
         "weekdays": "Días laborables",
         "weekly": "Semanalmente (día específico)",
@@ -23359,6 +23360,8 @@
         "scheduleHourAria": "Hora programada",
         "scheduleMinuteAria": "Minuto programado",
         "intervalMinutesAria": "Intervalo de repetición (minutos)",
+        "intervalDays": "Intervalo en días",
+        "invalidIntervalDays": "Introduce un número entero positivo de días válido.",
         "openTimePickerAria": "Abrir selector de hora",
         "minuteIntervalHint": "Solo están disponibles los intervalos de minutos que dividen una hora: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20 o 30 minutos. Para 60 minutos, elige 1 hora.",
         "unsupportedMinuteInterval": "Esta tarea usa la configuración Cron antigua de {{count}} minutos. Elige un intervalo disponible para corregirla."

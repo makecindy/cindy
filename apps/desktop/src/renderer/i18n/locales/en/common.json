@@ -23069,9 +23069,9 @@
         "label": "Timing mode",
         "cronHint": "Runs at calendar clock slots.",
         "intervalHint": "Waits this long after the previous run finishes.",
-        "intervalUnsupportedHint": "This exact interval is preserved. Choosing a minute or hour preset will replace it.",
+        "intervalUnsupportedHint": "The exact interval is kept until you choose another interval.",
         "currentExact": "Current · {{schedule}}",
-        "exactIntervalPanelHint": "Choose a minute or hour preset on the left only when you want to replace this exact interval.",
+        "exactIntervalPanelHint": "To change it, choose minutes, hours or days on the left.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "After completion · {{schedule}}"
       },
@@ -23079,6 +23079,7 @@
         "custom": "Custom Cron",
         "intervalMinutes": "Minutes (Every N Minutes)",
         "interval": "Hourly (every N hours)",
+        "intervalDays": "Days (every N days)",
         "daily": "Daily (every day)",
         "weekdays": "Weekdays",
         "weekly": "Weekly (specific day)",
@@ -23099,6 +23100,8 @@
         "scheduleHourAria": "Schedule hour",
         "scheduleMinuteAria": "Schedule minute",
         "intervalMinutesAria": "Repeat Interval (Minutes)",
+        "intervalDays": "Interval in days",
+        "invalidIntervalDays": "Enter a valid whole number of days greater than zero.",
         "openTimePickerAria": "Open time picker",
         "minuteIntervalHint": "Only minute intervals that divide an hour are available: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, or 30 minutes. For 60 minutes, choose 1 hour.",
         "unsupportedMinuteInterval": "This automation uses the legacy {{count}}-minute Cron setting. Choose an available interval to correct it."

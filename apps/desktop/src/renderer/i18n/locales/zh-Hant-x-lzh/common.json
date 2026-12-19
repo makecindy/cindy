@@ -22932,9 +22932,9 @@
         "label": "計時之法",
         "cronHint": "依曆鐘定刻而行，如晨鐘暮鼓。",
         "intervalHint": "前次行畢，再候所定之時長。",
-        "intervalUnsupportedHint": "今之精確間隔照舊保留；擇分或時之預設，方易之。",
+        "intervalUnsupportedHint": "今之間隔如故，另擇方易。",
         "currentExact": "今值 · {{schedule}}",
-        "exactIntervalPanelHint": "唯欲易今之精確間隔時，方擇左側分或時之預設。",
+        "exactIntervalPanelHint": "欲易之，擇左側之分、時或日。",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "畢後計時 · {{schedule}}"
       },
@@ -22942,6 +22942,7 @@
         "custom": "自定 Cron",
         "intervalMinutes": "分（每 N 分）",
         "interval": "Hourly（每 N 時）",
+        "intervalDays": "天（每 N 日）",
         "daily": "Daily（每日）",
         "weekdays": "Weekdays（工作日）",
         "weekly": "Weekly（每週某日）",
@@ -22962,6 +22963,8 @@
         "scheduleHourAria": "期程之時",
         "scheduleMinuteAria": "期程之分",
         "intervalMinutesAria": "重複間隔（分）",
+        "intervalDays": "相隔日數",
+        "invalidIntervalDays": "日數須為有效正整數。",
         "openTimePickerAria": "啟擇時器",
         "minuteIntervalHint": "唯可擇能整除 60 之分間隔：1、2、3、4、5、6、10、12、15、20、30 分；60 分請擇「每 1 小時」。",
         "unsupportedMinuteInterval": "此差事用 {{count}} 分之舊 Cron 設定；請擇可用之間隔以正之。"

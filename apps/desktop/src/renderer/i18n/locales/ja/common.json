@@ -22932,9 +22932,9 @@
         "label": "タイミング方式",
         "cronHint": "カレンダー時刻の固定スロットで実行します。",
         "intervalHint": "前回の実行完了後に指定時間待ってから実行します。",
-        "intervalUnsupportedHint": "現在の正確な間隔は保持されます。分または時間のプリセットを選ぶと置き換わります。",
+        "intervalUnsupportedHint": "別の間隔を選ぶまで、現在の正確な間隔が保持されます。",
         "currentExact": "現在値 · {{schedule}}",
-        "exactIntervalPanelHint": "この正確な間隔を置き換える場合にのみ、左側の分または時間プリセットを選択してください。",
+        "exactIntervalPanelHint": "変更するには、左側で分、時間、日のいずれかを選択してください。",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "完了後に計時 · {{schedule}}"
       },
@@ -22942,6 +22942,7 @@
         "custom": "カスタム Cron",
         "intervalMinutes": "分（N 分ごと）",
         "interval": "Hourly（N 時間ごと）",
+        "intervalDays": "日（N 日ごと）",
         "daily": "Daily（毎日）",
         "weekdays": "Weekdays（平日）",
         "weekly": "Weekly（毎週）",
@@ -22962,6 +22963,8 @@
         "scheduleHourAria": "スケジュール時",
         "scheduleMinuteAria": "スケジュール分",
         "intervalMinutesAria": "繰り返し間隔（分）",
+        "intervalDays": "間隔（日数）",
+        "invalidIntervalDays": "日数には 1 以上の有効な整数を入力してください。",
         "openTimePickerAria": "時刻ピッカーを開く",
         "minuteIntervalHint": "1 時間を割り切れる分間隔のみ使用できます：1、2、3、4、5、6、10、12、15、20、30 分。60 分の場合は「1 時間ごと」を選択してください。",
         "unsupportedMinuteInterval": "このタスクは {{count}} 分の旧 Cron 設定を使用しています。利用可能な間隔を選んで修正してください。"

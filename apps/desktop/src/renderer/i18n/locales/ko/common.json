@@ -22932,9 +22932,9 @@
         "label": "타이밍 방식",
         "cronHint": "달력 시계의 고정 시간대에 실행합니다.",
         "intervalHint": "이전 실행이 끝난 뒤 지정된 시간만큼 기다립니다.",
-        "intervalUnsupportedHint": "현재 정확한 간격은 그대로 유지됩니다. 분 또는 시간 프리셋을 선택하면 대체됩니다.",
+        "intervalUnsupportedHint": "다른 간격을 선택할 때까지 현재 간격이 그대로 유지됩니다.",
         "currentExact": "현재 값 · {{schedule}}",
-        "exactIntervalPanelHint": "이 정확한 간격을 바꾸려는 경우에만 왼쪽의 분 또는 시간 프리셋을 선택하세요.",
+        "exactIntervalPanelHint": "변경하려면 왼쪽에서 분, 시간 또는 일을 선택하세요.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "완료 후 대기 · {{schedule}}"
       },
@@ -22942,6 +22942,7 @@
         "custom": "사용자 지정 Cron",
         "intervalMinutes": "분 (N분마다)",
         "interval": "Hourly (N시간마다)",
+        "intervalDays": "일 (N일마다)",
         "daily": "Daily (매일)",
         "weekdays": "Weekdays (평일)",
         "weekly": "Weekly (매주)",
@@ -22962,6 +22963,8 @@
         "scheduleHourAria": "스케줄 시간",
         "scheduleMinuteAria": "스케줄 분",
         "intervalMinutesAria": "반복 간격(분)",
+        "intervalDays": "간격(일)",
+        "invalidIntervalDays": "일수는 1 이상의 유효한 정수로 입력하세요.",
         "openTimePickerAria": "시간 선택기 열기",
         "minuteIntervalHint": "1시간을 나눌 수 있는 분 간격만 사용할 수 있습니다: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30분. 60분은 ‘1시간마다’를 선택하세요.",
         "unsupportedMinuteInterval": "이 작업은 {{count}}분의 이전 Cron 설정을 사용 중입니다. 사용 가능한 간격을 선택해 수정하세요."

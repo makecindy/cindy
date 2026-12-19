@@ -23035,9 +23035,9 @@
         "label": "Mode waktu",
         "cronHint": "Berjalan pada slot waktu tetap jam kalender.",
         "intervalHint": "Menunggu durasi ini setelah proses sebelumnya selesai.",
-        "intervalUnsupportedHint": "Interval persis saat ini dipertahankan; memilih preset menit atau jam baru akan menggantinya.",
+        "intervalUnsupportedHint": "Interval saat ini dipertahankan sampai kamu memilih interval lain.",
         "currentExact": "Nilai saat ini · {{schedule}}",
-        "exactIntervalPanelHint": "Pilih preset menit atau jam di sebelah kiri hanya jika kamu perlu mengganti interval persis ini.",
+        "exactIntervalPanelHint": "Untuk mengubahnya, pilih menit, jam, atau hari di sebelah kiri.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "Setelah selesai · {{schedule}}"
       },
@@ -23045,6 +23045,7 @@
         "custom": "Cron kustom",
         "intervalMinutes": "Menit (setiap N menit)",
         "interval": "Jam (setiap N jam)",
+        "intervalDays": "Hari (setiap N hari)",
         "daily": "Setiap hari",
         "weekdays": "Hari kerja",
         "weekly": "Mingguan (hari tertentu)",
@@ -23065,6 +23066,8 @@
         "scheduleHourAria": "Jam jadwal",
         "scheduleMinuteAria": "Menit jadwal",
         "intervalMinutesAria": "Interval pengulangan (menit)",
+        "intervalDays": "Interval dalam hari",
+        "invalidIntervalDays": "Masukkan jumlah hari yang valid dalam bilangan bulat positif.",
         "openTimePickerAria": "Buka pemilih waktu",
         "minuteIntervalHint": "Hanya interval menit yang bisa membagi habis 60 yang didukung: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, atau 30 menit; untuk 60 menit pilih “setiap 1 jam”.",
         "unsupportedMinuteInterval": "Otomasi ini memakai pengaturan Cron lama {{count}} menit; pilih interval yang tersedia untuk memperbaikinya."

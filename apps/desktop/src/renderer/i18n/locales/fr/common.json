@@ -23329,9 +23329,9 @@
         "label": "Mode de planification",
         "cronHint": "S'exécute à des créneaux horaires du calendrier.",
         "intervalHint": "Attend ce délai après la fin de l'exécution précédente.",
-        "intervalUnsupportedHint": "Cet intervalle exact est conservé. Choisir un préréglage en minutes ou en heures le remplacera.",
+        "intervalUnsupportedHint": "L’intervalle exact est conservé tant que vous n’en choisissez pas un autre.",
         "currentExact": "Actuel · {{schedule}}",
-        "exactIntervalPanelHint": "Choisissez un préréglage en minutes ou en heures à gauche uniquement si vous voulez remplacer cet intervalle exact.",
+        "exactIntervalPanelHint": "Pour le modifier, choisissez les minutes, les heures ou les jours à gauche.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "Après la fin · {{schedule}}"
       },
@@ -23339,6 +23339,7 @@
         "custom": "Cron personnalisé",
         "intervalMinutes": "Minutes (toutes les N minutes)",
         "interval": "Horaire (toutes les N heures)",
+        "intervalDays": "Jours (tous les N jours)",
         "daily": "Quotidien (tous les jours)",
         "weekdays": "Jours de semaine",
         "weekly": "Hebdomadaire (jour précis)",
@@ -23359,6 +23360,8 @@
         "scheduleHourAria": "Heure de planification",
         "scheduleMinuteAria": "Minute de planification",
         "intervalMinutesAria": "Intervalle de répétition (minutes)",
+        "intervalDays": "Intervalle en jours",
+        "invalidIntervalDays": "Saisissez un nombre entier de jours valide, supérieur à zéro.",
         "openTimePickerAria": "Ouvrir le sélecteur d'heure",
         "minuteIntervalHint": "Seuls les intervalles en minutes qui divisent une heure sont disponibles : 1, 2, 3, 4, 5, 6, 10, 12, 15, 20 ou 30 minutes. Pour 60 minutes, choisissez 1 heure.",
         "unsupportedMinuteInterval": "Cette tâche utilise l'ancien réglage Cron de {{count}} minutes. Choisissez un intervalle disponible pour le corriger."

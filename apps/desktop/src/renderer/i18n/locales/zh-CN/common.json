@@ -22932,9 +22932,9 @@
         "label": "计时方式",
         "cronHint": "按照日历时钟的固定时间槽位运行。",
         "intervalHint": "上一次运行完成后，再等待指定时长。",
-        "intervalUnsupportedHint": "当前精确间隔会原样保留；选择分钟或小时预设后才会替换。",
+        "intervalUnsupportedHint": "当前精确间隔会原样保留，选择其他间隔才会替换。",
         "currentExact": "当前值 · {{schedule}}",
-        "exactIntervalPanelHint": "仅在需要替换当前精确间隔时，才选择左侧的分钟或小时预设。",
+        "exactIntervalPanelHint": "如需更改，请在左侧选择分钟、小时或天。",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "完成后计时 · {{schedule}}"
       },
@@ -22942,6 +22942,7 @@
         "custom": "自定义 Cron",
         "intervalMinutes": "分钟（每 N 分钟）",
         "interval": "小时（每 N 小时）",
+        "intervalDays": "天（每 N 天）",
         "daily": "每天",
         "weekdays": "工作日",
         "weekly": "每周（指定某天）",
@@ -22962,6 +22963,8 @@
         "scheduleHourAria": "计划小时",
         "scheduleMinuteAria": "计划分钟",
         "intervalMinutesAria": "重复间隔（分钟）",
+        "intervalDays": "间隔天数",
+        "invalidIntervalDays": "请输入有效的正整数天数。",
         "openTimePickerAria": "打开时间选择器",
         "minuteIntervalHint": "仅支持能整除 60 的分钟间隔：1、2、3、4、5、6、10、12、15、20、30 分钟；60 分钟请选择“每 1 小时”。",
         "unsupportedMinuteInterval": "该自动化使用了 {{count}} 分钟的旧 Cron 设置；请选择一个可用间隔来修正它。"

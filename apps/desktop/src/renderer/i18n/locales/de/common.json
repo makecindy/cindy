@@ -23071,9 +23071,9 @@
         "label": "Zeitsteuerung",
         "cronHint": "Wird zu festen Kalenderzeiten ausgeführt.",
         "intervalHint": "Wartet nach Ende der vorherigen Ausführung so lange.",
-        "intervalUnsupportedHint": "Dieses exakte Intervall bleibt erhalten. Eine Minuten- oder Stundenvorgabe ersetzt es.",
+        "intervalUnsupportedHint": "Das genaue Intervall bleibt erhalten, bis du ein anderes wählst.",
         "currentExact": "Aktuell · {{schedule}}",
-        "exactIntervalPanelHint": "Wähle links nur dann eine Minuten- oder Stundenvorgabe, wenn du dieses exakte Intervall ersetzen möchtest.",
+        "exactIntervalPanelHint": "Wähle links Minuten, Stunden oder Tage, um es zu ändern.",
         "cronChip": "Cron · {{schedule}}",
         "intervalChip": "Nach Abschluss · {{schedule}}"
       },
@@ -23081,6 +23081,7 @@
         "custom": "Benutzerdefinierter Cron",
         "intervalMinutes": "Minütlich (alle N Minuten)",
         "interval": "Stündlich (alle N Stunden)",
+        "intervalDays": "Tage (alle N Tage)",
         "daily": "Täglich (jeden Tag)",
         "weekdays": "Werktage",
         "weekly": "Wöchentlich (bestimmter Tag)",
@@ -23101,6 +23102,8 @@
         "scheduleHourAria": "Geplante Stunde",
         "scheduleMinuteAria": "Geplante Minute",
         "intervalMinutesAria": "Wiederholungsintervall (Minuten)",
+        "intervalDays": "Intervall in Tagen",
+        "invalidIntervalDays": "Gib eine gültige positive ganze Zahl von Tagen ein.",
         "openTimePickerAria": "Zeitauswahl öffnen",
         "minuteIntervalHint": "Nur Minutenintervalle, die eine Stunde ohne Rest teilen, sind verfügbar: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20 oder 30 Minuten. Wähle für 60 Minuten 1 Stunde.",
         "unsupportedMinuteInterval": "Diese Aufgabe verwendet die veraltete Cron-Einstellung von {{count}} Minuten. Wähle ein verfügbares Intervall, um sie zu korrigieren."
