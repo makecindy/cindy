@@ -416,6 +416,97 @@ describe('useFeishuBot', () => {
       setDataOwnerGeneration(null, 0);
     });
 
+    it.each(['save', 'clear'] as const)(
+      'keeps a sibling %s result cached when an older same-account getState resolves late',
+      async (action) => {
+        setDataOwnerGeneration('same-account-race', 1);
+        const { api } = installFeishuApi();
+        const staleState: FeishuState = action === 'save'
+          ? {
+            status: 'idle', appId: null, appSecret: null, hasSecret: false,
+            ownerOpenId: null, lifecycleAnnouncement: true, service: 'feishu',
+          }
+          : {
+            status: 'connected', appId: 'cli_aaaaaaaaaaaaaaaa', appSecret: null, hasSecret: true,
+            ownerOpenId: 'ou_race_owner', lifecycleAnnouncement: true, service: 'feishu',
+          };
+        const stale = Promise.withResolvers<FeishuState>();
+        api.getState.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(staleState);
+        const slow = renderHook(() => useFeishuBot());
+        await waitFor(() => expect(api.getState).toHaveBeenCalledOnce());
+        const actor = renderHook(() => useFeishuBot());
+        await waitFor(() => expect(actor.result.current.hasLoadedState).toBe(true));
+        if (action === 'save') {
+          api.save.mockResolvedValueOnce({ verdict: 'connected' });
+          act(() => {
+            actor.result.current.setAppId('cli_0123456789abcdef');
+            actor.result.current.setAppSecret('sec_race');
+          });
+          await act(async () => {
+            await actor.result.current.save();
+          });
+        } else {
+          await act(async () => {
+            await actor.result.current.clear();
+          });
+        }
+        expect(actor.result.current.status).toBe(action === 'save' ? 'connected' : 'idle');
+        await act(async () => {
+          stale.resolve(staleState);
+          await stale.promise;
+        });
+        slow.unmount();
+        actor.unmount();
+        api.getState.mockImplementationOnce(() => new Promise(() => {}));
+        const remounted = renderHook(() => useFeishuBot());
+        expect(remounted.result.current.status).toBe(action === 'save' ? 'connected' : 'idle');
+        expect(remounted.result.current.hasSavedCreds).toBe(action === 'save');
+        expect(remounted.result.current.appId).toBe(action === 'save' ? 'cli_0123456789abcdef' : '');
+        remounted.unmount();
+      },
+    );
+
+    it.each(['response', 'refresh', 'failure'] as const)(
+      'keeps a sibling clear after a late reconnect %s',
+      async (step) => {
+        setDataOwnerGeneration('reconnect-and-clear', 1);
+        const { api } = installFeishuApi();
+        const reader = renderHook(() => useFeishuBot());
+        const editor = renderHook(() => useFeishuBot());
+        await waitFor(() => {
+          expect(reader.result.current.hasLoadedState).toBe(true);
+          expect(editor.result.current.hasLoadedState).toBe(true);
+        });
+        const reply = Promise.withResolvers<{ verdict: 'connected' }>();
+        const state = Promise.withResolvers<FeishuState>();
+        api.reconnect.mockReturnValueOnce(reply.promise);
+        api.getState.mockReturnValueOnce(state.promise);
+        let operation!: Promise<boolean>;
+        act(() => { operation = reader.result.current.reconnect(); });
+        if (step === 'refresh') {
+          reply.resolve({ verdict: 'connected' });
+          await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(3));
+        }
+        await act(async () => { await editor.result.current.clear(); });
+        expect(reader.result.current.status).toBe('idle');
+        await act(async () => {
+          if (step === 'failure') reply.reject(new Error('old connection'));
+          else reply.resolve({ verdict: 'connected' });
+          state.resolve({
+            status: 'connected', appId: 'cli_previous', appSecret: null,
+            hasSecret: true, ownerOpenId: 'previous', lifecycleAnnouncement: true,
+          });
+          expect(await operation).toBe(false);
+        });
+        expect(reader.result.current.status).toBe('idle');
+        expect(reader.result.current.isReconnecting).toBe(false);
+        expect(editor.result.current.hasSavedCreds).toBe(false);
+        expect(toast.success).toHaveBeenCalledTimes(1);
+        reader.unmount();
+        editor.unmount();
+      },
+    );
+
     it('does not publish a late manual save to a different account', async () => {
       const { api } = installFeishuApi();
       api.getState.mockResolvedValue({
