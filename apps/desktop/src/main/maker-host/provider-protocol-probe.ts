@@ -16,7 +16,7 @@ const API: Record<ProviderProtocolCandidate['wireProtocol'], PiModelApi> = {
   'openai-chat': 'openai-completions', 'openai-responses': 'openai-responses',
   'anthropic-messages': 'anthropic-messages', 'google-generative-ai': 'google-generative-ai',
 };
-const BLOCKED = new Set(['AUTH_INVALID', 'AUTH_FORBIDDEN', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'MODEL_NOT_FOUND']);
+const BLOCKED = new Set(['AUTH_INVALID', 'AUTH_FORBIDDEN', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'MODEL_NOT_FOUND', 'PROVIDER_CLIENT_ADMISSION_REJECTED']);
 
 function failure(status: number | undefined, bodyText: string, accepted: boolean): ProviderConnectionTestResult {
   if (accepted && bodyText) {
