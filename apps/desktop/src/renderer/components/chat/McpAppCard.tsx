@@ -36,7 +36,7 @@ import {
   type McpAppSandboxNotification,
 } from '../../../shared/mcpAppSandboxNotifications';
 import { getDraft } from '@/lib/composerDraftStore';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const appFailureCodes = new Set([
@@ -223,6 +223,13 @@ export interface ComposerPetSurface {
   visibility(visible: boolean): void;
 }
 
+const noopSubscribe = () => () => {};
+const emptyOwnerKey = () => '';
+function retentionOwnerKey(): string {
+  const owner = getDataOwnerGeneration();
+  return JSON.stringify([owner.dataOwnerId, owner.generation]);
+}
+
 export function McpAppCard(props: McpAppCardProps) {
   const { t } = useTranslation();
   const deviceId = useSyncExternalStore(
@@ -230,6 +237,13 @@ export function McpAppCard(props: McpAppCardProps) {
     () => props.source === 'session' ? props.pageSessionDeviceId ?? undefined
       : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
+  );
+  const retentionV2 = typeof window !== 'undefined' && window.electronAPI?.mcpAppRetentionV2 === true &&
+    deviceId === undefined && !(props.source !== 'session' && props.source?.composerAction?.id);
+  const ownerKey = useSyncExternalStore(
+    retentionV2 ? subscribeDataOwnerGeneration : noopSubscribe,
+    retentionV2 ? retentionOwnerKey : emptyOwnerKey,
+    emptyOwnerKey,
   );
   if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
@@ -245,10 +259,10 @@ export function McpAppCard(props: McpAppCardProps) {
       </section>
     );
   }
-  return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
+  return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} retentionV2={retentionV2} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', retentionV2 }: McpAppCardProps & { deviceId?: string; retentionV2: boolean }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -256,8 +270,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
   const localPlugin = deviceId === undefined && Boolean(plugin || source);
-  const retentionV2 = typeof window !== 'undefined' && window.electronAPI?.mcpAppRetentionV2 === true &&
-    deviceId === undefined && !composerActionId;
   const retentionDisplay = useRef<ReturnType<typeof bindMcpAppCardRetention> | undefined>(undefined);
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
@@ -807,8 +819,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       controllerRef.current = undefined;
       if (retainedWindowToClose.current === controller) {
         retainedWindowToClose.current = undefined;
-        closeRetainedWindow = true;
-        shell?.send({ type: mcpAppSandboxCommand.closeRetained });
+        if (!retentionV2 || isDataOwnerGenerationCurrent(draftOwner)) {
+          closeRetainedWindow = true;
+          shell?.send({ type: mcpAppSandboxCommand.closeRetained });
+        }
       }
       controller.prepareNativeClose();
       unsubscribeContext?.();

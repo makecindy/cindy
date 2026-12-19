@@ -96,6 +96,7 @@ import releasedMixedManifest from '../../../../main/cindy-brain/__tests__/fixtur
 import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { useProportionalWidth } from '@/hooks/useProportionalWidth';
+import * as dataOwnerGeneration from '@/contexts/dataOwnerGeneration';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyPluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import {
@@ -2620,7 +2621,7 @@ it.each(['success', 'failure', 'owner changed', 'hidden again', 'remounted', 'ex
       if (outcome !== 'hidden again') await act(async () => release.resolve(true));
       expect(container.querySelector('iframe')).toBe(frame);
       expect(post).not.toHaveBeenCalledWith(unpause, expect.anything());
-      if (outcome === 'owner changed') setDataOwnerGeneration('resume-owner', 2);
+      if (outcome === 'owner changed') await act(async () => setDataOwnerGeneration('resume-owner', 2));
       if (outcome === 'hidden again') await hide(true);
       if (outcome === 'remounted') { await render('replacement'); await intersect(true); }
 
@@ -2638,10 +2639,33 @@ it.each(['success', 'failure', 'owner changed', 'hidden again', 'remounted', 'ex
         expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.anything());
         await intersect(true);
         expect(state.controllers).toHaveLength(2);
-      } else if (outcome === 'remounted') {
+      } else if (outcome === 'owner changed' || outcome === 'remounted') {
         expect(controller.close).toHaveBeenCalledOnce();
+        expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.anything());
+        if (outcome === 'owner changed') {
+          expect(state.controllers).toHaveLength(1);
+          mcpApps.mockImplementation((_session, request) => request.op === 'wait-for-retention-release'
+            ? new Promise(() => {}) : Promise.resolve({}));
+          await intersect(true);
+        }
         expect(state.controllers).toHaveLength(2);
-        expect(container.querySelector('iframe')).not.toBe(frame);
+        const newFrame = container.querySelector('iframe');
+        expect(newFrame).not.toBeNull();
+        expect(newFrame).not.toBe(frame);
+        if (outcome === 'owner changed') {
+          const next = state.controllers[1];
+          await act(async () => {
+            next.message({ method: 'ui/notifications/initialized' });
+            next.message({ method: 'ui/notifications/sandbox-result-delivered' });
+            next.message({ method: 'ui/notifications/size-changed', params: { height: 420 } });
+          });
+          await hide(true);
+          expect(next.suspend).toHaveBeenCalledExactlyOnceWith(true);
+          expect(container.querySelector('iframe')).toBe(newFrame);
+          await hide(false);
+          expect(next.resume).toHaveBeenCalledOnce();
+          expect(container.querySelector('iframe')).toBe(newFrame);
+        }
       } else expect(controller.close).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
@@ -2650,3 +2674,57 @@ it.each(['success', 'failure', 'owner changed', 'hidden again', 'remounted', 'ex
     }
   },
 );
+
+it.each([false, true])('closes a hidden V2 card on same-account generation change and waits to reopen (expiry in same commit=%s)', async expires => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('same-owner', 1);
+  const card = realRetentionCard(true);
+  try {
+    const frame = await card.open();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await card.windowVisibility(true);
+    expect(card.operations().filter(op => op === 'suspend' || op === 'resume')).toEqual(['suspend']);
+    expect(card.operations()).toContain('wait-for-retention-release');
+    expect(card.container.querySelector('iframe')).toBe(frame);
+    await act(async () => {
+      if (expires) vi.advanceTimersByTime(30_000);
+      setDataOwnerGeneration('same-owner', 2);
+    });
+    expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.container.querySelector('iframe')).toBeNull();
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+    await card.intersect(true);
+    expect(card.opened()).toBe(1);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    await card.windowVisibility(false);
+    expect(card.opened()).toBe(2);
+    expect(await card.ready(2)).not.toBe(frame);
+    expect(card.closed()).toEqual(['retention-view-1']);
+  } finally {
+    await card.dispose();
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('keeps the legacy card mounted without subscribing to same-account generation changes', async () => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('same-owner', 1);
+  const subscribe = vi.spyOn(dataOwnerGeneration, 'subscribeDataOwnerGeneration');
+  const card = realRetentionCard(false);
+  try {
+    const frame = await card.open();
+    const operations = card.operations();
+    await act(async () => setDataOwnerGeneration('same-owner', 2));
+    await card.render();
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(card.operations()).toEqual(operations);
+    expect(card.container.querySelector('iframe')).toBe(frame);
+    expect(card.opened()).toBe(1);
+    expect(card.closed()).toEqual([]);
+  } finally {
+    await card.dispose();
+    subscribe.mockRestore();
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
