@@ -103,7 +103,7 @@ async function lifecycle(context: TestContext) {
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
     eventHub: { publish(event: Record<string, unknown>) { published.push(event); } },
     ...wireWave4BotRecords({ captureMaintenance: () => null, admission: lease, agentGraph: null, inputQueue,
-      hostLog: createLogger('bot-lifecycle-test'), captureWave4: () => null }) });
+      hostLog: createLogger('bot-lifecycle-test'), captureWave4: () => null, captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }) });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const instanceId = randomUUID(), token = randomUUID();
   const mismatches: string[] = [];

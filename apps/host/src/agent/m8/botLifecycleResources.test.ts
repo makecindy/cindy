@@ -87,7 +87,8 @@ async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle'
   const maintenance = createMaintenanceServices({ current: () => lease, scheduler: host, holdGeneration: () => state.hold,
     receiver: () => null, provisioning: () => null, assertWritable: () => lease.assertCurrent() });
   const writer = wireWave4BotRecords({ captureMaintenance: maintenance.capture, admission: lease, agentGraph: null,
-    inputQueue: {} as never, hostLog: createLogger('bot-lifecycle-resources-test'), captureWave4: () => null }).botRecordsWriter;
+    inputQueue: {} as never, hostLog: createLogger('bot-lifecycle-resources-test'), captureWave4: () => null,
+    captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }).botRecordsWriter;
   if (options.scheduler === 'started') await host.start({ maker: {} as never, getDb: () => client.drizzle as never });
   t.after(async () => { await maintenance.retire(); await host.stop(); });
   const finishEnvironment = async (_root: string, id: string, check: () => void) => {

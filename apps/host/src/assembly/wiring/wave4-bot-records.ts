@@ -1,10 +1,15 @@
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { captureCompanionOfficialAssignments, type CompanionAssignmentSource } from '../../agent/m8/companionOfficialAssignmentsCore.js';
 import { restartHostCompanion } from '../../agent/m8/companionRestart.js';
+import { OFFICIAL_SETTINGS_FILE } from '../../official-settings-file.js';
+import type { ImServices } from './im.js';
 import type { SharedWiringServices } from './services.js';
 
 type Memory = NonNullable<SharedWiringServices['agentGraph']>['maker']['makerMemory'];
 
-export type Wave4BotRecordsServices = Pick<SharedWiringServices, 'admission' | 'hostLog' | 'captureWave4' | 'captureMaintenance'> & {
+export type Wave4BotRecordsServices = Pick<SharedWiringServices,
+  'admission' | 'hostLog' | 'captureWave4' | 'captureMaintenance' | 'captureOfficialIm' | 'sessionControlAdmission'> &
+  Pick<ImServices, 'telegram'> & {
   readonly agentGraph: { maker: { makerMemory: Memory } } | null;
   readonly inputQueue: SharedWiringServices['inputQueue'];
 };
@@ -30,6 +35,14 @@ export function wireWave4BotRecords(ports: Wave4BotRecordsServices) {
       }, id, check),
       withTaskInputSuspended: <T>(ids: string[], work: () => Promise<T>): Promise<T> =>
         ports.inputQueue.withTaskInputSuspended(ids, work),
+      captureAssignments: (broadcast: CompanionAssignmentSource['broadcast']) => captureCompanionOfficialAssignments({
+        admission() {
+          const lease = ports.sessionControlAdmission?.current() ?? null;
+          return lease && ports.telegram?.officialInboxScope()?.settingsFile === OFFICIAL_SETTINGS_FILE ? lease : null;
+        },
+        settings: () => ports.captureOfficialIm()?.officialSettings() ?? null,
+        broadcast,
+      }, ports.hostLog),
     },
     operation: (request: Parameters<SharedWiringServices['captureWave4']>[0], channel: string) =>
       ports.captureWave4(request)?.operation('records', channel) ?? null,

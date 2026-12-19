@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { HOOK_CONTROL_EVENT } from '../../../desktop/src/shared/hookControlIpc.js';
 import { createHostBotLifecycleResources } from '../agent/m8/botLifecycleResources.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
@@ -111,7 +112,9 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
       withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
       restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
-      tasksChanged: unavailable, detachConnections: unavailable, captureAssignments: unavailable,
+      tasksChanged: unavailable, detachConnections: unavailable,
+      captureAssignments: () => writer.lifecycle.captureAssignments(payload =>
+        ctx.publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload, ownerStamp })),
       prepareImportDeletion: unavailable, retireCompanion: unavailable,
       captureSchedules: () => writer.lifecycle.captureSchedules(),
       finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
