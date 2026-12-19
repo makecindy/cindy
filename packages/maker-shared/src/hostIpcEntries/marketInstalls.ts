@@ -105,6 +105,7 @@ const installedGhostSchema = object({
   observeCapabilityApproved: optional({ ...flag, literal: true }),
   companionsCapabilityApproved: optional({ ...flag, literal: true }),
   approvedCindyModelActions: optional({ type: 'array', items: text }),
+  approvedGroupHostTools: optional({ type: 'array', items: text }),
   approvedHarnesses: optional({ type: 'array', items: text }),
   approvedByokModelRelay: optional({ type: 'array', items: text }),
   deferredDownloadHosts: optional({ type: 'array', items: text }),
