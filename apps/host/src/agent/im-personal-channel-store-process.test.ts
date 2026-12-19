@@ -13,6 +13,7 @@ import {
 
 const worker = fileURLToPath(new URL('../test-support/personal-channel-writer.ts', import.meta.url));
 const documentName = 'im-personal-channels.json';
+const storedDir = (dir: string) => process.platform === 'win32' ? dir.split(path.win32.sep).join(path.posix.sep) : dir;
 
 function fixture(t: TestContext) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-personal-writers-'));
@@ -150,7 +151,7 @@ test('deleting the old companion keeps a new companion published while the delet
   assert.equal(await host.event(), 'done');
   assert.equal(await desktop.event(), 'result:["changed:feishu:companion-b"]');
   const document = f.stored();
-  assert.deepEqual(document.channels.feishu, { projectDir: project, companionBotId: 'companion-b' });
+  assert.deepEqual(document.channels.feishu, { projectDir: storedDir(project), companionBotId: 'companion-b' });
   assert.equal(document.feishuCardGeneration, 3);
   assert.deepEqual(document.channels.discord, { projectDir: null, companionBotId: 'discord-kept' });
 });
@@ -161,7 +162,7 @@ test('deleting the current companion still clears it and keeps the project', { t
   writePersonalChannelChoice('feishu', { projectDir: project }, f.root);
   const desktop = f.start(f.root, 'feishu', 'core-delete', 'feishu-old', 'none');
   assert.equal(await desktop.event(), 'result:["changed:feishu:null"]');
-  assert.deepEqual(f.stored().channels.feishu, { projectDir: project, companionBotId: null });
+  assert.deepEqual(f.stored().channels.feishu, { projectDir: storedDir(project), companionBotId: null });
   assert.equal(f.stored().feishuCardGeneration, 2);
 });
 
