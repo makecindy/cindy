@@ -42,7 +42,10 @@ vi.mock("react-native", async () => {
     View: view,
     Pressable: view,
     Text: view,
-    TextInput: view,
+    TextInput: ({ testID, value, onChangeText, onSubmitEditing }: {
+      testID: string; value: string; onChangeText(text: string): void; onSubmitEditing(): void;
+    }) => <input data-testid={testID} value={value} onChange={event => onChangeText(event.currentTarget.value)}
+      onKeyDown={event => { if (event.key === 'Enter') onSubmitEditing(); }} />,
     FlatList: ({ data, renderItem }: any) => createElement("div", null, data.map((item: any, index: number) => createElement("div", { key: index }, renderItem({ item, index })))),
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },
@@ -223,6 +226,90 @@ it.each([true, false])("archive closes the menu before a delayed decision (%s)",
     expect(commit).not.toHaveBeenCalled();
     await act(async () => { decide(confirmed); });
     expect(commit).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+const renameInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>('[data-testid="session.renameInput"]');
+
+function editTitle(input: HTMLInputElement, title: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, title);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it.each(['rename', 'menu'] as const)('keeps the Android %s editor and its typed draft across title updates', async initialView => {
+  let resolveTitle!: (value: { title: string }) => void;
+  const suggestion = new Promise<{ title: string }>(resolve => { resolveTitle = resolve; });
+  const props = baseProps({ initialView, onRegenerateTitle: () => suggestion });
+  const { host, root, click } = await renderSheet(props);
+  document.body.append(host);
+  try {
+    if (initialView === 'menu') await click('session.renameAction');
+    const input = renameInput(host)!;
+    input.focus();
+    editTitle(input, '本周总结');
+    await click('session.renameAiButton');
+    for (const title of ['Remote title', '本周总结', 'Another title']) {
+      await act(async () => root.render(<SessionMenuSheet {...props} session={{ ...props.session, title }} />));
+      expect(renameInput(host)).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe('本周总结');
+    }
+    await act(async () => resolveTitle({ title: 'Late suggestion' }));
+    expect(input.value).toBe('本周总结');
+    expect(props.onRename).not.toHaveBeenCalled();
+    if (initialView === 'rename') {
+      act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    } else {
+      await click('session.renameButton');
+    }
+    expect(props.onRename).toHaveBeenCalledExactlyOnceWith('本周总结');
+    expect(props.onClose).toHaveBeenCalledTimes(initialView === 'rename' ? 1 : 0);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it('updates a clean editor and reopens the latest title after cancelling an edit', async () => {
+  const props = baseProps({ initialView: 'menu' });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    await click('session.renameAction');
+    const input = renameInput(host)!;
+    const refresh = (title: string) => act(async () =>
+      root.render(<SessionMenuSheet {...props} session={{ ...props.session, title }} />));
+    await refresh('New title');
+    expect(renameInput(host)).toBe(input);
+    expect(input.value).toBe('New title');
+    editTitle(input, '');
+    await refresh('Latest title');
+    expect(input.value).toBe('');
+    await click('session.renameCancelButton');
+    await click('session.renameAction');
+    expect(renameInput(host)?.value).toBe('Latest title');
+    await refresh('Still newer');
+    expect(renameInput(host)?.value).toBe('Still newer');
+    await click('session.renameButton');
+    expect(props.onRename).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each([['other', 'phone'], ['a', 'other']] as const)('discards a draft on owner change to %s / %s', async (id, deviceId) => {
+  const props = baseProps({ tagDeviceId: 'phone' });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    editTitle(renameInput(host)!, 'Unsubmitted');
+    await act(async () => root.render(<SessionMenuSheet {...props} tagDeviceId={deviceId} session={{ ...props.session, id }} />));
+    expect(renameInput(host)).toBeNull();
+    await click('session.renameAction');
+    expect(renameInput(host)?.value).toBe('Task');
+    expect(props.onRename).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
   }
