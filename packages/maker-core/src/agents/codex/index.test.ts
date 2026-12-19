@@ -41132,3 +41132,490 @@ describe('Codex local image original access and preview references (#17986)', ()
     }
   });
 });
+
+﻿describe('CodexAgent silent-stop classification (#19122)', () => {
+  async function startSilentStopSession(sessionId: string) {
+    const agent = new CodexAgent(createDeps());
+    let turnSeq = 0;
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return { turn: { id: sessionId + '-turn-' + turnSeq } };
+      }
+      return undefined;
+    });
+    const handle = await agent.startSession({ sessionId, model: 'deepseek-v4-flash', workingDir: '/repo' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.turnStarted || !handlers.itemCompleted || !handlers.turnCompleted) {
+      throw new Error('expected codex thread handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    return { handle, handlers, events };
+  }
+
+  it('marks a turn whose last call only reasoned after process text', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-process');
+    await handle.send({ type: 'user', content: 'long review' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-process-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-process-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Still checking the last file.' } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-process-turn-1',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/repo', status: 'completed' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-process-turn-1',
+      itemId: 'reason', delta: 'conclusion stays here' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-process-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 2706, inputTokens: 0, outputTokens: 2706, cachedInputTokens: 0, reasoningOutputTokens: 2706 },
+        last: { totalTokens: 2706, inputTokens: 0, outputTokens: 2706, cachedInputTokens: 0, reasoningOutputTokens: 2706 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-process-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect(events.filter((event) => event.type === 'done')[0]?.data).toMatchObject({ silentStop: true, result: '' });
+    await handle.close();
+  });
+
+  it('keeps a normal turn when the last call produced body text', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-normal');
+    await handle.send({ type: 'user', content: 'long review with a conclusion' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-normal-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-normal-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Checking one more file.' } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-normal-turn-1',
+      item: { id: 'answer', type: 'agentMessage', text: 'Here is the conclusion. '.repeat(40) } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-normal-turn-1',
+      itemId: 'reason', delta: 'wrapping up' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-normal-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 10612, inputTokens: 0, outputTokens: 10612, cachedInputTokens: 0, reasoningOutputTokens: 8274 },
+        last: { totalTokens: 10612, inputTokens: 0, outputTokens: 10612, cachedInputTokens: 0, reasoningOutputTokens: 8274 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-normal-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('omits silentStop when the turn carries a per-turn permission policy', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-policy');
+    await handle.send({ type: 'user', content: 'restricted channel request' }, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'telegram' },
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: () => false,
+      },
+    } as never);
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-policy-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-policy-turn-1',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/repo', status: 'completed' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-policy-turn-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-policy-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('omits silentStop for text-only turns sent with toolsDisabled', async () => {
+    let disabled: (() => boolean) | undefined;
+    const register = vi.fn((_threadId: string, state: () => boolean) => { disabled = state; return () => {}; });
+    const agent = new CodexAgent(createDeps({}, { registerCodexTextOnlyPolicy: register }));
+    const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'codex-silent-textonly-turn-1' } } : undefined, { codexProxyActive: true });
+    const handle = await agent.startSession({ sessionId: 'codex-silent-textonly', model: 'deepseek-v4-flash', workingDir: '/repo' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.turnStarted || !handlers.itemCompleted || !handlers.turnCompleted) {
+      throw new Error('expected codex thread handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    await handle.send({ type: 'user', content: 'chat-only group input' }, { toolsDisabled: true } as never);
+    expect(disabled?.()).toBe(true);
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-textonly-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-textonly-turn-1',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/repo', status: 'completed' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-textonly-turn-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-textonly-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('omits silentStop for a plan-mode turn that never produced a plan', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'codex-silent-plan-turn-1' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'codex-silent-plan', model: 'deepseek-v4-flash', workingDir: '/repo', planMode: true });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.turnStarted || !handlers.itemCompleted || !handlers.turnCompleted) {
+      throw new Error('expected codex thread handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    await handle.send({ type: 'user', content: 'plan this work' }, { planMode: true } as never);
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-plan-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-plan-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Sketching the plan.' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-plan-turn-1',
+      itemId: 'reason', delta: 'no plan item follows' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-plan-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 700, inputTokens: 0, outputTokens: 700, cachedInputTokens: 0, reasoningOutputTokens: 700 },
+        last: { totalTokens: 700, inputTokens: 0, outputTokens: 700, cachedInputTokens: 0, reasoningOutputTokens: 700 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-plan-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('empties the done result when a turn is a silent stop', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-capability');
+    await handle.send({ type: 'user', content: 'silent stop after progress text' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-capability-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-capability-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Checking the last detail.' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-capability-turn-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-capability-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 900, inputTokens: 0, outputTokens: 900, cachedInputTokens: 0, reasoningOutputTokens: 900 },
+        last: { totalTokens: 900, inputTokens: 0, outputTokens: 900, cachedInputTokens: 0, reasoningOutputTokens: 900 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-capability-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    const done = events.filter((event) => event.type === 'done')[0];
+    expect(done?.data).toMatchObject({ silentStop: true, result: '' });
+    await handle.close();
+  });
+
+  it('marks a turn that stalls on a reasoning summary after process text', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-summary');
+    await handle.send({ type: 'user', content: 'long review with summary-only reasoning' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-summary-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-summary-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Still checking.' } } as never);
+    handlers.reasoningSummaryTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-summary-turn-1',
+      itemId: 'summary', delta: 'conclusion stays in the summary', summaryIndex: 0 } as never);
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-summary-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 1800, inputTokens: 0, outputTokens: 1800, cachedInputTokens: 0, reasoningOutputTokens: 1800 },
+        last: { totalTokens: 1800, inputTokens: 0, outputTokens: 1800, cachedInputTokens: 0, reasoningOutputTokens: 1800 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-summary-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect(events.filter((event) => event.type === 'done')[0]?.data).toMatchObject({ silentStop: true, result: '' });
+    await handle.close();
+  });
+
+  it('recognises interrupt_worker and create_worker receipts but not bare creation', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-worker');
+    const doneEvents = () => events.filter((event) => event.type === 'done');
+
+    await handle.send({ type: 'user', content: 'replace the running order' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-worker-turn-1',
+      item: { id: 'interrupt', type: 'mcpToolCall', server: 'cindy_orca', tool: 'interrupt_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, queued_message_id: 'q-1' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(1));
+    expect((doneEvents()[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+
+    await handle.send({ type: 'user', content: 'open a worker with a task' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-2' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-worker-turn-2',
+      item: { id: 'create', type: 'mcpToolCall', server: 'cindy_orca', tool: 'create_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ dispatched: true, queued_message_id: 'q-2' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-2', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(2));
+    expect((doneEvents()[1]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+
+    await handle.send({ type: 'user', content: 'create a worker without a task' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-3' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-worker-turn-3',
+      item: { id: 'create-bare', type: 'mcpToolCall', server: 'cindy_orca', tool: 'create_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ worker_id: 'w-1' }) }] } } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-worker-turn-3',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/repo', status: 'completed' } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-worker-turn-3', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(3));
+    expect((doneEvents()[2]?.data as { silentStop?: boolean }).silentStop).toBe(true);
+
+    await handle.close();
+  });
+
+  it('does not reuse the previous turn usage when the current turn omits it', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-usage');
+    const doneEvents = () => events.filter((event) => event.type === 'done');
+
+    await handle.send({ type: 'user', content: 'reasoning only' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-usage-turn-1' } });
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-usage-turn-1',
+      itemId: 'reason', delta: 'thinking' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-usage-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 900, inputTokens: 0, outputTokens: 900, cachedInputTokens: 0, reasoningOutputTokens: 900 },
+        last: { totalTokens: 900, inputTokens: 0, outputTokens: 900, cachedInputTokens: 0, reasoningOutputTokens: 900 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-usage-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(1));
+    expect((doneEvents()[0]?.data as { silentStop?: boolean }).silentStop).toBe(true);
+
+    await handle.send({ type: 'user', content: 'answer without a usage frame' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-usage-turn-2' } });
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-usage-turn-2',
+      itemId: 'reason-2', delta: 'one more look' });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-usage-turn-2',
+      item: { id: 'answer-2', type: 'agentMessage', text: 'Final answer. '.repeat(30) } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-usage-turn-2', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(2));
+    expect((doneEvents()[1]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+
+    await handle.close();
+  });
+
+  it('ignores a stale usage frame rejected by the reconciler', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-stale-usage');
+    await handle.send({ type: 'user', content: 'long review' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-stale-usage-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-stale-usage-turn-1',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/repo', status: 'completed' } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-stale-usage-turn-1',
+      item: { id: 'progress', type: 'agentMessage', text: 'Still checking.' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-stale-usage-turn-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-stale-usage-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 2706, inputTokens: 0, outputTokens: 2706, cachedInputTokens: 0, reasoningOutputTokens: 2706 },
+        last: { totalTokens: 2706, inputTokens: 0, outputTokens: 2706, cachedInputTokens: 0, reasoningOutputTokens: 2706 },
+      } });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-stale-usage-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 100, inputTokens: 0, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0 },
+        last: { totalTokens: 100, inputTokens: 0, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-stale-usage-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect(events.filter((event) => event.type === 'done')[0]?.data).toMatchObject({ silentStop: true });
+    await handle.close();
+  });
+
+  it('does not emit silentStop for SSH-hosted sessions', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'turn-remote-1' } } : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'codex-silent-remote',
+      model: 'deepseek-v4-flash',
+      workingDir: '/remote',
+      remoteHostId: 'ssh',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.turnStarted || !handlers.itemCompleted || !handlers.turnCompleted) {
+      throw new Error('expected codex thread handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    await handle.send({ type: 'user', content: 'remote reasoning only' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-remote-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'turn-remote-1',
+      item: { id: 'cmd', type: 'commandExecution', command: 'echo hi', cwd: '/remote', status: 'completed' } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'turn-remote-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'turn-remote-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('exempts a pending input handoff from silentStop', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-handoff');
+    await handle.send({ type: 'user', content: 'open a sign-in QR code' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-handoff-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-handoff-turn-1',
+      item: { id: 'handoff', type: 'mcpToolCall', server: 'cindy_helper', tool: 'request_input_handoff', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ status: 'pending' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-handoff-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('exempts a pending authorization card from silentStop', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-auth');
+    await handle.send({ type: 'user', content: 'connect the calendar plugin' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-auth-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-auth-turn-1',
+      item: { id: 'auth', type: 'mcpToolCall', server: 'cindy', tool: 'connect_account', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'SETUP_REQUIRED', requestId: 'card-1' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-auth-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('exempts a pending authorization card returned by ghost_call', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-ghost-auth');
+    await handle.send({ type: 'user', content: 'open the plugin authorization card' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-auth-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-auth-turn-1',
+      item: { id: 'ghost', type: 'mcpToolCall', server: 'cindy', tool: 'ghost_call', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'SETUP_REQUIRED', requestId: 'card-2' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-auth-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('exempts a successful send_to_session wrapped in cindy_helper.call_tool', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-send-session');
+    await handle.send({ type: 'user', content: 'hand a message to another task' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-send-session-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-send-session-turn-1',
+      item: { id: 'send', type: 'mcpToolCall', server: 'cindy_helper', tool: 'call_tool', status: 'completed',
+        arguments: { name: 'send_to_session', args: { target_session_id: 't-1', message: 'hi' } },
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'queued' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-send-session-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('treats auto-rendered ghost_call media as a delivered reply', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-ghost-media');
+    await handle.send({ type: 'user', content: 'generate an image' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-media-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-media-turn-1',
+      item: { id: 'img', type: 'mcpToolCall', server: 'cindy', tool: 'ghost_call', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, xdt_image_url: 'cindy-media://b/1' }) }] } } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-media-turn-1',
+      itemId: 'reason', delta: 'image returned' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-media-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 600, inputTokens: 0, outputTokens: 600, cachedInputTokens: 0, reasoningOutputTokens: 600 },
+        last: { totalTokens: 600, inputTokens: 0, outputTokens: 600, cachedInputTokens: 0, reasoningOutputTokens: 600 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-media-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('treats auto-rendered cindy.media results as a delivered reply', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-media');
+    await handle.send({ type: 'user', content: 'poll the image request' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-media-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-media-turn-1',
+      item: { id: 'media', type: 'mcpToolCall', server: 'cindy', tool: 'media', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, xdt_image_urls: ['cindy-media://b/2'] }) }] } } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-media-turn-1',
+      itemId: 'reason', delta: 'image ready' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-media-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 500, inputTokens: 0, outputTokens: 500, cachedInputTokens: 0, reasoningOutputTokens: 500 },
+        last: { totalTokens: 500, inputTokens: 0, outputTokens: 500, cachedInputTokens: 0, reasoningOutputTokens: 500 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-media-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('does not treat empty ghost_call media fields as a delivered reply', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-ghost-empty-media');
+    await handle.send({ type: 'user', content: 'generate an image' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-empty-media-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-empty-media-turn-1',
+      item: { id: 'img', type: 'mcpToolCall', server: 'cindy', tool: 'ghost_call', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, xdt_image_urls: [], xdt_image_url: '' }) }] } } } as never);
+    handlers.reasoningTextDelta?.({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-empty-media-turn-1',
+      itemId: 'reason', delta: 'thinking only' });
+    handlers.tokenUsageUpdated?.({ threadId: 'start-thread-id', turnId: 'codex-silent-ghost-empty-media-turn-1',
+      tokenUsage: {
+        total: { totalTokens: 800, inputTokens: 0, outputTokens: 800, cachedInputTokens: 0, reasoningOutputTokens: 800 },
+        last: { totalTokens: 800, inputTokens: 0, outputTokens: 800, cachedInputTokens: 0, reasoningOutputTokens: 800 },
+      } });
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-ghost-empty-media-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect(events.filter((event) => event.type === 'done')[0]?.data).toMatchObject({ silentStop: true });
+    await handle.close();
+  });
+
+  it('keeps a pending external wait when an unrelated Orca dispatch failed', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-wait-with-orca-fail');
+    await handle.send({ type: 'user', content: 'send to worker then start sign-in' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wait-with-orca-fail-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-wait-with-orca-fail-turn-1',
+      item: { id: 'bad-worker', type: 'mcpToolCall', server: 'cindy_orca', tool: 'send_to_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: false }) }] } } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-wait-with-orca-fail-turn-1',
+      item: { id: 'handoff', type: 'mcpToolCall', server: 'cindy_helper', tool: 'request_input_handoff', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, status: 'pending' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wait-with-orca-fail-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('keeps a partially failed Orca batch eligible for recovery', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-partial-batch');
+    await handle.send({ type: 'user', content: 'dispatch a two-worker batch' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-partial-batch-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-partial-batch-turn-1',
+      item: { id: 'ok-worker', type: 'mcpToolCall', server: 'cindy_orca', tool: 'send_to_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'queued' }) }] } } } as never);
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-partial-batch-turn-1',
+      item: { id: 'bad-worker', type: 'mcpToolCall', server: 'cindy_orca', tool: 'send_to_worker', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: false }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-partial-batch-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBe(true);
+    await handle.close();
+  });
+
+  it('exempts a confirmed worker-to-lead report from silentStop', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-lead-report');
+    await handle.send({ type: 'user', content: 'ask the lead a blocking question' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-lead-report-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-lead-report-turn-1',
+      item: { id: 'report', type: 'mcpToolCall', server: 'orca_worker_bridge', tool: 'send_to_lead', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, worker_id: 'w-1', lead_session_id: 's-1' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-lead-report-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+    expect((events.filter((event) => event.type === 'done')[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    await handle.close();
+  });
+
+  it('exempts input handoff and phone diagnostics invoked through call_tool', async () => {
+    const { handle, handlers, events } = await startSilentStopSession('codex-silent-wrapped');
+    const doneEvents = () => events.filter((event) => event.type === 'done');
+
+    await handle.send({ type: 'user', content: 'start a sign-in handoff via call_tool' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wrapped-turn-1' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-wrapped-turn-1',
+      item: { id: 'handoff-wrap', type: 'mcpToolCall', server: 'cindy_helper', tool: 'call_tool', status: 'completed',
+        arguments: { name: 'request_input_handoff', args: { purpose: 'Sign in' } },
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, request_id: 'h-1', status: 'pending' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wrapped-turn-1', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(1));
+    expect((doneEvents()[0]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+
+    await handle.send({ type: 'user', content: 'ask the phone for logs' });
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wrapped-turn-2' } });
+    handlers.itemCompleted({ threadId: 'start-thread-id', turnId: 'codex-silent-wrapped-turn-2',
+      item: { id: 'phone', type: 'mcpToolCall', server: 'cindy_helper', tool: 'request_phone_diagnostic_logs', status: 'completed',
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, message: 'Sent to the phone' }) }] } } } as never);
+    handlers.turnCompleted({ threadId: 'start-thread-id', turn: { id: 'codex-silent-wrapped-turn-2', status: 'completed' } });
+    await waitForExpectation(() => expect(doneEvents()).toHaveLength(2));
+    expect((doneEvents()[1]?.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+
+    await handle.close();
+  });
+});
+

@@ -4611,6 +4611,38 @@ assertRouteCurrent();
     const terminalErroredTurnIds = new Set<string>();
     const turnInterruptOrigins = new Map<string, { source: 'user-stop' }>();
     const assistantReplyByTurn = new Map<string, { lastText: string; finalText?: string }>();
+    const lastAssistantPositionByTurn = new Map<string, number>();
+    const lastModelWorkPositionByTurn = new Map<string, number>();
+    const eventPositionByTurn = new Map<string, number>();
+    const nextTurnPosition = (turnId: string): number => {
+      const next = (eventPositionByTurn.get(turnId) ?? 0) + 1;
+      eventPositionByTurn.set(turnId, next);
+      return next;
+    };
+    const deliveredNonProseTurnIds = new Set<string>();
+    type TurnExternalWait = {
+      delivered: boolean;
+      workerDispatchSucceeded: boolean;
+      workerDispatchFailures: number;
+    };
+    const externalWaitByTurn = new Map<string, TurnExternalWait>();
+    const noteTurnExternalWait = (
+      turnId: string,
+      delivered: boolean,
+      workerDispatchFailed = false,
+      workerDispatchSucceeded = false,
+    ): void => {
+      const current = externalWaitByTurn.get(turnId) ?? {
+        delivered: false,
+        workerDispatchSucceeded: false,
+        workerDispatchFailures: 0,
+      };
+      if (workerDispatchFailed) current.workerDispatchFailures += 1;
+      if (workerDispatchSucceeded) current.workerDispatchSucceeded = true;
+      if (delivered) current.delivered = true;
+      externalWaitByTurn.set(turnId, current);
+    };
+    const lastCallUsageByTurn = new Map<string, { outputTokens: number; reasoningTokens: number }>();
     const turnRetryTracker = new TurnRetryTracker();
     const compactionStormTracker = new CompactionStormTracker();
     let modelSwitchRecord: { from: string; to: string } | null = null;
@@ -6578,6 +6610,8 @@ assertRouteCurrent();
       activeToolContexts.clear();
       approvalDenials.clear();
       completedActiveToolTurns.clear();
+      deliveredNonProseTurnIds.clear();
+      externalWaitByTurn.clear();
       capabilitySelectionTextByTurnId.clear();
       capabilitySelectionTextByThreadId.clear();
       descendantParentThreadByThreadId.clear();
@@ -11346,6 +11380,7 @@ assertRouteCurrent();
       const assistantReply = assistantReplyByTurn.get(turn.id);
       assistantReplyByTurn.delete(turn.id);
       const finalAssistantText = assistantReply?.finalText ?? assistantReply?.lastText ?? '';
+      const userStoppedTurn = turnInterruptOrigins.get(turn.id)?.source === 'user-stop';
       turnInterruptOrigins.delete(turn.id);
       if (reconnectStallTurnId === turn.id) clearReconnectStall();
       const downshiftRejection = previousCompactionModelRejection(params.threadId, turn.id);
@@ -11421,9 +11456,23 @@ assertRouteCurrent();
       }
       if (completedTurnIds.has(turn.id)) return;
       completedTurnIds.add(turn.id);
+      const lastAssistantPosition = lastAssistantPositionByTurn.get(turn.id) ?? 0;
+      const lastModelWorkPosition = lastModelWorkPositionByTurn.get(turn.id) ?? 0;
+      lastAssistantPositionByTurn.delete(turn.id);
+      lastModelWorkPositionByTurn.delete(turn.id);
+      eventPositionByTurn.delete(turn.id);
+      const lastCallUsage = lastCallUsageByTurn.get(turn.id);
+      lastCallUsageByTurn.delete(turn.id);
+      const hasAsyncQuestion = (asyncQuestionItemsByTurn.get(turn.id)?.size ?? 0) > 0;
       asyncQuestionItemsByTurn.delete(turn.id);
       compactingTurnIds.delete(turn.id);
+      const hadNormalModelWork = normalModelWorkTurnIds.has(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
+      const externalWait = externalWaitByTurn.get(turn.id);
+      externalWaitByTurn.delete(turn.id);
+      const partialWorkerDispatchFailure = (externalWait?.workerDispatchFailures ?? 0) > 0 && (externalWait?.workerDispatchSucceeded ?? false);
+      const deliveredNonProse = (deliveredNonProseTurnIds.has(turn.id) && !partialWorkerDispatchFailure) || hasAsyncQuestion;
+      deliveredNonProseTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
       const completedCapabilitySelectionText =
@@ -11685,6 +11734,7 @@ assertRouteCurrent();
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
       }
+      let hasPlanForReview = false;
       if (!suppressSuccessfulYieldBoundary && yieldClaim?.state !== 'awaiting') {
         const livePlan = proposedPlanText?.trim() || null;
         proposedPlanText = null;
@@ -11695,6 +11745,7 @@ assertRouteCurrent();
           : (existingYieldClaim?.deferredPlanCapabilitySelectionText || completedCapabilitySelectionText);
         if (planCycleActive && (completedTurnWasPlanMode || deferredPlan)) {
           if (planForReview) {
+            hasPlanForReview = true;
             void runPlanReviewFlow(planForReview, planReviewTurnId, planCapabilitySelection);
           } else {
             planCycleActive = false;
@@ -11713,6 +11764,44 @@ assertRouteCurrent();
         if (interactionContinuation && interactionCanFinish(interactionContinuation)) {
           retireInteractionClaim(interactionContinuation, false);
         }
+        const hadModelWork =
+          hadNormalModelWork ||
+          codexDoneUsage.completionTokens > 0 ||
+          codexDoneUsage.reasoningTokens > 0;
+        const lastCallOutputTokens = lastCallUsage?.outputTokens ?? 0;
+        const lastCallWasReasoningOnly =
+          lastCallOutputTokens > 0 &&
+          lastCallOutputTokens === lastCallUsage?.reasoningTokens;
+        const endedOnReasoningAfterReply =
+          lastModelWorkPosition > lastAssistantPosition &&
+          lastCallWasReasoningOnly;
+        const isSilentStop =
+          !opts.remoteHostId &&
+          turn.status === 'completed' &&
+          !yieldClaim &&
+          !interactionContinuation &&
+          !hasPlanForReview &&
+          !deliveredNonProse &&
+          !imQuery?.requested &&
+          activeTurnPermissionPolicy === null &&
+          !activeToolsDisabled &&
+          !completedTurnWasPlanMode &&
+          !userStoppedTurn &&
+          (finalAssistantText.trim().length === 0 || endedOnReasoningAfterReply) &&
+          hadModelWork;
+        if (isSilentStop) {
+          log.warn('codex turn completed without a user-facing assistant reply', {
+            threadId,
+            turnId: turn.id,
+            model: turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+            hadNormalModelWork,
+            endedOnReasoningAfterReply,
+            lastCallOutputTokens,
+            hasTurnPermissionPolicy: activeTurnPermissionPolicy !== null,
+            completionTokens: codexDoneUsage.completionTokens,
+            reasoningTokens: codexDoneUsage.reasoningTokens,
+          });
+        }
         const idleStatusEvent: AgentEvent = {
           type: 'status',
           data: {
@@ -11726,7 +11815,8 @@ assertRouteCurrent();
           type: 'done',
           data: {
             type: 'codex/event/task_complete',
-            result: finalAssistantText,
+            result: isSilentStop ? '' : finalAssistantText,
+            ...(isSilentStop ? { silentStop: true } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
             raw: turn,
@@ -11777,13 +11867,186 @@ assertRouteCurrent();
       return type === null || !ITEM_TYPES_WITHOUT_MODEL_WORK.has(type);
     };
 
+    const mcpResultText = (item: { result?: unknown }): string => {
+      const result = item.result as { content?: unknown[]; structuredContent?: unknown } | null | undefined;
+      if (!result) return '';
+      if (Array.isArray(result.content)) {
+        const parts = result.content
+          .map((block) => {
+            if (typeof block === 'string') return block;
+            if (!block || typeof block !== 'object') return '';
+            const rec = block as { type?: unknown; text?: unknown };
+            return rec.type === 'text' && typeof rec.text === 'string' ? rec.text : '';
+          })
+          .filter(Boolean);
+        if (parts.length > 0) return parts.join('\n');
+      }
+      if (result.structuredContent !== undefined) {
+        try {
+          return JSON.stringify(result.structuredContent);
+        } catch {
+          return '';
+        }
+      }
+      return '';
+    };
+    const receiptJson = (item: { result?: unknown }): Record<string, unknown> | null => {
+      const text = mcpResultText(item);
+      if (!text) return null;
+      try {
+        const parsed = JSON.parse(text);
+        return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
+      } catch {
+        return null;
+      }
+    };
+    const isPendingAuthorizationReceipt = (receipt: Record<string, unknown> | null): boolean =>
+      receipt?.ok === false &&
+      receipt?.errorCode === 'SETUP_REQUIRED' &&
+      (typeof receipt?.requestId === 'string' && receipt.requestId.length > 0);
+    const renderedMediaReceipt = (receipt: Record<string, unknown>): boolean => {
+      const urls = (value: unknown, prefix: string): boolean =>
+        typeof value === 'string' &&
+        (value.startsWith(prefix) || value.startsWith('cindy-media://'));
+      const list = (value: unknown, prefix: string): boolean =>
+        Array.isArray(value) && value.some((item) => urls(item, prefix));
+      if (urls(receipt.xdt_image_url, 'xdt-image://')) return true;
+      if (list(receipt.xdt_image_urls, 'xdt-image://')) return true;
+      if (urls(receipt.xdt_video_url, 'xdt-video://')) return true;
+      if (list(receipt.xdt_video_urls, 'xdt-video://')) return true;
+      if (list(receipt.xdt_audio_urls, 'xdt-audio://')) return true;
+      const tracks = receipt.xdt_audio_tracks;
+      if (Array.isArray(tracks)) {
+        for (const track of tracks) {
+          if (!track || typeof track !== 'object') continue;
+          const url = (track as { xdt_audio_url?: unknown }).xdt_audio_url;
+          if (urls(url, 'xdt-audio://')) return true;
+        }
+      }
+      return false;
+    };
+    const isDispatchedOrcaWorkerReceipt = (tool: string, receipt: Record<string, unknown>): boolean => {
+      if (tool === 'interrupt_worker') {
+        return receipt.ok === true &&
+          typeof receipt.queued_message_id === 'string' &&
+          receipt.queued_message_id.length > 0;
+      }
+      if (tool === 'create_worker') {
+        const outcome = receipt.dispatch_outcome as
+          { kind?: unknown; dispatched?: unknown; wakeKind?: unknown } | null | undefined;
+        return receipt.dispatched === true ||
+          (typeof receipt.queued_message_id === 'string' && receipt.queued_message_id.length > 0) ||
+          (outcome?.kind === 'session-dispatch' &&
+            outcome.dispatched === true &&
+            (outcome.wakeKind === undefined || outcome.wakeKind === 'queued'));
+      }
+      return receipt.ok === true &&
+        (receipt.wake_kind === 'resumed' ||
+          receipt.wake_kind === 'already-active' ||
+          receipt.wake_kind === 'queued');
+    };
+    const itemIsPendingExternalWait = (item: {
+      type?: unknown;
+      server?: unknown;
+      tool?: unknown;
+      status?: unknown;
+      result?: unknown;
+      error?: unknown;
+    }): { triggered: boolean; delivered: boolean; workerDispatchFailed: boolean; workerDispatchSucceeded?: boolean } => {
+      if (item.type !== 'mcpToolCall') return { triggered: false, delivered: false, workerDispatchFailed: false };
+      if (item.status !== 'completed' || item.error) {
+        const failedOrca = item.server === 'cindy_orca' &&
+          (item.tool === 'send_to_worker' || item.tool === 'interrupt_worker' || item.tool === 'create_worker');
+        return { triggered: failedOrca, delivered: false, workerDispatchFailed: failedOrca };
+      }
+      const receipt = receiptJson(item);
+      if (item.server === 'cindy_helper') {
+        const nestedName = (item as { arguments?: { name?: unknown } }).arguments?.name;
+        const helperTool = item.tool === 'call_tool' && typeof nestedName === 'string'
+          ? nestedName
+          : item.tool;
+        if (helperTool === 'request_input_handoff') {
+          return { triggered: receipt?.status === 'pending', delivered: true, workerDispatchFailed: false };
+        }
+        if (helperTool === 'request_phone_diagnostic_logs') {
+          return { triggered: receipt?.ok === true, delivered: true, workerDispatchFailed: false };
+        }
+        if (helperTool === 'send_to_session') {
+          return { triggered: receipt?.ok === true, delivered: true, workerDispatchFailed: false };
+        }
+        return { triggered: false, delivered: false, workerDispatchFailed: false };
+      }
+      if (item.server === 'cindy') {
+        if (item.tool === 'connect_account') {
+          return { triggered: isPendingAuthorizationReceipt(receipt), delivered: true, workerDispatchFailed: false };
+        }
+        if (item.tool === 'ghost_call') {
+          if (isPendingAuthorizationReceipt(receipt)) {
+            return { triggered: true, delivered: true, workerDispatchFailed: false };
+          }
+          if (receipt && receipt.ok === true && receipt._xdt_render_image !== false && renderedMediaReceipt(receipt)) {
+            return { triggered: true, delivered: true, workerDispatchFailed: false };
+          }
+          return { triggered: false, delivered: false, workerDispatchFailed: false };
+        }
+        if (item.tool === 'media') {
+          if (receipt && receipt.ok === true && receipt._xdt_render_image !== false && renderedMediaReceipt(receipt)) {
+            return { triggered: true, delivered: true, workerDispatchFailed: false };
+          }
+          return { triggered: false, delivered: false, workerDispatchFailed: false };
+        }
+        return { triggered: false, delivered: false, workerDispatchFailed: false };
+      }
+      if (item.server === 'orca_worker_bridge') {
+        if (item.tool !== 'send_to_lead' || item.status !== 'completed' || item.error) {
+          return { triggered: false, delivered: false, workerDispatchFailed: false };
+        }
+        return { triggered: receipt?.ok === true, delivered: true, workerDispatchFailed: false };
+      }
+      if (item.server === 'cindy_orca') {
+        const tool = typeof item.tool === 'string' ? item.tool : '';
+        if (tool !== 'send_to_worker' && tool !== 'interrupt_worker' && tool !== 'create_worker') {
+          return { triggered: false, delivered: false, workerDispatchFailed: false };
+        }
+        if (!receipt) return { triggered: true, delivered: false, workerDispatchFailed: true };
+        const ok = isDispatchedOrcaWorkerReceipt(tool, receipt);
+        return { triggered: true, delivered: ok, workerDispatchFailed: !ok, workerDispatchSucceeded: ok };
+      }
+      return { triggered: false, delivered: false, workerDispatchFailed: false };
+    };
     const noteAssistantReplyCandidate = (
       turnId: string,
-      item: { type?: unknown; text?: unknown; phase?: unknown } | null | undefined,
+      item: {
+        type?: unknown;
+        text?: unknown;
+        phase?: unknown;
+        server?: unknown;
+        tool?: unknown;
+        status?: unknown;
+        result?: unknown;
+        error?: unknown;
+        savedPath?: unknown;
+      } | null | undefined,
     ): void => {
+      if (item?.type === 'imageGeneration') {
+        const hasImagePayload =
+          (typeof item.result === 'string' && item.result.trim().length > 0) ||
+          (typeof item.savedPath === 'string' && item.savedPath.trim().length > 0);
+        if (item.status !== 'failed' && hasImagePayload) deliveredNonProseTurnIds.add(turnId);
+        return;
+      }
+      if (item && item.type === 'mcpToolCall') {
+        const wait = itemIsPendingExternalWait(item);
+        if (wait.triggered) {
+          noteTurnExternalWait(turnId, wait.delivered, wait.workerDispatchFailed, wait.workerDispatchSucceeded === true);
+          if (wait.delivered) deliveredNonProseTurnIds.add(turnId);
+          return;
+        }
+      }
       if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return;
       const text = finalizeCodexCitationText(item.text);
       if (text.length === 0) return;
+      lastAssistantPositionByTurn.set(turnId, nextTurnPosition(turnId));
       const current = assistantReplyByTurn.get(turnId) ?? { lastText: '' };
       current.lastText = text;
       if (item.phase === 'final_answer') current.finalText = text;
@@ -12280,6 +12543,8 @@ assertRouteCurrent();
         activeToolContexts.clear();
         approvalDenials.clear();
         completedActiveToolTurns.clear();
+        deliveredNonProseTurnIds.clear();
+        externalWaitByTurn.clear();
         capabilitySelectionTextByTurnId.clear();
         capabilitySelectionTextByThreadId.clear();
         descendantParentThreadByThreadId.clear();
@@ -12526,6 +12791,12 @@ assertRouteCurrent();
           usageTracker.setContextTokensAfterCompact(last.totalTokens);
         }
         const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+        if (params.turnId && reconciled.segments.length > 0) {
+          lastCallUsageByTurn.set(params.turnId, {
+            outputTokens: last.outputTokens ?? 0,
+            reasoningTokens: last.reasoningOutputTokens ?? 0,
+          });
+        }
         if (reconciled.segments.length > 0 && reconciled.nextCursor) {
           const turnOrigin = turnOriginByTurnId.get(params.turnId);
           const turnServiceTier = turnOrigin?.serviceTier;
@@ -12671,6 +12942,7 @@ assertRouteCurrent();
         if (itemRepresentsModelWork(params.item)) {
           producedOutputTurnIds.add(params.turnId);
           noteRecoveryModelWork(params.turnId, params.item);
+          lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         }
         noteActiveToolContext(params.item, params.turnId);
         noteToolItemLifecycle(params.item, 'started');
@@ -12713,6 +12985,7 @@ assertRouteCurrent();
         if (itemRepresentsModelWork(params.item)) {
           producedOutputTurnIds.add(params.turnId);
           noteRecoveryModelWork(params.turnId, params.item);
+          lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         }
         noteActiveToolContext(params.item, params.turnId);
         rememberYieldedExecCells(params.turnId, params.item, 'updated');
@@ -12782,6 +13055,7 @@ assertRouteCurrent();
         if (itemRepresentsModelWork(params.item)) {
           producedOutputTurnIds.add(params.turnId);
           noteRecoveryModelWork(params.turnId, params.item);
+          lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         }
         if (interceptAsyncUserInput(params, 'completed')) return;
         noteAssistantReplyCandidate(params.turnId, params.item);
@@ -12858,6 +13132,7 @@ assertRouteCurrent();
         if (modelWork) {
           producedOutputTurnIds.add(params.turnId);
           noteRecoveryModelWork(params.turnId, params.item);
+          lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         }
         if (params.phase === 'completed') completeActiveToolContext(params.item, params.turnId);
         if (params.phase !== 'updated' && !isLateCollabTerminal) noteToolItemLifecycle(params.item, params.phase);
@@ -12894,6 +13169,7 @@ assertRouteCurrent();
         if (shouldIgnoreStaleTurnEvent(params.turnId)) return;
         producedOutputTurnIds.add(params.turnId);
         noteRecoveryModelWork(params.turnId);
+        lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         translateReasoningSummaryTextDelta(params, eventQueue, { rt: translatorRt, log });
         maybePushUsageRefresh();
       },
@@ -12902,6 +13178,7 @@ assertRouteCurrent();
         if (shouldIgnoreStaleTurnEvent(params.turnId)) return;
         producedOutputTurnIds.add(params.turnId);
         noteRecoveryModelWork(params.turnId);
+        lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         translateReasoningSummaryPartAdded(params, eventQueue, { rt: translatorRt, log });
       },
       reasoningTextDelta: (params) => {
@@ -12909,6 +13186,7 @@ assertRouteCurrent();
         if (shouldIgnoreStaleTurnEvent(params.turnId)) return;
         producedOutputTurnIds.add(params.turnId);
         noteRecoveryModelWork(params.turnId);
+        lastModelWorkPositionByTurn.set(params.turnId, nextTurnPosition(params.turnId));
         translateReasoningTextDelta(params, eventQueue, { rt: translatorRt, log });
         maybePushUsageRefresh();
       },
@@ -12996,6 +13274,8 @@ assertRouteCurrent();
           activeToolContexts.clear();
           approvalDenials.clear();
           completedActiveToolTurns.clear();
+          deliveredNonProseTurnIds.clear();
+          externalWaitByTurn.clear();
           capabilitySelectionTextByTurnId.clear();
           capabilitySelectionTextByThreadId.clear();
           descendantParentThreadByThreadId.clear();
@@ -13336,6 +13616,8 @@ assertRouteCurrent();
       activeToolContexts.clear();
       approvalDenials.clear();
       completedActiveToolTurns.clear();
+      deliveredNonProseTurnIds.clear();
+      externalWaitByTurn.clear();
       capabilitySelectionTextByTurnId.clear();
       capabilitySelectionTextByThreadId.clear();
       descendantParentThreadByThreadId.clear();
