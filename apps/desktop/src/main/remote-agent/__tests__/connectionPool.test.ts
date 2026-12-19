@@ -1213,6 +1213,38 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
+  it('at capacity only releases a resumable plugin engine and reconnects its original native session', async () => {
+    limits = { perDevice: 1, total: 20, idleMinutes: 30 };
+    await host.dispose();
+    let resumable = false;
+    host = createHost({
+      pluginEngines: {
+        isOffered: providerId => providerId === 'acp-plugin:p:h',
+        start: async input => {
+          await connectStartupTools(input.tunnel);
+          const handle = fakeAgent({ ...input, kind: 'pi' });
+          return { ...handle, agentKind: 'acp' as const, canResumeAfterClose: () => resumable };
+        },
+      },
+    });
+    const onRemotePluginEngineReset = vi.fn();
+    const plugin = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(), workingDir: project, model: 'gemini-4-neon', providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, { ...deps(), onRemotePluginEngineReset });
+    opened.push(plugin);
+    const events = watch(plugin);
+    expect(await ask(plugin, events, 'first')).toBe('ok:first');
+    const nativeId = plugin.id;
+    await expect(start(undefined)).rejects.toThrow('[DEVICE_LIMIT]');
+    resumable = true;
+    const other = await start(undefined);
+    expect(await ask(other, watch(other), 'second')).toBe('ok:second');
+    await vi.waitFor(() => expect(onRemotePluginEngineReset).toHaveBeenCalledOnce());
+    expect(await ask(plugin, events, 'again')).toBe('ok:again');
+    expect(scenario.started.at(-1)?.options.resumeSessionId).toBe(nativeId);
+    expect(host.limitUsage().total).toBe(1);
+  });
+
   it('records setting changes while released and opens with them, without reconnecting just for them', async () => {
     const pool = newPool();
     const extra = path.join(root, 'extra');
