@@ -1,3 +1,4 @@
+import { UsageFireworks } from '@/features/usage-fireworks/UsageFireworks';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
@@ -7245,6 +7246,7 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {ownsRoute && <UsageFireworks key={sessionId} />}
         {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (

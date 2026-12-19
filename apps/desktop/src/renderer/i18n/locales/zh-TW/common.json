@@ -12650,6 +12650,13 @@
     }
   },
   "usageHistory": {
+    "achievements": {
+      "title": "Token 里程碑",
+      "total": "所有裝置累計 {{tokens}} Token",
+      "remaining": "距離下一階還差 {{tokens}} Token",
+      "locked": "尚未解鎖",
+      "unlocked": "已解鎖成就 · {{tokens}} Token"
+    },
     "description": "你各台電腦上 Cindy 內部產生的 token 用量，預設合併顯示，也可以只看某一台。其他電腦需要在線並允許遠端控制才能讀取，暫時讀不到時沿用上次讀到的資料。紀錄從該功能上線起累積，不回填更早的歷史。",
     "empty": "還沒有用量紀錄。跑過對話之後，這裡會開始累積。",
     "loadFailed": "無法載入用量歷史。請重新開啟設定後再試一次。",

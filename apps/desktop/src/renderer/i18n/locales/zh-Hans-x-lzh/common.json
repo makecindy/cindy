@@ -12650,6 +12650,13 @@
     }
   },
   "usageHistory": {
+    "achievements": {
+      "title": "Token 纪念",
+      "total": "诸设备凡 {{tokens}} Token",
+      "remaining": "距下阶尚差 {{tokens}} Token",
+      "locked": "未解",
+      "unlocked": "成就已解 · {{tokens}} Token"
+    },
     "description": "君诸机上 Cindy 内所生之 token 耗用，预设合并显示，亦可独观一台。他机须在线且允许远程控制方可读取；暂读不得时，沿用上次所读之数据。纪录自此功能上线起累积，不补更早之历史。",
     "empty": "尚无耗用纪录。言谈既起，涓滴自成江河。",
     "loadFailed": "耗用历史无从加载。请重开规制后再试。",

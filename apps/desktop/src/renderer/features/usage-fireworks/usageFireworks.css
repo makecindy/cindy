@@ -1,0 +1,3 @@
+section:has(> .usage-fireworks) {
+  isolation: isolate;
+}

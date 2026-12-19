@@ -12815,6 +12815,13 @@
     }
   },
   "usageHistory": {
+    "achievements": {
+      "title": "Hitos de tokens",
+      "total": "Todos los dispositivos · {{tokens}} tokens en total",
+      "remaining": "Faltan {{tokens}} tokens para el próximo logro",
+      "locked": "Bloqueado",
+      "unlocked": "Logro desbloqueado · {{tokens}} tokens"
+    },
     "description": "Uso de tokens generado dentro de Cindy en tus computadoras, combinado de forma predeterminada; también puedes ver un dispositivo a la vez. Las otras computadoras deben estar en línea y permitir el control remoto para consultar sus datos; si no se puede acceder a una, se usan los últimos datos consultados. Los registros empiezan a acumularse cuando se lanza la función; no se incorporan datos históricos anteriores.",
     "empty": "Aún no hay uso registrado. Los datos aparecerán cuando inicies un chat.",
     "loadFailed": "No se pudo cargar el historial de uso. Vuelve a abrir Configuración para intentarlo de nuevo.",
