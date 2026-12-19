@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { within } from "@testing-library/dom";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const native = vi.hoisted(() => ({ dismiss: () => {}, mode: "light" }));
+const native = vi.hoisted(() => ({ dismiss: () => {}, mode: "light", screen: { width: 1200, height: 800 } }));
 vi.mock("react-native", () => ({
+  Dimensions: { get: (kind: string) => kind === "screen" ? native.screen : { width: 320, height: 550 } },
   View: ({ children, pointerEvents }: any) => (
     <div data-pointer-events={pointerEvents}>{children}</div>
   ),
@@ -102,11 +105,13 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  native.screen = { width: 1200, height: 800 };
   container = document.createElement("div");
   root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount());
+  container.remove();
 });
 const click = (label: string) =>
   act(() => {
@@ -365,4 +370,64 @@ it("tracks a controlled native popup through keepPresented, dismiss and unmount"
   expect(openChange).toHaveBeenCalledTimes(2);
   act(() => root.render(null));
   expect(hasActiveNativeModal()).toBe(false);
+});
+
+it.each([
+  { width: 1200, height: 800, all: "All", groups: ["Status", "Agent", "Last activity"] },
+  { width: 600, height: 960, all: "全部", groups: ["状态", "Agent", "最近活跃"] },
+])("distinguishes checked choices across groups in a narrow tablet pane ($width x $height)", async ({ width, height, all, groups }) => {
+  native.screen = { width, height };
+  document.body.appendChild(container);
+  const ui = within(container);
+  const user = userEvent.setup({ delay: null });
+  const choose = vi.fn();
+  const keys = ["status", "agent", "lastActivity"];
+  const render = (count: number) => act(() => root.render(
+    <AnchoredPullDownMenu onAction={choose} actions={groups.slice(0, count).map((title, index) => ({
+      title, id: keys[index], displayInline: true,
+      subactions: [{
+        id: keys[index] + ".all", title: all, state: index === 1 ? "on" : "off", keepPresented: true,
+      }],
+    }))}>
+      <span>Filters</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(3);
+  click("Filters");
+  ui.getByRole("button", { name: "Filters" }).focus();
+  for (const [index, group] of groups.entries()) {
+    await act(async () => user.tab());
+    const row = ui.getByRole("menuitem", { name: all + ", " + group });
+    expect(document.activeElement).toBe(row);
+    expect(row.getAttribute("aria-checked")).toBe(String(index === 1));
+    expect(row.textContent).toBe(index === 1 ? all + "✓" : all);
+    await act(async () => user.keyboard(index === 1 ? " " : "{Enter}"));
+    expect(choose).toHaveBeenNthCalledWith(index + 1, keys[index] + ".all");
+    expect(container.querySelector("section")).not.toBeNull();
+  }
+  expect(choose).toHaveBeenCalledTimes(3);
+  render(1);
+  expect(ui.getByRole("menuitem", { name: all }).textContent).toBe(all);
+});
+
+it.each([
+  { width: 960, height: 599, title: "Agent", subtitle: undefined },
+  { width: 1200, height: 800, title: "Status", subtitle: undefined },
+  { width: 1200, height: 800, title: "Agent", subtitle: "Details" },
+])("leaves phones, equal headings and already distinct names alone ($width, $title, $subtitle)", ({ width, height, title, subtitle }) => {
+  native.screen = { width, height };
+  act(() => root.render(
+    <AnchoredPullDownMenu onAction={vi.fn()} actions={[
+      { id: "one", title: "Status", displayInline: true, subactions: [{ id: "first", title: "All", state: "off" }] },
+      { id: "two", title, displayInline: true, subactions: [{ id: "second", title: "All", subtitle, state: "mixed", disabled: true }] },
+    ]}>
+      <span>Filters</span>
+    </AnchoredPullDownMenu>,
+  ));
+  click("Filters");
+  const [first, second] = within(container).getAllByRole("menuitem");
+  expect(first.getAttribute("aria-label")).toBe("All");
+  expect(second.getAttribute("aria-label")).toBe(subtitle ? "All, Details" : "All");
+  expect(second.getAttribute("aria-checked")).toBe("mixed");
+  expect(second.getAttribute("aria-disabled")).toBe("true");
 });

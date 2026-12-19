@@ -19,12 +19,14 @@ import {
   Pressable,
   StyleSheet,
   View,
+  Dimensions,
   type AccessibilityProps,
 } from "react-native";
 import type { AnchoredPullDownMenu as CompatibleMenu } from "./AnchoredPullDownMenu";
 import {
   buildPullDownMenuSections,
   resolvePullDownSubmenu,
+  type PullDownMenuSection,
 } from "./pullDownMenuModel";
 import {
   fontWeight,
@@ -40,12 +42,37 @@ import { FilterReminderDot } from "@/components/FilterReminderDot";
 import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
+function checkedLabel(action: NativePullDownAction, group?: string) {
+  return [action.title, action.subtitle, group].filter(Boolean).join(", ");
+}
+
+function repeatedCheckedLabels(sections: PullDownMenuSection[]) {
+  if (sections.length < 2) return;
+  const screen = Dimensions.get("screen");
+  if (Math.min(screen.width, screen.height) < 600) return;
+  const groups = new Map<string, string>();
+  const repeated = new Set<string>();
+  for (const { title, rows } of sections) {
+    if (!title) continue;
+    for (const action of rows) {
+      if (!action.state) continue;
+      const label = checkedLabel(action);
+      const previous = groups.get(label);
+      if (previous && previous !== title) repeated.add(label);
+      else groups.set(label, title);
+    }
+  }
+  return repeated;
+}
+
 function CheckedMenuItem({
   action,
+  group,
   onPress,
   testID,
 }: {
   action: NativePullDownAction;
+  group?: string;
   onPress(): void;
   testID: string;
 }) {
@@ -60,9 +87,7 @@ function CheckedMenuItem({
       <Pressable
         accessible
         accessibilityRole="menuitem"
-        accessibilityLabel={[action.title, action.subtitle]
-          .filter(Boolean)
-          .join(", ")}
+        accessibilityLabel={checkedLabel(action, group)}
         accessibilityState={{
           checked: action.state === "mixed" ? "mixed" : action.state === "on",
           disabled: !!action.disabled,
@@ -187,6 +212,7 @@ export function AnchoredPullDownMenu({
     if (!action.keepPresented) setOpen(false);
     onAction(action.id);
   };
+  const repeated = open ? repeatedCheckedLabels(sections) : undefined;
   return (
     <View style={style}>
       {controlled ? (
@@ -274,6 +300,7 @@ export function AnchoredPullDownMenu({
                         <CheckedMenuItem
                           key={action.id}
                           action={action}
+                          group={repeated?.has(checkedLabel(action)) ? section.title : undefined}
                           onPress={() => choose(action)}
                           testID={`${testID ? `${testID}.menu` : "pullDownMenu"}.item.${action.id}`}
                         />
