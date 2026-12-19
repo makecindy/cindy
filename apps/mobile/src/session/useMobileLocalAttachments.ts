@@ -134,9 +134,11 @@ export function useMobileLocalAttachments(
   const attachmentScopeGenerationRef = useRef(0);
   const attachmentScopeKey = options.attachmentScopeKey;
   const attachmentScopeGeneration = attachmentScopeGenerationRef.current;
-  const isAttachmentScopeActive = () => attachmentScopeKey == null || (
-    optionsRef.current.attachmentScopeKey === attachmentScopeKey
-    && attachmentScopeGenerationRef.current === attachmentScopeGeneration
+  const isAttachmentScopeActive = () => !disposedRef.current && (
+    attachmentScopeKey == null || (
+      optionsRef.current.attachmentScopeKey === attachmentScopeKey
+      && attachmentScopeGenerationRef.current === attachmentScopeGeneration
+    )
   );
 
   const getPastePlaceholderTotal = () =>
@@ -386,7 +388,7 @@ export function useMobileLocalAttachments(
 
   const endPick = () => {
     pickerBusyRef.current = false;
-    if (!disposedRef.current && isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
+    if (isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
   };
 
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
@@ -410,11 +412,11 @@ export function useMobileLocalAttachments(
 
       if (source === 'library' && Platform.OS === 'ios') {
         const candidates = await pickDeferredLibraryPhotos(begun.remainingSlots);
+        if (!isAttachmentScopeActive()) {
+          for (const candidate of candidates ?? []) candidate.onAbandoned?.();
+          return;
+        }
         if (candidates !== null) {
-          if (!isAttachmentScopeActive()) {
-            for (const candidate of candidates) candidate.onAbandoned?.();
-            return;
-          }
           const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
           for (const candidate of candidates.slice(limit)) candidate.onAbandoned?.();
           const accepted = candidates.slice(0, limit);

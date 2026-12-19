@@ -99,7 +99,7 @@ function mount(scopeKey: string, upload?: UseMobileLocalAttachmentsOptions['uplo
   const options: UseMobileLocalAttachmentsOptions = {
     upload,
     attachmentScopeKey: scopeKey,
-    getAccessToken: async () => 'token',
+    getAccessToken: vi.fn(async () => 'token'),
     getAttachmentCount: () => 0,
     onUploaded: vi.fn(),
     onError: vi.fn(),
@@ -586,6 +586,48 @@ describe('pasted images arriving while a picker is open', () => {
 });
 
 describe('rejected native picker copies', () => {
+  it.each(['document', 'library', 'camera'] as const)('cleans a late %s copy after unmount without accepting the selection', async source => {
+    runtime.platform = 'android';
+    const harness = mount('session-a');
+    const picker = source === 'document' ? runtime.pickDocument : source === 'camera' ? runtime.pickCamera : runtime.pickLibrary;
+    const deferred = Promise.withResolvers<unknown>();
+    picker.mockReturnValue(deferred.promise);
+    let picking!: Promise<void>;
+    await act(async () => { picking = source === 'document' ? harness.first.addDocument() : harness.first.addImages(source); });
+    expect(picker).toHaveBeenCalledOnce();
+    act(() => root.render(null));
+    const uri = `file:///cache/${source === 'document' ? 'DocumentPicker' : 'ImagePicker'}/late.png`;
+    deferred.resolve({ canceled: false, assets: [{ uri, name: 'late.png', fileName: 'late.png', size: 1000 }] });
+    await picking;
+    expect(runtime.deleteFile).toHaveBeenCalledExactlyOnceWith(uri, { idempotent: true });
+    expect(harness.options.getAccessToken).not.toHaveBeenCalled();
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+    expect(harness.options.onPickerSettled).not.toHaveBeenCalled();
+  });
+
+  it.each(['unmount', 'move'])('does not open the fallback photo picker after a composer %s', async change => {
+    const harness = mount('session-a');
+    const deferred = Promise.withResolvers<null>();
+    runtime.pickPhotos.mockReturnValue(deferred.promise);
+    runtime.pickLibrary.mockResolvedValue({ canceled: true });
+    const picking = harness.first.addImages('library');
+    if (change === 'unmount') act(() => root.render(null));
+    else harness.rerender('session-b');
+    deferred.resolve(null);
+    await picking;
+    expect(runtime.pickLibrary).not.toHaveBeenCalled();
+    expect(harness.options.onPickerSettled).not.toHaveBeenCalled();
+  });
+
+  it('does not open the camera after leaving during the permission request', async () => {
+    const harness = mount('session-a');
+    runtime.pickCamera.mockResolvedValue({ canceled: true });
+    const picking = harness.first.addImages('camera');
+    act(() => root.render(null));
+    await picking;
+    expect(runtime.pickCamera).not.toHaveBeenCalled();
+  });
+
   it.each(['document', 'library', 'camera'] as const)('cleans %s cache copies when the last slot is filled, but preserves source URIs', async (source) => {
     runtime.platform = 'android';
     const harness = mount('session-a');
