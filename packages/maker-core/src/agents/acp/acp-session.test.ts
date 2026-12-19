@@ -1150,6 +1150,26 @@ describe('AcpSession turns', () => {
     ]);
   });
 
+  it('ignores late updates for settled tools after an end_turn', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool' });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'steps-1',
+      title: 'Run update_steps',
+      status: 'completed',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'steps-1',
+      rawInput: { steps: [{ status: 'completed' }] },
+    });
+
+    expect(lateEvents).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -8614,7 +8634,9 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         .filter((e) => e.type === 'status')
         .map((e) => (e.data as { status?: string } | null)?.status);
 
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: npm run bench');
+      expect(statusTexts().at(-1)).toBe(
+        `Waiting for 2 background tools: ${longCmd.slice(0, 47).trimEnd()}…, npm run bench`,
+      );
 
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
       await vi.waitFor(() => {
@@ -8695,7 +8717,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-perm', title: 'sudo rm', status: 'in_progress' });
       agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r2', content: { type: 'text', text: 'Waiting again.' } });
       await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: sudo rm');
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: grep -rn foo ., sudo rm');
 
       const rejectedTracked = await agent.requestPermission({
         toolCall: { toolCallId: 'bg-perm', title: 'sudo rm', kind: 'execute' },
