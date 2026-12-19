@@ -815,10 +815,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     router.replace(fallback);
   }, [router, threadRootId, previousIsGroup, host, groupId, backToTaskList]);
   useFocusEffect(useCallback(() => {
-    if (!threadRootId) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { leave(); return true; });
     return () => subscription.remove();
-  }, [threadRootId, leave]));
+  }, [leave]));
 
   const hasGroup = group !== null;
   const hasGroupRef = useRef(hasGroup);

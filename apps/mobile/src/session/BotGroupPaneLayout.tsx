@@ -1,11 +1,12 @@
 import { useSessionHeaderHeight } from './useSessionHeaderHeight';
-import { useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop } from '@/platform/windowGeometry';
+import { useTaskListBack } from '@/utils/useTaskListBack';
 import { MessageHistoryOverlay } from './RecentMessageHistories';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
@@ -22,6 +23,8 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   const geometry = useAdaptiveWindow();
   const { width, height } = geometry;
   const focused = useIsFocused();
+  const navigation = useNavigation();
+  const backToTaskList = useTaskListBack();
   const headerHeight = useSessionHeaderHeight(JSON.stringify([width, height, geometry.insets, geometry.barEdge]));
   const drawerTop = paneLayout.persistent ? undefined : sharedStatusRowDrawerTop(headerHeight, geometry.insets.top);
   const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; threadRootId?: string | string[] }>();
@@ -33,6 +36,27 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
     trailingReserve: sharedStatusRowTrailingReserve(geometry, headerHeight) });
   const { persistent, detail } = paneLayout;
   const drawer = useConversationTaskDrawer({ enabled: layout.enabled && !threadRootId, persistent, width: layout.drawerWidth });
+  const [sessionListDrawerDismissingToHome, setSessionListDrawerDismissingToHome] = useState(false);
+  const dismissSessionListDrawerToHome = useCallback(() => {
+    if (drawer.sessionListDrawerClosingRef.current || drawer.pendingDrawerNavigationRef.current) return;
+    navigation.setOptions({ animation: 'none' });
+    if (Platform.OS !== 'ios') { drawer.queueDrawerNavigation(backToTaskList); return; }
+    drawer.sessionListDrawerClosingRef.current = true;
+    setSessionListDrawerDismissingToHome(true);
+  }, [backToTaskList, drawer.pendingDrawerNavigationRef, drawer.queueDrawerNavigation, drawer.sessionListDrawerClosingRef, navigation]);
+  useEffect(() => {
+    if (!sessionListDrawerDismissingToHome) return;
+    const frame = requestAnimationFrame(backToTaskList);
+    return () => cancelAnimationFrame(frame);
+  }, [backToTaskList, sessionListDrawerDismissingToHome]);
+  useEffect(() => {
+    if (!focused) setSessionListDrawerDismissingToHome(false);
+  }, [focused]);
+  const drawerResize = useMemo(() => layout.resizeBounds ? {
+    bounds: layout.resizeBounds,
+    onResize: preference.setWidth,
+    ...(!threadRootId ? { home: { width, open: dismissSessionListDrawerToHome } } : {}),
+  } : undefined, [dismissSessionListDrawerToHome, layout.resizeBounds, preference.setWidth, threadRootId, width]);
   const viewport = useMemo(() => ({ x: detail.x, y: detail.y, width: detail.width, height }),
     [detail.x, detail.y, detail.width, height]);
   const retain = Platform.OS === 'ios' && (persistent || (layout.enabled && !threadRootId));
@@ -60,7 +84,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
         onColumnReady={drawer.handleSessionListDrawerClosed}
         runNavigation={drawer.queueDrawerNavigation}
         motion={drawer.sessionListDrawerMotion}
-        resize={layout.resizeBounds ? { bounds: layout.resizeBounds, onResize: preference.setWidth } : undefined} />
+        resize={drawerResize} />
     </MessageHistoryOverlay>
   </View>;
 }

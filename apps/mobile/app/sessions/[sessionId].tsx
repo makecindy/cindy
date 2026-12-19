@@ -948,6 +948,7 @@ import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import {
+  sessionReturnsToTaskList,
   sessionSwipeReturnsToSource,
   pushSessionDrillDown,
   switchDrawerSessionInPlace,
@@ -1309,6 +1310,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const params = useLocalSearchParams<{
     sessionId: string;
     sessionEntry?: string;
+    taskListEntry?: string;
     notificationResponse?: string;
     resourceKind?: string;
     resourceHistorySessionId?: string;
@@ -3461,6 +3463,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sessionListDrawerTopInset = horizontalSystemHeader
     ? sharedStatusRowDrawerTop(nativeHeaderHeight, insets.top) : undefined;
   const goBackOneLevel = useGuardedBack();
+  const backToTaskList = useTaskListBack();
+  const returnsToTaskList = sessionReturnsToTaskList(
+    params,
+    companionChat,
+    Boolean(companionEntry.threadRootSessionId),
+  );
+  const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
     JSON.stringify([auth.accountGeneration, sessionId]),
   );
@@ -3470,11 +3479,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (deferSendNavigationRef.current === deferSendNavigation) deferSendNavigationRef.current = null;
     };
   }, [deferSendNavigation, deferSendNavigationRef]);
+  const deferredGoBackToHome = useCallback(() => {
+    if (!deferSendNavigation(goBackToHome)) goBackToHome();
+  }, [deferSendNavigation, goBackToHome]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => deferSendNavigation(goBackOneLevel));
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (returnsToTaskList) {
+        deferredGoBackToHome();
+        return true;
+      }
+      return deferSendNavigation(goBackOneLevel);
+    });
     return () => sub.remove();
-  }, [goBackOneLevel, deferSendNavigation]));
+  }, [deferredGoBackToHome, deferSendNavigation, goBackOneLevel, returnsToTaskList]));
   const deferredGoBackOneLevel = useCallback(() => {
     if (!deferSendNavigation(goBackOneLevel)) goBackOneLevel();
   }, [deferSendNavigation, goBackOneLevel]);
@@ -12109,11 +12127,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, extraDirBrowseOpen, loadExtraDirBrowsePath]);
 
-  const backToTaskList = useTaskListBack();
-  const goBackToHome = companionChat && !companionEntry.threadRootSessionId ? backToTaskList : goBackOneLevel;
-  const deferredGoBackToHome = useCallback(() => {
-    if (!deferSendNavigation(goBackToHome)) goBackToHome();
-  }, [deferSendNavigation, goBackToHome]);
   const [sessionListDrawerDismissingToHome, setSessionListDrawerDismissingToHome] = useState(false);
   const goHomeFromDrawer = backToTaskList;
   const dismissSessionListDrawerToHome = useCallback(() => {

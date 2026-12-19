@@ -92,6 +92,14 @@ function isTaskListOriginRoute(name: string | undefined): boolean {
   return name === 'index' || name === 'devices/index' || name === 'devices/[deviceId]';
 }
 
+function isCollapsiblePeerRoute(route: { name: string; params?: object } | undefined): boolean {
+  if (!route) return false;
+  if (route.name === 'sessions/[sessionId]' || route.name === 'companions/cloud/[actorId]') return true;
+  const params = route.params as { threadRootId?: string; resourceKind?: string } | undefined;
+  if (route.name === 'companions/groups/[groupId]') return !params?.threadRootId;
+  return route.name === 'resources/[collectionId]/[resourceId]' && params?.resourceKind === 'bot';
+}
+
 function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], editorIndex: number) {
   const editor = routes[editorIndex];
   if (editor?.name !== 'sessions/new') return null;
@@ -100,7 +108,7 @@ function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], e
     return { keptEnd: editorIndex, sessionEntry: 'drillDown' as const };
   }
   let keptEnd = editorIndex;
-  while (keptEnd > 0 && routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
+  while (keptEnd > 0 && isCollapsiblePeerRoute(routes[keptEnd - 1])) {
     keptEnd -= 1;
   }
   return {
@@ -184,14 +192,25 @@ export function replaceCreatedSessionRoute(
   });
 }
 
+export function sessionReturnsToTaskList(
+  params: { sessionEntry?: unknown; taskListEntry?: unknown } | undefined,
+  companionChat: boolean,
+  hasThreadRoot: boolean,
+): boolean {
+  if (hasThreadRoot) return false;
+  if (params?.sessionEntry === 'drillDown') return false;
+  if (companionChat) return true;
+  return params?.sessionEntry === 'taskList' || params?.taskListEntry === 'sidebar';
+}
+
 export function sessionSwipeReturnsToSource(
   state: { routes: readonly { key: string; name: string; params?: object }[] },
   routeKey: string,
 ): boolean {
   const index = state.routes.findIndex(route => route.key === routeKey);
   if (index <= 0) return false;
-  const params = state.routes[index].params as { sessionEntry?: string } | undefined;
-  if (params?.sessionEntry === 'taskList') return false;
+  const params = state.routes[index].params as { sessionEntry?: string; taskListEntry?: string } | undefined;
+  if (params?.sessionEntry !== 'drillDown' && (params?.sessionEntry === 'taskList' || params?.taskListEntry === 'sidebar')) return false;
   const source = state.routes[index - 1].name;
   return !isTaskListOriginRoute(source);
 }
