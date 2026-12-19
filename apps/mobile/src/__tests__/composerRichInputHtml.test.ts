@@ -1164,6 +1164,58 @@ describe('mobile composer rich input HTML', () => {
     expect(html).toContain("root.addEventListener('compositioncancel'");
   });
 
+  it.each(['android', 'ios'] as const)('keeps pasted atoms and their selection offsets inside a slash command on %s', (platform) => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    const source = buildComposerRichInputHtml({
+      ...config, platform, document: { version: 1, nodes: [slashCommandTextNode('compact')] },
+    });
+    window.document.documentElement.innerHTML = source;
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
+    });
+    try {
+      runInNewContext(source.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        commitPaste(id: string, nodes: unknown[]): void;
+        snapshot(id: number): void;
+      } }).cindyComposer;
+      const editor = window.document.getElementById('editor')!;
+      const selection = window.getSelection()!;
+      const token = editor.firstChild!.firstChild!;
+      const range = window.document.createRange();
+      range.setStart(token, 2);
+      range.setEnd(token, 6);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      editor.dispatchEvent(new window.Event('touchstart'));
+      const text = Array.from({ length: 24 }, (_, index) => 'line ' + index).join('\n');
+      const paste = new window.Event('paste', { cancelable: true });
+      Object.defineProperty(paste, 'clipboardData', { value: { items: [], getData: () => text } });
+      editor.dispatchEvent(paste);
+      const request = messages.find(message => message.type === 'paste-text-request');
+      expect(request).toEqual({ type: 'paste-text-request', requestId: expect.any(String), text });
+      const folded = { type: 'pasted-text', text, display: 'Pasted text (24 lines)' };
+      composer.commitPaste(String(request!.requestId), [folded]);
+      const expected = { version: 1, nodes: [
+        { type: 'text', text: '/c' }, folded, { type: 'text', text: 'ct' },
+      ] };
+      expect(messages.find(message => message.type === 'change')).toMatchObject({ document: expected });
+      expect(messages.at(-1)).toMatchObject({ type: 'selection',
+        before: { textLength: 2, atomCount: 1 }, through: { textLength: 2, atomCount: 1 } });
+      composer.snapshot(11);
+      expect(messages.at(-1)).toMatchObject({ type: 'snapshot', pendingPaste: false, document: expected });
+    } finally {
+      window.close();
+      frame.remove();
+    }
+  });
+
   it('escapes bootstrap markup instead of injecting it into the page', () => {
     expect(html).toContain('\\u003cquoted>');
     expect(html).not.toContain('"text":"<quoted>"');
