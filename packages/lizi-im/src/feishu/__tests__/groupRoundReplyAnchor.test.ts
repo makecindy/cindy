@@ -325,6 +325,29 @@ describe('feishu group round reply anchors', () => {
     expect(larkMocks.create.mock.calls.some(([payload]) => payload.data.content.includes('answer a'))).toBe(false);
   });
 
+  it('does not resend a group answer when Feishu accepts the reply without returning a message id', async () => {
+    const { a, b, handle } = await startFailedUpdate();
+    larkMocks.reply.mockResolvedValueOnce({ code: 0, data: {} });
+    await handle.finalize('answer a');
+    end(a);
+    end(b);
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create.mock.calls.some(([payload]) => payload.data.content.includes('answer a'))).toBe(false);
+  });
+
+  it('sends the rebuilt answer to the group at most once when the fallback post times out', async () => {
+    const { a, b, handle } = await startFailedUpdate();
+    larkMocks.reply.mockRejectedValueOnce({ response: { data: { code: 230011 } } });
+    larkMocks.create.mockRejectedValueOnce(new Error('timeout'));
+    await handle.finalize('answer a');
+    end(a);
+    end(b);
+    const answers = larkMocks.create.mock.calls
+      .map(([payload]) => payload.data)
+      .filter((data) => data.content.includes('answer a'));
+    expect(answers.map((data) => data.receive_id)).toEqual(['oc_round']);
+  });
+
   it('does not resend through a new account if the question disappears during a reply', async () => {
     const { a, b, handle } = await startFailedUpdate();
     larkMocks.reply.mockImplementationOnce(async () => {
