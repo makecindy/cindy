@@ -387,11 +387,35 @@ test('cancelling fixture setup prevents a late listener and removes the profile'
 test('local companion creation writes on the Host and rejects drafts and profile hold', { timeout: 12_000 }, async t => {
   const f = await fixture(t, false);
   const create = 'local-db:bots:create';
+  const countProfiles = () => f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles').pluck().get();
   const before = f.writes();
-  await assert.rejects(f.invoke(create, { name: 'Draft', creationDraftToken: 'another-process' }), /UNSUPPORTED_CAPABILITY/);
-  f.hold(true);
-  await assert.rejects(f.invoke(create, { name: 'Held companion' }), /PRECONDITION_FAILED/);
+  const beforeCount = countProfiles();
+
+  await assert.rejects(
+    f.invoke(create, { name: 'Draft', creationDraftToken: 'another-process' }),
+    { code: 'UNSUPPORTED_CAPABILITY' },
+  );
   assert.equal(f.writes(), before);
+  assert.equal(countProfiles(), beforeCount);
+
+  const directCreate = companionProfileIpcBindings(f.profileDir, f.ports)[create]!;
+  await assert.rejects(
+    async () => directCreate([{ name: 'Bypass Draft', creationDraftToken: 'another-process' }], {
+      owner: f.ports.readOwnerStamp(),
+      caller: 'local',
+      callerDocument: 'forged-doc',
+      signal: t.signal,
+    }),
+    { code: 'PERMISSION_DENIED' },
+  );
+  assert.equal(f.writes(), before);
+  assert.equal(countProfiles(), beforeCount);
+
+  f.hold(true);
+  await assert.rejects(f.invoke(create, { name: 'Held companion' }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.writes(), before);
+  assert.equal(countProfiles(), beforeCount);
+
   f.hold(false);
   const profile = await f.invoke(create, { id: 'host-created', name: 'New companion', capabilities: { modelChain: [route] } });
   assert.ok(profile && typeof profile === 'object');
@@ -399,6 +423,7 @@ test('local companion creation writes on the Host and rejects drafts and profile
   assert.equal(Reflect.get(profile, 'name'), 'New companion');
   assert.equal(Reflect.get(profile, 'capabilities').projectMode, true);
   assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
+  assert.equal(countProfiles(), Number(beforeCount) + 1);
 });
 
 test('rejects an unavailable invitation route before persisting a profile', { timeout: 12_000 }, async t => {

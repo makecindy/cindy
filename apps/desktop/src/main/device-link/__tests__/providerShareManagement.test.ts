@@ -42,9 +42,9 @@ vi.mock('electron', () => ({
   },
 }));
 const fixtureCommit = { isCurrent: () => true, allowsResume: () => true };
-const api = vi.hoisted(() => ({ createLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
+const api = vi.hoisted(() => ({ createLink: vi.fn(), revokeLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
 const host = vi.hoisted(() => ({
-  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(),
+  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(), linkRevoked: vi.fn(),
   complete: vi.fn(), changed: vi.fn(),
 }));
 const listProviders = vi.hoisted(() => vi.fn());
@@ -179,7 +179,7 @@ vi.mock('../providerShareHost.js', () => ({
   providerShareGuestDenial: vi.fn(), ensureProviderSharePeerKnown: vi.fn(),
   quietProviderShareRequests: host.quiet, markProviderShareHostActive: host.active,
   getProviderShareQuietRequestIds: () => [], getProviderShareWatchedRequests: () => [],
-  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member,
+  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member, applyLocalLinkRevocation: host.linkRevoked,
   providerShareMemberMatcher: (member: { shareId: string; memberId: string }) => (controller: string) => {
     try {
       const parts = JSON.parse(controller.replace(/~+$/, '')) as unknown;
@@ -1134,6 +1134,88 @@ describe('provider share usage estimates', () => {
     const result = await executeProviderShareManagementCommand({ action: 'usage-history', providerId: 'openai' }) as ProviderUsageHistoryView;
     expect(result.self.days[0]?.amount).toEqual({ amount: 0.25, currency: 'USD' });
   });
+
+  it('falls back to catalog base-model reference prices for native ACP plugin engines across history and effective dates', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    usageStores.referencePricing.mockReturnValue({});
+    const acpRow = (day: string, model: string, inputTokens: number, outputTokens: number, cacheReadTokens: number) => ({
+      day,
+      kind: 'acp',
+      providerId: agyProviderId,
+      memberKey: 'local',
+      model,
+      turns: 2,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0,
+    });
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [
+          acpRow('2026-12-19', 'gemini-4-neon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-helium', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-11-25', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-03', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-pro-orchestrator-neon', 1_000_000, 100_000, 2_000_000),
+        ],
+      },
+      relays: [],
+    });
+    host.snapshot.mockReturnValue([{ providerId: agyProviderId, shareId: 'share-agy', members: [{ memberId: 'm1' }] }]);
+    usageStores.memberHistory.mockReturnValue([{
+      shareId: 'share-agy',
+      memberId: 'm1',
+      lastUsedAt: null,
+      days: [acpRow('2026-12-19', 'gemini-4-hydrogen', 1_000_000, 100_000, 2_000_000)],
+    }]);
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: agyProviderId,
+    }) as ProviderUsageHistoryView;
+
+    const byModelAndDay = new Map(result.self.days.map((d) => [`${d.day}|${d.model}`, d.amount]));
+    expect(byModelAndDay.get('2026-12-19|gemini-4-neon')).toEqual({ amount: 4.8, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-helium')).toEqual({ amount: 2.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-11-25|gemini-4-carbon')).toEqual({ amount: 3.2, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-03|gemini-4-carbon')).toEqual({ amount: 6.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-pro-orchestrator-neon')).toBeNull();
+    expect(result.members[0]?.days[0]?.amount).toEqual({ amount: 2.4, currency: 'USD' });
+  });
+
+  it('does not apply catalog reference-price fallback to host-routed ACP rows', async () => {
+    const hostRoutedProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy@custom-magpie';
+    usageStores.referencePricing.mockReturnValue({});
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [{
+          day: '2026-12-19',
+          kind: 'acp',
+          providerId: hostRoutedProviderId,
+          memberKey: 'local',
+          model: 'gemini-4-neon',
+          turns: 1,
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 2_000_000,
+          cacheCreateTokens: 0,
+          sdkCostUsd: 0,
+        }],
+      },
+      relays: [],
+    });
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: hostRoutedProviderId,
+    }) as ProviderUsageHistoryView;
+
+    expect(result.self.days[0]?.amount).toBeNull();
+  });
 });
 
 describe('shared provider classification', () => {
@@ -1411,11 +1493,28 @@ describe('same-account share management during account transitions', () => {
     }
   });
 
-  it('creates and registers a link when the account is stable', async () => {
-    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({ link: 'https://cindy.app/s#test-link', linkId: LINK_ID });
+  it('creates and registers a link when the account is stable and preserves the server expiresAt', async () => {
+    const serverExpiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt: serverExpiresAt });
+    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({
+      link: 'https://cindy.app/s#test-link',
+      linkId: LINK_ID,
+      expiresAt: serverExpiresAt,
+    });
     expect(api.createLink).toHaveBeenCalledTimes(1);
     expect(host.quiet).toHaveBeenCalledExactlyOnceWith('anthropic', LINK_ID);
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
+  });
+
+  it('revokes an unused share link and updates the local host snapshot', async () => {
+    api.revokeLink.mockResolvedValueOnce(undefined);
+    const parsed = parseProviderShareCommand({ action: 'revoke-link', linkId: LINK_ID }) as ProviderShareManagementCommand;
+    expect(parsed).toEqual({ action: 'revoke-link', linkId: LINK_ID });
+    await expect(executeProviderShareManagementCommand(parsed)).resolves.toEqual({ ok: true });
+    expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.linkRevoked).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.refresh).toHaveBeenCalled();
+    expect(() => parseProviderShareCommand({ action: 'revoke-link', linkId: 'not-a-hex-id' })).toThrow('INVALID_PARAMS');
   });
 
   it('uploads only the generic Cindy AI brand when creating an enterprise share link', async () => {

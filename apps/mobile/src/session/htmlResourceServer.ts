@@ -149,6 +149,6 @@ export async function startHtmlResourceServer(entry: string, signal: AbortSignal
       throw new Error('PREVIEW_CANCELLED');
     }
     origin = new URL(url).origin;
-    return { url, documents: ['/' + entry.split('/').map(encodeURIComponent).join('/')], onDemand: true, close };
+    return { url, serverToken: token, documents: ['/' + entry.split('/').map(encodeURIComponent).join('/')], onDemand: true, close };
   } catch (error) { await close(); throw error; }
 }

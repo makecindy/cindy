@@ -94,6 +94,11 @@ export function getWorkspaceMigrationStartupProgress(ownerRoot?: string): Worksp
   return activeState && (ownerRoot === undefined || workspaceOwnerRoot(ownerRoot) === activeOwnerRoot) ? { ...activeState } : null;
 }
 
+export function captureWorkspaceMigrationStartupReader(ownerRoot?: string): () => WorkspaceMigrationStartupProgress | null {
+  const captured = activeState;
+  return () => (captured && captured === activeState ? getWorkspaceMigrationStartupProgress(ownerRoot) : null);
+}
+
 export function subscribeWorkspaceMigrationStartupProgress(
   listener: ProgressListener,
 ): () => void {

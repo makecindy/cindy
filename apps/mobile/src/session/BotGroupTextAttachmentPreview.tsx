@@ -62,7 +62,8 @@ export function botGroupTextAttachmentPreviewKind(name: string): BotGroupTextAtt
 
 export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, resolve,
   resolveDeviceMedia,
-  deviceSource, onClose }: {
+  deviceSource, onClose, embedded }: {
+  embedded?: boolean;
   attachmentId: string;
   fileName: string;
   kind: BotGroupTextAttachmentPreviewKind;
@@ -193,16 +194,14 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
-  return (
-    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <SafeAreaProvider>
+  const content = (
         <SafeAreaView
           edges={canvas ? [] : ['bottom', 'left', 'right']}
           style={[styles.fill, { backgroundColor: colors.surface,
               paddingTop: canvas ? 0 : previewChrome.documentContentTop,
               paddingBottom: 0,
             }]}>
-          <PreviewHeader
+          <PreviewHeader quickShare
             name={fileName}
             onClose={onClose}
             actions={[
@@ -256,10 +255,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             <DiagramDocumentPreview source={state.text} name={fileName} />
           ) : null}
           {state.status === "ready" && !source && kind === 'html' ? (
-            <HtmlFileReader html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
+            <HtmlFileReader onFailure={() => setState({ status: 'failed' })} html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
           ) : null}
           {state.status === 'ready' && !source && kind === 'markdown' ? (
-            <MarkdownFileReader markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
+            <MarkdownFileReader onFailure={() => setState({ status: 'failed' })} markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
           ) : null}
           {state.status === 'ready' &&
           (source || kind === "json" || kind === "text") ? (
@@ -267,7 +266,11 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
               ) : null}
               <PreviewFooter />
         </SafeAreaView>
-      </SafeAreaProvider>
+  );
+  if (embedded) return content;
+  return (
+    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" supportedOrientations={['portrait', 'landscape']} onRequestClose={onClose}>
+      <SafeAreaProvider>{content}</SafeAreaProvider>
     </NativePreviewModal>
   );
 }

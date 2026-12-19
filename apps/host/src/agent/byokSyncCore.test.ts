@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { BYOK_PLUGIN_ENGINES_CAPABILITY } from '@cindy/model-providers';
+import { BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY } from '@cindy/model-providers';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -165,7 +165,7 @@ function buildIpcHarness(opts: {
     captureReplyScope: () => modelAccessByokFamily.replyScope(ctx as never),
   });
   const call = async (
-    channel: 'model-access:byok-status' | 'model-access:byok-retry',
+    channel: 'model-access:byok-status' | 'model-access:byok-retry' | 'model-access:byok-group-quota',
     args: unknown[],
     signal?: AbortSignal,
   ) => {
@@ -221,6 +221,9 @@ test('BYOK-FS-1: shared profile, missing-executor exclusive profile, and held pr
     ok: true,
     result: { state: 'idle', providers: [] },
   });
+  const quota = await sharedHost.call('model-access:byok-group-quota', []);
+  assert.equal(quota.status, 200);
+  assert.deepEqual(quota.body, { ok: true, result: null });
   const sharedRetry = await sharedHost.call('model-access:byok-retry', []);
   assert.equal(sharedRetry.status, 409);
   assert.equal(sharedRetry.body.ok, false);
@@ -306,7 +309,15 @@ test('BYOK-FS-3: zero-arg sync with injected test executor persists existing cac
   const executor: HostByokSyncExecutor = {
     cache: diskCache.cache,
     fetch: async (path) => {
-      if (path.includes('/providers')) return syntheticProvidersV3(ORG_A, 'rev-1', ['byok-alpha']);
+      if (path.includes('/providers')) {
+        const catalog = syntheticProvidersV3(ORG_A, 'rev-1', ['byok-alpha']);
+        return { ...catalog, capabilities: [...catalog.capabilities, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY],
+          providers: catalog.providers.map(provider => ({ ...provider,
+            upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+            upstreamGuide: { hint: 'Complete the application' },
+          })),
+        };
+      }
       return syntheticCredentials(ORG_A, [{ providerId: 'byok-alpha', status: 'ready' }]);
     },
   };
@@ -353,6 +364,10 @@ test('BYOK-FS-3: zero-arg sync with injected test executor persists existing cac
   assert.equal(sharedDisplay.length, 1);
   assert.equal(sharedDisplay[0]?.id, 'byok-alpha');
   assert.equal(sharedDisplay[0]?.connected, false);
+  const cacheScope = JSON.stringify([OWNER_ID, REALM, ORG_A]);
+  assert.deepEqual(diskCache.cache.load({ scope: cacheScope, cacheScope, organizationId: ORG_A })?.catalog.providers[0]?.upstreamGuide,
+    { hint: 'Complete the application' });
+  assert.equal(Object.hasOwn(sharedDisplay[0]!, 'upstreamGuide'), false);
   await assert.rejects(shared.sync(), /exclusive profile/);
 });
 

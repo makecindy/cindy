@@ -36,6 +36,7 @@ import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
+import { InlinePreviewCovered } from './messageHistoryActivity';
 import { ImageLightbox } from './ImageLightbox';
 import { lightboxImagesForPayload } from './messageGallery';
 import type { MessagePayload } from './messagePayload';
@@ -126,6 +127,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const [keepLocalProject, setKeepLocalProject] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
+  const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ messageId: string; id: string; nonce: number } | null>(null);
   const deleteInFlight = useRef(false);
   const deletedPendingNotice = useRef<string | null>(null);
   const clearCompanionWallpaper = useClearCompanionWallpaper();
@@ -343,9 +345,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       </View>
       {messages.length === 0 ? <Text style={styles.centerText} testID="cloudCompanion.empty">{t('devices.cloudCompanion.empty')}</Text> : null}
       {messages.map((message, index) => {
+        const inlineAttachmentIds = message.attachments.length ? new Set(message.attachments.map(item => item.id)) : undefined;
+        const openInlineAttachment = inlineAttachmentIds
+          ? (attachmentId: string) => setAttachmentOpenRequest(prev => ({ messageId: message.id, id: attachmentId, nonce: (prev?.nonce ?? 0) + 1 }))
+          : undefined;
         const attachments = message.attachments.length
           ? <BotGroupMessageAttachments messageId={message.id} attachments={message.attachments} align={message.fromCompanion ? 'left' : 'right'}
-            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false} /> : null;
+            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false}
+            openRequest={attachmentOpenRequest?.messageId === message.id ? attachmentOpenRequest : null} /> : null;
         if (!message.fromCompanion) return <View key={message.id} style={styles.userRow} testID="cloudCompanion.message.user">
           <View style={styles.userColumn}>
             {message.text ? <View style={[
@@ -363,8 +370,10 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
           <View style={styles.replyColumn}>
             {!message.text ? null : hasRichAnswer(message.text)
-              ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
-              : <BotGroupMarkdownText content={message.text} />}
+              ? <InlinePreviewCovered.Provider value={!!openMedia}><MarkdownBody renderRichAnswers publicMediaOnly
+                  groupExternalLinks="interactive" inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment}
+                  markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} /></InlinePreviewCovered.Provider>
+              : <BotGroupMarkdownText content={message.text} richContent inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment} />}
             {attachments}
           </View>
         </View>;

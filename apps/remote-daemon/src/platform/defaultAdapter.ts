@@ -1,3 +1,5 @@
+import { dropCoordinates, resolveDropFolder } from '../../../desktop/src/main/remote-desktop/desktopDropTargetCore.js';
+import { resolveExplorerView } from '../../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -5,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
+import { desktopVideoProfile } from '../../../desktop/src/shared/remoteDesktopQuality.js';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -38,7 +41,7 @@ import {
 import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
-import { WindowsSessionPrivacy } from './windowsPrivacy.js';
+import { WindowsSessionPrivacy, windowsPrivacyStartEnabled } from './windowsPrivacy.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -172,7 +175,7 @@ export function buildMacOsH264CaptureArgs(
       : settings?.quality === 'hd'
         ? 8_000_000
         : 4_000_000;
-  const maxEdge = settings?.quality === 'saver' ? 1600 : 2560;
+  const maxEdge = settings?.quality === 'saver' ? 1600 : desktopVideoProfile(settings).captureMaxEdge;
   const args = [displayId, String(fps), String(bitrate), String(maxEdge)];
   if (context?.cursorOverlay) {
     args.push('--cursor-overlay');
@@ -182,8 +185,6 @@ export function buildMacOsH264CaptureArgs(
   }
   return args;
 }
-
-const WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED = false;
 
 export interface DefaultPlatformAdapterOptions {
   platform?: NodeJS.Platform;
@@ -310,7 +311,7 @@ export function createDefaultPlatformAdapter(
           ),
         }
       : {}),
-    ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
+    ...(platform === 'win32' && !options.onInput && windowsPrivacyStartEnabled(env)
       ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
       : {}),
     ...(clipboardBinary ? {
@@ -350,6 +351,16 @@ export function createDefaultPlatformAdapter(
         height,
       }));
     },
+    async dropFolder(id, point) {
+      const display = (await resolveDisplays()).find(item => item.id === id);
+      if (!display) throw new Error('DESKTOP_DROP_TARGET');
+      return resolveDropFolder(dropCoordinates(display, point), nativeInput.getBinaryPath());
+    },
+    explorerFiles: platform === 'win32' ? async (id, action) => {
+      const display = (await resolveDisplays()).find(item => item.id === id);
+      if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+      return resolveExplorerView(display, action);
+    } : undefined,
     async canControl() {
       return nativeInput.canControl();
     },
@@ -394,10 +405,10 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
-    ...(platform === 'win32' && !options.onInput
+    ...((platform === 'win32' || platform === 'darwin') && !options.onInput
       ? {
-          editableAvailable: nativeInput.windowsEditable.editableAvailable,
-          editableAt: nativeInput.windowsEditable.editableAt,
+          editableAvailable: nativeInput.editableClick.editableAvailable,
+          editableAt: nativeInput.editableClick.editableAt,
         }
       : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'

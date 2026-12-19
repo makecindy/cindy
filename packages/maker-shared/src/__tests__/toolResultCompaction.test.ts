@@ -125,6 +125,23 @@ describe('tool result diagnostics', () => {
     ] })).toBeUndefined();
   });
 
+  it('only retains allowed rejection codes before a complete Claude schema reminder', () => {
+    const prefix = '{"ok":false,"errorCode":"tool_invocation_failed","data":{"message":"PRIVATE"}}';
+    const tail = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+      + '{"type":"object","properties":{"PRIVATE":{}}}'
+      + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_computer__call_tool" to load the tool, then call it again.';
+    const wrap = (text: string) => '<tool_use_error>' + text + '</tool_use_error>';
+    const expected = { ok: false, isError: true, errorCode: 'tool_invocation_failed' };
+    expect(extractToolResultDiagnostics(JSON.stringify(wrap(prefix + tail)))).toEqual(expected);
+    expect(extractToolResultDiagnostics(wrap(prefix.replace('tool_invocation_failed', 'PRIVATE') + tail)))
+      .toEqual({ ok: false, isError: true });
+    expect(extractToolResultDiagnostics(prefix + tail)).toBeUndefined();
+    for (const invalid of [prefix + tail + 'extra', prefix + tail.slice(0, -1), prefix + tail.replace('{"type"', '{!'),
+      prefix.replace('false', 'true') + tail, prefix.replace('PRIVATE', 'x'.repeat(1024 * 1024)) + tail]) {
+      expect(extractToolResultDiagnostics(wrap(invalid))).toEqual({ isError: true });
+    }
+  });
+
   it('handles encoded errors without inventing a code from free text', () => {
     expect(extractToolResultDiagnostics(JSON.stringify('<tool_use_error>{"ok":false,"code":"STALE_SNAPSHOT"}</tool_use_error>')))
       .toEqual({ ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' });

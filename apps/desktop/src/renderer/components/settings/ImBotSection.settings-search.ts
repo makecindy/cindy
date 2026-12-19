@@ -138,6 +138,23 @@ export const imBotSettings = defineSettings({
     ],
     aliases: ['WeCom', '企业微信', '企业微信组织', 'WeCom organization', 'official WeCom bot'],
   },
+  cindyDingtalk: {
+    id: 'imBot.cindy.dingtalk',
+    isVisible: (context) => context.mode === 'cloud' && showCindyGroup(context) && context.officialDingtalkVisible === true,
+    fallbackTargetId: 'im-bot-apps',
+    tab: 'im-bot',
+    targetId: 'cindy-im-dingtalk',
+    titleKey: 'settings.tina.prefs.providerDingtalk',
+    sectionKey: 'settings.imBot.groups.cindy',
+    descriptionKey: 'settings.remoteControl.hook.dingtalk.description',
+    keywordKeys: [
+      'settings.remoteControl.hook.dingtalk.bindCode.label',
+      'settings.remoteControl.hook.dingtalk.bindCode.hint',
+      'settings.remoteControl.hook.dingtalk.disabledHint',
+      'settings.remoteControl.hook.dingtalk.pluginLabel',
+    ],
+    aliases: ['DingTalk', '钉钉', '钉钉组织', 'DingTalk organization', 'official DingTalk bot'],
+  },
   cindyX: {
     id: 'imBot.cindy.x',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),

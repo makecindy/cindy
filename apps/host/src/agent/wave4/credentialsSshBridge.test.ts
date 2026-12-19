@@ -127,7 +127,7 @@ test('registers exactly the bridged keys and fails closed when no original execu
   const bridge = createWave4CredentialsSshBridge({ window: h.window });
   const keys = Object.keys(bridge.handlers).sort();
   assert.deepEqual(keys, [...WAVE4_CREDENTIALS_CHANNELS, ...WAVE4_SSH_CHANNELS, ...WAVE4_CLOUD_WINDOW_CHANNELS].sort());
-  assert.equal(new Set(keys).size, 31);
+  assert.equal(new Set(keys).size, 32);
   for (const absent of ['auth:enter-local', 'auth:exit-local', 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade',
     'safe-storage-store', 'maker:claude-oauth:login', 'local-agent:connections', 'maker:remote-ssh:generate-key'])
     assert.equal(absent in bridge.handlers, false, absent);
@@ -218,11 +218,12 @@ async function recovery(t: TestContext) {
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, permission_mode TEXT, status TEXT, plan_mode_enabled INTEGER,
     updated_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, source TEXT,
     remote_host_id TEXT, orca_role TEXT, agent_kind TEXT);
-    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER,
+      request_key TEXT, fingerprint TEXT, target_id TEXT, created_at INTEGER);
     CREATE TABLE messages(session_id TEXT, role TEXT);
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     INSERT INTO sessions VALUES ('task','ask','active',0,1,NULL,NULL,'plugin',NULL,NULL,'codex');
-    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1)`);
+    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1,'key','fp','target',1)`);
   const saved = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
   const configFile = path.join(h.dir, 'plugin-settings.json');
   fs.writeFileSync(configFile, JSON.stringify({ mode: 'ask', revision: 'cfg' }));
@@ -288,6 +289,7 @@ test('task recovery grants through the original window and live runtime', async 
 for (const reason of ['installation', 'epoch', 'navigation', 'account', 'hold'] as const) {
   test('task recovery confirmation followed by ' + reason + ' dispatches nothing', async t => {
     const f = await recovery(t);
+    assert.deepEqual(await invoke(f.h, f.bridge, 'maker:get-plugin-write-access-recovery', 'task', 'task'), { granted: false, available: true });
     f.state.atConfirm = () => {
       if (reason === 'installation') f.state.install = 'approval-2';
       else if (reason === 'epoch') f.runtime.clientEpoch++;
@@ -1052,4 +1054,18 @@ test('SSH add rejects a replacement with identical bytes during Include publicat
   assert.deepEqual(fs.readFileSync(f.managed), fs.readFileSync(f.managed + '.prior'));
   assert.equal(fs.readFileSync(f.userConfig, 'utf8'), original);
   assert.equal(f.counts.reloads, 0);
+});
+
+test('the task bridge cannot borrow another registered window observation', async t => {
+  const f = await recovery(t);
+  f.h.open('other');
+  const get = 'maker:get-plugin-write-access-recovery';
+  const retry = 'maker:retry-plugin-write-access';
+  assert.deepEqual(await invoke(f.h, f.bridge, get, 'task', 'task'), { granted: false, available: true });
+  await assert.rejects(invoke(f.h, f.bridge, retry, 'other', 'task'), /Task permission request changed/);
+  assert.equal(f.effects.confirms, 0);
+  assert.equal(f.saved(), 'ask');
+  assert.deepEqual(await invoke(f.h, f.bridge, retry, 'task', 'task'),
+    { granted: true, available: false, mode: 'acceptEdits' });
+  assert.equal(f.effects.confirms, 1);
 });
