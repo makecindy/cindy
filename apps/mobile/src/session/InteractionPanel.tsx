@@ -502,8 +502,13 @@ const STACKED_COMPANION_BUTTON = { flexBasis: 'auto', width: '100%' } as const;
 function InteractionActions({ touchLayout, children }: { touchLayout: InteractionTouchLayout; children: ReactNode }) {
   const styles = useInteractionStyles();
   const companion = useContext(CompanionInteractionContext);
-  const [stacked, setStacked] = useState(false);
-  const stack = useMemo(() => ({ stacked, onWrap: () => setStacked(true) }), [stacked]);
+  const { screenWidth } = touchLayout;
+  const [wrappedThrough, setWrappedThrough] = useState(0);
+  const stacked = screenWidth <= wrappedThrough;
+  const stack = useMemo(() => ({
+    stacked,
+    onWrap: () => setWrappedThrough((width) => Math.max(width, screenWidth)),
+  }), [screenWidth, stacked]);
   if (!companion) return <View style={actionsStyle(styles, touchLayout)}>{children}</View>;
   return <CompanionActionsStackContext.Provider value={stack}>
     <View style={actionsStyle(styles, touchLayout, true)} testID={stacked ? 'interaction.actions.stacked' : undefined}>{children}</View>

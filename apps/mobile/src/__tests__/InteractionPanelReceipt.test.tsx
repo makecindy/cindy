@@ -1347,6 +1347,37 @@ it('stacks teammate card buttons one per row once any label would wrap at equal 
   expect(textLayouts.size).toBe(0);
 });
 
+it('retries inline teammate actions after the same tablet pane widens', async () => {
+  const { PaneViewportProvider } = await import('@/platform/AdaptiveWindowContext');
+  textLayouts.clear();
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'p-resize', toolName: 'Read', input: { path: '/tmp/qa.txt' },
+    suggestions: [{ destination: 'session', rules: [{ toolName: 'Read' }] }],
+  } }]);
+  const resize = (width: number, height: number) => act(async () => root.render(
+    <PaneViewportProvider value={{ width, height }}><Harness companion /></PaneViewportProvider>,
+  ));
+  const stacked = () => host.querySelector('[data-testid="interaction.actions.stacked"]');
+  const action = () => host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]');
+  await resize(280, 760);
+  const button = action();
+  const wrap = textLayouts.get('interaction.permission.alwaysAllow')!;
+  await act(async () => wrap({ nativeEvent: { lines: [{}, {}] } }));
+  expect(stacked()).not.toBeNull();
+  await resize(280, 420);
+  expect(stacked()).not.toBeNull();
+  textLayouts.clear();
+  await resize(840, 420);
+  expect(stacked()).toBeNull();
+  expect(action()).toBe(button);
+  await act(async () => textLayouts.get('interaction.permission.alwaysAllow')!({ nativeEvent: { lines: [{}] } }));
+  await act(async () => wrap({ nativeEvent: { lines: [{}, {}] } }));
+  expect(stacked()).toBeNull();
+  await resize(260, 760);
+  expect(stacked()).not.toBeNull();
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
 it('preserves session-only persistent permission and the high-risk confirmation step', async () => {
   const sessionRule = { destination: 'session', rules: [{ toolName: 'Read' }] };
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
