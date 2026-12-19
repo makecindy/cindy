@@ -31,6 +31,7 @@ import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import {
   buildPullDownMenuSections,
+  pullDownMenuVerticalLayout,
   resolvePullDownSubmenu,
 } from "@/platform/chrome/pullDownMenuModel";
 import {
@@ -51,6 +52,7 @@ import {
 const MENU_MIN_WIDTH = 220;
 const MENU_MAX_WIDTH = 300;
 const MENU_GAP = 4;
+const PANEL_BORDER_WIDTH = 1;
 const EDGE_MARGIN = spacing.sm;
 const PREFERRED_MIN_HEIGHT = 240;
 
@@ -255,17 +257,16 @@ function AnchoredMenuOverlay({
               width,
           )
         : clampLeft(anchor.x);
-  const spaceBelow =
-    window.height -
-    insets.bottom -
-    EDGE_MARGIN -
-    (anchor.y + anchor.height + MENU_GAP);
-  const spaceAbove = anchor.y - MENU_GAP - insets.top - EDGE_MARGIN;
-  const below = spaceBelow >= PREFERRED_MIN_HEIGHT || spaceBelow >= spaceAbove;
-  const maxHeight = Math.max(below ? spaceBelow : spaceAbove, 120);
-  const vertical = below
-    ? { top: anchor.y + anchor.height + MENU_GAP }
-    : { bottom: window.height - anchor.y + MENU_GAP };
+  const { vertical, maxPanelHeight } = pullDownMenuVerticalLayout(
+    { top: anchor.y - MENU_GAP, bottom: anchor.y + anchor.height + MENU_GAP },
+    {
+      height: window.height,
+      insetTop: insets.top + EDGE_MARGIN,
+      insetBottom: insets.bottom + EDGE_MARGIN,
+    },
+    PREFERRED_MIN_HEIGHT,
+  );
+  const maxHeight = Math.max(0, maxPanelHeight - 2 * PANEL_BORDER_WIDTH);
 
   const choose = (action: NativePullDownAction) => {
     if (disabled || action.disabled) return;
@@ -467,7 +468,7 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
       borderRadius: radius.container,
-      borderWidth: 1,
+      borderWidth: PANEL_BORDER_WIDTH,
       overflow: "hidden",
     },
     panelBody: {
