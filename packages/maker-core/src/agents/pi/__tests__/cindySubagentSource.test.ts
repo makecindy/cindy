@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -536,5 +537,77 @@ describe('cindy-subagent extension source', () => {
     const psFallback = src.indexOf("spawnSync('powershell.exe'");
     expect(nativeCheck).toBeGreaterThan(-1);
     expect(psFallback).toBeGreaterThan(nativeCheck);
+  });
+
+  it('hydrates heartbeat, output sidecars, and usage-segments in the extension reader', () => {
+    const src = CINDY_SUBAGENT_EXTENSION_SOURCE;
+    const start = src.indexOf('function readBoundedDurableText(');
+    const end = src.indexOf('function readDurableStatus(', start);
+    const helperBody = src.slice(start, end);
+    const hydrate = (new Function(
+      'lstatSync',
+      'readFileSync',
+      'join',
+      'isTerminalStatus',
+      `${helperBody}\nreturn hydrateDurableStatus;`,
+    ) as (
+      lstat: typeof lstatSync,
+      read: typeof readFileSync,
+      joinFn: typeof path.join,
+      isTerminal: (state: string) => boolean,
+    ) => (runDir: string, status: Record<string, unknown>) => Record<string, unknown>)(
+      lstatSync,
+      readFileSync,
+      path.join,
+      (state) => state === 'completed' || state === 'failed' || state === 'stopped',
+    );
+
+    const runDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-subagent-ext-hydrate-'));
+    try {
+      mkdirSync(path.join(runDir, 'outputs'), { recursive: true });
+      writeFileSync(path.join(runDir, 'heartbeat'), JSON.stringify({
+        version: 1,
+        runnerInstanceId: 'inst-1',
+        at: 9000,
+      }));
+      writeFileSync(path.join(runDir, 'outputs', 'child-1.txt'), 'hydrated output');
+      writeFileSync(path.join(runDir, 'usage-segments.jsonl'), `${JSON.stringify({
+        childId: 'child-1',
+        segment: { id: 'child-1:1', input: 5, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0.001 },
+      })}\n${JSON.stringify({
+        childId: 'child-1',
+        segment: { id: 'child-1:2', input: 9, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
+      })}\n`);
+
+      const hydrated = hydrate(runDir, {
+        version: 1,
+        runnerInstanceId: 'inst-1',
+        state: 'running',
+        updatedAt: 1000,
+        usageSegmentCount: 1,
+        tasks: [
+          { childId: 'child-1', outputRef: 'child-1.txt', usageSegmentCount: 1 },
+          { childId: 'child-2', outputRef: '../bad.txt', usageSegmentCount: 0 },
+        ],
+      }) as {
+        updatedAt: number;
+        usageSegmentCount?: number;
+        usageSegments: Array<{ id: string }>;
+        tasks: Array<{ output?: string; outputRef?: string; usageSegmentCount?: number; usageSegments?: Array<{ id: string }> }>;
+      };
+
+      expect(hydrated.updatedAt).toBe(9000);
+      expect(hydrated.usageSegmentCount).toBeUndefined();
+      expect(hydrated.tasks[0]?.output).toBe('hydrated output');
+      expect(hydrated.tasks[0]?.outputRef).toBeUndefined();
+      expect(hydrated.tasks[0]?.usageSegmentCount).toBeUndefined();
+      expect(hydrated.tasks[1]?.output).toBeUndefined();
+      expect(hydrated.tasks[1]?.outputRef).toBeUndefined();
+      expect(hydrated.tasks[1]?.usageSegmentCount).toBeUndefined();
+      expect(hydrated.usageSegments.map((seg) => seg.id)).toEqual(['child-1:1']);
+      expect(hydrated.tasks[0]?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1']);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
   });
 });

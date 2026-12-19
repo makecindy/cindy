@@ -24,6 +24,7 @@ const STATUS_VERSION = 1;
 const runnerScriptPath = typeof process.argv[1] === 'string' ? process.argv[1] : '';
 const CONTROL_VERSION = 1;
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024;
+const MAX_USAGE_SEGMENTS_BYTES = 4 * 1024 * 1024;
 const MAX_RESULT_BYTES = 256 * 1024;
 // Spawn command line budget, same values the Host enforces for its own Pi
 // launch (PI_WINDOWS_SPAWN_ARGV_BUDGET / PI_POSIX_SPAWN_ARGV_BUDGET). The
@@ -32,8 +33,10 @@ const MAX_RESULT_BYTES = 256 * 1024;
 // spawn error.
 const SPAWN_ARGV_BUDGET = process.platform === 'win32' ? 30000 : 128000;
 const CONTROL_POLL_MS = 200;
-const STATUS_FLUSH_MS = 50;
-const HEARTBEAT_MS = 2000;
+const STATUS_FLUSH_MS = 500;
+const HEARTBEAT_MS = 5000;
+const TRANSCRIPT_FLUSH_MS = 100;
+const TRANSCRIPT_FLUSH_BYTES = 16 * 1024;
 const CHILD_EXIT_GRACE_MS = 2000;
 const MAX_PROCESSED_CONTROL_IDS = 256;
 const MAX_CONTROL_RECEIPTS = 512;
@@ -137,6 +140,34 @@ function atomicWriteJson(file, value) {
   try { fs.chmodSync(file, 0o600); } catch (_) {}
 }
 
+function atomicWriteTextNoSync(file, text) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, text, 'utf8');
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw error;
+  }
+  renameWithRetry(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch (_) {}
+}
+
+function safeOutputFileName(childId) {
+  if (typeof childId === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(childId) && !childId.startsWith('.')) {
+    return childId + '.txt';
+  }
+  return createHash('sha256').update(String(childId)).digest('hex').slice(0, 32) + '.txt';
+}
+
 function deriveRouteProxySessionToken(task) {
   if (task.proxySessionAuth !== true) return '';
   const parentToken = process.env[SESSION_TOKEN_ENV];
@@ -223,7 +254,53 @@ function terminateOwnedTree(child, signal) {
   }
 }
 
-function safeAppendTranscript(state, record) {
+function flushTranscriptSync(state, closeFd) {
+  if (state.transcriptTimer) {
+    clearTimeout(state.transcriptTimer);
+    state.transcriptTimer = undefined;
+  }
+  let ok = true;
+  if (state.transcriptQueue.length > 0) {
+    const chunk = state.transcriptQueue.join('');
+    state.transcriptQueue.length = 0;
+    state.transcriptQueuedBytes = 0;
+    try {
+      if (state.transcriptFd === null) {
+        state.transcriptFd = fs.openSync(state.transcriptPath, 'a', 0o600);
+      }
+      const buf = Buffer.from(chunk, 'utf8');
+      let offset = 0;
+      while (offset < buf.length) {
+        const written = fs.writeSync(state.transcriptFd, buf, offset, buf.length - offset);
+        if (written <= 0) throw new Error('short transcript write');
+        offset += written;
+      }
+    } catch (_) {
+      ok = false;
+      if (state.transcriptFd !== null) {
+        try { fs.closeSync(state.transcriptFd); } catch (_) {}
+        state.transcriptFd = null;
+      }
+    }
+  }
+  if (closeFd && state.transcriptFd !== null) {
+    try { fs.closeSync(state.transcriptFd); } catch (_) {}
+    state.transcriptFd = null;
+  }
+  return ok;
+}
+
+function scheduleTranscriptFlush(state) {
+  if (state.transcriptTimer) return;
+  state.transcriptTimer = setTimeout(function () {
+    flushTranscriptSync(state, false);
+  }, TRANSCRIPT_FLUSH_MS);
+  if (state.transcriptTimer && typeof state.transcriptTimer.unref === 'function') {
+    state.transcriptTimer.unref();
+  }
+}
+
+function safeAppendTranscript(state, record, flushNow) {
   if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
   const bytes = Buffer.byteLength(line, 'utf8');
@@ -234,19 +311,59 @@ function safeAppendTranscript(state, record) {
     // oversize file as unreadable and the user loses the whole conversation,
     // not just the tail. Skip the marker if it would not fit.
     if (state.transcriptBytes + markerBytes <= MAX_TRANSCRIPT_BYTES) {
-      try { fs.appendFileSync(state.transcriptPath, marker, { encoding: 'utf8', mode: 0o600 }); } catch (_) {}
+      state.transcriptQueue.push(marker);
+      state.transcriptQueuedBytes += markerBytes;
       state.transcriptBytes += markerBytes;
     }
     state.transcriptTruncated = true;
+    flushTranscriptSync(state, false);
     return false;
   }
-  try {
-    fs.appendFileSync(state.transcriptPath, line, { encoding: 'utf8', mode: 0o600 });
-    state.transcriptBytes += bytes;
-    return true;
-  } catch (_) {
-    return false;
+  state.transcriptQueue.push(line);
+  state.transcriptQueuedBytes += bytes;
+  state.transcriptBytes += bytes;
+  if (flushNow === true) {
+    return flushTranscriptSync(state, false);
   }
+  if (state.transcriptQueuedBytes >= TRANSCRIPT_FLUSH_BYTES) {
+    flushTranscriptSync(state, false);
+  } else {
+    scheduleTranscriptFlush(state);
+  }
+  return true;
+}
+
+function enqueueUsageSegment(state, childId, segment) {
+  state.pendingUsageSegments.push({ childId: childId, segment: segment });
+}
+
+function flushPendingUsageSegments(state) {
+  if (state.pendingUsageSegments.length === 0) return true;
+  if (state.usageSegmentsTruncated) return false;
+  const linesToWrite = [];
+  let bytesToWrite = 0;
+  let fitCount = 0;
+  for (const entry of state.pendingUsageSegments) {
+    const line = JSON.stringify(entry) + '\n';
+    const bytes = Buffer.byteLength(line, 'utf8');
+    if (state.usageSegmentsBytes + bytesToWrite + bytes > MAX_USAGE_SEGMENTS_BYTES) {
+      state.usageSegmentsTruncated = true;
+      break;
+    }
+    linesToWrite.push(line);
+    bytesToWrite += bytes;
+    fitCount += 1;
+  }
+  if (fitCount > 0) {
+    try {
+      fs.appendFileSync(state.usageSegmentsPath, linesToWrite.join(''), { encoding: 'utf8', mode: 0o600 });
+      state.usageSegmentsBytes += bytesToWrite;
+      state.pendingUsageSegments.splice(0, fitCount);
+    } catch (_) {
+      return false;
+    }
+  }
+  return state.pendingUsageSegments.length === 0 && !state.usageSegmentsTruncated;
 }
 
 function main() {
@@ -274,6 +391,9 @@ function main() {
   fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(config.runDir, 0o700); } catch (_) {}
   const statusPath = path.join(config.runDir, 'status.json');
+  const heartbeatPath = path.join(config.runDir, 'heartbeat');
+  const outputsDir = path.join(config.runDir, 'outputs');
+  const usageSegmentsPath = path.join(config.runDir, 'usage-segments.jsonl');
   const transcriptPath = path.join(config.runDir, 'transcript.jsonl');
   const resultPath = path.join(config.runDir, 'result.json');
   const controlPath = path.join(config.runDir, 'control.json');
@@ -330,6 +450,8 @@ function main() {
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
       usageSegments: [],
       output: '',
+      outputFileName: undefined,
+      outputDirty: false,
       resultReady: false,
       outputTruncated: false,
       error: undefined,
@@ -353,8 +475,16 @@ function main() {
 
   const state = {
     transcriptPath: transcriptPath,
+    transcriptFd: null,
+    transcriptQueue: [],
+    transcriptQueuedBytes: 0,
+    transcriptTimer: undefined,
     transcriptBytes: 0,
     transcriptTruncated: false,
+    usageSegmentsPath: usageSegmentsPath,
+    usageSegmentsBytes: 0,
+    usageSegmentsTruncated: false,
+    pendingUsageSegments: [],
     state: 'queued',
     stopRequested: false,
     timedOut: false,
@@ -365,6 +495,7 @@ function main() {
     receiptCount: 0,
     lastReceiptSweepAt: 0,
     statusTimer: undefined,
+    lastFlushedStatusKey: '',
     heartbeatTimer: undefined,
     controlTimer: undefined,
     timeoutTimer: undefined,
@@ -412,7 +543,16 @@ function main() {
       addUsage(usage, task.usage);
       toolUses += task.toolUses;
     }
-    const usageSegments = tasks.flatMap(function (task) { return task.usageSegments; });
+    const includeLargeFields = state.terminal === true;
+    const includeUsageSegmentsInline = includeLargeFields
+      || state.pendingUsageSegments.length > 0
+      || state.usageSegmentsTruncated;
+    const usageSegments = includeUsageSegmentsInline
+      ? tasks.flatMap(function (task) { return task.usageSegments; })
+      : undefined;
+    const usageSegmentCount = includeUsageSegmentsInline
+      ? undefined
+      : tasks.reduce(function (sum, task) { return sum + task.usageSegments.length; }, 0);
     return {
       version: STATUS_VERSION,
       runId: config.runId,
@@ -440,6 +580,7 @@ function main() {
       totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
       usage: usage,
       usageSegments: usageSegments,
+      usageSegmentCount: usageSegmentCount,
       transcriptPath: transcriptPath,
       resultPath: state.resultWritten ? resultPath : undefined,
       tasks: tasks.map(function (task) {
@@ -456,12 +597,14 @@ function main() {
           observedThinking: task.observedThinking,
           toolUses: task.toolUses,
           usage: task.usage,
-          usageSegments: task.usageSegments,
+          usageSegments: includeUsageSegmentsInline ? task.usageSegments : undefined,
+          usageSegmentCount: includeUsageSegmentsInline ? undefined : task.usageSegments.length,
           // Intermediate commentary is useful progress, not a final result.
           // Publish its readiness separately so controls never infer it from text.
-          output: task.output || (
-            task.status === 'running' || task.status === 'queued' ? undefined : ''
-          ),
+          output: includeLargeFields
+            ? (task.output || (task.status === 'running' || task.status === 'queued' ? undefined : ''))
+            : undefined,
+          outputRef: !includeLargeFields && task.outputFileName ? task.outputFileName : undefined,
           resultReady: task.resultReady,
           outputTruncated: task.outputTruncated || undefined,
           error: task.error,
@@ -476,6 +619,17 @@ function main() {
     };
   }
 
+  function writeHeartbeatNow() {
+    if (state.terminal) return;
+    try {
+      fs.writeFileSync(
+        heartbeatPath,
+        JSON.stringify({ version: 1, runnerInstanceId: runnerInstanceId, at: Date.now() }) + '\n',
+        { encoding: 'utf8', mode: 0o600 },
+      );
+    } catch (_) {}
+  }
+
   // Publishing an *interim* status is best effort. It runs from timers, so an
   // escaping error takes down the whole runner (and orphans its children) over a
   // snapshot the next tick rewrites anyway.
@@ -484,10 +638,36 @@ function main() {
       clearTimeout(state.statusTimer);
       state.statusTimer = undefined;
     }
+    let outputWriteFailed = false;
+    for (const task of tasks) {
+      if (!task.outputDirty) continue;
+      const fileName = task.outputFileName || safeOutputFileName(task.childId);
+      try {
+        atomicWriteTextNoSync(path.join(outputsDir, fileName), task.output);
+        task.outputFileName = fileName;
+        task.outputDirty = false;
+      } catch (_) {
+        outputWriteFailed = true;
+      }
+    }
+    const usageSegmentsSynced = flushPendingUsageSegments(state);
+    const sidecarRetryNeeded = outputWriteFailed || (!usageSegmentsSynced && !state.usageSegmentsTruncated);
+    const snapshot = statusPayload();
+    const dirtyKey = JSON.stringify(Object.assign({}, snapshot, { updatedAt: 0 }));
+    if (dirtyKey === state.lastFlushedStatusKey) {
+      if (sidecarRetryNeeded) scheduleStatus();
+      return;
+    }
+    let failed = false;
     try {
       atomicWriteJson(statusPath, statusPayload());
     } catch (_) {
+      failed = true;
       scheduleStatus();
+    }
+    if (!failed) {
+      state.lastFlushedStatusKey = dirtyKey;
+      if (sidecarRetryNeeded) scheduleStatus();
     }
   }
 
@@ -534,8 +714,13 @@ function main() {
     }
   }
 
-  function scheduleStatus() {
-    if (state.statusTimer || state.terminal) return;
+  function scheduleStatus(immediate) {
+    if (state.terminal) return;
+    if (immediate) {
+      flushStatusNow();
+      return;
+    }
+    if (state.statusTimer) return;
     state.statusTimer = setTimeout(flushStatusNow, STATUS_FLUSH_MS);
     if (state.statusTimer && typeof state.statusTimer.unref === 'function') state.statusTimer.unref();
   }
@@ -620,7 +805,7 @@ function main() {
       }
       return outcome;
     };
-    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control }, true);
     if (recorded && requestId) {
       state.recordedControlRequests.add(requestId);
       while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
@@ -642,7 +827,7 @@ function main() {
         state.stopRequested = true;
       }
       for (const task of selected) requestStop(task);
-      scheduleStatus();
+      scheduleStatus(true);
       return complete({ accepted: true });
     }
     if (
@@ -681,7 +866,7 @@ function main() {
           task.pendingApprovals.splice(pendingIndex, 1);
         }
       }
-      scheduleStatus();
+      scheduleStatus(true);
       return complete({ accepted: accepted, reason: accepted ? undefined : 'approval-unavailable' });
     }
     if ((control.action === 'steer' || control.action === 'follow_up') && typeof control.message === 'string' && control.message.trim()) {
@@ -712,7 +897,7 @@ function main() {
           accepted = true;
         }
       }
-      scheduleStatus();
+      scheduleStatus(true);
       return complete({ accepted: accepted, reason: accepted ? undefined : 'target-terminal' });
     }
     return complete({ accepted: false, reason: 'unsupported-control' });
@@ -850,6 +1035,7 @@ function main() {
         safeAppendTranscript(state, { type: 'cindy.subagent.control_error', at: Date.now(), message: String(error) });
       }
     }
+    if (files.length > 0) flushTranscriptSync(state, false);
     pruneControlReceipts(false);
   }
 
@@ -1058,7 +1244,7 @@ function main() {
           });
           if (existing >= 0) task.pendingApprovals[existing] = pending;
           else task.pendingApprovals.push(pending);
-          scheduleStatus();
+          scheduleStatus(true);
           return;
         }
         if (event.type === 'agent_start') {
@@ -1084,12 +1270,15 @@ function main() {
           } else if (text.trim()) {
             terminalError = '';
             const bounded = truncateUtf8(text, resultBudgetBytes);
-            task.output = bounded.value;
+            if (bounded.value !== task.output) {
+              task.output = bounded.value;
+              task.outputDirty = true;
+            }
             task.outputTruncated = bounded.truncated;
           }
           const requestUsage = usageOf(event.message);
           addUsage(task.usage, requestUsage);
-          task.usageSegments.push({
+          const nextSegment = {
             id: task.childId + ':' + String(task.usageSegments.length + 1),
             model: typeof event.message.model === 'string' && event.message.model
               ? event.message.model
@@ -1099,7 +1288,9 @@ function main() {
             cacheRead: requestUsage.cacheRead,
             cacheWrite: requestUsage.cacheWrite,
             cost: requestUsage.cost,
-          });
+          };
+          task.usageSegments.push(nextSegment);
+          enqueueUsageSegment(state, task.childId, nextSegment);
           scheduleStatus();
           return;
         }
@@ -1352,13 +1543,13 @@ function main() {
       if (!parentInstanceAlive()) {
         state.stopRequested = true;
         for (const task of tasks) requestStop(task);
-        scheduleStatus();
+        scheduleStatus(true);
       }
     }, 1000);
     if (state.parentWatchdogTimer && typeof state.parentWatchdogTimer.unref === 'function') state.parentWatchdogTimer.unref();
   }
   state.heartbeatTimer = setInterval(function () {
-    if (!state.terminal) flushStatusNow();
+    if (!state.terminal) writeHeartbeatNow();
   }, HEARTBEAT_MS);
   if (state.heartbeatTimer && typeof state.heartbeatTimer.unref === 'function') state.heartbeatTimer.unref();
   state.controlTimer = setInterval(pollControl, CONTROL_POLL_MS);
@@ -1366,7 +1557,7 @@ function main() {
   state.timeoutTimer = setTimeout(function () {
     state.timedOut = true;
     for (const task of tasks) requestStop(task);
-    scheduleStatus();
+    scheduleStatus(true);
   }, timeoutMs);
   if (state.timeoutTimer && typeof state.timeoutTimer.unref === 'function') state.timeoutTimer.unref();
 
@@ -1444,6 +1635,7 @@ function main() {
   // signal kills the process, so this cannot be relied on for SIGTERM — the
   // explicit signal handlers below are what make that path real.
   process.on('exit', function () {
+    flushTranscriptSync(state, true);
     for (const task of tasks) {
       if (task.child) terminateOwnedTree(task.child, 'SIGKILL');
     }
@@ -1462,6 +1654,7 @@ function main() {
     state.stopRequested = true;
     terminateOwnedChildren('Runner stopped by ' + signalName + ' before this child finished.');
     clearRunnerTimers();
+    flushTranscriptSync(state, true);
     if (!state.terminal) {
       state.terminal = true;
       state.state = 'stopped';
@@ -1477,9 +1670,11 @@ function main() {
 
   pruneControlReceipts(true);
   flushStatusNow();
+  writeHeartbeatNow();
   runAll().then(function () {
     terminateOwnedChildren('Runner stopped this child before publishing its terminal status.');
     clearRunnerTimers();
+    flushTranscriptSync(state, true);
     state.terminal = true;
     state.state = state.stopRequested
       ? 'stopped'
@@ -1498,6 +1693,7 @@ function main() {
     // before the handover, and report the killed children in the same status.
     terminateOwnedChildren('Runner failed before this child finished: ' + String(error));
     clearRunnerTimers();
+    flushTranscriptSync(state, true);
     state.terminal = true;
     state.state = 'failed';
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));

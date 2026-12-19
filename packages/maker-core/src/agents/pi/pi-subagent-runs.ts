@@ -1,10 +1,14 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
   constants as fsConstants,
   createReadStream,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   writeFileSync,
@@ -28,6 +32,10 @@ import {
 
 const RUN_DIR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_STATUS_BYTES = 2 * 1024 * 1024;
+const MAX_OUTPUT_SIDECAR_BYTES = 512 * 1024;
+const MAX_USAGE_SEGMENTS_BYTES = 4 * 1024 * 1024;
+const MAX_HEARTBEAT_BYTES = 1024;
+const OUTPUT_REF_RE = /^[A-Za-z0-9._-]{1,128}\.txt$/;
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024 + 4096;
 const MAX_TRANSCRIPT_PAGE_SIZE = 200;
 const MAX_TRANSCRIPT_ENTRY_CHARS = 32 * 1024;
@@ -160,7 +168,9 @@ export interface PiSubagentTaskStatus {
     cost?: number;
   };
   usageSegments?: PiSubagentUsageSegmentStatus[];
+  usageSegmentCount?: number;
   output?: string;
+  outputRef?: string;
   outputTruncated?: boolean;
   resultReady?: boolean;
   error?: string;
@@ -205,6 +215,7 @@ export interface PiSubagentRunStatus {
     cost?: number;
   };
   usageSegments?: PiSubagentUsageSegmentStatus[];
+  usageSegmentCount?: number;
   transcriptPath?: string;
   resultPath?: string;
   tasks: PiSubagentTaskStatus[];
@@ -551,15 +562,285 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
     const task = value as PiSubagentTaskStatus;
     if (!isState(task.status)) return null;
     const taskSegments = parseUsageSegments(task.usageSegments);
+    const usageSegmentCount = finiteNonNegative(task.usageSegmentCount)
+      ? Math.floor(task.usageSegmentCount)
+      : undefined;
+    const outputRef = typeof task.outputRef === 'string' && isSafeOutputRef(task.outputRef)
+      ? task.outputRef
+      : undefined;
+    const { outputRef: _ignoredOutputRef, usageSegmentCount: _ignoredCount, ...restTask } = task;
     tasks.push({
-      ...task,
+      ...restTask,
+      ...(outputRef ? { outputRef } : {}),
+      ...(usageSegmentCount !== undefined ? { usageSegmentCount } : {}),
       ...(taskSegments !== undefined ? { usageSegments: taskSegments } : {}),
     });
   }
   const usageSegments = parseUsageSegments(raw.usageSegments);
+  const usageSegmentCount = finiteNonNegative(raw.usageSegmentCount)
+    ? Math.floor(raw.usageSegmentCount)
+    : undefined;
+  const { usageSegmentCount: _ignoredRootCount, ...restStatus } = value as PiSubagentRunStatus;
   return {
-    ...(value as PiSubagentRunStatus),
+    ...restStatus,
+    ...(usageSegmentCount !== undefined ? { usageSegmentCount } : {}),
     ...(usageSegments !== undefined ? { usageSegments } : {}),
+    tasks,
+  };
+}
+
+function isSafeOutputRef(value: unknown): value is string {
+  return typeof value === 'string' && OUTPUT_REF_RE.test(value) && !value.startsWith('.');
+}
+
+class RunArtifactSizeChangedError extends Error {}
+
+async function readBoundedRunFile(
+  file: string,
+  maxBytes: number,
+  options: { allowAppendPrefix?: boolean } = {},
+): Promise<string | null> {
+  const allowAppendPrefix = options.allowAppendPrefix === true;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const preflight = await fs.lstat(file);
+      if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > maxBytes) {
+        return null;
+      }
+      const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+      const handle = await fs.open(file, openFlags);
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > maxBytes) return null;
+        const buffer = Buffer.allocUnsafe(allowAppendPrefix ? stat.size : stat.size + 1);
+        let used = 0;
+        while (used < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, used, buffer.length - used, used);
+          if (bytesRead === 0) break;
+          used += bytesRead;
+        }
+        if (!allowAppendPrefix && used > stat.size) {
+          throw new RunArtifactSizeChangedError('run artifact changed size while reading');
+        }
+        return buffer.toString('utf8', 0, used);
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return null;
+      if (
+        (!isTransientFileShareError(error) && !(error instanceof RunArtifactSizeChangedError))
+        || attempt >= READ_RETRY_ATTEMPTS - 1
+      ) {
+        return null;
+      }
+      await new Promise<void>((resolve) => setTimeout(
+        resolve,
+        Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS),
+      ));
+    }
+  }
+}
+
+function readBoundedRunFileSync(file: string, maxBytes: number): string | null {
+  try {
+    const preflight = lstatSync(file);
+    if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > maxBytes) return null;
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const fd = openSync(file, openFlags);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > maxBytes) return null;
+      const buffer = Buffer.allocUnsafe(stat.size + 1);
+      let used = 0;
+      while (used < buffer.length) {
+        const bytesRead = readSync(fd, buffer, used, buffer.length - used, used);
+        if (bytesRead === 0) break;
+        used += bytesRead;
+      }
+      if (used > stat.size) return null;
+      return buffer.toString('utf8', 0, used);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function parseHeartbeatPayload(rawText: string | null, expectedRunnerInstanceId: string): number | null {
+  if (!rawText) return null;
+  try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (
+      parsed
+      && typeof parsed === 'object'
+      && !Array.isArray(parsed)
+      && parsed.version === 1
+      && parsed.runnerInstanceId === expectedRunnerInstanceId
+      && finiteNonNegative(parsed.at)
+    ) {
+      return Math.floor(parsed.at);
+    }
+  } catch {
+  }
+  return null;
+}
+
+async function readHeartbeatTimestamp(runDir: string, expectedRunnerInstanceId: string): Promise<number | null> {
+  return parseHeartbeatPayload(
+    await readBoundedRunFile(path.join(runDir, 'heartbeat'), MAX_HEARTBEAT_BYTES),
+    expectedRunnerInstanceId,
+  );
+}
+
+function readHeartbeatTimestampSync(runDir: string, expectedRunnerInstanceId: string): number | null {
+  return parseHeartbeatPayload(
+    readBoundedRunFileSync(path.join(runDir, 'heartbeat'), MAX_HEARTBEAT_BYTES),
+    expectedRunnerInstanceId,
+  );
+}
+
+async function hydrateRunHeartbeat(runDir: string, status: PiSubagentRunStatus): Promise<PiSubagentRunStatus> {
+  if (isPiSubagentTerminal(status.state)) return status;
+  const heartbeatAt = await readHeartbeatTimestamp(runDir, status.runnerInstanceId);
+  if (heartbeatAt !== null && heartbeatAt > status.updatedAt) {
+    return { ...status, updatedAt: heartbeatAt };
+  }
+  return status;
+}
+
+function hydrateRunHeartbeatSync(runDir: string, status: PiSubagentRunStatus): PiSubagentRunStatus {
+  if (isPiSubagentTerminal(status.state)) return status;
+  const heartbeatAt = readHeartbeatTimestampSync(runDir, status.runnerInstanceId);
+  if (heartbeatAt !== null && heartbeatAt > status.updatedAt) {
+    return { ...status, updatedAt: heartbeatAt };
+  }
+  return status;
+}
+
+async function readUsageSegmentsSidecar(runDir: string): Promise<{
+  all: PiSubagentUsageSegmentStatus[];
+  byChild: Map<string, PiSubagentUsageSegmentStatus[]>;
+} | null> {
+  const rawText = await readBoundedRunFile(
+    path.join(runDir, 'usage-segments.jsonl'),
+    MAX_USAGE_SEGMENTS_BYTES,
+    { allowAppendPrefix: true },
+  );
+  if (rawText === null) return null;
+  const all: PiSubagentUsageSegmentStatus[] = [];
+  const byChild = new Map<string, PiSubagentUsageSegmentStatus[]>();
+  for (const line of rawText.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      const value = JSON.parse(trimmed) as unknown;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      parsed = value as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (typeof parsed.childId !== 'string' || !parsed.childId) continue;
+    const valid = parseUsageSegments([parsed.segment]);
+    if (!valid || valid.length === 0) continue;
+    const segment = valid[0]!;
+    all.push(segment);
+    const list = byChild.get(parsed.childId);
+    if (list) list.push(segment);
+    else byChild.set(parsed.childId, [segment]);
+  }
+  return { all, byChild };
+}
+
+async function isSafeOutputsDirectory(runDir: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(path.join(runDir, 'outputs'));
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Promise<PiSubagentRunStatus> {
+  const withHeartbeat = await hydrateRunHeartbeat(runDir, status);
+  const hasCounts = withHeartbeat.tasks.every((task) => typeof task.usageSegmentCount === 'number');
+  const allZeroCounts = hasCounts && withHeartbeat.tasks.every((task) => task.usageSegmentCount === 0);
+  const needSidecarOutputs = withHeartbeat.tasks.some(
+    (task) => typeof task.output !== 'string' && isSafeOutputRef(task.outputRef),
+  );
+  const needSidecarSegments = withHeartbeat.usageSegments === undefined && !allZeroCounts;
+  const hasInternalFields = withHeartbeat.usageSegmentCount !== undefined
+    || withHeartbeat.tasks.some((task) => task.outputRef !== undefined || task.usageSegmentCount !== undefined);
+  if (!needSidecarOutputs && !needSidecarSegments && !hasInternalFields) return withHeartbeat;
+
+  const [sidecarSegments, outputsDirSafe]: [
+    Awaited<ReturnType<typeof readUsageSegmentsSidecar>>,
+    boolean,
+  ] = await Promise.all([
+    needSidecarSegments ? readUsageSegmentsSidecar(runDir) : Promise.resolve(null),
+    needSidecarOutputs ? isSafeOutputsDirectory(runDir) : Promise.resolve(false),
+  ]);
+  const hydratedTasks: PiSubagentTaskStatus[] = needSidecarOutputs && outputsDirSafe
+    ? await Promise.all(withHeartbeat.tasks.map(async (task): Promise<PiSubagentTaskStatus> => {
+        if (typeof task.output === 'string' || !isSafeOutputRef(task.outputRef)) return task;
+        const output = await readBoundedRunFile(path.join(runDir, 'outputs', task.outputRef), MAX_OUTPUT_SIDECAR_BYTES);
+        return output !== null ? { ...task, output } : task;
+      }))
+    : withHeartbeat.tasks;
+
+  const countsSatisfied = !hasCounts || (
+    sidecarSegments !== null
+    && hydratedTasks.every((task) => {
+      const expected = task.usageSegmentCount ?? 0;
+      if (expected === 0) return true;
+      return (sidecarSegments.byChild.get(task.childId)?.length ?? 0) >= expected;
+    })
+  );
+  const withholdUnattributedUsage = !isPiSubagentTerminal(withHeartbeat.state)
+    && withHeartbeat.usageSegments === undefined
+    && hasCounts
+    && !allZeroCounts
+    && !countsSatisfied;
+
+  const attachedAll: PiSubagentUsageSegmentStatus[] = [];
+  const tasks = hydratedTasks.map((task): PiSubagentTaskStatus => {
+    const { outputRef: _dropRef, usageSegmentCount, usage: taskUsage, ...restTask } = task;
+    const cleanTask: PiSubagentTaskStatus = withholdUnattributedUsage
+      ? restTask
+      : { ...restTask, ...(taskUsage !== undefined ? { usage: taskUsage } : {}) };
+    if (cleanTask.usageSegments !== undefined) return cleanTask;
+    if (!sidecarSegments || !countsSatisfied || allZeroCounts) return cleanTask;
+    const childSegments = sidecarSegments.byChild.get(cleanTask.childId);
+    if (!childSegments) return cleanTask;
+    const sliced = typeof usageSegmentCount === 'number'
+      ? childSegments.slice(0, usageSegmentCount)
+      : childSegments;
+    if (sliced.length === 0) return cleanTask;
+    attachedAll.push(...sliced);
+    return { ...cleanTask, usageSegments: sliced };
+  });
+
+  const resolvedUsageSegments = withHeartbeat.usageSegments !== undefined
+    ? withHeartbeat.usageSegments
+    : !sidecarSegments || !countsSatisfied || allZeroCounts
+      ? undefined
+      : hasCounts
+        ? (attachedAll.length > 0 ? attachedAll : undefined)
+        : (sidecarSegments.all.length > 0 ? sidecarSegments.all : undefined);
+
+  const {
+    usageSegmentCount: _dropRootCount,
+    usage: rootUsage,
+    totalTokens: rootTotalTokens,
+    ...restStatus
+  } = withHeartbeat;
+  return {
+    ...restStatus,
+    ...(!withholdUnattributedUsage && rootUsage !== undefined ? { usage: rootUsage } : {}),
+    ...(!withholdUnattributedUsage && rootTotalTokens !== undefined ? { totalTokens: rootTotalTokens } : {}),
+    ...(resolvedUsageSegments ? { usageSegments: resolvedUsageSegments } : {}),
     tasks,
   };
 }
@@ -634,7 +915,9 @@ export async function* scanPiSubagentRuns(
     for (const [taskId, selected] of newest) {
       let status: PiSubagentRunStatus | null;
       try {
-        status = parseStatus(await readSmallJson(path.join(root, selected.runId, 'status.json')), selected.runId);
+        const runDir = path.join(root, selected.runId);
+        const parsed = parseStatus(await readSmallJson(path.join(runDir, 'status.json')), selected.runId);
+        status = parsed ? await hydrateRunStatus(runDir, parsed) : null;
       } catch { continue; }
       if (status?.taskId === taskId && status.startedAt === selected.startedAt
         && !await isPiSubagentRunStaleAsync(status, Date.now())) yield status;
@@ -650,7 +933,9 @@ export async function* scanPiSubagentRuns(
     if (!entry.isDirectory() || !RUN_DIR_RE.test(entry.name)) continue;
     let status: PiSubagentRunStatus | null;
     try {
-      status = parseStatus(await readSmallJson(path.join(root, entry.name, 'status.json')), entry.name);
+      const runDir = path.join(root, entry.name);
+      const parsed = parseStatus(await readSmallJson(path.join(runDir, 'status.json')), entry.name);
+      status = parsed ? await hydrateRunStatus(runDir, parsed) : null;
     } catch { continue; }
     if (status && !await isPiSubagentRunStaleAsync(status, Date.now())) {
       await options.onRead?.(status);
@@ -1157,7 +1442,9 @@ export async function listPiSubagentRunDiagnostics(root: string): Promise<PiSuba
   for (const runId of runIds) {
     let parsedStatus: PiSubagentRunStatus | null = null;
     try {
-      parsedStatus = parseStatus(await readSmallJson(path.join(root, runId, 'status.json')), runId);
+      const runDir = path.join(root, runId);
+      const parsed = parseStatus(await readSmallJson(path.join(runDir, 'status.json')), runId);
+      parsedStatus = parsed ? await hydrateRunStatus(runDir, parsed) : null;
       if (parsedStatus && !await isPiSubagentRunStaleAsync(parsedStatus, Date.now())) continue;
     } catch {
     }
@@ -2002,7 +2289,8 @@ export async function recordPiSubagentRunnerFailure(
     readSmallJson(path.join(runDir, 'status.json')).catch(() => null),
   ]);
   if (!isResumeConfig(configValue, runId)) return;
-  const current = parseStatus(statusValue, runId);
+  const parsedCurrent = parseStatus(statusValue, runId);
+  const current = parsedCurrent ? await hydrateRunStatus(runDir, parsedCurrent) : null;
   if (current && isPiSubagentTerminal(current.state)) return;
 
   const now = Date.now();
@@ -2374,8 +2662,10 @@ export async function hasActivePiSubagentRuns(
       const root = path.join(sessions.path, session.name);
       for await (const run of await fs.opendir(root)) {
         if (!run.isDirectory() || !RUN_DIR_RE.test(run.name)) continue;
-        const status = parseStatus(await readSmallJson(path.join(root, run.name, 'status.json')), run.name);
-        if (!status) return true;
+        const runDir = path.join(root, run.name);
+        const parsed = parseStatus(await readSmallJson(path.join(runDir, 'status.json')), run.name);
+        if (!parsed) return true;
+        const status = await hydrateRunHeartbeat(runDir, parsed);
         if (isPiSubagentTerminal(status.state)) continue;
         if (scope.hostPid !== undefined) {
           const owner = piSubagentOwnerIdentity(status.runtimeOwnerId);
@@ -2411,11 +2701,13 @@ export function hasActivePiSubagentRunsSync(
     for (const runEntry of runEntries) {
       if (!runEntry.isDirectory() || !RUN_DIR_RE.test(runEntry.name)) continue;
       try {
-        const status = parseStatus(
-          JSON.parse(readFileSync(path.join(root, runEntry.name, 'status.json'), 'utf8')),
+        const runDir = path.join(root, runEntry.name);
+        const parsed = parseStatus(
+          JSON.parse(readFileSync(path.join(runDir, 'status.json'), 'utf8')),
           runEntry.name,
         );
-        if (!status) return true;
+        if (!parsed) return true;
+        const status = hydrateRunHeartbeatSync(runDir, parsed);
         if (isPiSubagentTerminal(status.state)) continue;
         if (scope.hostPid !== undefined && !isSweepableByHost(status, scope.hostPid, startTimes)) {
           continue;
@@ -2448,10 +2740,11 @@ export function requestStopAllPiSubagentRunsSync(
       try {
         let status: PiSubagentRunStatus | null = null;
         try {
-          status = parseStatus(
+          const parsed = parseStatus(
             JSON.parse(readFileSync(path.join(runDir, 'status.json'), 'utf8')),
             runEntry.name,
           );
+          status = parsed ? hydrateRunHeartbeatSync(runDir, parsed) : null;
         } catch { }
         if (status && (isPiSubagentTerminal(status.state) || isPiSubagentRunStale(status))) continue;
         if (status && scope.hostPid !== undefined && !isSweepableByHost(status, scope.hostPid)) continue;

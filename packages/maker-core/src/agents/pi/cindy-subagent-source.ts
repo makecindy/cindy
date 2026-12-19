@@ -548,15 +548,126 @@ function writePrivateJson(file, value) {
   try { chmodSync(file, 0o600); } catch (err) { /* best effort on Windows */ }
 }
 
+function readBoundedDurableText(file, maxBytes) {
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) return null;
+    return readFileSync(file, 'utf8');
+  } catch (err) {
+    return null;
+  }
+}
+
+function hydrateDurableStatus(runDir, status) {
+  if (!status || status.version !== 1 || !Array.isArray(status.tasks)) return status;
+  if (!isTerminalStatus(status.state)) {
+    const rawHeartbeat = readBoundedDurableText(join(runDir, 'heartbeat'), 1024);
+    if (rawHeartbeat) {
+      try {
+        const hb = JSON.parse(rawHeartbeat);
+        if (
+          hb && hb.version === 1
+          && hb.runnerInstanceId === status.runnerInstanceId
+          && typeof hb.at === 'number' && Number.isFinite(hb.at) && hb.at >= 0
+          && hb.at > Number(status.updatedAt || 0)
+        ) {
+          status.updatedAt = Math.floor(hb.at);
+        }
+      } catch (err) { /* ignore transient partial heartbeat */ }
+    }
+  }
+  let outputsDirSafe = false;
+  try {
+    const outputsStat = lstatSync(join(runDir, 'outputs'));
+    outputsDirSafe = !outputsStat.isSymbolicLink() && outputsStat.isDirectory();
+  } catch (err) {
+    outputsDirSafe = false;
+  }
+  if (outputsDirSafe) {
+    for (const task of status.tasks) {
+      if (!task || typeof task.output === 'string' || typeof task.outputRef !== 'string') continue;
+      if (!/^[A-Za-z0-9._-]{1,128}\.txt$/.test(task.outputRef) || task.outputRef.startsWith('.')) continue;
+      const text = readBoundedDurableText(join(runDir, 'outputs', task.outputRef), 512 * 1024);
+      if (text !== null) task.output = text;
+    }
+  }
+  let withholdUnattributedUsage = false;
+  if (!Array.isArray(status.usageSegments)) {
+    const hasCounts = status.tasks.every(function (task) {
+      return task && typeof task.usageSegmentCount === 'number' && Number.isFinite(task.usageSegmentCount) && task.usageSegmentCount >= 0;
+    });
+    const allZeroCounts = hasCounts && status.tasks.every(function (task) { return Math.floor(task.usageSegmentCount) === 0; });
+    if (!allZeroCounts) {
+      const rawSegments = readBoundedDurableText(join(runDir, 'usage-segments.jsonl'), 4 * 1024 * 1024);
+      if (rawSegments !== null) {
+        const all = [];
+        const byChild = new Map();
+        for (const line of rawSegments.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let entry;
+          try { entry = JSON.parse(trimmed); } catch (err) { continue; }
+          if (!entry || typeof entry.childId !== 'string' || !entry.segment || typeof entry.segment !== 'object') continue;
+          all.push(entry.segment);
+          const list = byChild.get(entry.childId);
+          if (list) list.push(entry.segment);
+          else byChild.set(entry.childId, [entry.segment]);
+        }
+        const countsSatisfied = !hasCounts || status.tasks.every(function (task) {
+          const expected = Math.floor(task.usageSegmentCount);
+          if (expected === 0) return true;
+          const list = byChild.get(task.childId);
+          return Array.isArray(list) && list.length >= expected;
+        });
+        if (countsSatisfied) {
+          const attachedAll = [];
+          for (const task of status.tasks) {
+            if (!task || Array.isArray(task.usageSegments)) continue;
+            const list = byChild.get(task.childId);
+            if (!list) continue;
+            const sliced = hasCounts ? list.slice(0, Math.floor(task.usageSegmentCount)) : list;
+            if (sliced.length > 0) {
+              task.usageSegments = sliced;
+              attachedAll.push.apply(attachedAll, sliced);
+            }
+          }
+          if (hasCounts) {
+            if (attachedAll.length > 0) status.usageSegments = attachedAll;
+          } else if (all.length > 0) {
+            status.usageSegments = all;
+          }
+        } else if (!isTerminalStatus(status.state)) {
+          withholdUnattributedUsage = true;
+        }
+      } else if (!isTerminalStatus(status.state) && hasCounts) {
+        withholdUnattributedUsage = true;
+      }
+    }
+  }
+  if (withholdUnattributedUsage) {
+    delete status.usage;
+    delete status.totalTokens;
+  }
+  delete status.usageSegmentCount;
+  for (const task of status.tasks) {
+    if (!task) continue;
+    if (withholdUnattributedUsage) delete task.usage;
+    delete task.outputRef;
+    delete task.usageSegmentCount;
+  }
+  return status;
+}
+
 function readDurableStatus(runId) {
   const root = process.env[RUN_ROOT_ENV];
   if (!root || typeof runId !== 'string' || !/^[0-9a-f-]{36}$/i.test(runId)) return null;
   try {
-    const file = join(root, runId, 'status.json');
+    const runDir = join(root, runId);
+    const file = join(runDir, 'status.json');
     const stat = statSync(file);
     if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
     const status = JSON.parse(readFileSync(file, 'utf8'));
-    return status && status.version === 1 && status.runId === runId ? status : null;
+    return status && status.version === 1 && status.runId === runId ? hydrateDurableStatus(runDir, status) : null;
   } catch (err) { return null; /* transiently unreadable status */ }
 }
 
@@ -737,7 +848,7 @@ async function waitForDurableRun(launched, signal, ctx, onStatus) {
   let nextHostPoll = 0;
   for (;;) {
     let status;
-    try { status = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (err) { status = null; }
+    try { status = hydrateDurableStatus(launched.runDir, JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8'))); } catch (err) { status = null; }
     if (signal && signal.aborted && !stopWritten) {
       stopWritten = true;
       // Abort must be bounded exactly like the run deadline is. Without its own
@@ -793,7 +904,7 @@ async function waitForDurableRun(launched, signal, ctx, onStatus) {
       } catch (err) {
         if (err && err.runnerExited) {
           let latest = null;
-          try { latest = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (readErr) { latest = null; }
+          try { latest = hydrateDurableStatus(launched.runDir, JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8'))); } catch (readErr) { latest = null; }
           if (latest && (latest.state === 'completed' || latest.state === 'failed' || latest.state === 'stopped')) {
             onStatus(latest);
             return latest;
