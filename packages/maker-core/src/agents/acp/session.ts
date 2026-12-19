@@ -3788,9 +3788,11 @@ export class AcpSession {
   private replaceConfigOptions(raw: unknown[]): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
-    const prevEffortValue = findEffortOption(this.configOptions)?.currentValue;
+    const prevEffort = findEffortOption(this.configOptions);
+    const prevEffortValue = prevEffort?.currentValue;
     this.configOptions = normalizeConfigOptions(raw);
-    const nextEffortValue = findEffortOption(this.configOptions)?.currentValue;
+    const nextEffort = findEffortOption(this.configOptions);
+    const nextEffortValue = nextEffort?.currentValue;
     if (
       this.model
       && this.model === prevModel
@@ -3800,7 +3802,9 @@ export class AcpSession {
     ) {
       this.effortOverridden = true;
     }
-    this.recordObservedDefaultEffort();
+    if (prevEffortValue === undefined || currentEffort(prevEffort) !== currentEffort(nextEffort)) {
+      this.recordObservedDefaultEffort();
+    }
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.autoReviewDecisionCache.clear();
