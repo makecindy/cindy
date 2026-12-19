@@ -17731,14 +17731,18 @@
       },
       "upstreamApplication": {
         "group": "{{provider}} 사용 전에 계정을 준비해야 합니다. 미리 신청해 주세요.",
-        "groupNoLink": "{{provider}} 사용 전에 계정을 준비해야 합니다. 사내 절차에 따라 신청해 주세요.",
+        "groupNoLink": "{{provider}} 사용 전에 계정을 준비해야 합니다. 조직의 절차에 따라 신청해 주세요.",
         "row": "사용 전에 계정을 준비해야 합니다. 미리 신청해 주세요.",
-        "rowNoLink": "사용 전에 계정을 준비해야 합니다. 사내 절차에 따라 신청해 주세요.",
+        "rowNoLink": "사용 전에 계정을 준비해야 합니다. 조직의 절차에 따라 신청해 주세요.",
         "action": "신청하기",
         "title": "사용 전에 계정을 준비해야 합니다",
         "description": "{{model}} 사용 전에 계정을 준비해 드려야 하니 미리 신청해 주세요.",
-        "descriptionNoLink": "{{model}} 사용 전에 계정을 준비해 드려야 하니 사내 절차에 따라 신청해 주세요.",
-        "dismiss": "알겠습니다"
+        "descriptionNoLink": "{{model}} 사용 전에 계정을 준비해 드려야 하니 조직의 절차에 따라 신청해 주세요.",
+        "dismiss": "알겠습니다",
+        "customTitle": "이 모델을 사용하기 전에",
+        "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
+        "provider": "제공자: {{provider}}",
+        "destination": "{{domain}} 열기"
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",

@@ -17731,14 +17731,18 @@
       },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前需先为你准备账号，请提前申请",
-        "groupNoLink": "使用 {{provider}} 前需先为你准备账号，请通过司内流程申请",
+        "groupNoLink": "使用 {{provider}} 前需先为你准备账号，请按组织流程申请",
         "row": "使用前需为你准备账号，请提前申请",
-        "rowNoLink": "使用前需为你准备账号，请通过司内流程申请",
+        "rowNoLink": "使用前需为你准备账号，请按组织流程申请",
         "action": "去申请",
         "title": "使用前需先准备账号",
         "description": "使用 {{model}} 前，我们需要先为你准备好账号，所以请提前申请。",
-        "descriptionNoLink": "使用 {{model}} 前，我们需要先为你准备好账号，请通过司内流程申请。",
-        "dismiss": "知道了"
+        "descriptionNoLink": "使用 {{model}} 前，我们需要先为你准备好账号，请按组织流程申请。",
+        "dismiss": "知道了",
+        "customTitle": "使用前须知",
+        "customHint": "使用前需先申请，点击查看说明",
+        "provider": "供应商：{{provider}}",
+        "destination": "将前往 {{domain}}"
       },
       "hidden": "已隐藏",
       "modelListAria": "模型列表",

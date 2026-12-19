@@ -17731,14 +17731,18 @@
       },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前須先為君備帳號，請預先申請",
-        "groupNoLink": "使用 {{provider}} 前須先為君備帳號，請循司內流程申請",
+        "groupNoLink": "使用 {{provider}} 前須先為君備帳號，請循組織程式申請",
         "row": "使用前須為君備帳號，請預先申請",
-        "rowNoLink": "使用前須為君備帳號，請循司內流程申請",
+        "rowNoLink": "使用前須為君備帳號，請循組織程式申請",
         "action": "前往申請",
         "title": "使用前須先備帳號",
         "description": "使用 {{model}} 前，須先為君備妥帳號，故請預先申請。",
-        "descriptionNoLink": "使用 {{model}} 前，須先為君備妥帳號，請循司內流程申請。",
-        "dismiss": "知悉"
+        "descriptionNoLink": "使用 {{model}} 前，須先為君備妥帳號，請循組織程式申請。",
+        "dismiss": "知悉",
+        "customTitle": "用前須知",
+        "customHint": "欲用先請，點此閱詳",
+        "provider": "供應商：{{provider}}",
+        "destination": "將往 {{domain}}"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
