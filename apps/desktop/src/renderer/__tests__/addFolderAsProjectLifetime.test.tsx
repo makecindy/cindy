@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Sidebar } from '@/components/sidebar/Sidebar';
@@ -36,6 +37,7 @@ vi.mock('@/components/sidebar/TaskListModeToggle', () => ({ TaskListModeToggle: 
 vi.mock('@/components/sidebar/UpdateBanner', () => ({ UpdateBanner: () => null }));
 vi.mock('@/components/sidebar/DatabaseSizeWarningBanner', () => ({ DatabaseSizeWarningBanner: () => null }));
 vi.mock('@/components/sidebar/NativeBuildBanner', () => ({ NativeBuildBanner: () => null }));
+vi.mock('@/features/peer-inbox/usePeerInbox', () => ({ usePeerInbox: () => ({ snapshot: null }) }));
 vi.mock('@/components/sidebar/LocalNetworkBanner', () => ({ LocalNetworkBanner: () => null }));
 vi.mock('@/components/sidebar/UserInfoSection', () => ({ UserInfoSection: () => null }));
 vi.mock('@/cindy-brain/PluginUiContributions', () => ({ PluginUiSidebarSections: () => null }));
@@ -99,12 +101,14 @@ function installHost() {
   const grants = new Map<string, string>();
   const recent: Array<{ path: string; lastUsedAt: string; exists: boolean }> = [];
   let resolvePicker: (path: string | null) => void = () => {};
+  let resolveFirst: typeof resolvePicker | undefined;
   const showOpenDirectory = vi.fn((params?: { projectGrantScope?: string }) =>
     new Promise<{ success: boolean; path: string | null }>((resolve) => {
       resolvePicker = (path) => {
         if (path && params?.projectGrantScope) grants.set(params.projectGrantScope, path);
         resolve({ success: true, path });
       };
+      resolveFirst ??= resolvePicker;
     }));
   const snapshot = {
     aliases: [], icons: {}, directories: {}, settingsSupported: true, settingsVersion: 7,
@@ -143,14 +147,14 @@ function installHost() {
       },
     },
   });
-  return { recent, updateInfo, showOpenDirectory, resolve: (path: string | null) => resolvePicker(path) };
+  return { recent, updateInfo, showOpenDirectory, resolveFirst: (path: string | null) => resolveFirst!(path), resolve: (path: string | null) => resolvePicker(path) };
 }
 
 async function chooseFromTitleBarMenuAndCloseIt(host: ReturnType<typeof installHost>) {
   await act(async () => {
     await recentWorkdirsStore.forceRefresh();
   });
-  render(<Sidebar isCollapsed />);
+  render(<Sidebar isCollapsed />, { wrapper: MemoryRouter });
   expect(screen.queryByTestId('feature-owner')).toBeNull();
   act(() => setHeaderProjectMenu({ project, anchor: document.createElement('button') }));
   fireEvent.click(await screen.findByRole('menuitem', { name: ITEM }));
@@ -250,5 +254,31 @@ it('releases a pending form whose account changed after it was mounted', async (
   expect(getProjectFolderRegistration()).toBeNull();
   act(() => setDataOwnerGeneration(OWNER.dataOwnerId, OWNER.ownerGeneration));
   expect(screen.queryByTestId('feature-owner')).toBeNull();
+  expect(host.updateInfo).not.toHaveBeenCalled();
+});
+
+it('does not reopen the picker result when a new sidebar replaces the one that started it', async () => {
+  const host = installHost();
+  await chooseFromTitleBarMenuAndCloseIt(host);
+  cleanup();
+  render(<Sidebar isCollapsed />, { wrapper: MemoryRouter });
+  await act(async () => host.resolve(FOLDER));
+  expect(getProjectFolderRegistration()).toBeNull();
+  expect(screen.queryByTestId('feature-owner')).toBeNull();
+  expect(host.updateInfo).not.toHaveBeenCalled();
+});
+
+it('keeps the later selection when a previous picker returns after the new form is open', async () => {
+  const host = installHost();
+  await chooseFromTitleBarMenuAndCloseIt(host);
+  act(() => setHeaderProjectMenu({ project, anchor: document.createElement('button') }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: ITEM }));
+  await waitFor(() => expect(host.showOpenDirectory).toHaveBeenCalledTimes(2));
+  await act(async () => host.resolve('/workspace/current'));
+  await screen.findByText('projectSettings.createTitle');
+  const form = getProjectFolderRegistration();
+  expect(form?.directory).toBe('/workspace/current');
+  await act(async () => host.resolveFirst(FOLDER));
+  expect(getProjectFolderRegistration()).toBe(form);
   expect(host.updateInfo).not.toHaveBeenCalled();
 });

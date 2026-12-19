@@ -14,6 +14,7 @@ import { createLogger } from '@/lib/logger';
 import { recentWorkdirsStore, type RecentWorkdirEntry } from '@/lib/recentWorkdirsStore';
 import { toast } from '@/lib/toast';
 import {
+  beginProjectFolderPick,
   getProjectFolderRegistration,
   setProjectFolderRegistration,
   useProjectFolderRegistration,
@@ -83,14 +84,16 @@ export function AddFolderAsProjectMenuItem({ project }: { project: ProjectNode }
   const chooseFolder = async () => {
     const owner = getDataOwnerGeneration();
     const projectGrantScope = crypto.randomUUID();
+    const isCurrentPick = beginProjectFolderPick();
     try {
       const picked = await window.electronAPI.dialog.showOpenDirectory({
         defaultPath: folder,
         projectGrantScope,
       });
-      if (!picked.success || !picked.path || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!picked.success || !picked.path || !isCurrentPick() || !isDataOwnerGenerationCurrent(owner)) return;
       setProjectFolderRegistration({ directory: picked.path, projectGrantScope, owner });
     } catch (error) {
+      if (!isCurrentPick()) return;
       log.warn('Could not open the folder picker', { stage: 'pick', code: pickerFailureCode(error) });
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.newProjectDialog.failed'));
     }

@@ -1099,3 +1099,20 @@ it('still rejects sync updateProjectInfo if the account changes during project r
   ).rejects.toThrow('PRECONDITION_FAILED');
   expect(h.restoreVisibility).not.toHaveBeenCalled();
 });
+
+it('re-registers an already registered folder without rewriting its alias, icon or mute state', async () => {
+  h.hasWorkdir.mockResolvedValue(true);
+  h.read.mockResolvedValue([{ projectKey: 'local:/repo', alias: 'Alpha' }]);
+  const result = await updateProjectInfo(
+    { ...h.stamp, create: true, projectKey: 'local:/repo', field: 'profile', value: {} },
+    projectRendererAuthorization(7, 'form', h.stamp, vi.fn(), () => {}),
+  );
+  expect(result.createdProjectKey).toBe('local:/repo');
+  expect(h.register).toHaveBeenCalledTimes(1);
+  expect(h.restoreVisibility).toHaveBeenCalledTimes(1);
+  expect(h.rename).not.toHaveBeenCalled();
+  expect(h.set).not.toHaveBeenCalled();
+  expect(h.setMuted).not.toHaveBeenCalled();
+  expect(h.setDirectories).not.toHaveBeenCalled();
+  expect(h.unregister).not.toHaveBeenCalled();
+});

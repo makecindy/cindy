@@ -39,6 +39,17 @@ export function useProjectSettings() {
   return useSyncExternalStore(subscribe, () => settingsProject);
 }
 
+let folderPickerRevision = 0;
+
+export function beginProjectFolderPick() {
+  const revision = ++folderPickerRevision;
+  return () => revision === folderPickerRevision;
+}
+
+export function invalidateProjectFolderPick() {
+  folderPickerRevision++;
+}
+
 export function setProjectFolderRegistration(next: ProjectFolderRegistration | null) {
   folderRegistration = next;
   for (const listener of listeners) listener();
