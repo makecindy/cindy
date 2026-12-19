@@ -187,6 +187,7 @@ export interface StartRemoteAgentDeps {
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
   onTaskGrantRenewable?(renewable: boolean): void;
+  registerActiveTurnCheck?(check: () => boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
   poller?: RemoteAgentPoller;
@@ -1786,6 +1787,7 @@ async function prepareAndStartRemoteAgentSession(
         dispose: disposeLocal,
         log: deps.log,
       });
+      deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
     });
   } catch (error) {
     await disposeLocal();

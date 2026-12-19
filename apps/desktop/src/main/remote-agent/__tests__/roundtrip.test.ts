@@ -5926,6 +5926,38 @@ describe('shared startup lease budget', () => {
     },
   );
 
+  it.each(['expired', 'permission', 'completed', 'aborted'] as const)('settles a shared turn once when access ends: %s', async mode => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const terminals: AgentEvent[] = [];
+    session.onEvent(event => {
+      if (event.type === 'done' || event.type === 'error') terminals.push(event);
+    });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      if (mode === 'aborted') await session.abort();
+      if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      if (mode === 'expired') await vi.advanceTimersByTimeAsync(2001);
+      else {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      }
+      await flush();
+      if (mode === 'completed') expect(terminals.map(event => event.type)).toEqual(['done']);
+      else if (mode === 'aborted') expect(terminals.filter(event => event.type === 'error')).toEqual([]);
+      else expect(terminals).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+        isTerminal: true, reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+        remoteCloseReason: mode === 'expired' ? 'shared-grant-expired' : 'shared-permission-changed',
+        message: expect.stringContaining('[REMOTE_AGENT_SHARE_UNAVAILABLE]'),
+      }) })]);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    } finally { await session.close(); }
+  });
+
   it('does not renew a reused historical grant after its original renewal window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
     const first = await f.open('history-renew'); await first.close({ reason: 'navigation' });
@@ -6309,6 +6341,77 @@ describe('shared startup lease budget', () => {
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
     await resumed.close();
+  });
+
+  async function resumeBeforeRenewal(online: boolean | undefined) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    if (online !== undefined) guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    const first = await f.open('history-renew');
+    await first.close({ reason: 'navigation' });
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    if (online === false) guestPermission.availabilityOwner!.hostOnline = false;
+    const resumed = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    return { f, resumed };
+  }
+
+  it.each(['active', 'idle', 'offline', 'unknown', 'aborted', 'completed'] as const)(
+    'renews a reused history grant only for an active turn with an online owner: %s', async mode => {
+      const { f, resumed } = await resumeBeforeRenewal(mode === 'unknown' ? undefined : mode !== 'offline');
+      try {
+        if (mode !== 'idle') {
+          await resumed.send({ type: 'user', content: 'continue' });
+          const run = [...f.runs.values()].at(-1)!;
+          f.emit(run, { t: 'state', state: { turnRunning: true } });
+          if (mode === 'aborted') await resumed.abort();
+          if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+        }
+        await vi.advanceTimersByTimeAsync(60_001);
+        const allocations = f.calls.filter(call => call.op === 'allocate');
+        expect(allocations).toHaveLength(mode === 'active' ? 2 : 1);
+        if (mode === 'active') expect(allocations[1]).toMatchObject({
+          device: f.owner, sessionId: 'history-renew', preferredExecutorDeviceId: 'executor-m', model: 'm',
+        });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(mode === 'active' ? f.target : null);
+        expect(f.calls.filter(call => call.method === 'send')).toHaveLength(mode === 'idle' ? 0 : 1);
+      } finally { await resumed.close({ reason: 'account-boundary' }); }
+    },
+  );
+
+  it('requests an overdue renewal as soon as a restored online turn starts', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(9 * 60_000 + 1);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      await resumed.send({ type: 'user', content: 'continue' });
+      await flush();
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
+  it.each(['revoked', 'expired'] as const)('discards a late history renewal after access was %s', async mode => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    f.state.blockAllocation = true;
+    try {
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      if (mode === 'revoked') {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      } else await vi.advanceTimersByTimeAsync(10 * 60_000);
+      f.allocation.resolve();
+      await flush();
+      expect(f.calls).toContainEqual(expect.objectContaining({
+        op: 'direct-release', sessionId: 'history-renew', generation: '22222222-2222-4222-8222-222222222222',
+      }));
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+      expect(liveDirectGuestSession('history-renew')).toBeNull();
+    } finally { f.allocation.resolve(); await resumed.close({ reason: 'account-boundary' }); }
   });
 
   it('does not extend a reused history grant through a send at its old boundary', async () => {
