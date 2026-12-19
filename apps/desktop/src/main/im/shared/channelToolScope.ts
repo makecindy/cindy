@@ -46,7 +46,7 @@ export type FeishuToolTransport = Pick<
   | 'unpinMessage'
   | 'recallMessage'
   | 'callApi'
-> & Partial<Pick<FeishuIM, 'resolveGroupTopicReplyAnchor'>>;
+> & Partial<Pick<FeishuIM, 'sendManagedCard' | 'updateManagedCard' | 'resolveGroupTopicReplyAnchor'>>;
 
 export interface FeishuToolScope {
   respondent?: string;

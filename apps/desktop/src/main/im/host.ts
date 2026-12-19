@@ -65,6 +65,8 @@ import { fetchPublicImageBytes } from './publicImageFetch';
 import { createBotImTransports, createWebhookReceivers } from './hostCore.js';
 import { createPersonalTelegramTransport } from './telegram/personalTransport.js';
 import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
+import { managedCardStorage } from './feishu/managedCardStorage';
+// lizi-im 传输层文案随界面语言：注册一次解析器，缺 key 时回退包内中文。
 import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
@@ -125,6 +127,7 @@ export async function getJson(
 }
 
 const host: IMHost = {
+  managedCards: managedCardStorage,
   accountScope: imHostAccountScope,
   paths: {
     feishuMediaDir: path.join(app.getPath('userData'), 'cc-agent', 'feishu-media'),

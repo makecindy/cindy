@@ -11,6 +11,7 @@ import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
+import { receiveManagedCardAction } from './managedCards.js';
 import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
@@ -1120,6 +1121,11 @@ async function handleCardAction(data: unknown, generation: number, appId: string
   }
   let parsedOk = false;
   try {
+    const managed = receiveManagedCardAction(data, () =>
+      isActiveConnection(generation, appId));
+    if (managed !== null) {
+      return managed ? { toast: { type: 'success', content: '已收到提交' } } : {};
+    }
     const event = parseCardAction({ raw: data });
     if (event) {
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
@@ -1130,6 +1136,7 @@ async function handleCardAction(data: unknown, generation: number, appId: string
         );
       }
       setImmediate(() => {
+        if (!appId || !isActiveConnection(generation, appId)) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;
