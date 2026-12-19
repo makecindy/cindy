@@ -8565,10 +8565,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         applyProjectionIfCurrent(result, projectionEpochAtRequestStart);
       }
     } catch (err) {
-      remoteSessionStore.setInputProjectionOptimistically(
-        sessionId,
-        opts.rollback(remoteSessionStore.getInputProjection(sessionId)),
-      );
+      const current = remoteSessionStore.getInputProjection(sessionId);
+      const restored = opts.rollback(current);
+      if (restored !== current) remoteSessionStore.setInputProjectionOptimistically(sessionId, restored);
       setError(formatRemoteError(err));
     } finally {
       setQueueBusy(false);
@@ -9248,6 +9247,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           next.delete(clientId);
           return next;
         });
+        if (current.pendingQueue.some((item) => item.clientId === clientId)
+          || current.withdrawnQueueClientIds?.includes(clientId)
+          || current.unsentInputs?.some(({ item }) => item.clientId === clientId)) return current;
         const next = [...current.pendingQueue];
         next.splice(Math.min(index, next.length), 0, removed);
         return { ...current, pendingQueue: next };

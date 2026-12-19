@@ -1,5 +1,6 @@
 ﻿import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,61 @@ describe('mobile session page async controls', () => {
     tree.props.children.props.onReturnToTasks();
     expect(replace).toHaveBeenCalledExactlyOnceWith('/devices');
     expect(evaluate(containingCondition(banner), bindings)).toBeNull();
+  });
+
+  it.each(['edited', 'withdrawn', 'unsent', 'no push'])('rolls back a failed queue removal without replacing newer input: %s', async (update) => {
+    const sessionId = 'queue-rollback';
+    const item = (clientId: string, text: string) => ({
+      clientId, text, persistedContent: text, model: 'm', workingDir: '/project', createOpts: {},
+      chatMessage: { clientId, role: 'user', content: text },
+    });
+    const original = item('a', 'old');
+    const edited = item('a', 'new');
+    const other = item('b', 'other');
+    const failed = deferred<void>();
+    const done = deferred<void>();
+    const remove = vi.fn(async () => { await failed.promise; throw new Error('remove failed'); });
+    const setError = vi.fn();
+    let hidden: ReadonlySet<string> = new Set();
+    const runOptimisticQueueAction = callback('runOptimisticQueueAction', {
+      sessionId, remoteSessionStore, queueBusy: false, outboxConnectionDispatchBlocked: false,
+      setQueueBusy: (busy: boolean) => { if (!busy) done.resolve(); },
+      setError, formatRemoteError: (error: Error) => error.message,
+    });
+    const cancel = callback('removeQueueItem', {
+      sessionId, remoteSessionStore, runOptimisticQueueAction, maker: { input: { remove } },
+      setLocallyRemovedQueueClientIds: (apply: (ids: ReadonlySet<string>) => ReadonlySet<string>) => { hidden = apply(hidden); },
+    });
+    try {
+      const read = () => remoteSessionStore.getInputProjection(sessionId);
+      remoteSessionStore.setInputProjection(sessionId, { sessionId, pendingQueue: [original, other] });
+      cancel('a');
+      expect(remove).toHaveBeenCalledExactlyOnceWith(sessionId, 'a');
+      expect(read().pendingQueue).toEqual([other]);
+      expect(hidden.has('a')).toBe(true);
+      if (update !== 'no push') {
+        remoteSessionStore.applyRemotePush('pc', 'maker:input:projection', {
+          sessionId, pendingQueue: update === 'edited' ? [other, edited] : [other],
+          withdrawnQueueClientIds: update === 'withdrawn' ? ['a'] : [],
+          unsentInputs: update === 'unsent' ? [{ item: edited, generation: 'g' }] : [],
+        }, 1);
+      }
+      const before = read();
+      const epoch = remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+      failed.resolve();
+      await done.promise;
+      expect(setError).toHaveBeenLastCalledWith('remove failed');
+      expect(hidden.has('a')).toBe(false);
+      if (update === 'no push') {
+        expect(read().pendingQueue).toEqual([original, other]);
+      } else {
+        expect(read().pendingQueue).toEqual(update === 'edited' ? [other, edited] : [other]);
+        expect(read()).toBe(before);
+        expect(remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId)).toBe(epoch);
+      }
+    } finally {
+      remoteSessionStore.clear();
+    }
   });
 
   it.each(['unchanged', 'sessionId', 'deviceId', 'accountProviderId'])('suppresses stale reset alerts when refresh changes %s', async (changed) => {
