@@ -13,8 +13,16 @@ const accounts = createLocalOpenAiAccounts({
     encryptString: value => safeStorage.encryptString(value),
     decryptString: sealed => safeStorage.decryptString(sealed),
   },
-  diagnostics: { resolveSavedProbeSpec, runProviderProbe },
-  models: { fetchProviderModels, invalidateOpenAiModelList, openAiModelsRequestKey, recentOpenAiModelList },
+  diagnostics: {
+    resolveSavedProbeSpec: (...args) => resolveSavedProbeSpec(...args),
+    runProviderProbe: (...args) => runProviderProbe(...args),
+  },
+  models: {
+    fetchProviderModels: (...args) => fetchProviderModels(...args),
+    invalidateOpenAiModelList: (...args) => invalidateOpenAiModelList(...args),
+    openAiModelsRequestKey: (...args) => openAiModelsRequestKey(...args),
+    recentOpenAiModelList: (...args) => recentOpenAiModelList(...args),
+  },
 });
 
 export const {
