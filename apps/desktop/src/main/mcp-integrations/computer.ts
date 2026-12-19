@@ -2647,11 +2647,38 @@ function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unkn
   return isTextEntryStep('press_key', { key, modifiers });
 }
 
-function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES) {
+const WINDOWS_UNFOCUSED_INPUT_HINT = 'Bring this window to the front first with bring_to_front, then retry the text input.';
+
+function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES, unfocused = false) {
   return {
     ok: false, code, message: SECURE_FIELD_MESSAGES[code],
-    hint: 'Leave this window as it is and ask the user to enter the text manually.',
+    hint: unfocused
+      ? WINDOWS_UNFOCUSED_INPUT_HINT
+      : 'Leave this window as it is and ask the user to enter the text manually.',
   };
+}
+
+async function bringWindowsInputTargetToFront(
+  entry: CuaMcpSessionEntry,
+  target: { pid: number; windowId: number },
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const args = applyDriverSessionArgs(
+    'bring_to_front',
+    { pid: target.pid, window_id: target.windowId },
+    entry.driverSessionId,
+    entry.toolSchemas,
+  );
+  let result: unknown;
+  try {
+    result = await callCuaMcpTool(entry, 'bring_to_front', args, timeoutMs, signal);
+  } catch (error) {
+    if (signal?.aborted || (error as { code?: unknown } | null)?.code === 'USER_INPUT_ACTIVE') throw error;
+    return false;
+  }
+  if (!computerResultOutcome('bring_to_front', result).ok) return false;
+  return objectValue(result)?.landed_on_target !== false;
 }
 
 async function resolveWindowsInputWindow(entry: CuaMcpSessionEntry, pid: number, signal?: AbortSignal) {
@@ -2699,10 +2726,21 @@ async function callCuaMcpToolWithTypeTextChunks(
   const dispatch = async (input: Record<string, unknown>, markAttempted?: () => void) => {
     signal?.throwIfAborted();
     if (target) {
-      const verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
+      let verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
       signal?.throwIfAborted();
+      if (verdict === 'unfocused' && args.delivery_mode === 'foreground') {
+        const activateActive = assertActive();
+        if (activateActive) await activateActive;
+        if (!await bringWindowsInputTargetToFront(entry, target, timeoutMs, signal)) {
+          signal?.throwIfAborted();
+          return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE', true);
+        }
+        signal?.throwIfAborted();
+        verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
+        signal?.throwIfAborted();
+      }
       if (verdict === 'password') return windowsInputRefusal('SECURE_FIELD');
-      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE', verdict === 'unfocused');
     }
     const dispatchActive = assertActive();
     if (dispatchActive) await dispatchActive;

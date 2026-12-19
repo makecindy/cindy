@@ -2441,6 +2441,103 @@ describe('computer mcp integration', () => {
       });
       expect(sent()).toHaveLength(0);
     });
+
+    it('activates an unfocused window for foreground text input and rechecks the recipient', async () => {
+      const driverCalls = () => mcpCallToolMock.mock.calls.map(([call]) => call);
+      mcpCallToolMock.mockImplementation(({ name }) => ({
+        structuredContent: name === 'bring_to_front'
+          ? { ok: true, effect: 'confirmed', landed_on_target: true }
+          : { ok: true, effect: 'confirmed' },
+      }));
+      probe.mockResolvedValueOnce('unfocused').mockResolvedValueOnce('ordinary');
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'qa-fg-no', delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({ ok: true });
+      const names = driverCalls().map(call => call.name);
+      expect(names.indexOf('bring_to_front')).toBeGreaterThanOrEqual(0);
+      expect(names.indexOf('bring_to_front')).toBeLessThan(names.indexOf('type_text'));
+      expect(driverCalls().find(call => call.name === 'bring_to_front')?.arguments)
+        .toMatchObject(target);
+      expect(driverCalls().find(call => call.name === 'type_text')?.arguments)
+        .toMatchObject({ ...target, text: 'qa-fg-no', delivery_mode: 'foreground' });
+      expect(probe.mock.calls).toEqual([[123, 7, undefined], [123, 7, undefined]]);
+    });
+
+    it('refuses foreground input when the activated window shows a password field', async () => {
+      mcpCallToolMock.mockImplementation(({ name }) => ({
+        structuredContent: name === 'bring_to_front'
+          ? { ok: true, effect: 'confirmed', landed_on_target: true }
+          : { effect: 'confirmed' },
+      }));
+      probe.mockResolvedValueOnce('unfocused').mockResolvedValueOnce('password');
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'qa-fg-pw', delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({ ok: false, code: 'SECURE_FIELD' });
+      expect(sent()).toHaveLength(0);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toContain('bring_to_front');
+      expect(probe).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps foreground input refused when activation does not land or focus stays unresolved', async () => {
+      mcpCallToolMock.mockImplementation(() => ({
+        structuredContent: { ok: true, effect: 'confirmed', landed_on_target: false },
+      }));
+      probe.mockResolvedValueOnce('unfocused');
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'qa-fg-no', delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({
+        ok: false, code: 'SECURE_FIELD_CHECK_UNAVAILABLE', hint: expect.stringContaining('bring_to_front'),
+      });
+      expect(sent()).toHaveLength(0);
+      expect(probe).toHaveBeenCalledTimes(1);
+
+      mcpCallToolMock.mockImplementation(({ name }) => ({
+        structuredContent: name === 'bring_to_front'
+          ? { ok: true, effect: 'confirmed', landed_on_target: true }
+          : { effect: 'confirmed' },
+      }));
+      probe.mockResolvedValueOnce('unfocused').mockResolvedValueOnce('unfocused');
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'qa-fg-no', delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({
+        ok: false, code: 'SECURE_FIELD_CHECK_UNAVAILABLE', hint: expect.stringContaining('bring_to_front'),
+      });
+      expect(sent()).toHaveLength(0);
+      expect(probe).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps background input refused for an unfocused window with a bring-to-front hint', async () => {
+      probe.mockResolvedValueOnce('unfocused');
+      await expect(callComputerDriverTool('type_text', { ...target, text: 'qa-bg-no' }, context))
+        .resolves.toMatchObject({
+          ok: false, code: 'SECURE_FIELD_CHECK_UNAVAILABLE', hint: expect.stringContaining('bring_to_front'),
+        });
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).not.toContain('bring_to_front');
+      expect(sent()).toHaveLength(0);
+    });
+
+    it('keeps the manual-entry hint for probe failures and refuses before activation on user input', async () => {
+      probe.mockResolvedValueOnce('unavailable');
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'qa-fg-no', delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({
+        ok: false, code: 'SECURE_FIELD_CHECK_UNAVAILABLE', hint: expect.stringContaining('manually'),
+      });
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).not.toContain('bring_to_front');
+      expect(sent()).toHaveLength(0);
+
+      powerMonitorState.idleSeconds = 0;
+      try {
+        probe.mockResolvedValueOnce('unfocused');
+        await expect(callComputerDriverTool('type_text', {
+          ...target, text: 'qa-fg-no', delivery_mode: 'foreground',
+        }, context)).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+        expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).not.toContain('bring_to_front');
+        expect(sent()).toHaveLength(0);
+      } finally {
+        powerMonitorState.idleSeconds = 3600;
+      }
+    });
   });
 
   it('chunks long type_text calls before sending them to cua-driver', async () => {
