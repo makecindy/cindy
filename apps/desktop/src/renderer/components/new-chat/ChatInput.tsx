@@ -8476,8 +8476,10 @@ export function ChatInput({
   const allowToolbarWrap = toolbarWidthMode === 'tight' ||
     (useUltraCompactToolbar && voiceInput.isListening) ||
     (hasPluginToolbar && (useUltraCompactToolbar || voiceBusyOnCurrentComposer || showSecondaryStop));
-  const pluginHeader = pluginUiCandidates.header && !remoteHostId && !deviceLinkDeviceId
-    ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
+  const remotePluginHeader = Boolean(remoteHostId || deviceLinkDeviceId);
+  const pluginHeader = !sharedGuest && (remotePluginHeader ? pluginUiCandidates.remoteHeader : pluginUiCandidates.header)
+    ? <PluginUiSlot position="composer.header" sessionId={sessionId} globalOnly={remotePluginHeader} />
+    : null;
 
   const permissionControlsDisabled =
     runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;

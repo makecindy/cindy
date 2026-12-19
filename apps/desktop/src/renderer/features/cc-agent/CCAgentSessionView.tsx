@@ -152,7 +152,7 @@ import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
 import { TaskComposerPet } from '@/cindy-brain/ComposerPetSlot';
-import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginUiHasGlobalView, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
   sessionSubscriptionPoolProvider,
@@ -1116,6 +1116,7 @@ function CCAgentSessionContent({
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
   const composerSnapshotSubscribers = usePluginComposerSnapshotSubscribers();
   const hasComposerHeader = usePluginUiHas('composer.header');
+  const hasRemoteComposerHeader = usePluginUiHasGlobalView('composer.header');
   const [composerHeaderTarget, setComposerHeaderTarget] = useState<HTMLDivElement | null>(null);
   const { sessionId: paramSessionId } = useParams<{ sessionId: string }>();
   const sessionId = sessionIdProp ?? paramSessionId;
@@ -7140,7 +7141,9 @@ function CCAgentSessionContent({
 
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
   const originAccessAvailable = !readOnly && !remoteSessionUnavailable && !isSharedTaskPeer(originDeviceId ?? '');
-  const showComposerHeader = hasComposerHeader && !session?.remoteHostId && !originDeviceId;
+  const isRemoteComposerHeader = Boolean(session?.remoteHostId || originDeviceId);
+  const showComposerHeader = !isSharedTaskPeer(originDeviceId ?? '') &&
+    (isRemoteComposerHeader ? hasRemoteComposerHeader : hasComposerHeader);
   const composerCenter = (
     <>
       <PinnedPlanPanel
