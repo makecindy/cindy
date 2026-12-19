@@ -2,12 +2,14 @@
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BOT_GROUP_MAX_MEMBERS } from '@cindy/maker-shared/botGroupChat';
 
 const h = vi.hoisted(() => ({ invoke: vi.fn(), openLink: vi.fn(), input: null as any,
   cloud: [] as any[], local: [] as any[], generation: 1, submit: null as any }));
 vi.mock('react-native', () => ({
   View: ({ children }: any) => el('div', null, children),
-  Pressable: ({ children, onPress, disabled, testID }: any) => el('button', { 'data-testid': testID, onClick: onPress, disabled }, children),
+  Pressable: ({ children, onPress, disabled, testID, accessibilityState }: any) =>
+    el('button', { 'data-testid': testID, 'aria-checked': accessibilityState?.checked, onClick: onPress, disabled }, children),
   ActivityIndicator: () => null, Alert: { alert: vi.fn() }, StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
 vi.mock('lucide-react-native', () => ({ Check: () => null }));
@@ -59,6 +61,33 @@ it('selects an offline remote companion once and sends its external ID through t
     collectionId: 'bot-groups', actionId: 'create', input: { name: 'Across devices', botIds: ['linux'] },
   }, 'en');
   expect(created).toHaveBeenCalledWith('new-group');
+});
+
+it.each([1, BOT_GROUP_MAX_MEMBERS])('allows replacements after a roster refresh (%i missing)', async missing => {
+  const member = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="botGroup.create.member.${id}"]`)!;
+  const cached = Array.from({ length: BOT_GROUP_MAX_MEMBERS }, (_, index) => {
+    const id = `cached-${index}`;
+    return { key: id, host: props.host, item: { ref: { collectionId: 'teammates', kind: 'bot', id }, display: { title: id }, links: [] } };
+  });
+  h.local = cached;
+  await render();
+  await act(async () => {
+    h.input.onChangeText('Draft');
+    for (const row of cached) member(row.key).click();
+  });
+  expect(member('linux').disabled).toBe(true);
+  h.local = cached.slice(missing);
+  await render();
+  expect(member('linux').disabled).toBe(false);
+  await act(async () => member('linux').click());
+  expect(member('linux').getAttribute('aria-checked')).toBe('true');
+
+  h.local = cached;
+  await render();
+  expect(member('cached-0').getAttribute('aria-checked')).toBe('false');
+  expect(h.input.value).toBe('Draft');
+  await act(async () => h.submit.onPress());
+  expect(h.invoke.mock.calls[0][2].input.botIds).toEqual([...cached.slice(missing).map(row => row.key), 'linux']);
 });
 
 it('clears selections on account change and keeps a rejected remote creation open', async () => {
