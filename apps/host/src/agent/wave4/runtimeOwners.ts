@@ -48,6 +48,9 @@ import { createAccountRecordSources } from '../account-record-sources.js';
 import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
 import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
+import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutboxCore.js';
+import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
+import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
 import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
@@ -682,6 +685,7 @@ export interface BatchTwoPorts {
   setupLink?(): SetupLink | null;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
+  history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
   scripts: Pick<Scripts, 'model' | 'resolveSessionWorkDir' | 'getSessionProvider' | 'listProviders' | 'fallbackDir' | 'pluginSkillProjection'>;
   outbound: ProviderAndPreferenceSources['outbound'];
   captureDeviceAuthority: DeviceOpsPorts['captureDeviceAuthority'];
@@ -758,6 +762,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable, publish: input.publish });
   const records = { ...input.records, ...native.effects, current: source.current, busy: input.records.busy };
   const execute = createSessionRecordExecutionRuntime(records);
+  let outbox: ReturnType<typeof createRemoteOutboxRuntime> | undefined;
+  let historyReads: ReturnType<typeof createSessionHistoryReads> | undefined;
+  let writable: ReturnType<typeof createWritableDirectoryRuntime> | undefined;
   function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
     if ((key === historyChannel) !== remote) retired();
     const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
@@ -940,6 +947,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope, remote: boolean): RequestOperation | null {
     const args = (value: unknown) => Array.isArray(value) ? value : value === undefined ? [] : [value];
     if (area === 'records') {
+      if (isRemoteOutboxChannel(name)) return remote ? null : value => (outbox ??= createRemoteOutboxRuntime({ profile, current: source.current }))(
+        name, args(value), { document: grant.registration, signal: grant.signal, assertCurrent: grant.assertCurrent,
+          registerReplyCheck: check => req.registerReplyCheck?.(check) });
       const key = recordKeys.find(k => k === name);
       if (key) return async value => record(key, args(value), req, grant, remote);
       if (name === 'maker:composer-draft:list') return () => composer().list(req);
@@ -1005,6 +1015,18 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         };
       }
     }
+    if (area === 'sessionTools' && name === 'maker:set-writable-dirs' && !remote) return value => {
+      const [id, dirs] = args(value);
+      writable ??= createWritableDirectoryRuntime({ ...local, ...input.members, documentScope: 'connection' });
+      return writable.setWritableDirs(req, id, dirs);
+    };
+    if (area === 'sessionTools' && isSessionHistoryReadChannel(name) && !remote && input.history) {
+      const history = input.history;
+      return value => (historyReads ??= createSessionHistoryReads({ profile, admission, readOwner: ports.readOwnerStamp,
+        holdGeneration, getMaker: () => history.getMaker(), executor: () => history.executor(),
+        contextRecovery: () => history.contextRecovery() }))(name, args(value),
+      { request: req, document: grant.registration.document, signal: grant.signal, assertCurrent: grant.assertCurrent });
+    }
     if (area === 'plugins' && name === 'ghosts:library-overview')
       return value => createNodeLibraryOverview({ ...origin, plugins: input.plugins })(args(value)[0], ctx);
     if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
@@ -1014,6 +1036,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     collaboration.close();
     android?.retire();
     team?.retire();
+    writable?.retire();
     const drain = drafts?.retire();
     try {
       await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);

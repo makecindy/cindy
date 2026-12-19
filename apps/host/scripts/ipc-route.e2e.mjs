@@ -125,6 +125,9 @@ try {
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
   const connectionArgs = new Map([
+    ['desktop:remote-outbox:remove', [{ sessionId: 'e2e-session', clientId: 'e2e-input', kind: 'message' }]],
+    ['desktop:remote-outbox:remove-session', ['e2e-session']],
+    ['desktop:remote-outbox:upsert', [{ kind: 'message', sessionId: 'e2e-session', clientId: 'e2e-input' }]],
     ['ghosts:mail-preview', ['e2e-session', 'https://mail.example.test/draft', false]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
@@ -139,10 +142,12 @@ try {
     ['maker:cross-agent:detect', [profile, 'codex']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
+    ['maker:get-session-tree', ['e2e-session']],
     ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
     ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
+    ['maker:rewind:preview', ['e2e-session', 'e2e-input']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
