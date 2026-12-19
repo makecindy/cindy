@@ -64,6 +64,9 @@ import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-sh
 
 import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
+import { retainDbClient } from '../client/pendingOperations.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../appSessionState.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
@@ -2138,8 +2141,19 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const ownerScope = captureOwnerScope();
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
-  const commitDeletion = () =>
-    commitBotProfileDeletion({
+  const owner = activeOwnerScopeKey();
+  const snapshot = currentDb.getCurrentDbClientSnapshot();
+  const controller = new AbortController();
+  const assertCurrent = () => {
+    controller.signal.throwIfAborted();
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner ||
+        snapshot !== currentDb.getCurrentDbClientSnapshot() || getDbClient() !== dbClient) {
+      throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    }
+  };
+  const commitDeletion = () => {
+    assertCurrent();
+    return commitBotProfileDeletion({
       botId,
       sessionIds: [...new Set(sessionIds)],
       keepTaskHistory,
@@ -2147,31 +2161,36 @@ export async function deleteBotProfileAndDetachSessionsInDb(
       preserveProjectSessions: options?.preserveProjectSessions,
       oldProjectDir: options?.oldProjectDir,
       retainedProjectDir: options?.retainedProjectDir,
+      assertCurrent,
     });
+  };
   const prepared: SharedTaskClosurePreparation[] = [];
-  let committedStatus = false;
-  let committedResult: Awaited<ReturnType<typeof commitBotProfileDeletion>>;
+  const unsubscribe = onAppSessionInvalidated(() =>
+    controller.abort(createIpcError('PRECONDITION_FAILED', 'Session owner changed')));
+  const release = retainDbClient(dbClient);
+  let committed: Awaited<ReturnType<typeof commitBotProfileDeletion>> | undefined;
   try {
     for (const id of ids) {
+      assertCurrent();
       const closure = await prepareSharedTaskClosure(id, dbClient);
       if (closure) prepared.push(closure);
     }
-    committedResult = ids.length > 0 ? await withSessionRouteLocks(ids, commitDeletion) : await commitDeletion();
-    committedStatus = true;
+    committed = await withSessionRouteLocks(ids, commitDeletion, controller.signal);
+    for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
   } catch (error) {
-    if (!committedStatus) {
+    if (!committed) {
       for (const closure of prepared) await rollbackSharedTaskClosure(dbClient, closure);
     }
     throw error;
+  } finally {
+    unsubscribe();
+    release();
   }
-  const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
   const finalStates = new Map(
     committed.sessionStates.map((row) => [row.id, { status: row.status, source: row.source }]),
   );
-
-  for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
   if (committedSessionIds.length > 0) {
     const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
