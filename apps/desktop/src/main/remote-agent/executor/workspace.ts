@@ -173,11 +173,11 @@ function followsDriveLetter(text: string, index: number): boolean {
 
 const QUOTED_WORD_END = /[\s/;|&()<>*?[{]/;
 
-function quotedWordContinues(text: string, index: number): boolean {
+function quotedWordContinues(text: string, index: number, inBacktick = false): boolean {
   let position = index;
   while (text[position] === '\\' && /[\r\n]/.test(text[position + 1] ?? '')) position += 2;
   const char = text[position];
-  if (char === undefined) return false;
+  if (char === undefined || (inBacktick && char === '\x60')) return false;
   if (QUOTED_WORD_END.test(char)) return false;
   return !/['"\\]/.test(char);
 }
@@ -992,6 +992,7 @@ export class ExecutorWorkspace {
       segmentStart: number;
       wordStart: number;
       escaped: boolean;
+      inBacktick: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
     };
@@ -1076,6 +1077,7 @@ export class ExecutorWorkspace {
           continue;
         }
         if (dialect === 'cmd' && char === '^' && state.quote === 'none') { state.escaped = true; continue; }
+        if (dialect === 'bash' && state.quote === 'none' && char === '\x60') state.inBacktick = !state.inBacktick;
         if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
         if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
@@ -1136,6 +1138,7 @@ export class ExecutorWorkspace {
       segmentStart: 0,
       wordStart: 0,
       escaped: false,
+      inBacktick: false,
       shellPayload: false,
       opaqueNested: false,
     };
@@ -1157,6 +1160,7 @@ export class ExecutorWorkspace {
         segmentStart: 0,
         wordStart: 0,
         escaped: false,
+        inBacktick: false,
         shellPayload: false,
         opaqueNested: false,
       };
@@ -1268,15 +1272,11 @@ export class ExecutorWorkspace {
       const char = text[index];
       if (char === undefined || char === '/' || char === '\\') return 'separator';
       const stateAtStart = contextAt(start);
-      const { quote: context } = contextAt(index, stateAtStart);
+      const { quote: context, inBacktick } = contextAt(index, stateAtStart);
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
-        if (afterExpansion > index + 1) {
-          if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
-          return quotedWordContinues(text, afterExpansion) ? null : 'separator';
-        }
-        if (pathListSeparatorAt(text, index + 1, start, stateAtStart)) return 'separator';
-        return quotedWordContinues(text, index + 1) ? null : 'separator';
+        if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
       }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
