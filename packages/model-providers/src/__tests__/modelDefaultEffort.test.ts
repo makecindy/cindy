@@ -82,6 +82,7 @@ describe("high-first defaults", () => {
         ["moonshotai/kimi-k2.8-preview", "moonshotai/kimi-k3.1-pro",
           "moonshot-kimi-code/k3.1-pro", "moonshotai/kimi-k3.1-pro-highspeed",
           "moonshot-kimi-code/k3.1-pro-highspeed", "minimax/minimax-m4",
+          "minimax/minimax-m4-highspeed",
           "aliyun-model-studio-global/kimi-k3.1-pro",
           "ollama-cloud/kimi-k3.1-pro"].includes(model.id)
           ? "max"

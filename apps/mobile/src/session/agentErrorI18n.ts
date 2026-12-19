@@ -4,9 +4,11 @@ import {
   ACP_ACTION_REQUIRED_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -163,6 +165,7 @@ export function localizeAgentError(
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
   if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
+    if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return i18n.t('session.tail.claudeRefusalFallbackUnavailable');
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })
       : i18n.t('session.tail.providerSafetyRefusal');
@@ -195,6 +198,7 @@ export function localizeAgentError(
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
   if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
+  if (isAcpSourceUnavailableError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.sourceUnavailable');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {

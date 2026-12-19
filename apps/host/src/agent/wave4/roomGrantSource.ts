@@ -23,6 +23,7 @@ type Scope = RequestDocumentScope & { assertBeforeCommit(): void };
 
 const declarations = {
   'maker:bot-group:create': 'create',
+  'maker:bot-group:get': 'read',
   'maker:bot-group:update': 'manage',
   'maker:bot-group:set-members': 'manage',
   'maker:bot-group:delete': 'leave',
@@ -40,6 +41,7 @@ const declarations = {
   'maker:chat-server:previewInvite': 'preview',
   'maker:chat-server:readers': 'read',
   'maker:chat-server:reactors': 'read',
+  'maker:chat-server:reactors-page': 'read',
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
@@ -107,7 +109,9 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         && (effect.target !== pin.self || data?.state === 'left')) effect.observed = true;
       else retired = true;
     };
-    const pin = entry.retainRoomGrant(room, invalidate);
+    const options = channel === 'maker:bot-group:get' && input && typeof input === 'object' && 'options' in input ? input.options : undefined;
+    const direct = !!options && typeof options === 'object' && 'conversationKind' in options && options.conversationKind === 'direct';
+    const pin = entry.retainRoomGrant(room, invalidate, channel === 'maker:bot-group:get' ? direct ? 'direct' : 'group' : undefined);
     const lifetime = AbortSignal.any([signal, pin.connection.signal]);
     const release = () => {
       retired = true;
@@ -149,6 +153,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       let used = false;
       return {
         capture,
+        snapshot,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();

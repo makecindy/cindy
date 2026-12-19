@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
-import { createCompanionMirror, mirrorMessageText, splitMirrorText, type CompanionMirrorCursor, type CompanionMirrorRow } from '../mirror.js';
+import { createCompanionMirror, mirrorMessageText, mirrorUploadTextPieces, splitMirrorText, type CompanionMirrorCursor, type CompanionMirrorRow } from '../mirror.js';
 import { fakeApi, memoryState, rejection } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -79,6 +79,23 @@ describe('splitMirrorText', () => {
     const emoji = splitMirrorText('😀'.repeat(20_000));
     expect(emoji.join('')).toBe('😀'.repeat(20_000));
     expect(emoji.every(part => !/[\uD800-\uDBFF]$/.test(part))).toBe(true);
+  });
+});
+
+describe('mirrorUploadTextPieces', () => {
+  it('lists the exact room texts a mirrored row can produce', () => {
+    const withFiles = row('user', { text: 'look', images: [{ url: 'x', originalName: 'cat.png' }], files: [{ name: 'a.pdf', path: '/a.pdf' }] });
+    expect(mirrorUploadTextPieces(withFiles)).toEqual(['look\n[附件: cat.png]\n[附件: a.pdf]', 'look']);
+    expect(mirrorUploadTextPieces(row('user', { text: '', images: [{ url: 'x', originalName: 'cat.png' }], files: [] })))
+      .toEqual(['[附件: cat.png]', '']);
+    expect(mirrorUploadTextPieces(reply('hello'))).toEqual(['hello']);
+    expect(mirrorUploadTextPieces(row('tool_use', { name: 'Bash' }))).toEqual([]);
+    expect(mirrorUploadTextPieces(user('old', { clientId: 'cloud-history:abc' }))).toEqual([]);
+  });
+
+  it('includes every split piece of a long message', () => {
+    const long = `${'a'.repeat(30_000)}${'b'.repeat(30_000)}${'c'.repeat(5_000)}`;
+    expect(mirrorUploadTextPieces(reply(long))).toEqual([...new Set(splitMirrorText(long))]);
   });
 });
 

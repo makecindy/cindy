@@ -26,7 +26,9 @@ let setFollowing: (value: boolean) => void;
 const entries = Array.from({ length: 80 }, (_, index) => ({ key: String(index), retain: index === 79 }));
 const rectangle = (top: number, height: number) => ({ top, bottom: top + height, height, width: 800,
   left: 0, right: 800, x: 0, y: top, toJSON() {} }) as DOMRect;
-function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, runProgrammaticScroll, fade = false }: {
+function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, runProgrammaticScroll, fade = false, prioritizeViewport, onFirstMount }: {
+  prioritizeViewport?: boolean;
+  onFirstMount?: (keys: string[]) => void;
   disabled?: boolean; restore?: boolean; restoreOffset?: number; onProgrammaticScroll?: () => void; runProgrammaticScroll?: (write: () => void) => void; fade?: boolean;
 }) {
   parentRenders++;
@@ -42,10 +44,12 @@ function Fixture({ disabled = false, restore = false, restoreOffset, onProgramma
   setFollowing = value => { followRef.current = value; };
   return <div ref={scrollRef} data-scroll="" onWheel={() => { followRef.current = false; }}>
     <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll, runProgrammaticScroll,
+      prioritizeViewport,
       initialAnchor: restore ? '40' : undefined,
       initialHeights: restore ? Object.fromEntries(entries.map(entry => [entry.key, 180])) : undefined,
     }}>{viewport => {
       viewportRenders++;
+      if (viewportRenders === 1) onFirstMount?.(entries.filter(viewport.shouldMount).map(entry => entry.key));
       syncViewport = () => apiRef.current!.syncViewport();
       reconcileViewport = () => apiRef.current!.reconcileViewport();
       getViewportTopRow = () => apiRef.current!.getViewportTopRow();
@@ -124,6 +128,61 @@ afterEach(async () => {
   host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 describe('message viewport content virtualization', () => {
+  it('fills the visible tail before prefetching and stays at the bottom as estimates change', async () => {
+    const mounted = vi.fn();
+    await act(async () => root.render(<Fixture prioritizeViewport onFirstMount={mounted} />));
+    expect(mounted).toHaveBeenCalledWith(['77', '78', '79']);
+    expect(row(76).querySelector('button')).not.toBeNull();
+    expect(row(74).querySelector('button')).toBeNull();
+    expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
+    await flushFrames();
+    expect(row(74).querySelector('button')).not.toBeNull();
+    expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
+  });
+  it('keeps the anchor, mandatory rows and the first user scroll during prefetch', async () => {
+    const mounted = vi.fn();
+    await act(async () => root.render(<Fixture prioritizeViewport restore onFirstMount={mounted} />));
+    expect(mounted).toHaveBeenCalledWith(['40', '41', '42', '79']);
+    expect(row(40).getBoundingClientRect().top).toBe(0);
+    expect(row(43).querySelector('button')).not.toBeNull();
+    await act(async () => {
+      scroller().dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      scroller().scrollTop = 0;
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    expect(scroller().scrollTop).toBe(0);
+    expect(row(0).querySelector('button')).not.toBeNull();
+    expect(row(79).querySelector('button')).not.toBeNull();
+  });
+  it('waits for a nonzero viewport before finishing the initial measurement', async () => {
+    viewportHeight = 0;
+    await act(async () => root.render(<Fixture prioritizeViewport />));
+    await flushFrames();
+    expect(host.querySelectorAll('button')).toHaveLength(3);
+    viewportHeight = 900;
+    await act(async () => notifyResize());
+    await flushFrames();
+    expect(row(75).querySelector('button')).not.toBeNull();
+    expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
+  });
+  it('preserves the precise owner offset when expanding a prioritized window', async () => {
+    await act(async () => root.render(<Fixture prioritizeViewport restore restoreOffset={97} />));
+    expect(row(39).hasAttribute('data-message-placeholder')).toBe(true);
+    await flushFrames();
+    expect(row(40).getBoundingClientRect().top).toBe(-97);
+    expect(row(39).querySelector('button')).not.toBeNull();
+  });
+  it('does not trim required rows for sharing or full text access', async () => {
+    await act(async () => root.render(<Fixture prioritizeViewport disabled />));
+    expect(host.querySelectorAll('button')).toHaveLength(entries.length);
+    let release!: () => void;
+    await act(async () => { release = acquirePageTextAccess(); });
+    try {
+      await act(async () => root.render(<Fixture key="text" prioritizeViewport />));
+      expect(host.querySelectorAll('button')).toHaveLength(entries.length);
+    } finally { await act(async () => release()); }
+  });
   it('reuses the mounted window on an unchanged commit without reading layout', async () => {
     await act(async () => root.render(<Fixture restore />));
     await flushFrames();

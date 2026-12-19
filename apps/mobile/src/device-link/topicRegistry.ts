@@ -1,4 +1,5 @@
 import { isBotGroupViewTopic, type Topic } from '@cindy/device-link';
+import { recoveryDeviceOrder, recoveryTopicOrder } from './foregroundRecovery';
 
 export interface RehydratePlan {
   deviceId: string;
@@ -57,16 +58,16 @@ export class DeviceLinkTopicRegistry {
     const openLink = this.openLinks.has(deviceId);
     const topics = [...(this.topicOwners.get(deviceId)?.keys() ?? [])].sort();
     if (!openLink && topics.length === 0) return null;
-    return { deviceId, openLink, topics };
+    return { deviceId, openLink, topics: recoveryTopicOrder(deviceId, topics) };
   }
 
   deviceIds(): string[] {
-    return [...new Set<string>([...this.openLinks, ...this.topicOwners.keys()])].sort((a, b) => {
+    return recoveryDeviceOrder([...new Set<string>([...this.openLinks, ...this.topicOwners.keys()])].sort((a, b) => {
       const aHasTopics = (this.topicOwners.get(a)?.size ?? 0) > 0;
       const bHasTopics = (this.topicOwners.get(b)?.size ?? 0) > 0;
       if (aHasTopics !== bHasTopics) return aHasTopics ? -1 : 1;
       return a < b ? -1 : a > b ? 1 : 0;
-    });
+    }));
   }
 
   hasTopic(deviceId: string, topic: string): boolean {

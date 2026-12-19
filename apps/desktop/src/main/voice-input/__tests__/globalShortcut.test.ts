@@ -127,6 +127,7 @@ const mocks = vi.hoisted(() => {
   const createOverlayWindowMock = (): unknown => {
     const window = {
       id: 100 + createdOverlayWindows.length,
+      destroy: vi.fn(),
       isDestroyed: vi.fn(() => false),
       isVisible: vi.fn(() => false),
       isMinimized: vi.fn(() => false),
@@ -158,7 +159,7 @@ const mocks = vi.hoisted(() => {
     return window;
   };
   const canOverlayStartDictation = vi.fn(async () => true);
-  const voiceInputReadyListeners: Array<() => void> = [];
+  const voiceInputReadyListeners: Array<(ready: boolean) => void> = [];
   const clipboardState = { text: '' };
   const clipboardWriteText = vi.fn((text: string) => {
     clipboardState.text = text;
@@ -409,7 +410,7 @@ vi.mock('electron', () => ({
 vi.mock('../index.js', () => ({
   prewarmVoiceInputProvider: vi.fn(() => Promise.resolve()),
   canGlobalVoiceInputOverlayStartDictation: mocks.canOverlayStartDictation,
-  onVoiceInputReady: vi.fn((listener: () => void) => {
+  onVoiceInputReadinessChanged: vi.fn((listener: (ready: boolean) => void) => {
     mocks.voiceInputReadyListeners.push(listener);
     return () => undefined;
   }),
@@ -952,6 +953,54 @@ describe('voice input global shortcut registration', () => {
       vi.unstubAllGlobals();
     });
 
+    it.each(['disable', 'quit', 'unready'])('releases an idle prewarm on %s', async (action) => {
+      const { prewarmGlobalVoiceInputOverlay } = await registerShortcutAndImport();
+      prewarmGlobalVoiceInputOverlay();
+      await new Promise((resolve) => setImmediate(resolve));
+      const overlay = mocks.createdOverlayWindows[0] as { destroy: () => void };
+      if (action === 'disable') {
+        await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, null);
+      } else if (action === 'quit') {
+        mocks.quitDisposers.find(entry => entry.name === 'voice-input-global-shortcut')!.fn();
+      } else {
+        for (const listener of mocks.voiceInputReadyListeners) listener(false);
+      }
+      expect(overlay.destroy).toHaveBeenCalledTimes(1);
+      for (const listener of mocks.voiceInputReadyListeners) listener(true);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mocks.createdOverlayWindows).toHaveLength(action === 'unready' ? 2 : 1);
+    });
+
+    it('keeps the same window through first use and releases it after closing while unavailable', async () => {
+      const { prewarmGlobalVoiceInputOverlay } = await registerShortcutAndImport();
+      const { BrowserWindow } = await import('electron');
+      prewarmGlobalVoiceInputOverlay();
+      await new Promise((resolve) => setImmediate(resolve));
+      const overlay = mocks.createdOverlayWindows[0] as { destroy: () => void; webContents: unknown };
+      vi.mocked(BrowserWindow.getFocusedWindow).withImplementation(() => null, () => {
+        mocks.listenerOptions.onTrigger?.('start');
+      });
+      for (const listener of mocks.voiceInputReadyListeners) listener(false);
+      expect(overlay.destroy).not.toHaveBeenCalled();
+      mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+      for (const listener of mocks.voiceInputReadyListeners) listener(false);
+      expect(overlay.destroy).not.toHaveBeenCalled();
+      expect(mocks.createdOverlayWindows).toHaveLength(1);
+      await mocks.handlers.get('voice-input:global-overlay-close')?.({});
+      expect(overlay.destroy).toHaveBeenCalledOnce();
+    });
+
+    it('ignores a late positive check after readiness loss', async () => {
+      const { prewarmGlobalVoiceInputOverlay } = await registerShortcutAndImport();
+      let finish!: (ready: boolean) => void;
+      mocks.canOverlayStartDictation.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+      prewarmGlobalVoiceInputOverlay();
+      for (const listener of mocks.voiceInputReadyListeners) listener(false);
+      finish(true);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mocks.createdOverlayWindows).toHaveLength(0);
+    });
+
     it('keeps no hidden overlay without a dictation path and prewarms once one becomes ready', async () => {
       const { prewarmGlobalVoiceInputOverlay } = await registerShortcutAndImport();
       mocks.canOverlayStartDictation.mockResolvedValue(false);
@@ -962,10 +1011,10 @@ describe('voice input global shortcut registration', () => {
       expect(mocks.createdOverlayWindows).toHaveLength(0);
 
       mocks.canOverlayStartDictation.mockResolvedValue(true);
-      for (const listener of mocks.voiceInputReadyListeners) listener();
+      for (const listener of mocks.voiceInputReadyListeners) listener(true);
       await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
 
-      for (const listener of mocks.voiceInputReadyListeners) listener();
+      for (const listener of mocks.voiceInputReadyListeners) listener(true);
       await new Promise((resolve) => setImmediate(resolve));
       expect(mocks.createdOverlayWindows).toHaveLength(1);
     });
@@ -976,7 +1025,7 @@ describe('voice input global shortcut registration', () => {
       prewarmGlobalVoiceInputOverlay();
       await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
 
-      for (const listener of mocks.voiceInputReadyListeners) listener();
+      for (const listener of mocks.voiceInputReadyListeners) listener(true);
       await new Promise((resolve) => setImmediate(resolve));
       expect(mocks.createdOverlayWindows).toHaveLength(1);
     });

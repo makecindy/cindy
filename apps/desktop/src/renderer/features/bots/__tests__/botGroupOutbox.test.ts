@@ -1388,6 +1388,35 @@ it('rejects a failed durable enqueue instead of sending or deleting another save
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
 });
 
+it('retries caching a clipboard image before admitting a group send', async () => {
+  const bridge = coordinatedBridge();
+  const url = 'cindy-media://blobs/recovered.png';
+  const cacheImageFromBuffer = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ url });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { cacheImageFromBuffer } }));
+  try {
+    mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
+    const file: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://paste-1', ext: '.png',
+      size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+    await enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({
+      status: 'failed', retryable: true, attachments: [{ path: null, url: null }],
+    }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(async () => expect((await bridge.snapshot()).entries[0]).toMatchObject({ status: 'sent' }));
+    expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+    expect(cacheImageFromBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'bot-group:g1', buffer: new Uint8Array([137, 80, 78, 71]),
+    }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    const sent = mocks.send.mock.calls[0]![0].attachments?.[0];
+    expect(sent).toMatchObject({ url });
+    expect(sent).not.toHaveProperty('base64');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps the existing attachment serializer shape through Main claim, prepared save and real send admission', async () => {
   const bridge = coordinatedBridge();
   mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'image-message' });

@@ -589,7 +589,8 @@
     "chatModeSwitchedToTopic": "O modo tópico começa aqui",
     "chatModeSwitchedToStandard": "A conversa normal continua aqui",
     "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
-    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal"
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal",
+    "openOriginalSession": "Ver conversa original"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -845,7 +846,10 @@
     "loadReactorsFailed": "Não foi possível carregar quem reagiu",
     "unknownMember": "Membro",
     "you": "Tu",
-    "formerMember": "Antigo membro"
+    "formerMember": "Antigo membro",
+    "remaining_many": "e mais {{count}} pessoas",
+    "remaining_one": "e mais {{count}} pessoa",
+    "remaining_other": "e mais {{count}} pessoas"
   },
   "failureHint": {
     "title": "Respostas falhadas",

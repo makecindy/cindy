@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   online: true,
   access: 'allowed',
   deviceId: 'cloud-device-aaaaaaaaaaaaaaaaaaaaaaaa',
+  remoteDesktopEnabled: undefined as boolean | undefined,
 }));
 vi.mock('../CloudInstanceAccess', () => ({ useCloudInstanceAccess: () => state.access, useCloudInstanceAccessUnverified: () => false }));
 vi.mock('react-i18next', async (original) => ({
@@ -35,6 +36,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
       online: state.online,
       remoteControlEnabled: false,
       controlEnabled: false,
+      remoteDesktopEnabled: state.remoteDesktopEnabled,
     },
   ],
 }));
@@ -53,6 +55,7 @@ afterEach(() => {
   vi.clearAllMocks();
   state.online = true;
   state.access = 'allowed';
+  state.remoteDesktopEnabled = undefined;
 });
 it.each(['checking', 'hidden'])(
   'does not connect or render cloud settings while access is %s',
@@ -136,6 +139,23 @@ it('loads the plugin page for the selected instance only once its category is op
   await waitFor(() =>
     expect(screen.getByTestId('plugins').textContent).toBe(`${state.deviceId} Cloud A false`),
   );
+});
+it.each([
+  [undefined, true],
+  [true, true],
+  [false, false],
+])('with remote desktop reported as %s, the instance offers its desktop for plugins: %s', async (remoteDesktopEnabled, offered) => {
+  state.remoteDesktopEnabled = remoteDesktopEnabled;
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createCloudSettingsClient).mockReturnValue(createTrialCloudSettingsClient());
+  render(
+    <MemoryRouter initialEntries={[`/cloud-settings?deviceId=${state.deviceId}`]}>
+      <CloudSettingsView />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('tab', { name: 'settings.tabs.ghosts' }));
+  await screen.findByText('bots.remoteSettings.finishOnHost');
+  expect(!!screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBe(offered);
 });
 it.each([['tab=instance'], ['section=maintenance']])(
   'sends the overview link %s to the device card',
