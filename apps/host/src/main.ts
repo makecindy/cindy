@@ -8,7 +8,8 @@ import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
-import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
+import {confirmCloudGuestWhenOnline, readCloudGuest} from '@cindy/auth-client/linux-cloud';
+import { createCloudGuestCommands } from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
@@ -412,6 +413,7 @@ import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
+import { wireLlamaCppLifecycle } from './assembly/wiring/llama-cpp/lifecycle.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -902,6 +904,7 @@ async function resolveAccountUser(
       if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) {
         const base = endpoints.modelAccessApiBaseUrl;
         confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
+        startCloudGuestCommands();
       }
     },
     setDevice(id, canRegister) {
@@ -1250,6 +1253,35 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
+let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
+function startCloudGuestCommands(): void {
+  if (cloudGuestCommands !== undefined) {
+    if (!authClosed) cloudGuestCommands?.start();
+    return;
+  }
+  cloudGuestCommands = null;
+  const log = createLogger('cloud-guest-commands');
+  void readCloudGuest().then(guest => {
+    if (!guest || authClosed) return;
+    const route = '/api/model-access/personal/cloud-computer/host-commands';
+    const base = () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
+    const post = (suffix: string, body: unknown) => serverApi(route + suffix, {
+      baseUrl: () => base() ?? '',
+      method: 'POST', body, timeoutMs: 15_000, cache: 'no-store', redactErrorDetails: true, skipSessionInvalidation: true,
+      expectedErrors: [{ status: 403 }, { status: 404 }],
+    });
+    cloudGuestCommands = createCloudGuestCommands({
+      dir: path.join(os.homedir(), '.local', 'state', 'cindy-cloud', guest.requestId, 'commands'),
+      ready: () => Boolean(currentSessionToken && base()) && !authClosed,
+      take: () => post('/take', {}),
+      report: (id, report) => post(`/${id}/result`, report),
+      log,
+    });
+    cloudGuestCommands.start();
+  }, (error: unknown) => {
+    log.warn('cloud_guest_commands.unavailable', error instanceof Error ? error.message : String(error));
+  });
+}
 
 function endAuthRefreshes(): void {
   authRefreshEpoch += 1;
@@ -1347,6 +1379,7 @@ const listProviders = createProviderCatalog({
 });
 let stopPluginAuthorization: (() => void) | null = null;
 let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
+const localModels = wireLlamaCppLifecycle(() => hostWiringServices);
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
@@ -1473,8 +1506,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
-  const opened = !startupSettled && realm && current()
-    ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
+  const opened = !startupSettled && (realm || localOwner) && current()
+    ? await migrationProgress.open({
+      owner: ownerId,
+      realm: localOwner ? null : realm,
+      generation,
+      userDataDir: dataDir,
+    }, current, openDb) : await openDb();
   ownerDatabaseEpoch++;
   const client = createDbClientForHandle({
     db: opened.db,
@@ -2098,7 +2136,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     available: peer => deviceLink?.canAuthorize(peer) ?? false,
   });
 
-  platformClient = createPlatformClientBridge({ assertCurrent: plugins.assertCurrent, ownerId, profileDir: profileOccupancy.clientRegistry(dataDir),
+  platformClient = createPlatformClientBridge({ ...localModels.start(), assertCurrent: plugins.assertCurrent, ownerId, profileDir: profileOccupancy.clientRegistry(dataDir),
     uploadRoots: async id => {
       const meta = await agentGraph?.maker.getSessionMeta(id);
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
@@ -2187,6 +2225,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     });
     refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
+      llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       appVersion: layout.version,
@@ -3350,6 +3389,7 @@ const enqueueUserInput = createUserInputEnqueue({
 });
 
 const runtimeSelection = createHostRuntimeSelection({
+  llamaCppPreflight: localModels.preflight,
   agentLocation: scheduleAgentLocation,
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
@@ -3470,7 +3510,7 @@ let recoverSkillInstalls: ReturnType<typeof import('./skills/skillhub-install.js
 let drainSkillInstalls: (() => Promise<void>) | undefined;
 const downloadSkillPackage = createDownloader();
 async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'profile' = 'owner'): Promise<T> {
-  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.(), drainHostComposerDrafts()]); };
+  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.(), drainHostComposerDrafts(), localModels.drain()]); };
   if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopWriters);
   await stopWriters();
   return transition();
@@ -3934,6 +3974,7 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
   captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
@@ -4962,7 +5003,9 @@ function projectAuthState() {
   const local = session.mode === 'local';
   return projectHostAuthState({ account, accountUser, owner: local ? session.dataOwnerId : runtime.owner,
     ...(local ? { mode: 'local' as const } : {}),
-    generation: session.generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
+    generation: session.generation, deviceId: currentDeviceId,
+    accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
+    unavailable: runtime.unavailable ?? null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -5050,6 +5093,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => telegram?.close());
     telegram = null;
     platformClient?.close();
+    await attempt(localModels.close);
     await attempt(() => hostSsh?.close());
     hostSsh = null;
     await attempt(() => drainingOrca);
@@ -5283,6 +5327,7 @@ const loginFlow = createHostLoginFlow({
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
   completeLogin: (input) => accountSwitcher.adoptCompletedLogin(input),
+  restoredNotice: hostAssemblyContext.accountRestoredNotice.loginHook(),
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -6696,10 +6741,12 @@ const stop = () => {
   const upgradeBridge = upgradeRequested && !authClosed && account.authenticated && remoteIdentityReady &&
     !isAppSessionBoundaryPending() ? remoteDaemonBridge : null;
   shuttingDown = true;
+  cloudGuestCommands?.stop();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
   authClosed = true;
   loginFlow.dispose();
+  hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   void finishHostShutdown(ownerBoundary, server, {
