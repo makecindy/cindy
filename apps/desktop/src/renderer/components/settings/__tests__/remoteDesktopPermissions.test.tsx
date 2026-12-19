@@ -55,11 +55,27 @@ it('names the independent service in both permission instructions when the main 
   render(<RemoteDesktopPermissions />);
   await act(async () => { permissionResponse.resolve(status); });
   expect(screen.getByText('macControlPermission.reviewWholeMac')).toBeTruthy();
+  expect(screen.getByTestId('permission-listed-app').textContent).toBe(app);
   expect(t).toHaveBeenCalledWith('remoteDesktop.permissionsIntro', { app });
-  expect(t).toHaveBeenCalledWith('remoteDesktop.standbyDragHint', { app });
-  expect(t).toHaveBeenCalledWith('remoteDesktop.revealCurrentApp', { app });
-  expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
   expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
+  expect(screen.queryByText('remoteDesktop.standbyDragHint')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /settings.computerUse.directControl.permissions.moreDetails/ }));
+  expect(t).toHaveBeenCalledWith('remoteDesktop.standbyDragHint', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
+});
+
+it('shows the list icon of the app that needs the permission', async () => {
+  const permissionAppIcon = 'data:image/png;base64,AAAA';
+  Object.assign(window, { electronAPI: { platform: 'darwin', osRelease: '25.1.0', remoteDesktop: {
+    permissions: vi.fn().mockResolvedValue({
+      screenRecording: 'missing', accessibility: 'missing', appBundlePath: '/state/CindyRemoteDaemon.app',
+      permissionAppName: 'CindyRemoteDaemon', permissionAppIcon,
+    }),
+  } } });
+  render(<RemoteDesktopPermissions />);
+  const listed = await screen.findByTestId('permission-listed-app');
+  expect(listed.textContent).toBe('CindyRemoteDaemon');
+  expect(listed.querySelector('img')?.getAttribute('src')).toBe(permissionAppIcon);
 });
 
 it('reveals the exact local installation only when requested', async () => {
@@ -69,7 +85,7 @@ it('reveals the exact local installation only when requested', async () => {
     permissions: vi.fn().mockResolvedValue({ screenRecording: 'missing', accessibility: 'missing', appBundlePath }),
   } } });
   render(<RemoteDesktopPermissions />);
-  const reveal = await screen.findByRole('button', { name: /remoteDesktop.revealCurrentApp/ });
+  const reveal = await screen.findByRole('button', { name: 'remoteDesktop.revealInFinder' });
   expect(showItemInFolder).not.toHaveBeenCalled();
   fireEvent.click(reveal);
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: appBundlePath });
@@ -85,6 +101,8 @@ it.each([
     permissions: vi.fn().mockResolvedValue({ screenRecording: 'granted', accessibility: 'missing', ...extra }),
   } } });
   render(<RemoteDesktopPermissions />);
+  if (help === 'remoteDesktop.accessibilityHelp')
+    fireEvent.click(await screen.findByRole('button', { name: /settings.computerUse.directControl.permissions.moreDetails/ }));
   expect(await screen.findByText(help)).toBeTruthy();
   expect(screen.queryByText('macControlPermission.review')).toBeNull();
 });

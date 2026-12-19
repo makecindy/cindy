@@ -24,7 +24,7 @@ import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -238,6 +238,7 @@ const permissions = new RemoteDesktopPermissionsService({
     void standbyGuide.open(permission, resolvePreferredSystemLocale(permissionLanguages()),
       () => readMacStandbyPermissions(service),
       () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+      next => void permissions.open(next).catch(() => log.warn('remote desktop next permission unavailable')),
     ).catch(() => log.warn('remote desktop permission guide unavailable'));
   },
   showGuide: () => {
@@ -268,6 +269,26 @@ async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof 
     permissionAppName: standbyAppName(permissionLanguages(), resources),
     separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
   } as const;
+}
+
+const permissionAppIcons = new Map<string, Promise<string | undefined>>();
+
+async function withPermissionAppIcon<T extends { appBundlePath?: string; screenRecording: string; accessibility: string }>(status: T) {
+  const bundle = status.appBundlePath;
+  const needed = [status.screenRecording, status.accessibility].some(value => value === 'missing' || value === 'unknown');
+  if (!bundle || !needed) return status;
+  const info = await stat(path.join(bundle, 'Contents', 'Info.plist')).catch(() => null);
+  if (!info) return status;
+  const key = `${bundle}\0${info.mtimeMs}`;
+  let icon = permissionAppIcons.get(key);
+  if (!icon) {
+    if (permissionAppIcons.size >= 4) permissionAppIcons.clear();
+    icon = app.getFileIcon(bundle, { size: 'normal' })
+      .then(image => (image.isEmpty() ? undefined : image.toDataURL()), () => undefined);
+    permissionAppIcons.set(key, icon);
+  }
+  const permissionAppIcon = await icon;
+  return permissionAppIcon ? { ...status, permissionAppIcon } : status;
 }
 
 export async function showMacStandbyPermissions(): Promise<void> {
@@ -2595,16 +2616,16 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
-      return readMacStandbyPermissions(service);
+      return withPermissionAppIcon(await readMacStandbyPermissions(service));
     }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
-    return {
+    return withPermissionAppIcon({
       ...status,
       ...(bundle ? { appBundlePath: bundle } : {}),
       ...(status.accessibility === 'missing' && inputChosenAppsOnly ? { accessibilityChosenAppsOnly: true } : {}),
       separateWindowRetries: permissions.separateWindowRetries,
-    };
+    });
   });
   ipcMain.handle(DESKTOP_LOCAL.OPEN_PERMISSION, (event, permission: unknown) => {
     assertTrustedAppRendererEvent(event);

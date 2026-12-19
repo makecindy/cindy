@@ -22,6 +22,10 @@ public final class CindyHoldToTalkModule: Module {
       if #available(iOS 18.0, *) { return true }
       return false
     }
+    Constant("tapOverlayMinimizeSupported") { () -> Bool in
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
     AsyncFunction("availability") { (locale: String) async -> String in
       guard #available(iOS 26.0, *) else { return HoldToTalkAvailability.unsupported.rawValue }
       return await HoldToTalkRecognizer.availability(locale: CindyHoldToTalkTarget.resolveLocale(locale)).rawValue
@@ -74,7 +78,7 @@ public final class CindyHoldToTalkModule: Module {
         }
       }
     }
-    AsyncFunction("presentExternalTapOverlay") { [weak self] (sessionId: String, limitSeconds: Double, strings: HoldToTalkStrings, palette: HoldToTalkPalette) async -> Bool in
+    AsyncFunction("presentExternalTapOverlay") { [weak self] (sessionId: String, limitSeconds: Double, strings: HoldToTalkStrings, palette: HoldToTalkPalette, elapsedSeconds: Double?) async -> Bool in
       guard #available(iOS 18.0, *) else { return false }
       return await MainActor.run {
         let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
@@ -82,7 +86,8 @@ public final class CindyHoldToTalkModule: Module {
           sessionId: sessionId,
           limit: limit,
           strings: strings,
-          palette: palette
+          palette: palette,
+          elapsedSeconds: elapsedSeconds
         ) { [weak self] action in
           self?.sendEvent("onOverlayAction", action.payload(sessionId: sessionId))
         }

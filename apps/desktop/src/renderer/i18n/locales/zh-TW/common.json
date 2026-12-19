@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
     "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
+    "listedAs": "在系統設定中找",
+    "revealInFinder": "在 Finder 中顯示",
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
@@ -14571,7 +14573,8 @@
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
-        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
+        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話",
+        "openOriginalSession": "查看原對話"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -19148,6 +19151,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "piRetryContextUnavailable": "這則訊息未送出。Pi 無法確認重試未完成的回覆所需的上下文空間。請壓縮目前任務，或在新任務中繼續。",
       "claudeSessionLoginMismatch": "目前的登入身分無法繼續這個 Claude Code 任務。請切回建立任務時的帳號或 API 金鑰，或建立新任務。",
       "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",

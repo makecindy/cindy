@@ -577,6 +577,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -726,7 +727,7 @@ import {
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import { observeSendDiagnostic, sendDiagnosticPowerContext } from './remote-agent/sendDiagnostics.js';
-import { getPowerSleepTime, installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
+import { getPowerSleepTime, installSleepAware, REMOTE_AGENT_WAKE_GATE, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -1141,6 +1142,7 @@ import {
   snapshotPendingAutoResumesForQuit,
   notifyNetworkRecoveryConnectivityChange,
   notifyNetworkRecoverySleepHeld,
+  notifyNetworkRecoveryRemoteWake,
   notifyNetworkRecoveryRemoteDeviceOnline,
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
@@ -1964,6 +1966,19 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+  });
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2110,6 +2125,7 @@ function installHostClientMode(): boolean {
   attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
+    aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -2681,6 +2697,7 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
@@ -10689,7 +10706,8 @@ async function initializeReadyDesktop(): Promise<void> {
       notifyGoalConnectivityRecovered();
     }
   });
-  onQuit('sleep-aware', () => { stopSleepWake(); stopSleepAware(); }, 'sync');
+  const stopRemoteWake = REMOTE_AGENT_WAKE_GATE.subscribeAwake(notifyNetworkRecoveryRemoteWake);
+  onQuit('sleep-aware', () => { stopRemoteWake(); stopSleepWake(); stopSleepAware(); }, 'sync');
 
   configureRsbBrowserWebAuthn();
 

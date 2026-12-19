@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
     "standbyDragHint": "{{app}} 앱이 없으면 안내 창이나 Finder에서 시스템 설정의 권한 목록으로 드래그한 다음 스위치를 켜세요.",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
+    "listedAs": "시스템 설정에서 찾을 항목",
+    "revealInFinder": "Finder에서 보기",
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
@@ -14571,7 +14573,8 @@
         "chatModeSwitchedToTopic": "여기서부터 토픽 모드입니다",
         "chatModeSwitchedToStandard": "여기서부터 일반 채팅으로 돌아갑니다",
         "chatModeSwitchedToTopicBy": "{{name}}님이 토픽 모드를 켰습니다 · 새 메시지가 토픽으로 표시됩니다",
-        "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다"
+        "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다",
+        "openOriginalSession": "원본 대화 보기"
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
@@ -19149,6 +19152,7 @@
       "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
+      "piRetryContextUnavailable": "메시지를 보내지 못했습니다. Pi가 불완전한 응답을 재시도할 만큼의 컨텍스트 공간을 확인하지 못했습니다. 작업을 압축하거나 새 작업에서 계속하세요.",
       "claudeSessionLoginMismatch": "현재 로그인으로는 이 Claude Code 작업을 재개할 수 없습니다. 처음 사용한 계정이나 API 키로 전환하거나 새 작업을 시작하세요.",
       "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다.",
       "upstreamServerError": "모델 프로바이더 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",

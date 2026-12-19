@@ -1636,6 +1636,8 @@
     "lockedEnablePrivacyHint": "Para que la IA siga usando esta computadora mientras no estás, activa la pantalla de privacidad en su Configuración → General → Cuando no estás.",
     "standbyDragHint": "Si no ves {{app}}, arrástrala desde la guía flotante o el Finder hasta la lista de permisos de Ajustes del Sistema y actívala.",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
+    "listedAs": "En Ajustes del Sistema, busca",
+    "revealInFinder": "Mostrar en el Finder",
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
@@ -14764,7 +14766,8 @@
         "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
         "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
         "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
-        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
+        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar",
+        "openOriginalSession": "Ver conversación original"
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -19405,6 +19408,7 @@
       "acpImagePromptTooLarge": "No se ha enviado tu mensaje. Envía menos imágenes a la vez o reduce su tamaño y vuelve a intentarlo.",
       "piRetryHistoryTooLarge": "Tu mensaje no se envió. Al leer el historial para reintentar, Pi encontró una trama que superaba el límite local de 16 MiB. Puedes continuar en una tarea nueva.",
       "piRetryHistoryUnavailable": "Tu mensaje no se envió. Pi no pudo leer el historial necesario para enviarlo. Puedes volver a intentarlo o continuar en una tarea nueva.",
+      "piRetryContextUnavailable": "Tu mensaje no se envió. Pi no pudo confirmar que haya suficiente espacio de contexto para reintentar la respuesta incompleta. Compacta la tarea actual o continúa en una tarea nueva.",
       "claudeSessionLoginMismatch": "Claude Code no puede reanudar esta tarea con el acceso actual. Usa la cuenta o la clave de API original o inicia una tarea nueva.",
       "requestBudgetExceeded": "La solicitud supera el presupuesto disponible.",
       "upstreamServerError": "El servicio del proveedor de modelos devolvió un error (server_error). Esta respuesta no se completó.",

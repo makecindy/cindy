@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
     "standbyDragHint": "{{app}} が表示されない場合は、ガイドまたは Finder からシステム設定の権限リストにドラッグし、スイッチをオンにしてください。",
     "revealCurrentApp": "{{app}} を Finder に表示",
+    "listedAs": "システム設定で探す項目",
+    "revealInFinder": "Finder に表示",
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
@@ -14571,7 +14573,8 @@
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
-        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました",
+        "openOriginalSession": "元の会話を見る"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -19149,6 +19152,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "piRetryContextUnavailable": "メッセージは送信されませんでした。Pi は未完了の応答を再試行するためのコンテキスト容量を確認できませんでした。タスクを圧縮するか、新しいタスクで続けてください。",
       "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",

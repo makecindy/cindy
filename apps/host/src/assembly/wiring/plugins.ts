@@ -16,6 +16,10 @@ import { resolveHostRegion } from '../../profile-path.mjs';
 import type { PluginTransferReader } from '../../agent/wave4/plugin43/transfers.js';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { PluginNativeUiDocument } from '../../plugins/pluginNativeUiCore.js';
 
 const pluginTransferSlots = new WeakMap<object, { current?: PluginTransferReader }>();
 
@@ -35,7 +39,7 @@ export function setPluginTransferRoutes(services: object, transfers: PluginTrans
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4'
+  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4' | 'captureDocument' | 'targetedConfirmations'
 >, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
@@ -58,6 +62,37 @@ export function pluginLifecycleEnvironment(ports: Pick<PluginsServices, 'plugins
         return user?.id === runtime.ownerId ? { userId: user.id, email: user.email } : null;
       },
     };
+  };
+}
+
+export type PluginUiServices = Pick<SharedWiringServices, 'captureDocument' | 'targetedConfirmations'> & Pick<WorktreesServices, 'plugins'>;
+
+function pluginUiUnavailable(): never {
+  return throwIpcError('PRECONDITION_FAILED', 'MCP_APP_VIEW_UNAVAILABLE');
+}
+
+export function createPluginUiSubscriber(s: PluginUiServices) {
+  return function subscribePluginUi(args: readonly unknown[], request: HostIpcHandlerContext) {
+    if (request.caller !== 'local' || !request.nativeHostInstance || !request.callerDocument ||
+        !request.registerReplyCheck || getDeviceLinkInvokeContext()) pluginUiUnavailable();
+    const runtime = s.plugins;
+    const broker = s.targetedConfirmations;
+    if (!runtime?.current() || !broker?.sendPluginUiToDocument) pluginUiUnavailable();
+    const scope = s.captureDocument(request) ?? pluginUiUnavailable();
+    const { registration } = scope;
+    if (registration.document !== request.callerDocument || !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
+    const document: PluginNativeUiDocument = {
+      key: registration, owner: registration.owner, signal: registration.signal,
+      assertCurrent() {
+        if (registration.signal.aborted || s.plugins !== runtime || !runtime.current() || s.targetedConfirmations !== broker ||
+            !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
+      },
+      send: (epoch, updates) => broker.sendPluginUiToDocument(registration, { epoch, updates }),
+    };
+    scope.assertCurrent();
+    document.assertCurrent();
+    const body = args[0] as { epoch?: unknown; entries?: unknown } | null;
+    return runtime.nativeUi.subscribe(document, body?.epoch, body?.entries);
   };
 }
 
@@ -96,5 +131,6 @@ export function wirePlugins(ports: PluginsServices) {
       },
     },
     getGhostsIpcService: () => ports.ghostsIpcService,
+    subscribePluginUi: createPluginUiSubscriber(ports),
   } satisfies Partial<HostAssemblySources>;
 }

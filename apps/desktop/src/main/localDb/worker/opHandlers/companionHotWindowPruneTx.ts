@@ -108,9 +108,8 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     }
     return false;
   };
-  const isMirroredCompanionRow = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
+  const isVisibleHotWindowRow = (row: { role: string; content: string; agentMeta: string | null }): boolean => {
     if (row.role !== 'user' && row.role !== 'assistant') return false;
-    if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX) || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) return false;
     const meta = parseObj(row.agentMeta) ?? {};
     if (row.role === 'assistant') {
       if (meta.samplingAttemptPending) return false;
@@ -137,15 +136,54 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     if (typed.includes('\uE200') || typed.includes('<|')) return false;
     return typed.trim().length > 0;
   };
-  const shouldPreserve = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
-    if (!isMirroredCompanionRow(row)) return true;
-    const body = parseObj(row.content);
-    if (!body) return false;
-    for (const field of ['images', 'files'] as const) {
-      const list = body[field];
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).size === 'number' && ((item as Record<string, unknown>).size as number) > maxAttachmentBytes) return true;
+  const isMirroredCompanionRow = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
+    if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX) || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) return false;
+    return isVisibleHotWindowRow(row);
+  };
+  const LOCAL_CARD_META_KEYS = [
+    'voiceCall',
+    'mcpApp',
+    'botAuthorization',
+    'botCollaboration',
+    'botTaskResults',
+    'botDirectMessage',
+    'cindyMakeCompletion',
+    'reviewRun',
+  ] as const;
+  const hasLocalStructuredCard = (row: { clientId: string; agentMeta: string | null }): boolean => {
+    if (row.clientId.startsWith('question-reply:')) return true;
+    const meta = parseObj(row.agentMeta);
+    if (!meta) return false;
+    return LOCAL_CARD_META_KEYS.some(key => {
+      const value = meta[key];
+      return value !== undefined && value !== null && value !== false;
+    });
+  };
+  const hasLocalMediaOrAttachment = (rawContent: string): boolean => {
+    if (
+      rawContent.includes('cindy-media://')
+      || rawContent.includes('xdt-file://')
+      || rawContent.includes('xdt-image://')
+      || rawContent.includes('xdt-video://')
+      || rawContent.includes('xdt-audio://')
+    ) {
+      return true;
+    }
+    const parsed = parseContent(rawContent);
+    if (hasAttachmentNames(parsed)) return true;
+    if (Array.isArray(parsed)) {
+      for (const block of parsed) {
+        if (!block || typeof block !== 'object') continue;
+        const blockType = (block as { type?: unknown }).type;
+        if (
+          blockType === 'image'
+          || blockType === 'document'
+          || blockType === 'file'
+          || blockType === 'audio'
+          || blockType === 'video'
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -158,19 +196,69 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
   return db.transaction(() => {
     const sessionRow = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1').get(sessionId) as { status: string } | undefined;
     if (!sessionRow || sessionRow.status === 'deleted') return empty('no_candidates');
-    const boundary = db.prepare("SELECT created_at AS createdAt FROM messages WHERE session_id = ? AND role IN ('context_rebuild', 'agent_switch') ORDER BY created_at DESC LIMIT 1")
-      .get(sessionId) as { createdAt: number } | undefined;
+    const boundary = db.prepare(
+      `SELECT created_at AS createdAt
+         FROM messages
+        WHERE session_id = ?
+          AND role IN ('context_rebuild', 'agent_switch')
+          AND role = 'context_rebuild'
+        ORDER BY created_at DESC
+        LIMIT 1`,
+    ).get(sessionId) as { createdAt: number } | undefined;
     if (!boundary) return empty('no_boundary');
-    const nth = db.prepare("SELECT created_at AS createdAt FROM messages WHERE session_id = ? AND role IN ('user', 'assistant') AND rewind_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?")
-      .get(sessionId, keepVisibleMessages - 1) as { createdAt: number } | undefined;
-    if (!nth) return empty('below_hot_window');
-    const pruneBeforeMs = Math.min(boundary.createdAt, keepAfterMs, nth.createdAt);
+
+    const visibleChunkSize = Math.min(500, Math.max(keepVisibleMessages, 128));
+    const selectVisibleFirst = db.prepare(
+      `SELECT id, role, content, agent_meta AS agentMeta, created_at AS createdAt
+         FROM messages
+        WHERE session_id = ?
+          AND role IN ('user', 'assistant')
+          AND rewind_at IS NULL
+        ORDER BY created_at DESC, +id DESC
+        LIMIT ?`,
+    );
+    const selectVisibleNext = db.prepare(
+      `SELECT id, role, content, agent_meta AS agentMeta, created_at AS createdAt
+         FROM messages
+        WHERE session_id = ?
+          AND role IN ('user', 'assistant')
+          AND rewind_at IS NULL
+          AND created_at <= ?
+          AND (created_at < ? OR (created_at = ? AND id < ?))
+        ORDER BY created_at DESC, +id DESC
+        LIMIT ?`,
+    );
+    let visibleCount = 0;
+    let hotWindowCutoffMs: number | undefined;
+    let descCursor: { createdAt: number; id: string } | null = null;
+    for (;;) {
+      const chunk = (
+        descCursor
+          ? selectVisibleNext.all(sessionId, descCursor.createdAt, descCursor.createdAt, descCursor.createdAt, descCursor.id, visibleChunkSize)
+          : selectVisibleFirst.all(sessionId, visibleChunkSize)
+      ) as Array<{ id: string; role: string; content: string; agentMeta: string | null; createdAt: number }>;
+      if (chunk.length === 0) break;
+      for (const candidate of chunk) {
+        if (!isVisibleHotWindowRow(candidate)) continue;
+        visibleCount += 1;
+        if (visibleCount === keepVisibleMessages) {
+          hotWindowCutoffMs = candidate.createdAt;
+          break;
+        }
+      }
+      if (hotWindowCutoffMs !== undefined || chunk.length < visibleChunkSize) break;
+      const last = chunk[chunk.length - 1]!;
+      descCursor = { createdAt: last.createdAt, id: last.id };
+    }
+    if (hotWindowCutoffMs === undefined) return empty('below_hot_window');
+
+    const pruneBeforeMs = Math.min(boundary.createdAt, keepAfterMs, hotWindowCutoffMs);
     if (minCreatedAt !== undefined && minCreatedAt >= pruneBeforeMs) return empty('no_candidates');
 
     const clauses = [
       'session_id = ?', 'created_at < ?', 'created_at <= ?', '(created_at < ? OR (created_at = ? AND id <= ?))',
       "role IN ('user', 'assistant')",
-      "NOT (role IN ('user', 'assistant') AND rewind_at IS NOT NULL)",
+      'rewind_at IS NULL',
     ];
     const params: unknown[] = [sessionId, pruneBeforeMs, mirrorCreatedAt, mirrorCreatedAt, mirrorCreatedAt, mirrorId];
     if (minCreatedAt !== undefined) { clauses.push('created_at >= ?'); params.push(minCreatedAt); }
@@ -180,9 +268,43 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     }
     params.push(batchSize);
     const rows = db.prepare(
-      `SELECT id, client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt FROM messages WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC, id ASC LIMIT ?`,
+      `SELECT id, client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt FROM messages WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC, +id ASC LIMIT ?`,
     ).all(...params) as Array<{ id: string; clientId: string; role: string; content: string; agentMeta: string | null; createdAt: number }>;
     if (rows.length === 0) return empty('no_candidates');
+
+    const protectedAnchorClientIds = new Set<string>();
+    if (tableExists('bot_session_links')) {
+      const threadPrefix = `dm-thread:${sessionId}:`;
+      const anchorRows = db.prepare(
+        `SELECT substr(route_key, ? + 1) AS anchorClientId
+           FROM bot_session_links
+          WHERE role = 'thread'
+            AND archived_at IS NULL
+            AND substr(route_key, 1, ?) = ?`,
+      ).all(threadPrefix.length, threadPrefix.length, threadPrefix) as Array<{ anchorClientId: string | null }>;
+      for (const anchor of anchorRows) {
+        if (anchor.anchorClientId) protectedAnchorClientIds.add(anchor.anchorClientId);
+      }
+    }
+
+    const mediaRefIds = new Set<string>();
+    if (tableExists('media_refs')) {
+      const candidateRefIds = [...new Set(rows.flatMap(row => [row.id, row.clientId]))];
+      if (candidateRefIds.length > 0) {
+        const refRows = db.prepare(
+          `SELECT ref_id AS refId FROM media_refs WHERE ref_kind = 'message' AND ref_id IN (${candidateRefIds.map(() => '?').join(', ')})`,
+        ).all(...candidateRefIds) as Array<{ refId: string }>;
+        for (const refRow of refRows) mediaRefIds.add(refRow.refId);
+      }
+    }
+
+    const shouldPreserve = (row: { id: string; clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
+      if (!isMirroredCompanionRow(row)) return true;
+      if (protectedAnchorClientIds.has(row.clientId)) return true;
+      if (mediaRefIds.has(row.id) || mediaRefIds.has(row.clientId)) return true;
+      if (hasLocalStructuredCard(row)) return true;
+      return hasLocalMediaOrAttachment(row.content);
+    };
 
     const toDelete = rows.filter(row => !shouldPreserve(row));
     let maxDeletedCreatedAt: number | null = null;
@@ -194,10 +316,6 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
           db.prepare(`INSERT OR IGNORE INTO deleted_chat_vector_rows (rowid) SELECT rowid FROM embedding_jobs WHERE source = 'chat' AND source_id IN (${q})`).run(...ids);
         }
         db.prepare(`DELETE FROM embedding_jobs WHERE source = 'chat' AND source_id IN (${q})`).run(...ids);
-      }
-      if (tableExists('media_refs')) {
-        const refIds = [...new Set(toDelete.flatMap(row => [row.id, row.clientId]))];
-        db.prepare(`DELETE FROM media_refs WHERE ref_kind = 'message' AND ref_id IN (${refIds.map(() => '?').join(', ')})`).run(...refIds);
       }
       db.prepare(`DELETE FROM messages WHERE session_id = ? AND id IN (${q})`).run(sessionId, ...ids);
       db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);

@@ -93,6 +93,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+    | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
@@ -193,7 +194,8 @@ type DeviceLink = ReturnType<typeof createHostDeviceLink>;
 type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
   captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
-};
+} & Partial<Pick<DeviceLink,
+  'canAuthorize' | 'getRemoteLinkCloseEpoch' | 'invokeRemoteAgent' | 'listAccountDevices' | 'invokeGuardedProviderCatalog'>>;
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
 type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
@@ -383,6 +385,9 @@ export function createLiveRuntimePorts(source: {
         } }),
       } });
       return () => { check(); return c.instance.answerPluginCall(caller, session, original, scoped); };
+    },
+    readPluginInteractionSources() {
+      return { device: source.device(), gateway: source.gateway() };
     },
     captureWorktreeProtection() {
       const c = capture(source.protection, () => {});

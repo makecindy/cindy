@@ -993,6 +993,8 @@ export class ExecutorWorkspace {
       wordStart: number;
       escaped: boolean;
       inBacktick: boolean;
+      nestedBacktick: boolean;
+      payloadScript: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
     };
@@ -1084,24 +1086,33 @@ export class ExecutorWorkspace {
           state.quote = 'single';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single') {
           if (char === '\\' || char === '\x60') {
+            if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
             state.shellPayload = false;
             if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
               || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
@@ -1123,6 +1134,7 @@ export class ExecutorWorkspace {
             || (dialect === 'cmd' && (char === '%' || char === '!'))) {
             state.shellPayload = false;
             state.opaqueNested = true;
+            if (dialect === 'bash' && char === '\x60') state.nestedBacktick = !state.nestedBacktick;
           } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
@@ -1139,6 +1151,8 @@ export class ExecutorWorkspace {
       wordStart: 0,
       escaped: false,
       inBacktick: false,
+      nestedBacktick: false,
+      payloadScript: false,
       shellPayload: false,
       opaqueNested: false,
     };
@@ -1161,6 +1175,8 @@ export class ExecutorWorkspace {
         wordStart: 0,
         escaped: false,
         inBacktick: false,
+        nestedBacktick: false,
+        payloadScript: false,
         shellPayload: false,
         opaqueNested: false,
       };
@@ -1253,10 +1269,14 @@ export class ExecutorWorkspace {
         }
         return pos >= text.length && inner === 'none';
       };
+      const closesNestedBacktick = (nextIndex: number): boolean =>
+        stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
       if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
         if (nestedWordEnd(text, index + 1, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
         return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
+      if (closesNestedBacktick(index) && isOuterBoundary(index + 1)) return isSafeNestedTarget(aliasTo, false);
       if (stateAtStart.opaqueNested) return false;
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);

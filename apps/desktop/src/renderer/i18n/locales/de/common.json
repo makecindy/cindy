@@ -1617,6 +1617,8 @@
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
     "standbyDragHint": "Fehlt {{app}}? Ziehe die App aus dem Hinweisfenster oder dem Finder in die Berechtigungsliste der Systemeinstellungen und aktiviere sie.",
     "revealCurrentApp": "{{app}} im Finder zeigen",
+    "listedAs": "In den Systemeinstellungen suchen nach",
+    "revealInFinder": "Im Finder zeigen",
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
@@ -14640,7 +14642,8 @@
         "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
         "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
         "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
-        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+        "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -19217,6 +19220,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "piRetryContextUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte nicht bestätigen, dass genügend Kontextplatz für den erneuten Versuch der unvollständigen Antwort vorhanden ist. Komprimiere die aktuelle Aufgabe oder fahre in einer neuen Aufgabe fort.",
       "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
       "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",

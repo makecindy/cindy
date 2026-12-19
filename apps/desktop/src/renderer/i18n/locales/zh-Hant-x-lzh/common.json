@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
     "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
+    "listedAs": "於系統設定中尋",
+    "revealInFinder": "於 Finder 中顯示",
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
@@ -14571,7 +14573,8 @@
         "chatModeSwitchedToTopic": "自此始行話題之制",
         "chatModeSwitchedToStandard": "自此復歸常言",
         "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
-        "chatModeSwitchedToStandardBy": "{{name}} 復歸常言"
+        "chatModeSwitchedToStandardBy": "{{name}} 復歸常言",
+        "openOriginalSession": "覽原敘"
       },
       "notice": {
         "memberJoined": "{{name}}入群議",
@@ -19140,6 +19143,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "piRetryContextUnavailable": "此信未發。Pi 未能確知重試未竟之復所需上下文之空間。請壓縮此任務，或另啟任務續之。",
       "claudeSessionLoginMismatch": "今所登入者不可續此 Claude Code 差事。請復用初建時之帳號或 API 金鑰，或另開差事。",
       "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",

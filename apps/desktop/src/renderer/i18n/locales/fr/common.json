@@ -1636,6 +1636,8 @@
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
     "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
+    "listedAs": "Dans Réglages Système, cherchez",
+    "revealInFinder": "Afficher dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
@@ -14764,7 +14766,8 @@
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
-        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+        "openOriginalSession": "Voir la conversation d'origine"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -19405,6 +19408,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "piRetryContextUnavailable": "Message non envoyé. Pi n’a pas pu confirmer suffisamment d’espace de contexte pour réessayer la réponse incomplète. Compactez la tâche ou continuez dans une nouvelle tâche.",
       "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",

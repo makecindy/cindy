@@ -285,6 +285,13 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - Desktop 查看端只在开关开启且建链回执声明 `view-package-v1` 时协商代码包。校验完整包后按执行设备、安装版本、入口及摘要复用内存缓存，并为每个 View 单独请求挂载许可。每个 View 沿用独立来源和既有帧校验；关闭、断链或宿主拒绝后不再提供该 View 的文件。原有单文件请求和未协商时的提示沿用旧行为。
 - 手机查看端仅在实验开关开启、现有原生文件清单接口可用并且链路协商成功时声明代码包支持。包块、校验与每个 View 的挂载复核沿用电脑端流程。手机在私有缓存为每个 View 生成独立文件清单，保留原路径，关闭或链路失效后停止服务。旧原生端不协商代码包，插件视图提示在电脑上打开。
 
+## 插件交互视图远程文件
+
+- 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。同账号查看端仅在插件卡片的 `open` 请求追加 `files: 1`；旧执行端的 `open` 校验会丢弃未知字段，按原样返回 `MCP_APP_FILES_LOCAL_ONLY`。`open-session` 为严格校验，不追加该字段。
+- 新执行端仅在同账号、插件卡片、调用方已声明 `files: 1` 且本机具备插件文件读取能力时，为该 View 建立文件授权并在文档上返回 `files: 1`。`resource_link` 的 `_meta["cindy/file"].url` 与本机同格式：`cindy-mcp-app://<viewId>-view/__cindy/files/<token>`；CSP 的 `connect-src` 追加 `'self' data:`。
+- `file-read` 携带 `viewId`、`token` 和按 192 KiB 对齐的 `offset`，返回 `{ offset, size, mimeType, data }`，`data` 为该块 Base64，末块可短于 192 KiB。每次读取都按设备、任务、owner、View 与插件实例复核授权；非同账号调用返回 `MCP_APP_OWNER_ONLY`，块结果不进执行端完成缓存，查看端以 `noResultCache` 发送。
+- remote daemon 代理的连接会去掉 `files` 并拒绝 `file-read`，保持原提示。旧查看端不发送 `files: 1`，行为不变；新查看端连接旧执行端时收不到 `files: 1`，沿用原提示。
+
 ## Android 16 实时更新（Live Updates）与进行中任务摘要
 
 - `HostTaskActivity`（`PUT /api/device-link/task-activity` 与前台 `agent-island:task-activity` 快照）追加可选字段 `ongoingSelected?: { sessionId: string; title: string; status: 'attention' | 'running' } | null`。仅在存在未读终态同时仍有运行中任务（`waitingCount === 0 && unreadCount > 0 && runningCount > 0`）时由 Desktop 与 Node Host 附带，用于 Android 16 仅展示进行中任务的 Live Updates 指向真实运行中的任务。旧宿主不发该字段时，服务端与手机端在 `runningCount > 0` 下自然回退为通用运行中摘要；旧服务端忽略该未知字段。
