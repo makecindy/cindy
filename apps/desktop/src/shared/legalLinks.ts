@@ -18,6 +18,9 @@ const GLOBAL_LEGAL_LINKS: LegalLinks = {
   giftCardTerms: 'https://cindy.app/gift-card-terms',
 };
 
-export const LEGAL_LINKS: LegalLinks =
-  CURRENT_CINDY_REGION === 'global' ? GLOBAL_LEGAL_LINKS : CN_LEGAL_LINKS;
+export function legalLinksForRegion(region: typeof CURRENT_CINDY_REGION): LegalLinks {
+  return region === 'global' ? GLOBAL_LEGAL_LINKS : CN_LEGAL_LINKS;
+}
+
+export const LEGAL_LINKS = legalLinksForRegion(CURRENT_CINDY_REGION);
 

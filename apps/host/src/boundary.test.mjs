@@ -407,6 +407,59 @@ test('personal CLI login chooses in a TTY and gives a method code outside one', 
   assert.equal(explicit.method, 'apple', 'existing non-interactive --method scripts still work');
 });
 
+test('CLI selects SMS in a terminal and commits the verified Host identity without printing secrets', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, 443);
+  const { CindyAuthClient, SIGNUP_CONFIRMATION_CAPABILITY } = await import('@cindy/auth-client');
+  const { AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const requests = [];
+  const membership = { id: 'member-sms', kind: 'personal', role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
+  const createAuthClient = options => new CindyAuthClient({ ...options, fetch: async (url, init) => {
+    const route = new URL(url).pathname;
+    requests.push([route, init.body && JSON.parse(init.body)]);
+    if (route === '/api/auth/providers') return Response.json({ region: options.region, attribution: 'phone',
+      phone: true, social: ['wechat'], email: false });
+    if (route === '/api/auth/phone/request-code') return Response.json({ status: 'sent' });
+    if (route === '/api/auth/phone/verify-code') return Response.json({ status: 'ok', accessToken: 'sms-access',
+      refreshToken: 'sms-refresh', membership });
+    throw new Error('Unexpected request');
+  } });
+  const stdin = new PassThrough();
+  const stdoutStream = new PassThrough();
+  stdin.isTTY = stdoutStream.isTTY = true;
+  stdin.setRawMode = enabled => { stdin.isRaw = enabled; };
+  const lines = [];
+  stdoutStream.on('data', chunk => {
+    const text = chunk.toString();
+    lines.push(text);
+    if (text.includes('Select a method')) queueMicrotask(() => stdin.write('2\r'));
+    if (text.includes('Phone number (hidden')) queueMicrotask(() => stdin.write('13800000000\r'));
+    if (text.includes('SMS code (hidden')) queueMicrotask(() => stdin.write('012345\r'));
+  });
+  for (const argument of ['--code=012345', '--phone=13800000000']) {
+    await assert.rejects(login({ createAuthClient }, undefined, ['--method=phone', argument]), error => {
+      assert.match(error.message, /only at the prompts/);
+      assert.doesNotMatch(error.message, /012345|13800000000/);
+      return true;
+    });
+  }
+  assert.equal(requests.length, 0);
+  for (const args of [[], ['--method=phone']]) {
+    const result = await login({ createAuthClient }, line => lines.push(line), args, { stdin, stdoutStream });
+    assert.equal(result.method, 'phone');
+    assert.deepEqual(requests.map(([route]) => route), ['/api/auth/providers', '/api/auth/phone/request-code', '/api/auth/phone/verify-code']);
+    assert.deepEqual(requests[1][1], { phone: '13800000000' });
+    const saved = JSON.parse(records.get(AUTH_SESSION_KEY));
+    assert.equal(saved.refreshToken, 'sms-refresh');
+    assert.ok(records.has(AUTH_ACCOUNT_VAULT_KEY));
+    assert.deepEqual(requests[2][1], { phone: '13800000000', code: '012345', clientType: 'desktop',
+      deviceId: saved.hostDeviceId, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY] });
+    requests.length = 0;
+  }
+  assert.match(lines.join(''), /--method=phone/);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800000000|012345|sms-access|sms-refresh|authorize\?/);
+});
+
 test('enterprise login uses the discovered realm once and respects an explicit region', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const cn = await fakeLoginAuth({ region: 'cn', discoveryStatus: 200 });

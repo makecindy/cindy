@@ -8,9 +8,10 @@ import { createInterface } from 'node:readline/promises';
 
 
 
-import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRecord } from '@cindy/auth-client';
+import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRecord, SIGNUP_CONFIRMATION_CAPABILITY } from '@cindy/auth-client';
 
 import { readAuthEndpoints } from './auth/endpoints.mjs';
+import { signInByPhone } from './auth/phone-login.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
@@ -82,6 +83,10 @@ export class LoginMethodRequiredError extends Error {
 async function choosePersonalLoginMethod(methods, io, out) {
   out('Choose how to sign in:');
   methods.forEach((method, index) => {
+    if (method === 'phone') {
+      out(`  ${index + 1}. Continue with a phone number and SMS code in this terminal. (--method=phone)`);
+      return;
+    }
     out(`  ${index + 1}. Continue with ${PERSONAL_PROVIDER_NAMES[method] ?? method} — Complete verification in your browser. (--method=${method})`);
   });
   const input = io.stdin ?? process.stdin;
@@ -118,7 +123,13 @@ export function parseLoginArgs(argv) {
   if (region !== undefined && region !== 'cn' && region !== 'global') {
     throw new Error('Use --region=cn or --region=global.');
   }
-  const methodArg = argv.find((arg) => arg.startsWith('--method='))?.split('=')[1];
+  if (argv.some(arg => /^--(?:phone|sms|code|otp|sms-code)(?:=|$)/.test(arg))) {
+    throw new Error('Use --method=phone and enter the phone number and SMS code only at the prompts.');
+  }
+  const methodArg = argv.find((arg) => arg.startsWith('--method='))?.slice('--method='.length);
+  if (methodArg === 'phone' && argv.includes('--cloud-guest')) {
+    throw new Error('Phone sign-in cannot be used with --cloud-guest.');
+  }
   return { region, method: methodArg };
 }
 
@@ -160,7 +171,12 @@ export async function runLoginCommand(argv, io = {}) {
       clientType: 'desktop',
       fetch: (input, init) => hostAuthFetch(input, init),
     };
-    return { endpoints, client: deps.createAuthClient ? deps.createAuthClient(options) : new CindyAuthClient(options) };
+    const createClient = deps.createAuthClient ?? (config => new CindyAuthClient(config));
+    return {
+      endpoints,
+      client: createClient(options),
+      createPhoneClient: () => createClient({ ...options, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY] }),
+    };
   };
   let region = explicitRegion ?? resolveHostRegion();
   let realm;
@@ -217,7 +233,12 @@ export async function runLoginCommand(argv, io = {}) {
       throw new Error('Cloud guest enrollment has already been used. Run cindy-host login to sign in to this profile.');
     cloudGuest = { guest, grant: await cloudGuestAuthorization(guest, deviceId, endpoints.authApiBaseUrl, guestStore, hostAuthFetch) };
   }
+  const input = io.stdin ?? process.stdin;
+  const output = io.stdoutStream ?? process.stdout;
   const result = await runHostLogin({
+    phoneLogin: method === 'phone' || (input.isTTY && output.isTTY)
+      ? () => signInByPhone(realm.createPhoneClient(), region, input, output)
+      : undefined,
     cloudGuest,
     organization,
     organizationDiscovery,
