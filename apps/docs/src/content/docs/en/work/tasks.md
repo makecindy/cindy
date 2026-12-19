@@ -7,6 +7,13 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/BulkSettingsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkSessionSettings.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/state/newMakerDraft.ts"
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -24,6 +31,7 @@ sources:
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -43,9 +51,10 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-18
+verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -59,13 +68,19 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 - **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
 - **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
 
-The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default until you choose a mode for the project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
+In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are unavailable, check that the cindy-github plugin is installed, enabled and authorized.
+
+When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.
+
+The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default for a repository root until you choose a mode for that project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
 
-You can select **Done** in your phone’s inbox while disconnected from the computer. If the session has new activity when you reconnect, Cindy keeps it open and briefly shows a notice at the bottom of the list. For multiple sessions, the notice shows the total. Review the updates and select **Done** again if you’re finished.
+In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
+
+You can also tap **Done** while disconnected. When you reconnect, Cindy keeps sessions with new activity open. If several sessions have updates, the notice shows the total.
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 
@@ -143,3 +158,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Pin a buddy
+
+Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

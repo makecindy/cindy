@@ -158,6 +158,36 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(checks).toEqual(['alice', 'alice', 'alice', undefined]);
   });
 
+  it('propagates relay 30d token limit denials and treats memberTokenLimit as restricted', async () => {
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => ({ providerId: 'spark', memberId: 'alice' }),
+      ownerAllowed: () => true,
+      providerAllowed: () => true,
+      modelAccess: {
+        allows: () => true,
+        read: () => ({ models: null, providerModels: null, memberTokenLimit: { enabled: true } }),
+      },
+    });
+    const guest = await binder({
+      kind: 'claude-code',
+      hostSessionId: 'guest-token-limit',
+      sessionId: 'guest-task-limit',
+      providerId: 'spark',
+      controller: providerShareGuestPeer('share', 'alice', 'phone'),
+      isCurrent: () => true,
+      relayModelAccess: {
+        models: ['opus', 'sonnet'],
+        allows: async () => {
+          throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] limit reached');
+        },
+      },
+    });
+    expect(await guest!.allowsModel!('opus')).toBe(false);
+    expect(guest!.modelDenial?.('opus')?.code).toBe('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+    guest?.release();
+  });
+
   it('pins each concurrent delegated task to its own local provider and model', async () => {
     const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
     const taskProviders = new Map([['task-spark', 'spark'], ['task-xd', 'xd']]);

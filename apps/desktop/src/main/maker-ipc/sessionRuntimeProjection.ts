@@ -236,6 +236,7 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
 }
 
 export interface SessionRuntimeCleanupPorts {
+  cancelDeferredQuietArchive(sessionId: string): void;
   forgetPendingModelSelection?: (sessionId: string) => void;
   cancelPendingRemoteStart(sessionId: string): void;
   cancelWorktreeProvisioning?(sessionId: string): void;
@@ -248,6 +249,7 @@ export interface SessionRuntimeCleanupPorts {
 export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): (sessionId: string) => void {
   const { cancelPendingRemoteStart, broadcastSessionRuntimeProjection, log } = ports;
   return (sessionId) => {
+    ports.cancelDeferredQuietArchive(sessionId);
     cancelPendingRemoteStart(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);

@@ -45,6 +45,8 @@
     "alwaysAllow": "Für diese Aufgabe immer erlauben",
     "alwaysAllowAccessibility": "Berechtigungsanfragen in dieser Aufgabe immer erlauben",
     "alwaysAllowConfirm": "Erlaubnis für diese Aufgabe bestätigen",
+    "alwaysAllowForgePlugin": "Immer erlauben",
+    "alwaysAllowForgePluginAccessibility": "Installation und Aktualisierung dieses lokal entwickelten Plugins immer erlauben",
     "allowOnce": "Einmal erlauben",
     "allowOnceAccessibility": "Berechtigungsanfrage einmal erlauben",
     "allowOnceConfirm": "Einmalige Erlaubnis bestätigen",

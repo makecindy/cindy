@@ -92,6 +92,14 @@ test('while held, an install consent can be declined but not accepted; a plugin 
   const answer = (path, confirmed) => invoke(path, { requestId: 'request', confirmed }, { caller: 'device:test' });
   await assert.rejects(answer('/api/ghosts/install-consent/resolve', true), isHeldRefusal);
   assert.deepEqual(calls, [], 'the acceptance reached no handler');
+  const resolved = [];
+  const cancel = await invoke('/api/ghosts/install-consent/resolve', { requestId: 'request', cancel: true }, {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  });
+  assert.deepEqual(cancel, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'request', undefined, true]]);
   assert.equal((await answer('/api/ghosts/install-consent/resolve', false)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', true)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', false)).status, 200);

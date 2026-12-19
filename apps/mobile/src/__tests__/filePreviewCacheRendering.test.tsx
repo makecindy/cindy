@@ -56,6 +56,7 @@ vi.mock('expo-router', () => {
     },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
+    useNavigation: () => router,
     useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
@@ -477,3 +478,13 @@ vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+it('keeps images between documents and videos when browsing from a document', async () => {
+  const mixed = ['a.txt', 'b.png', 'c.mp4'].map(name => ({ ...entries[0], name, relPath: name }));
+  state.params.relPath = 'a.txt';
+  storeCachedListing(state.scope, '/repo', '', mixed);
+  await open(false);
+  expect(state.pager.data.map((item: {name: string}) => item.name)).toEqual(['a.txt', 'b.png', 'c.mp4']);
+  await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+  expect(state.pager.initialScrollIndex).toBe(1);
+});

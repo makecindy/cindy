@@ -354,6 +354,9 @@ describe('mobile native boundary contracts', () => {
     );
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
@@ -368,6 +371,7 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
@@ -535,6 +539,23 @@ describe('persistent native history ownership', () => {
     if (!ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
+  });
+  it('mounts plugin shortcut overlays above the resident message surface and composer', () => {
+    const raw = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const source = ts.createSourceFile('session.tsx', raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const overlays: ts.JsxExpression[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isJsxExpression(node) && node.expression?.getText(source) === 'taskPlugins.overlay') overlays.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(overlays).toHaveLength(1);
+    const parent = overlays[0]!.parent;
+    expect(ts.isJsxElement(parent)).toBe(true);
+    if (!ts.isJsxElement(parent)) return;
+    expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
+    expect(parent.openingElement.attributes.properties).toHaveLength(0);
+    expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
   });
   it('keeps the persistent sidebar on the shared list below its native host', () => {
     const home = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');

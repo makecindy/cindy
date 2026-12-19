@@ -121,6 +121,7 @@ interface StoredPlan {
   senderId: number;
   expiresAt: number;
   applying: boolean;
+  authorize?: (planId: string) => Promise<void>;
   scope?: SetupActionScope;
 }
 
@@ -181,8 +182,13 @@ function setupError(code: Parameters<typeof createIpcError>[0], message: string)
   throw createIpcError(code, message);
 }
 
-export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
-  const plans = new Map<string, StoredPlan>();
+type Reader = Pick<SetupMigrationServiceDeps, 'now' | 'ownerKey' | 'listDevices' | 'invokeRemote'
+  | 'readState' | 'legacyMigrated' | 'looksNew'> & (
+    Pick<SetupMigrationServiceDeps, 'updateState' | 'writeState'> |
+    Required<Pick<SetupMigrationServiceDeps, 'updateState'>>
+  );
+
+export function createSetupMigrationReader(deps: Reader) {
   const snapshotCache = new Map<string, { owner: string; snapshot: SetupSnapshot; expiresAt: number }>();
 
   const requireOwner = (): string => {
@@ -200,7 +206,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     if (deps.updateState) await deps.updateState(edit, check);
     else {
       const next = edit(deps.readState());
-      if (next) await deps.writeState(next);
+      if (next && 'writeState' in deps) await deps.writeState(next);
     }
   }
 
@@ -222,18 +228,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     snapshotCache.delete(deviceId);
     if (!entry || entry.owner !== owner || entry.expiresAt <= deps.now()) return null;
     return entry.snapshot;
-  };
-
-  const prune = () => {
-    const now = deps.now();
-    for (const [id, stored] of plans) {
-      if (stored.expiresAt <= now && !stored.applying) plans.delete(id);
-    }
-    while (plans.size > MAX_PLANS) {
-      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying);
-      if (!oldest) break;
-      plans.delete(oldest[0]);
-    }
   };
 
   async function readSnapshot(deviceId: string, check?: () => void): Promise<SetupSnapshot> {
@@ -279,12 +273,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       });
   }
 
-  async function preview(
-    deviceId: string,
-    senderId: number,
-    options?: { forceRefresh?: boolean },
-    scope?: SetupActionScope,
-  ): Promise<SetupMigrationPlan> {
+  async function readPreview(deviceId: string, options?: { forceRefresh?: boolean }, scope?: SetupActionScope) {
     const owner = requireOwner();
     const device = (await deps.listDevices()).find(
       (candidate) => candidate.deviceId === deviceId && isSetupMigrationSourceCandidate(candidate),
@@ -299,191 +288,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const cached = options?.forceRefresh ? null : consumeCachedSnapshot(deviceId, owner);
     const snapshot = cached ?? (await readSnapshot(deviceId, check));
     check();
-    const installable = snapshot.plugins.filter((plugin) => plugin.pluginId !== null);
-    const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
-      deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
-      deps.marketNames().catch(() => new Set<string>()),
-      deps.localSkills().catch(() => new Map<string, { enabled: boolean }>()),
-      deps.mcpIds().catch(() => new Set<string>()),
-      deps.providerIds().catch(() => new Set<string>()),
-      deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),
-      snapshot.sshHosts.length > 0
-        ? deps.sshHostIds().catch(() => new Set(snapshot.sshHosts.map((host) => host.id)))
-        : Promise.resolve(new Set<string>()),
-      deps.connectedBuiltinOAuthIds?.().catch(() => new Set<string>()) ?? Promise.resolve(new Set<string>()),
-    ]);
-    check();
-    let builtinKeys: ReadonlySet<string>;
-    try {
-      builtinKeys = deps.builtinKeys();
-    } catch {
-      builtinKeys = new Set(snapshot.hints.builtinKeys);
-    }
-    let pluginSecretsComplete: ReadonlySet<string>;
-    try {
-      pluginSecretsComplete = deps.pluginSecretsComplete?.() ?? new Set<string>();
-    } catch {
-      pluginSecretsComplete = new Set<string>();
-    }
-    if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
-    const settings = deps.settingsGroups.map((group) => {
-      let customized: Record<string, unknown> = {};
-      try {
-        customized = group.settings.readCustomized();
-      } catch {
-        customized = {};
-      }
-      return { id: group.id, platforms: group.platforms, samePlatformOnly: group.samePlatformOnly, customized };
-    });
-    const planId = randomUUID();
-    const plan = buildSetupPlan({
-      planId,
-      now: deps.now(),
-      platform: deps.platform,
-      source: { deviceId, name: device.name },
-      snapshot,
-      ghosts: deps.targetGhosts(),
-      catalog,
-      marketNames,
-      localSkills,
-      settings,
-      mcpIds,
-      providerIds,
-      builtinTools,
-      access: deps.access(),
-      builtinKeys,
-      pluginSecretsComplete,
-      sshHostIds,
-      connectedBuiltinOAuthIds,
-    });
-    prune();
-    check();
-    plans.set(planId, {
-      scope,
-      plan,
-      snapshot,
-      owner,
-      senderId,
-      expiresAt: deps.now() + PLAN_TTL_MS,
-      applying: false,
-    });
-    prune();
-    return plan;
-  }
-
-  async function apply(
-    request: SetupMigrationApplyRequest,
-    senderId: number,
-    windowPrompt: GhostInstallConsentPrompt,
-    emit: (progress: SetupMigrationProgress) => void,
-  ): Promise<SetupMigrationApplyResponse> {
-    const owner = requireOwner();
-    const stored = plans.get(request.planId);
-    if (
-      !stored ||
-      stored.owner !== owner ||
-      stored.senderId !== senderId ||
-      stored.expiresAt <= deps.now()
-    ) {
-      setupError('SETUP_PLAN_EXPIRED', 'Read the other computer again before applying');
-    }
-    stored.scope?.assertCurrent();
-    if (stored.applying) setupError('PRECONDITION_FAILED', 'This setup is already being applied');
-    const known = new Set(planKeys(stored.plan));
-    const keys = new Set(request.keys.filter((key) => known.has(key)));
-    const consentKeys = new Set(
-      stored.plan.plugins.filter((item) => item.consent && keys.has(item.key)).map((item) => item.key),
-    );
-    const approvedPluginKeys = new Set(request.approvedPluginKeys.filter((key) => consentKeys.has(key)));
-    stored.applying = true;
-    try {
-      const result = await applySetupPlan(
-        { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit },
-        {
-          ...deps.apply,
-          transfer: deps.transfer(stored.plan.source.deviceId),
-          windowPrompt,
-          settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
-            ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
-          assertCurrent: () => {
-            stored.scope?.assertCurrent();
-            if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
-          },
-        },
-      );
-      const current = deps.ownerKey() === owner ? deps.readState() : null;
-      const priorChecklist =
-        current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
-          ? current.lastRun.checklist
-          : [];
-      const succeededKeys = new Set(
-        result.results.filter((entry) => entry.outcome === 'done').map((entry) => entry.key),
-      );
-      const mergedInput: SetupMigrationChecklistItem[] = [];
-      const seenIds = new Set<string>();
-      for (const item of result.checklist) {
-        const prior = priorChecklist.find((candidate) => candidate.id === item.id);
-        mergedInput.push(prior?.done && !item.done && !item.sshAddedUnverified ? { ...item, done: true } : item);
-        seenIds.add(item.id);
-      }
-      for (const prior of priorChecklist) {
-        if (seenIds.has(prior.id)) continue;
-        if (prior.kind === 'ssh-host' && prior.ref && succeededKeys.has(`ssh:${prior.ref}`)) continue;
-        if (prior.kind === 'skill-manual' && prior.ref && succeededKeys.has(`skill:${prior.ref}`)) continue;
-        mergedInput.push(prior);
-        seenIds.add(prior.id);
-      }
-      const checklist = await evaluateChecklist(mergedInput);
-      if (deps.ownerKey() === owner && current) {
-        await deps.writeState({
-          ...current,
-          pendingMigrationOffer: false,
-          lastRun: {
-            sourceDeviceId: stored.plan.source.deviceId,
-            sourceName: stored.plan.source.name,
-            finishedAt: deps.now(),
-            checklist,
-          },
-        });
-      }
-      return { ...result, checklist };
-    } finally {
-      stored.applying = false;
-      plans.delete(request.planId);
-    }
-  }
-
-  async function evaluateChecklist(
-    items: readonly SetupMigrationChecklistItem[],
-  ): Promise<SetupMigrationChecklistItem[]> {
-    if (items.length === 0 || items.every((item) => item.done)) return [...items];
-    const check = deps.createChecklistDoneChecker?.() ?? deps.checklistItemDone;
-    return Promise.all(
-      items.map(async (item) => {
-        if (item.done) return item;
-        try {
-          return (await check(item)) === true ? { ...item, done: true } : item;
-        } catch {
-          return item;
-        }
-      }),
-    );
-  }
-
-  async function state(): Promise<SetupMigrationState> {
-    if (!deps.ownerKey()) return { lastRun: null };
-    const persisted = deps.readState();
-    const lastRun = persisted.lastRun
-      ? {
-          sourceName: persisted.lastRun.sourceName,
-          finishedAt: persisted.lastRun.finishedAt,
-          checklist: await evaluateChecklist(persisted.lastRun.checklist),
-        }
-      : null;
-    return {
-      lastRun,
-      ...(persisted.pendingMigrationOffer === true && !lastRun ? { pendingMigrationOffer: true } : {}),
-    };
+    return { device, snapshot, owner };
   }
 
   async function probeOtherComputers(owner: string, check?: () => void): Promise<{
@@ -635,11 +440,247 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return selected.answer.then(answer => { if (selected.committed) committed?.(); return answer; });
   }
 
+  return { firstRunGuide, sources, readPreview, requireOwner, requireCurrent, updateState,
+    invalidateGuide() { dismissRevision++; } };
+}
+
+export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
+  const { firstRunGuide, sources, readPreview, requireOwner, requireCurrent, updateState, invalidateGuide } =
+    createSetupMigrationReader(deps);
+  const plans = new Map<string, StoredPlan>();
+
+  const prune = () => {
+    const now = deps.now();
+    for (const [id, stored] of plans) {
+      if (stored.expiresAt <= now && !stored.applying) plans.delete(id);
+    }
+    while (plans.size > MAX_PLANS) {
+      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying);
+      if (!oldest) break;
+      plans.delete(oldest[0]);
+    }
+  };
+
+  async function preview(
+    deviceId: string,
+    senderId: number,
+    options?: { forceRefresh?: boolean },
+    scope?: SetupActionScope,
+  ): Promise<SetupMigrationPlan> {
+    const { device, snapshot, owner } = await readPreview(deviceId, options, scope);
+    return buildPreview(device, snapshot, owner, senderId, scope);
+  }
+
+  async function buildPreview(device: Pick<SetupDeviceFact, 'deviceId' | 'name'>, snapshot: SetupSnapshot,
+    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
+    const check = () => requireCurrent(owner, scope?.assertCurrent);
+    check();
+    const { deviceId } = device;
+    const installable = snapshot.plugins.filter((plugin) => plugin.pluginId !== null);
+    const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
+      deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
+      deps.marketNames().catch(() => new Set<string>()),
+      deps.localSkills().catch(() => new Map<string, { enabled: boolean }>()),
+      deps.mcpIds().catch(() => new Set<string>()),
+      deps.providerIds().catch(() => new Set<string>()),
+      deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),
+      snapshot.sshHosts.length > 0
+        ? deps.sshHostIds().catch(() => new Set(snapshot.sshHosts.map((host) => host.id)))
+        : Promise.resolve(new Set<string>()),
+      deps.connectedBuiltinOAuthIds?.().catch(() => new Set<string>()) ?? Promise.resolve(new Set<string>()),
+    ]);
+    check();
+    let builtinKeys: ReadonlySet<string>;
+    try {
+      builtinKeys = deps.builtinKeys();
+    } catch {
+      builtinKeys = new Set(snapshot.hints.builtinKeys);
+    }
+    let pluginSecretsComplete: ReadonlySet<string>;
+    try {
+      pluginSecretsComplete = deps.pluginSecretsComplete?.() ?? new Set<string>();
+    } catch {
+      pluginSecretsComplete = new Set<string>();
+    }
+    if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
+    const settings = deps.settingsGroups.map((group) => {
+      let customized: Record<string, unknown> = {};
+      try {
+        customized = group.settings.readCustomized();
+      } catch {
+        customized = {};
+      }
+      return { id: group.id, platforms: group.platforms, samePlatformOnly: group.samePlatformOnly, customized };
+    });
+    const planId = randomUUID();
+    const plan = buildSetupPlan({
+      planId,
+      now: deps.now(),
+      platform: deps.platform,
+      source: { deviceId, name: device.name },
+      snapshot,
+      ghosts: deps.targetGhosts(),
+      catalog,
+      marketNames,
+      localSkills,
+      settings,
+      mcpIds,
+      providerIds,
+      builtinTools,
+      access: deps.access(),
+      builtinKeys,
+      pluginSecretsComplete,
+      sshHostIds,
+      connectedBuiltinOAuthIds,
+    });
+    prune();
+    check();
+    plans.set(planId, {
+      scope, authorize,
+      plan,
+      snapshot,
+      owner,
+      senderId,
+      expiresAt: deps.now() + PLAN_TTL_MS,
+      applying: false,
+    });
+    prune();
+    return plan;
+  }
+
+  async function apply(
+    request: SetupMigrationApplyRequest,
+    senderId: number,
+    windowPrompt: GhostInstallConsentPrompt,
+    emit: (progress: SetupMigrationProgress) => void,
+  ): Promise<SetupMigrationApplyResponse> {
+    const owner = requireOwner();
+    const stored = plans.get(request.planId);
+    if (
+      !stored ||
+      stored.owner !== owner ||
+      stored.senderId !== senderId ||
+      stored.expiresAt <= deps.now()
+    ) {
+      setupError('SETUP_PLAN_EXPIRED', 'Read the other computer again before applying');
+    }
+    stored.scope?.assertCurrent();
+    if (stored.applying) setupError('PRECONDITION_FAILED', 'This setup is already being applied');
+    const known = new Set(planKeys(stored.plan));
+    const keys = new Set(request.keys.filter((key) => known.has(key)));
+    const consentKeys = new Set(
+      stored.plan.plugins.filter((item) => item.consent && keys.has(item.key)).map((item) => item.key),
+    );
+    const approvedPluginKeys = new Set(request.approvedPluginKeys.filter((key) => consentKeys.has(key)));
+    stored.applying = true;
+    try {
+      if (stored.authorize) {
+        await stored.authorize(request.planId);
+        requireCurrent(owner, stored.scope?.assertCurrent);
+        if (stored.expiresAt <= deps.now()) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+      }
+      const result = await applySetupPlan(
+        { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit: progress => {
+          if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
+          emit(progress);
+        } },
+        {
+          ...deps.apply,
+          transfer: deps.transfer(stored.plan.source.deviceId),
+          windowPrompt,
+          settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
+            ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
+          assertCurrent: () => {
+            stored.scope?.assertCurrent();
+            if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
+          },
+        },
+      );
+      const current = deps.ownerKey() === owner ? deps.readState() : null;
+      const priorChecklist =
+        current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
+          ? current.lastRun.checklist
+          : [];
+      const succeededKeys = new Set(
+        result.results.filter((entry) => entry.outcome === 'done').map((entry) => entry.key),
+      );
+      const mergedInput: SetupMigrationChecklistItem[] = [];
+      const seenIds = new Set<string>();
+      for (const item of result.checklist) {
+        const prior = priorChecklist.find((candidate) => candidate.id === item.id);
+        mergedInput.push(prior?.done && !item.done && !item.sshAddedUnverified ? { ...item, done: true } : item);
+        seenIds.add(item.id);
+      }
+      for (const prior of priorChecklist) {
+        if (seenIds.has(prior.id)) continue;
+        if (prior.kind === 'ssh-host' && prior.ref && succeededKeys.has(`ssh:${prior.ref}`)) continue;
+        if (prior.kind === 'skill-manual' && prior.ref && succeededKeys.has(`skill:${prior.ref}`)) continue;
+        mergedInput.push(prior);
+        seenIds.add(prior.id);
+      }
+      const checklist = await evaluateChecklist(mergedInput);
+      if (deps.ownerKey() === owner && current) {
+        const save = (prior: PersistedSetupMigrationState) => ({
+          ...prior,
+          pendingMigrationOffer: false,
+          lastRun: {
+            sourceDeviceId: stored.plan.source.deviceId,
+            sourceName: stored.plan.source.name,
+            finishedAt: deps.now(),
+            checklist,
+          },
+        });
+        if (stored.authorize) await updateState(save, () => requireCurrent(owner, stored.scope?.assertCurrent));
+        else await deps.writeState(save(current));
+      }
+      if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
+      return { ...result, checklist };
+    } finally {
+      stored.applying = false;
+      plans.delete(request.planId);
+    }
+  }
+
+  async function evaluateChecklist(
+    items: readonly SetupMigrationChecklistItem[],
+  ): Promise<SetupMigrationChecklistItem[]> {
+    if (items.length === 0 || items.every((item) => item.done)) return [...items];
+    const check = deps.createChecklistDoneChecker?.() ?? deps.checklistItemDone;
+    return Promise.all(
+      items.map(async (item) => {
+        if (item.done) return item;
+        try {
+          return (await check(item)) === true ? { ...item, done: true } : item;
+        } catch {
+          return item;
+        }
+      }),
+    );
+  }
+
+  async function state(): Promise<SetupMigrationState> {
+    const owner = deps.ownerKey();
+    if (!owner) return { lastRun: null };
+    const persisted = deps.readState();
+    const lastRun = persisted.lastRun
+      ? {
+          sourceName: persisted.lastRun.sourceName,
+          finishedAt: persisted.lastRun.finishedAt,
+          checklist: await evaluateChecklist(persisted.lastRun.checklist),
+        }
+      : null;
+    requireCurrent(owner);
+    return {
+      lastRun,
+      ...(persisted.pendingMigrationOffer === true && !lastRun ? { pendingMigrationOffer: true } : {}),
+    };
+  }
+
   async function dismiss(request: SetupMigrationDismissRequest, scope?: SetupActionScope): Promise<SetupMigrationState> {
     const owner = requireOwner();
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
-    dismissRevision++;
+    invalidateGuide();
     await updateState(current => {
       if (request.kind === 'pending-offer') return { ...current, pendingMigrationOffer: false };
       if (request.kind === 'checklist') return { ...current, lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false };
@@ -664,7 +705,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return apply(parseApplyRequest(raw), senderId, prompt, emit);
   }
 
-  return { sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+  return { buildPreview, legacyMigrated: deps.legacyMigrated, looksNew: deps.looksNew,
+    sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;

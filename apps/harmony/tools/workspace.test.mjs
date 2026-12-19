@@ -3036,6 +3036,22 @@ test('keep the four-step task plan visible during updates and on history replay'
   assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
 });
 
+test('ACP Agent history stays in ordinary work even with Claude-shaped result text', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace, taskPage} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#acp-agent');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const messages = taskPage([
+    {id:'r', role:'tool_result', toolUseId:'call', content:'<tool_use_error>example</tool_use_error>'},
+    {id:'a', role:'tool_use', toolUseId:'call', content:JSON.stringify({toolName:'Agent', acpKind:'think'})},
+    {id:'ask', role:'user', content:'Inspect report'},
+  ].map(row => ({...row, sessionId:'task', clientId:row.id})), 'task');
+  assert.equal(messages.find(row => row.id === 'a').agentCall, undefined);
+  ws.show({device:'host', task:'task', messages});
+  assert.ok(!view.messages.some(row => row.role === 'subagent'));
+  assert.ok(view.messages.some(row => row.searchChildren?.some(child => child.id === 'r' && child.title.includes('example'))));
+});
+
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
@@ -3332,6 +3348,20 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
     { ...teammateTask, id: 'waiting', interrupted: true }, { ...teammateTask, id: 'idle' }], now);
   assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
   assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
+});
+
+test('keep a silently completed home task out of Pending from its persisted policy without live activity', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#silent-policy');
+  const now = Date.UTC(2026, 11, 17);
+  const row = (id, lastTurnInboxPolicy) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    updatedAt: new Date(now - 60_000).toISOString(), ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) });
+  const rows = [row('silent', 'silent'), row('ordinary', null), row('older-host'), row('corrupt', 'loud')];
+  assert.equal(rows[0].lastTurnInboxPolicy, 'silent');
+  assert.equal('lastTurnInboxPolicy' in rows[3], false);
+  const pending = inboxGroups(rows, now).find(section => section.key === 'inbox-inbox').rows.map(item => item.id);
+  assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {

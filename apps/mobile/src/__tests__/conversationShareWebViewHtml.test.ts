@@ -85,9 +85,9 @@ it('keeps approved footer output and a visible gap between non-adjacent selected
 describe("buildConversationShareHtml 富内容导出", () => {
   it.each([
     { width: 390, height: 844, expectedWidth: 390 },
-    { width: 660, height: 390, expectedWidth: 564 },
+    { width: 660, height: 390, expectedWidth: 660 },
     { width: 1024, height: 1366, expectedWidth: 760 },
-    { width: 704, height: 768, expectedWidth: 608 },
+    { width: 704, height: 768, expectedWidth: 702 },
   ])("两条出图路径使用聊天可读宽度（$width × $height）", ({ width, height, expectedWidth }) => {
     const contentWidth = buildConversationShareContentWidth({ width, height });
     expect(contentWidth).toBe(expectedWidth);

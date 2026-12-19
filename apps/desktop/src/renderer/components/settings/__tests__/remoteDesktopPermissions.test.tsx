@@ -46,8 +46,8 @@ it('offers a separate system window only for the pane the host could not finish'
 });
 
 it('names the independent service in both permission instructions when the main app is already authorized', async () => {
-  const app = 'Cindy Remote Daemon';
-  const status = { screenRecording: 'missing', accessibility: 'missing', permissionAppName: app } as const;
+  const app = 'Cindy Remote Desktop';
+  const status = { screenRecording: 'missing', accessibility: 'missing', permissionAppName: app, appBundlePath: '/state/CindyRemoteDaemon.app' } as const;
   const permissionResponse = Promise.withResolvers<typeof status>();
   Object.assign(window, { electronAPI: { platform: 'darwin', osRelease: '27.3.0', macPermissionAppName: 'Cindy', remoteDesktop: {
     permissions: vi.fn(() => permissionResponse.promise),
@@ -56,6 +56,8 @@ it('names the independent service in both permission instructions when the main 
   await act(async () => { permissionResponse.resolve(status); });
   expect(screen.getByText('macControlPermission.reviewWholeMac')).toBeTruthy();
   expect(t).toHaveBeenCalledWith('remoteDesktop.permissionsIntro', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.standbyDragHint', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.revealCurrentApp', { app });
   expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
   expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
 });

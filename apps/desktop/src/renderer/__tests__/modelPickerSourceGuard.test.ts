@@ -57,6 +57,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'components/settings/SubagentModelSection.tsx': ['model-only'],
   'features/bots/ChatGroupBotControls.tsx': ['im-config'],
   'features/bots/BotModelChainEditor.tsx': ['task-config'],
+  'features/cc-agent/ExistingWorkerRuntimeFields.tsx': ['task-config'],
   'features/cc-agent/WorkerFormFields.tsx': ['task-config'],
   'features/cc-agent/sidebar/BulkSettingsDialog.tsx': ['task-config'],
   'features/cloud-settings/CloudImSettings.tsx': ['im-config'],

@@ -1,4 +1,4 @@
-import { matchesLocalSessionCheckout, measureSessionWorktree, readLocalSessionCheckout, sessionStillOwnsCheckout } from './sessionWorktreeSizeCore.js';
+import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -31,6 +31,7 @@ import { readMobileWorktreeBranches } from '../device-link/mobileWorktreeBranche
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
 import { getUserDataDir } from '../userDataPath';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 import { ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
 import './WorktreeManagerPorts.desktop.js';
@@ -219,25 +220,21 @@ export function registerWorktreeIpc(
     const query = requireObject(input);
     const sessionId = requireString(query.sessionId, 'sessionId');
     const viewId = storageViewId(query.viewId);
-    if (!viewId || sessionId.length > 512) throwIpcError('INVALID_PARAMS', 'Invalid worktree size request');
+    if (!viewId || sessionId.length > 512 || (query.cancel !== undefined && typeof query.cancel !== 'boolean')
+      || Object.keys(query).some(key => key !== 'sessionId' && key !== 'viewId' && key !== 'cancel')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid worktree size request');
+    }
     if (query.cancel === true) {
       cancelWorktreeProbeDemand(storageOwner(event), viewId);
       return null;
     }
     const signal = beginWorktreeProbeDemand(storageOwner(event), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS);
     const owner = getCurrentDbClientSnapshot();
-    const ref = await readLocalSessionCheckout(owner, sessionId);
-    const directory = ref?.worktreePath;
-    if (signal.aborted || !directory || !owner || owner !== getCurrentDbClientSnapshot()) return null;
-    const readRegistration = () => {
-      const registered = worktreeStore.getForRead(sessionId);
-      return registered?.ownerStamp && registered.ownerStamp.dataOwnerId !== owner.userId ? null : registered;
-    };
-    const meta = readRegistration();
-    if (!meta || meta.quarantinePath || !matchesLocalSessionCheckout(ref, meta)) return null;
-    const result = await withWorktreeProbeEntry('current-size', () => measureSessionWorktree(meta, directory, signal,
-      () => sessionStillOwnsCheckout(owner, meta), readRegistration));
-    return owner === getCurrentDbClientSnapshot() ? result : null;
+    const stamp = getActiveDataOwnerPushStamp();
+    return withWorktreeProbeEntry('current-size', () => readSessionWorktreeSize(owner, sessionId, signal,
+      () => worktreeStore.readWorktreesForRead(getUserDataDir()),
+      () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
+        && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {

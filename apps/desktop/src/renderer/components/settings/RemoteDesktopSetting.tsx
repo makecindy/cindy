@@ -13,7 +13,8 @@ const SETUP_DETAIL = /^[a-z-]+(?:\/[a-z-]+)? -?\d+$/;
 export function RemoteDesktopSetting() {
   const { t } = useTranslation();
   const [windowsSupport, setWindowsSupport] = useState<WindowsDesktopSupport>();
-  const [serviceError, setServiceError] = useState(false);
+  const [serviceFailure, setServiceFailure] = useState<'enable' | 'remove' | 'verifyRemoval'>();
+  const [checkFailed, setCheckFailed] = useState(false);
   const [serviceErrorDetail, setServiceErrorDetail] = useState<string>();
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,7 +38,14 @@ export function RemoteDesktopSetting() {
         .state(true)
         .then((state) => {
           if (current === revision.current) {
+            setCheckFailed(false);
             setEnabled(state.enabled);
+            setServiceFailure((previous) => {
+              if (!state.enabled) return undefined;
+              if (previous === 'enable' && state.windowsSupport === 'ready') return undefined;
+              if (previous === 'verifyRemoval' && state.windowsSupport === 'missing') return undefined;
+              return previous;
+            });
             setWindowsSupport(state.windowsSupport);
             setDaemonSession(state.daemonSession);
             setBackground(state.backgroundService === true);
@@ -45,7 +53,9 @@ export function RemoteDesktopSetting() {
           }
         })
         .catch(() => {
-          if (current === revision.current) setError(true);
+          if (current !== revision.current) return;
+          setCheckFailed(true);
+          if (isWindows) setWindowsSupport('unavailable');
         })
         .finally(() => {
           if (reading === current) reading = undefined;
@@ -59,8 +69,9 @@ export function RemoteDesktopSetting() {
       refreshStatus.current = undefined;
       clearInterval(timer);
     };
-  }, []);
+  }, [isWindows]);
   if (!window.electronAPI?.remoteDesktop) return null;
+  const removeService = windowsSupport === 'ready' || serviceFailure === 'remove';
   return (
     <section
       aria-label={t('remoteDesktop.allow')}
@@ -75,37 +86,48 @@ export function RemoteDesktopSetting() {
           {enabled && background && (
             <p className="text-12 text-[var(--text-secondary)]">{t('remoteDesktop.backgroundService')}</p>
           )}
-          {error && (
-            <p role="alert" className="text-12 text-[var(--text-primary)]">
-              {t('remoteDesktop.permissionHint')}
+          {(error || (checkFailed && (!isWindows || !enabled))) && (
+            <p role="alert" className="text-12 text-[var(--settings-error-text)]">
+              {t(isWindows ? 'remoteDesktop.windowsSettingsError' : 'remoteDesktop.permissionHint')}
             </p>
           )}
         </div>
-        <Switch
-          data-setting-id={remoteControlSettings.devices.id}
-          aria-label={t('remoteDesktop.allow')}
-          disabled={busy}
-          checked={enabled}
-          onCheckedChange={(next) => {
-            const current = ++revision.current;
-            changing.current = true;
-            setBusy(true);
-            setError(false);
-            void window.electronAPI.remoteDesktop
-              .enable(next)
-              .finally(() => {
-                changing.current = false;
-                setBusy(false);
-              })
-              .then(() => {
-                if (revision.current !== current) return;
-                setEnabled(next);
-                if (!next) setWindowsSupport(undefined);
-                else if (isWindows) refreshStatus.current?.();
-              })
-              .catch(() => setError(true));
-          }}
-        />
+        {isWindows && checkFailed && !enabled ? (
+          <Button
+            data-settings-search-action="Retry reading the Windows remote desktop setting"
+            onClick={() => refreshStatus.current?.()}
+          >
+            {t('remoteDesktop.retry')}
+          </Button>
+        ) : (
+          <Switch
+            data-setting-id={remoteControlSettings.devices.id}
+            aria-label={t('remoteDesktop.allow')}
+            disabled={busy}
+            checked={enabled}
+            onCheckedChange={(next) => {
+              const current = ++revision.current;
+              changing.current = true;
+              setBusy(true);
+              setError(false);
+              void window.electronAPI.remoteDesktop
+                .enable(next)
+                .finally(() => {
+                  changing.current = false;
+                  setBusy(false);
+                })
+                .then(() => {
+                  if (revision.current !== current) return;
+                  setEnabled(next);
+                  setServiceFailure(undefined);
+                  setCheckFailed(false);
+                  if (!next) setWindowsSupport(undefined);
+                  else if (isWindows) refreshStatus.current?.();
+                })
+                .catch(() => setError(true));
+            }}
+          />
+        )}
       </div>
       {daemonSession && (
         <SettingsRow
@@ -139,18 +161,25 @@ export function RemoteDesktopSetting() {
           }
         />
       )}
+      {enabled && isWindows && !windowsSupport && (
+        <p role="status" className="text-12 text-[var(--text-secondary)]">
+          {t('remoteDesktop.permissionChecking')}
+        </p>
+      )}
       {enabled && windowsSupport && (
         <div className="flex items-center justify-between gap-4 border-t border-[var(--border-default)] pt-3">
           <div className="flex flex-col gap-1">
             <p className="text-13 font-medium text-[var(--text-primary)]">
               {t('remoteDesktop.windowsTitle')}
             </p>
-            <p className="text-12 text-[var(--text-tertiary)]">
-              {t(`remoteDesktop.windows${windowsSupport}`)}
-            </p>
-            {serviceError && (
-              <p role="alert" className="text-12 text-[var(--text-primary)]">
-                {t('remoteDesktop.windowsError')}
+            {serviceFailure !== 'remove' && (
+              <p role="status" className="text-12 text-[var(--text-tertiary)]">
+                {t(`remoteDesktop.windows${windowsSupport}`)}
+              </p>
+            )}
+            {serviceFailure && (
+              <p role="alert" className="text-12 text-[var(--settings-error-text)]">
+                {t(serviceFailure === 'enable' ? 'remoteDesktop.windowsError' : 'remoteDesktop.windowsRemovalError')}
                 {serviceErrorDetail && (
                   <span className="text-[var(--text-tertiary)]">
                     {' '}
@@ -161,29 +190,37 @@ export function RemoteDesktopSetting() {
             )}
           </div>
           <Button
-            data-settings-search-action="Install or remove the Windows lock-screen service on this device"
-            disabled={
-              busy || windowsSupport === 'installRequired' || windowsSupport === 'unavailable'
-            }
+            data-settings-search-action="Check, install or remove the Windows lock-screen service on this device"
+            disabled={busy}
             onClick={() => {
+              if (changing.current) return;
+              if (!removeService && windowsSupport !== 'missing') {
+                refreshStatus.current?.();
+                return;
+              }
+              const removing = removeService;
               const current = ++revision.current;
               changing.current = true;
               setBusy(true);
-              setServiceError(false);
+              setServiceFailure(undefined);
               setServiceErrorDetail(undefined);
               void window.electronAPI.remoteDesktop
-                .windowsSupport(windowsSupport !== 'ready')
+                .windowsSupport(!removing)
                 .then(async () => {
                   if (revision.current !== current) return;
-                  const state = await window.electronAPI.remoteDesktop.state(true);
-                  if (revision.current === current) setWindowsSupport(state.windowsSupport);
+                  const state = await window.electronAPI.remoteDesktop.state(true).catch(() => undefined);
+                  if (revision.current !== current) return;
+                  setWindowsSupport(state?.windowsSupport ?? 'unavailable');
+                  if (state?.windowsSupport !== (removing ? 'missing' : 'ready'))
+                    setServiceFailure(removing ? 'verifyRemoval' : 'enable');
                 })
                 .catch((err: unknown) => {
+                  if (revision.current !== current) return;
                   const message = extractIpcError(err)?.message;
                   setServiceErrorDetail(
                     message && SETUP_DETAIL.test(message) ? message : undefined,
                   );
-                  setServiceError(true);
+                  setServiceFailure(removing ? 'remove' : 'enable');
                 })
                 .finally(() => {
                   changing.current = false;
@@ -192,9 +229,11 @@ export function RemoteDesktopSetting() {
             }}
           >
             {t(
-              windowsSupport === 'ready'
+              removeService
                 ? 'remoteDesktop.windowsDisable'
-                : 'remoteDesktop.windowsEnable',
+                : windowsSupport === 'missing'
+                  ? 'remoteDesktop.windowsEnable'
+                  : 'remoteDesktop.recheckPermissions',
             )}
           </Button>
         </div>

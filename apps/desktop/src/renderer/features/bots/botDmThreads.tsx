@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
@@ -72,7 +73,9 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
       if (snapshot) listener(snapshot);
       if (first) {
         const offCreated = window.electronAPI?.localDb?.messages?.onCreated?.((payload, stamp) => {
-          if (topicIds.has(payload.sessionId) && isDataOwnerPushCurrent(stamp)) reload();
+          if (!isDataOwnerPushCurrent(stamp)) return;
+          if (topicIds.has(payload.sessionId) || (payload.sessionId === rootSessionId
+            && payload.message?.clientId?.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX))) reload();
         });
         const offRunning = makerChatStore.subscribeAll(() => {
           const nextRunning = getRunningTopics();

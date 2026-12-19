@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Start Over";
 "watch.dispatch.sent" = "Sent";
 "watch.dispatch.sentDetail" = "You can lower your wrist.";
+"watch.dispatch.unconfirmed" = "Delivery unconfirmed. Check your tasks or retry.";
 "watch.dispatch.failed" = "Not sent. Try again.";
 "watch.dispatch.messageFailed" = "Task created, but the message wasn't sent.";
 "watch.dispatch.needsPhone" = "Not connected. Move closer to iPhone or check the network.";

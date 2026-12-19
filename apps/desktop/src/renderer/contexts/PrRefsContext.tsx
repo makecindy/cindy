@@ -413,7 +413,10 @@ function createPrCacheStore(): PrCacheStore {
 const INERT_STORE = createPrCacheStore();
 const PrStoreContext = createContext<PrCacheStore>(INERT_STORE);
 
+export type PrStatusSource = Pick<PrCacheStore, 'getSuccessfulStatusesForSession' | 'subscribe'>;
+
 interface PrActionsContextValue {
+  statusSource: PrStatusSource;
   trackScopedSession: (sessionId: string) => () => void;
   registerPrConsumer: (sessionId: string, deviceId?: string) => () => void;
   fetchStatusesForSession: (sessionId: string) => void;
@@ -422,6 +425,7 @@ interface PrActionsContextValue {
 }
 
 const PrActionsContext = createContext<PrActionsContextValue>({
+  statusSource: INERT_STORE,
   trackScopedSession: () => () => undefined,
   registerPrConsumer: () => () => undefined,
   fetchStatusesForSession: () => undefined,
@@ -1587,13 +1591,14 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const actionsValue = useMemo(
     () => ({
+      statusSource: store,
       trackScopedSession: gate.trackScopedSession,
       registerPrConsumer,
       fetchStatusesForSession,
       ensurePrStatus,
       invalidateRemotePrRefs,
     }),
-    [gate, registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
+    [store, gate, registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
   );
 
   return (
