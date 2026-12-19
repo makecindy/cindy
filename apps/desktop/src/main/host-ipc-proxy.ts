@@ -822,8 +822,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const reply = await post(hostIpcPath(entry.channel), {
         downloadId: download?.downloadId,
         ...lifetime,
-        ...((entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:create')
-          && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
+        ...((entry.channel === 'maker:worker:project-context'
+          || entry.channel === 'maker:worker:create'
+          || entry.channel === 'maker:session:enable-orca'
+          || entry.channel === 'create-project-from-task:create') && caller?.pickedProject
+          ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
