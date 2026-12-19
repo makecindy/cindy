@@ -13,8 +13,7 @@ import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats, sideChatsCache } from '../session/sideChatsCache';
 import { useSideChatCount } from '../session/useSideChatCount';
-import { summarizeSessionOverview } from '../session/sessionOverview';
-import { projectMobileSessionActions } from '../session/sessionActionProjection';
+import { shortcutTestId } from '../session/taskShortcuts';
 import { sessionNavigationTitleMaxWidth } from '../platform/chrome/navigationTitleWidth';
 import type { RemoteSession } from '../session/types';
 
@@ -68,15 +67,12 @@ const main = { id: 'main', status: 'active' };
 const child = { id: 'child', source: 'side-chat', parentSessionId: main.id, status: 'active' };
 
 const headerSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton', 'sessionHeaderActionIcon'];
+const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton'];
 const headerCode = headerFunctions.map(name => {
   const node = headerSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!node) throw new Error(`Missing production component: ${name}`);
   return node.getText(headerSource);
 }).join('\n');
-const actionIds = headerSource.statements.find(node => ts.isVariableStatement(node)
-  && node.declarationList.declarations.some(declaration => declaration.name.getText(headerSource) === 'SESSION_ACTION_TEST_IDS'));
-if (!actionIds) throw new Error('Missing header action IDs');
 const headerPlatform = { OS: 'android' };
 const icon = () => null;
 const nativeActions = vi.fn((_props: unknown) => null);
@@ -85,7 +81,7 @@ const toolbar = Object.assign(native, { View: native });
 const headerBindings = {
   sessionNavigationTitleMaxWidth,
   resolveProjectNotificationsMuted,
-  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
+  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, shortcutTestId, taskShortcutIcon: () => icon, Platform: headerPlatform,
   Pressable: native,
   useAdaptiveWindow: () => ({ width: 400, height: 800, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
   Stack: { Screen: () => null, Toolbar: toolbar },
@@ -100,7 +96,7 @@ const headerBindings = {
   RouteActionButton: ({ children, testID, onPress, disabled }: any) =>
     <button data-testid={testID} onClick={onPress} disabled={disabled}>{children}</button>,
 };
-const compiledHeader = ts.transpileModule(`${actionIds.getText(headerSource)}\n${headerCode}\nreturn SessionHeaderBar;`, {
+const compiledHeader = ts.transpileModule(`${headerCode}\nreturn SessionHeaderBar;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 const Header = new Function(...Object.keys(headerBindings), compiledHeader)(...Object.values(headerBindings));
@@ -112,7 +108,7 @@ describe('Worker and side-chat task headers', () => {
     const root = createRoot(document.createElement('div'));
     const tags = [{ id: 'tag', name: 'Tag', color: 'red' }];
     const onOpenSettings = vi.fn();
-    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', messageCount: 1,
+    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', shortcuts: [],
       currentSession: { id: 'task', status: 'active', workingDir: '/repo', tags } };
     try {
       act(() => root.render(<Header {...props} />));
@@ -129,7 +125,7 @@ describe('Worker and side-chat task headers', () => {
     const host = document.createElement('div'), root = createRoot(host);
     const onOpenSettings = vi.fn();
     const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', noticeOverride: '',
-      onOpenFiles: vi.fn(), onOpenRemoteDesktop: vi.fn(), messageCount: 1, pendingCount: 0, queueCount: 0 };
+      shortcuts: [{ id: 'desktop', icon: 'desktop', onPress: vi.fn() }, { id: 'files', icon: 'files', onPress: vi.fn() }], pendingCount: 0, queueCount: 0 };
     try {
       for (const kind of ['task', 'worker', 'side-chat'] as const) {
         const currentSession = { id: kind, status: 'active', workingDir: '/repo',

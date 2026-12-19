@@ -56,15 +56,15 @@ export function stripWindowMetadata(args: readonly unknown[]) {
 }
 
 export function createHostWindowRoles(source: WindowSource) {
-  type Target = { id: string; frame: WebFrameMain; role: Role; check(): void; revoke(): void };
+  type Target = { id: string; senderId: number; frame: WebFrameMain; role: Role; check(): void; revoke(): void };
   const targets = new WeakMap<AbortSignal, Target>();
   let main: Target | undefined;
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
 
-  function capture({ sender, senderFrame }: SenderEvent, doc: Document) {
+  function capture({ sender, senderFrame }: SenderEvent, doc: Document, waitsForConnection = false) {
     const signal = doc.abort.signal;
-    if (!ready || signal.aborted) return;
+    if (signal.aborted || (!ready && !waitsForConnection)) return;
     const previous = targets.get(signal);
     if (previous) {
       if (senderFrame !== previous.frame) expired();
@@ -75,7 +75,7 @@ export function createHostWindowRoles(source: WindowSource) {
     if (!original) return;
     const { window, role, frame } = original;
     const revoke = () => doc.abort.abort(createIpcError('CONNECTION_CANCELLED', 'Window replaced'));
-    const target: Target = { id: doc.id, frame, role, revoke,
+    const target: Target = { id: doc.id, senderId: sender.id, frame, role, revoke,
       check() {
         const current = identify(source, sender, frame);
         if (signal.aborted || targets.get(signal) !== target || current?.window !== window || current.role !== role) {
@@ -114,10 +114,10 @@ export function createHostWindowRoles(source: WindowSource) {
       target.check();
     };
     return {
+      signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
-      signal: active,
       signNativeOAuth(ticket: string, channel: string, request: string, step: string) {
         check();
         if (!/^maker:(claude|xai)-oauth:(login|cancel|logout)$/.test(channel)) expired();

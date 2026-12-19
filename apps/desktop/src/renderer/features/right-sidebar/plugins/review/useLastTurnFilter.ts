@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useTurnChangeSetList } from '@/components/chat/useTurnChangeSets';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -45,9 +45,20 @@ export function useLastTurnFilter(
     ? activeSession
     : null;
   const [requestedHistory, setRequestedHistory] = useState<string | null>(null);
+  const loadedHistorySessions = useRef(new Set<string>());
+  const [reloadingHistory, setReloadingHistory] = useState<string | null>(null);
   useEffect(() => {
-    if (!historySession || makerChatStore.getSnapshot(historySession).historyLoaded) return;
-    makerChatStore.ensureInitialMessages(historySession);
+    if (!historySession) return;
+    return makerChatStore.enterView(historySession);
+  }, [historySession]);
+  useEffect(() => {
+    if (!historySession) return;
+    if (
+      !makerChatStore.getSnapshot(historySession).historyLoaded
+      && !makerChatStore.isInitialHistoryLoading(historySession)
+    ) {
+      makerChatStore.ensureInitialMessages(historySession);
+    }
     setRequestedHistory(historySession);
   }, [historySession]);
   const subscribe = useCallback(
@@ -63,11 +74,13 @@ export function useLastTurnFilter(
     const { paths, anchors } = collectLastTurnEvidence(messages, repoRoot);
     const history = !historySession || historyLoaded
       ? 'ready'
-      : requestedHistory !== historySession || makerChatStore.isInitialHistoryLoading(historySession)
+      : requestedHistory !== historySession
+        || makerChatStore.isInitialHistoryLoading(historySession)
+        || (loadedHistorySessions.current.has(historySession) && reloadingHistory !== historySession)
         ? 'loading'
         : 'failed';
     return JSON.stringify([[...paths].sort(), [...anchors], history]);
-  }, [enabled, repoRoot, sessionId, historySession, requestedHistory]);
+  }, [enabled, repoRoot, sessionId, historySession, requestedHistory, reloadingHistory]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot);
   const { paths, truncated, history } = useMemo(() => {
     const [toolPaths, anchorIds, history] = JSON.parse(snapshot) as [string[], string[], 'ready' | 'loading' | 'failed'];
@@ -83,6 +96,27 @@ export function useLastTurnFilter(
     }
     return { paths, history, truncated: missing.sort().join('\0') };
   }, [snapshot, changeSets, repoRoot, activeSession]);
+
+  useEffect(() => {
+    if (!historySession) return;
+    if (history === 'ready') {
+      loadedHistorySessions.current.add(historySession);
+      if (reloadingHistory === historySession) setReloadingHistory(null);
+      return;
+    }
+    if (
+      history !== 'loading'
+      || reloadingHistory === historySession
+      || !loadedHistorySessions.current.has(historySession)
+      || makerChatStore.getSnapshot(historySession).historyLoaded
+    ) {
+      return;
+    }
+    setReloadingHistory(historySession);
+    if (!makerChatStore.isInitialHistoryLoading(historySession)) {
+      makerChatStore.ensureInitialMessages(historySession);
+    }
+  }, [history, historySession, reloadingHistory]);
 
   const owner = getDataOwnerGeneration();
   const request = useMemo(

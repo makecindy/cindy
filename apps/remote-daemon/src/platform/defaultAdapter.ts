@@ -1,3 +1,5 @@
+import { dropCoordinates, resolveDropFolder } from '../../../desktop/src/main/remote-desktop/desktopDropTargetCore.js';
+import { resolveExplorerView } from '../../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -351,6 +353,16 @@ export function createDefaultPlatformAdapter(
         height,
       }));
     },
+    async dropFolder(id, point) {
+      const display = (await resolveDisplays()).find(item => item.id === id);
+      if (!display) throw new Error('DESKTOP_DROP_TARGET');
+      return resolveDropFolder(dropCoordinates(display, point), nativeInput.getBinaryPath());
+    },
+    explorerFiles: platform === 'win32' ? async (id, action) => {
+      const display = (await resolveDisplays()).find(item => item.id === id);
+      if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+      return resolveExplorerView(display, action);
+    } : undefined,
     async canControl() {
       return nativeInput.canControl();
     },

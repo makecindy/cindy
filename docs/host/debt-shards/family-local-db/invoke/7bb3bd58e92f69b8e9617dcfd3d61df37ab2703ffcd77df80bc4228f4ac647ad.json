@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:update",
+  "row": "| `local-db:bots:update` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
