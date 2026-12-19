@@ -1533,6 +1533,8 @@
     "privacyScreen": "连时启隐私画面",
     "privacyScreenHint": "远程控制时覆此机之屏。有人于机前点按或按键，先问断连与否。",
     "privacyActive": "隐私画面已启。有人于机前点按或按键，先问断连与否。",
+    "windowsPrivacyScreenHint": "先蔽彼机诸屏，乃连。于彼机连按 Esc 两次，即断连。",
+    "windowsPrivacyActive": "诸屏已蔽。于彼机连按 Esc 两次，即断连。",
     "privacyStarting": "正启隐私画面",
     "privacyStartFailed": "未能确知诸屏皆蔽，已断连。请察彼机版本及权限。",
     "privacyStartUnsupported": "彼机暂不支连前启隐私画面，已断连。",

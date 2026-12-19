@@ -1545,6 +1545,8 @@
     "privacyScreen": "Penutup layar saat terhubung",
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
+    "windowsPrivacyScreenHint": "Menutupi semua layar komputer jarak jauh sebelum terhubung. Tekan Esc dua kali di komputer tersebut untuk memutuskan koneksi.",
+    "windowsPrivacyActive": "Layar privasi aktif. Tekan Esc dua kali di komputer tersebut untuk memutuskan koneksi.",
     "privacyStarting": "Menyalakan penutup layar",
     "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
     "privacyStartUnsupported": "Komputer ini belum mendukung pengaktifan layar privasi sebelum terhubung. Koneksi dihentikan.",
