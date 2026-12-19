@@ -560,6 +560,8 @@ describe('Sub2API Codex manifest reasoning', () => {
       reasoningEfforts: ['medium'], reasoningDefaultEffort: 'medium' }], first);
     expect(saved[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
     const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(refresh[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    expect(refresh[0].discoveredMetadata?.supportsReasoning).toBe(true);
     const updated = mergeDiscoveredRuntimeModels(saved, JSON.parse(JSON.stringify(refresh)));
     expect(updated[0].discoveredMetadata?.efforts).toBeUndefined();
     expect(updated[0].discoveredMetadata?.defaultEffort).toBeUndefined();
@@ -587,6 +589,26 @@ describe('Sub2API Codex manifest reasoning', () => {
     const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
     expect(mergeDiscoveredRuntimeModels(saved, refresh)[0].discoveredMetadata)
       .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('respects explicit capability and default values alongside unknown levels', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'disabled', supportsReasoning: false, supported_reasoning_levels: ['future'] },
+      { id: 'unchanged', reasoning_levels: ['future'], default_reasoning_level: 'low' },
+      { id: 'invalid', reasoning_levels: [{ value: 'future' }] },
+      { id: 'mixed', reasoning_levels: ['high', 'future'] },
+    ] })!;
+    const previous: ProviderRuntimeModelConfig[] = discovered.map(({ id }) => ({
+      id, name: id, discoveredMetadata: { efforts: ['medium'], defaultEffort: 'medium' },
+    }));
+    const models = mergeDiscoveredRuntimeModels(previous, discovered);
+    expect(models[0].discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(models[0].discoveredMetadata?.efforts).toBeUndefined();
+    expect(models[0].discoveredMetadata?.defaultEffort).toBeUndefined();
+    expect(models[1].discoveredMetadata).toMatchObject({ supportsReasoning: true, defaultEffort: 'low' });
+    expect(models[1].discoveredMetadata?.efforts).toBeUndefined();
+    expect(models[2].discoveredMetadata).toEqual(previous[2].discoveredMetadata);
+    expect(models[3].discoveredMetadata?.efforts).toEqual(['high']);
   });
 
   it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {

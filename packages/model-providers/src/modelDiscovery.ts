@@ -395,6 +395,10 @@ export function parseModelsListResponse(
           ? inputModalities.includes("audio")
           : undefined),
     }) };
+    if (discoveredMetadata.efforts === undefined && discoveredMetadata.supportsReasoning === undefined &&
+      (supportedLevels === null || fallbackLevels === null)) {
+      discoveredMetadata.supportsReasoning = true;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
@@ -439,8 +443,6 @@ export function parseModelsListResponse(
     out.push({
       id,
       ...(discoveredSource ? { discoveredSource } : {}),
-      ...(discoveredMetadata.efforts === undefined && (supportedLevels === null || fallbackLevels === null)
-        ? { unrecognizedReasoningLevels: true as const } : {}),
       ...(magpieCatalog ? { opaqueModelId: true as const } : {}),
       ...(Array.isArray(serviceTiers) || Array.isArray(additionalSpeedTiers)
         ? { supportsUltrafastMode: declaredSpeedTiers.includes('ultrafast') } : {}),

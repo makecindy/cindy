@@ -470,7 +470,6 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
-  unrecognizedReasoningLevels?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -499,10 +498,6 @@ export function mergeDiscoveredRuntimeModels(
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
-    if (model.unrecognizedReasoningLevels && incomingMetadata.efforts === undefined) {
-      delete discoveredMetadata.efforts;
-      if (incomingMetadata.defaultEffort === undefined) delete discoveredMetadata.defaultEffort;
-    }
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }
@@ -511,6 +506,9 @@ export function mergeDiscoveredRuntimeModels(
         (incomingMetadata.supportsReasoning !== undefined ||
           previousMetadata?.supportsReasoning !== undefined || previousMetadata?.efforts?.length === 0)) {
       delete discoveredMetadata.efforts;
+      if (incomingMetadata.supportsReasoning !== undefined && incomingMetadata.defaultEffort === undefined) {
+        delete discoveredMetadata.defaultEffort;
+      }
     }
     if (discoveredMetadata.contextWindow !== undefined &&
         discoveredMetadata.contextWindowMax !== undefined &&
