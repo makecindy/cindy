@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView } from '../../shared/sessionImport';
+import {
+  MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+  MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+} from '../../../../../packages/maker-shared/src/hostMarketInstallProtocol';
 import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
@@ -56,6 +60,30 @@ describe('deliverHostPluginPush', () => {
     expect(deliver(windows, { channel, payload })).toBe(2);
     for (const window of [main, secondary]) {
       expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+    MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+  ])('routes %s only to trusted windows in the active owner generation', channel => {
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload: undefined, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload: undefined })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, undefined);
     }
     expect(untrusted.webContents.send).not.toHaveBeenCalled();
   });

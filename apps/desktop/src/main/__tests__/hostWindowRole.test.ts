@@ -381,6 +381,43 @@ it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'clos
   await Promise.allSettled([left.finish(), right.finish()]);
 });
 
+it('delivers per-document market install progress and deferred failure only to the original top frame and drops after retirement', async () => {
+  const f = await fixture();
+  const a = f.page('main');
+  const b = f.page('secondary');
+  await a.invoke();
+  await b.invoke();
+  const docA = f.calls.find(call => call.operation === 'open' && call.windowBinding?.windowRole === 'main')!.documentId;
+  const docB = f.calls.find(call => call.operation === 'open' && call.windowBinding?.windowRole === 'secondary')!.documentId;
+  const download = { phase: 'downloading' as const, loaded: 50, total: 100, percent: 50, speedBps: 50, etaSeconds: 1 };
+  const progressA = { pluginId: 'demo-plugin', download, awaitingConsent: true as const };
+  const deferredFailureA = { pluginId: 'demo-plugin', download: { ...download, phase: 'failed' as const }, deferredFailurePluginName: 'Demo Plugin' };
+  const frameA = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docA, ownerStamp: f.original, progress: progressA };
+  const deferredFrameA = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docA, ownerStamp: f.original, progress: deferredFailureA };
+  const wrongOwnerFrame = { ...frameA, ownerStamp: { dataOwnerId: 'other-account', ownerGeneration: f.original.ownerGeneration } };
+  const wrongStreamFrame = { ...frameA, streamId: '11111111-1111-4111-8111-111111111111' };
+
+  await f.deliver(wrongOwnerFrame, wrongStreamFrame, frameA, deferredFrameA);
+  expect(a.frame.send.mock.calls).toEqual([
+    ['plugin-market:install-progress', progressA, f.original],
+    ['plugin-market:install-progress', deferredFailureA, f.original],
+  ]);
+  expect(b.frame.send).not.toHaveBeenCalled();
+
+  a.frame.send.mockClear();
+  a.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  a.sender.emit('did-navigate');
+  const frameB = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docB, ownerStamp: f.original, progress: progressA };
+  await f.deliver(frameA, frameB);
+  expect(a.frame.send).not.toHaveBeenCalled();
+  expect(b.frame.send.mock.calls).toEqual([['plugin-market:install-progress', progressA, f.original]]);
+
+  b.frame.send.mockClear();
+  f.owner.ownerGeneration += 1;
+  await f.deliver(frameB);
+  expect(b.frame.send).not.toHaveBeenCalled();
+});
+
 it('attests dedicated capture traffic windows with domain-separated open and retiring proofs while isolating them from main/secondary windows', async () => {
   const f = await fixture();
   const mainPage = f.page('main');
