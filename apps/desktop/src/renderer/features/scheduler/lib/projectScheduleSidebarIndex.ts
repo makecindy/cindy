@@ -2,19 +2,19 @@ import type { AutomationScheduleSessionInfo } from '../../cc-agent/lib/automatio
 import type { ScheduleSidebarIndexRun } from './scheduleSidebarIndexRuns';
 import { isUnreadFailedScheduleRun, isUnreadScheduleRun } from './runUnread';
 import { compareFailedScheduleRuns } from './failedScheduleDismissal';
-import { activeScheduleFailures, readPrecheckContext, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import { activeScheduleFailuresByRunId, readPrecheckContext, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 
 export function projectScheduleSidebarIndex(
   runs: readonly ScheduleSidebarIndexRun[],
 ): Map<string, AutomationScheduleSessionInfo> {
   const next = new Map<string, AutomationScheduleSessionInfo>();
-  const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
+  const activeFailures = activeScheduleFailuresByRunId(runs, (run) => run.runId);
   const latestUnreadFailedFiredAt = new Map<string, number>();
   for (const run of runs) {
     if (!run.sessionId) continue;
     const existing = next.get(run.sessionId);
-    const unreadRunIds = existing?.unreadRunIds ? [...existing.unreadRunIds] : [];
-    const unreadFailedRunIds = existing?.unreadFailedRunIds ? [...existing.unreadFailedRunIds] : [];
+    const unreadRunIds = existing?.unreadRunIds ?? [];
+    const unreadFailedRunIds = existing?.unreadFailedRunIds ?? [];
     const isUnreadFailure = activeFailures.has(run.runId) && isUnreadFailedScheduleRun(run);
     const isRunUnread = isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure);
     if (isRunUnread) unreadRunIds.push(run.runId);
