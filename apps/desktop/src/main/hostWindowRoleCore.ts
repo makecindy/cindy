@@ -64,7 +64,7 @@ export function createHostWindowRoles(source: WindowSource) {
 
   function capture({ sender, senderFrame }: SenderEvent, doc: Document) {
     const signal = doc.abort.signal;
-    if (!ready || signal.aborted) return;
+    if (signal.aborted) return;
     const previous = targets.get(signal);
     if (previous) {
       if (senderFrame !== previous.frame) expired();
