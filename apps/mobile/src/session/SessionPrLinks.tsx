@@ -1,5 +1,5 @@
 import { prNumberLabel } from '@cindy/maker-shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Linking, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { type SessionPrRef, type SessionPrRefAction, sessionPrUrl } from '@cindy/maker-shared';
@@ -110,6 +110,15 @@ export function SessionPrLinks({
   const [error, setError] = useState("");
   const generation = useRef(0);
   const locked = useRef(false);
+  const latestUrl = useRef("");
+  function editUrl(value: string) {
+    latestUrl.current = value;
+    setUrl(value);
+  }
+  useLayoutEffect(() => {
+    setUrl("");
+    return () => { latestUrl.current = ""; };
+  }, [accountGeneration, sessionId, deviceId, readOnly]);
   useEffect(() => {
     locked.current = false;
     setBusy(false);
@@ -147,7 +156,7 @@ export function SessionPrLinks({
       if (action.action !== "list") notifySessionPrStripEdit(String(accountGeneration), deviceId, sessionId);
       if (gen !== generation.current) return;
       setRows(result);
-      if (action.action === "add") setUrl("");
+      if (action.action === "add" && latestUrl.current.trim() === action.url) editUrl("");
     } catch {
       if (gen === generation.current) setError(label("errors.failed"));
     } finally {
@@ -287,7 +296,7 @@ export function SessionPrLinks({
                 placeholder={t('session.githubPrs.urlPlaceholder')}
                 placeholderTextColor={colors.textSecondary}
                 value={url}
-                onChangeText={setUrl}
+                onChangeText={editUrl}
                 autoCapitalize="none"
                 autoCorrect={false}
                 editable={!busy}
@@ -302,7 +311,10 @@ export function SessionPrLinks({
               <ActionPill
                 disabled={busy || !url.trim()}
                 label={label("add")}
-                onPress={() => void run({ action: "add", url: url.trim() })}
+                onPress={() => {
+                  const value = latestUrl.current.trim();
+                  if (value) void run({ action: "add", url: value });
+                }}
               />
             </>
           )}

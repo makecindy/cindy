@@ -268,7 +268,8 @@ vi.mock('@/components/AppText', () => {
         'data-weight': flat.fontWeight,
       }, children);
     },
-    TextInput: () => el('input'),
+    TextInput: ({ value, editable, onChangeText }: { value: string; editable: boolean; onChangeText(value: string): void }) =>
+      el('input', { value, readOnly: true, disabled: !editable, onInput: event => onChangeText(event.currentTarget.value) }),
   };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1, user: { id: 'u1' } }) }));
@@ -855,6 +856,69 @@ describe('SessionPrStrip', () => {
     expect(cardIds()[0]).toBe('pr-1');
     expect(card('pr-1').querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('open');
     expect(statusQueries.map((queries) => queries.length)).toEqual([10, 6]);
+  });
+
+
+  async function openPrManager(add: () => Promise<unknown[]> = async () => []) {
+    const invoke = h.invoke!;
+    const manage = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== 'git-context:pr-refs:manage') return invoke(deviceId, channel, args);
+      return (args[0] as { action: string }).action === 'add' ? add() : [];
+    });
+    h.invoke = manage;
+    await renderStrip({ manage: true });
+    const button = (key: string) => [...node.querySelectorAll('button')].find(item => item.textContent === `session.githubPrs.${key}`)!;
+    await act(async () => { button('title').click(); });
+    const input = node.querySelector('input')!;
+    return {
+      input,
+      edit(value: string) {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      submit: () => button('add').click(),
+      adds: () => manage.mock.calls.filter(([, channel, args]) =>
+        channel === 'git-context:pr-refs:manage' && (args[0] as { action: string }).action === 'add'),
+    };
+  }
+
+  it('associates the final PR number once when the last digit arrives with Add', async () => {
+    const form = await openPrManager();
+    await act(async () => form.edit(ref(12).url));
+    await act(async () => {
+      form.edit(`  ${ref(123).url}  `);
+      form.submit();
+      form.submit();
+    });
+    expect(form.adds()).toEqual([['dev-1', 'git-context:pr-refs:manage', [{ sessionId: 's-1', action: 'add', url: ref(123).url }]]]);
+    expect(form.input.value).toBe('');
+  });
+
+  it('does not associate the previous PR after clearing the URL just before Add', async () => {
+    const form = await openPrManager();
+    await act(async () => form.edit(ref(12).url));
+    await act(async () => {
+      form.edit('  ');
+      form.submit();
+    });
+    expect(form.adds()).toEqual([]);
+  });
+
+  it('keeps a later PR draft when an earlier add completes and a retry fails', async () => {
+    const pending = Promise.withResolvers<unknown[]>();
+    const form = await openPrManager(vi.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('offline')));
+    await act(async () => form.edit(ref(12).url));
+    await act(async () => {
+      form.submit();
+      form.edit(ref(21).url);
+    });
+    expect(form.input.disabled).toBe(true);
+    await act(async () => { pending.resolve([ref(12)]); });
+    expect(form.input.value).toBe(ref(21).url);
+    await act(async () => form.submit());
+    expect(form.adds().map(([, , args]) => (args[0] as { url: string }).url)).toEqual([ref(12).url, ref(21).url]);
+    expect(form.input.value).toBe(ref(21).url);
+    expect(node.textContent).toContain('session.githubPrs.errors.failed');
   });
 
   it('refreshes after a successful association edit but not after opening the manager', async () => {
