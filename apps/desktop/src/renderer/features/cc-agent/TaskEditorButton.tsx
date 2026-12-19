@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SquareCode } from 'lucide-react';
 import { Tip } from '@/components/ui/tooltip';
@@ -17,20 +17,26 @@ export function TaskEditorButton({ ownerId, directory, remote }: Props) {
   const { t } = useTranslation();
   const editor = useTaskEditor(ownerId);
   const [opening, setOpening] = useState(false);
+  const targetVersion = useRef(0);
+  useLayoutEffect(() => {
+    setOpening(false);
+    return () => { targetVersion.current++; };
+  }, [ownerId, directory, editor, remote]);
   if (!editor || !directory || remote || window.electronAPI?.platform !== 'darwin' || window.electronAPI.hostClientMode) return null;
   const name = TASK_EDITORS[editor];
   const label = t('settings.taskEditor.open', { editor: name });
   const open = async () => {
     const owner = getDataOwnerGeneration();
     if (opening || owner.dataOwnerId !== ownerId) return;
+    const version = targetVersion.current;
     setOpening(true);
     try {
       const result = await window.electronAPI.openPath(directory, editor);
-      if (isDataOwnerGenerationCurrent(owner) && shouldShowOpenPathError(result)) {
+      if (version === targetVersion.current && isDataOwnerGenerationCurrent(owner) && shouldShowOpenPathError(result)) {
         toast.error(t('settings.taskEditor.openFailed', { editor: name }));
       }
     } finally {
-      setOpening(false);
+      if (version === targetVersion.current) setOpening(false);
     }
   };
   return (

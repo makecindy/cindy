@@ -95,3 +95,62 @@ it('ignores stale clicks, suppresses duplicate launches and discards feedback af
   expect(openPath).toHaveBeenCalledTimes(1);
   expect(toast.error).not.toHaveBeenCalled();
 });
+
+it('keeps the new directory busy when the previous launch fails late', async () => {
+  setTaskEditor(owner, 'vscode');
+  const first = Promise.withResolvers<{ success: boolean }>();
+  const second = Promise.withResolvers<{ success: boolean }>();
+  openPath.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const view = render(button('/repo-a'));
+  const trigger = screen.getByRole('button');
+  fireEvent.click(trigger);
+  expect(trigger.hasAttribute('disabled')).toBe(true);
+
+  view.rerender(button('/repo-b'));
+  expect(screen.getByRole('button').hasAttribute('disabled')).toBe(false);
+  fireEvent.click(screen.getByRole('button'));
+  expect(openPath).toHaveBeenNthCalledWith(2, '/repo-b', 'vscode');
+  expect(screen.getByRole('button').hasAttribute('disabled')).toBe(true);
+
+  await act(async () => { first.resolve({ success: false }); });
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByRole('button').hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button'));
+  expect(openPath).toHaveBeenCalledTimes(2);
+
+  await act(async () => { second.resolve({ success: true }); });
+  await waitFor(() => expect(screen.getByRole('button').hasAttribute('disabled')).toBe(false));
+  fireEvent.click(screen.getByRole('button'));
+  expect(openPath).toHaveBeenNthCalledWith(3, '/repo-b', 'vscode');
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('ignores a late failure from the previous editor after the selection changes', async () => {
+  setTaskEditor(owner, 'vscode');
+  const stale = Promise.withResolvers<{ success: boolean }>();
+  openPath.mockReturnValueOnce(stale.promise);
+  render(button('/repo'));
+  fireEvent.click(screen.getByRole('button', { name: /VS Code/ }));
+  act(() => setTaskEditor(owner, 'cursor'));
+  const selected = screen.getByRole('button', { name: /Cursor/ });
+  expect(selected.hasAttribute('disabled')).toBe(false);
+  fireEvent.click(selected);
+  expect(openPath).toHaveBeenNthCalledWith(2, '/repo', 'cursor');
+
+  await act(async () => { stale.resolve({ success: false }); });
+  expect(toast.error).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByRole('button', { name: /Cursor/ }).hasAttribute('disabled')).toBe(false));
+  expect(openPath).toHaveBeenCalledTimes(2);
+});
+
+it('discards a late launch failure after leaving the task', async () => {
+  setTaskEditor(owner, 'vscode');
+  const pending = Promise.withResolvers<{ success: boolean }>();
+  openPath.mockReturnValueOnce(pending.promise);
+  const view = render(button('/repo'));
+  fireEvent.click(screen.getByRole('button'));
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/repo', 'vscode');
+  view.unmount();
+  await act(async () => { pending.resolve({ success: false }); });
+  expect(toast.error).not.toHaveBeenCalled();
+});
