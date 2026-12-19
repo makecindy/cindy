@@ -92,6 +92,7 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
   const noop = () => {};
   const imports = new Proxy({
     buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
     createHostPluginPipeCore, createHostPluginSessionStateReader,
     PluginRetirement: class { admit() { return null; } },
     createPluginTaskOrigins,
