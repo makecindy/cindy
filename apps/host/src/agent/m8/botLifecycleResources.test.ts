@@ -15,6 +15,7 @@ import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/cl
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir } from '../../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botProfileLock.js';
+import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../../desktop/src/main/workspace-migration/service.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { createSlackHookStore } from '../../../../desktop/src/main/hook-control/store.js';
@@ -338,7 +339,8 @@ test('keeping the local project moves its schedules with the project and deletes
   f.addSchedules();
   const result = await f.run('delete', { keepLocalProject: true });
   assert.equal(result.status, 'deleted', JSON.stringify(result));
-  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: retained }, { id: 'own', dir: retained }, { id: 'peer', dir: f.other }]);
+  const moved = normalizeWorkingDirForStorage(retained);
+  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: moved }, { id: 'own', dir: moved }, { id: 'peer', dir: f.other }]);
   assert.ok(fs.existsSync(retained));
   assert.equal(f.effects.includes('schedules'), false);
   assert.equal(f.effects.filter(effect => effect === 'environment').length, 1);
@@ -400,7 +402,8 @@ async function keepingProject(t: TestContext, rows: Array<[string, string, numbe
   const add = f.db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone, agent_kind,
     notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?)`);
   rows.forEach(([id, source, notify], index) => add.run(id, id, source, f.workspace, notify, index + 1, index + 1));
-  const placed = () => f.schedules().map(row => [row.id, row.dir === retained ? 'retained' : row.dir === f.workspace ? 'workspace' : row.dir]);
+  const moved = normalizeWorkingDirForStorage(retained);
+  const placed = () => f.schedules().map(row => [row.id, row.dir === moved ? 'retained' : row.dir === f.workspace ? 'workspace' : row.dir]);
   const untouched = () => {
     assert.deepEqual(f.txs, []);
     assert.deepEqual(f.effects, []);
