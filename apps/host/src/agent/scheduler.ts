@@ -476,6 +476,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
         }),
         scriptRunner: new ScriptScheduleRunner({
+          windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+          posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined,
           ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
         }, { isManagedScheduledTarget, restoreScheduledTarget }),
       };

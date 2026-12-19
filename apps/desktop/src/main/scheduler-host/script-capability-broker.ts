@@ -121,7 +121,7 @@ async function callGhostForScript(
     });
   } finally {
     bucket.delete(callId);
-    if (bucket.size === 0) active.delete(runId);
+    if (bucket.size === 0 && active.get(runId) === bucket) active.delete(runId);
     cardService.finalizeCall(callId);
   }
 }
@@ -244,7 +244,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     if (!bucket || bucket.size === 0) return;
     const cardService = this.runtime.getGhostCardService();
     for (const callId of bucket) cardService.finalizeCall(callId);
-    this.activeScriptCallIds.delete(runId);
+    if (this.activeScriptCallIds.get(runId) === bucket) this.activeScriptCallIds.delete(runId);
   }
 
   async call(

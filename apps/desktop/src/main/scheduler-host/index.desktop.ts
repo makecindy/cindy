@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
@@ -9,6 +10,7 @@ import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import './pre-run-hook-windows.desktop.js';
+import { configurePreRunPosixLauncher } from './pre-run-hook.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
 
@@ -98,6 +100,16 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
   feishuIm: FeishuIM;
 }
+
+const posixScopeLauncher = (() => {
+  if (process.platform === 'win32') return undefined;
+  const appRoot = app.isPackaged ? process.resourcesPath : app.getAppPath();
+  if (typeof appRoot !== 'string' || appRoot.length === 0) return undefined;
+  return app.isPackaged
+    ? path.join(appRoot, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
+    : path.join(appRoot, 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher');
+})();
+configurePreRunPosixLauncher(posixScopeLauncher);
 
 const quietRunLog = createLogger('scheduler-host');
 const sleepAwareLog = createLogger('sleep-aware');
@@ -239,6 +251,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       },
     });
     const scriptRunner = new ScriptScheduleRunner({
+      posixScopeLauncher,
+      windowsProcessJobAddon: app.isPackaged
+        ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
+        : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
       broker: new SchedulerScriptCapabilityBroker({
         projectForNewTask,
         resolveDefaultModelRoute: resolveDefaultScheduleRoute,

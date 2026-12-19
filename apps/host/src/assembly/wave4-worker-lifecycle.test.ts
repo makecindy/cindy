@@ -43,6 +43,7 @@ import { registerAgentProcess, resolveAgentProcessRegistration } from '../../../
 import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -51,6 +52,9 @@ import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { batchOneSources, batchTwoSources } from './wiring/services.js';
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
 const family = 'wave4-worker-lifecycle';
