@@ -116,6 +116,7 @@ function NestedTaskRow({
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
+
   const groupName = task.createdBySession?.botId ? task.createdBySession.groupName?.trim() : undefined;
   const taskTitle = (
     <span

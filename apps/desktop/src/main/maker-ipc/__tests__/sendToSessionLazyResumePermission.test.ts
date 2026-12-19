@@ -57,8 +57,9 @@ import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
-import { buildSessionCreatedBy, parseSessionCreatedBy, resolveDispatchGroupOrigin, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(

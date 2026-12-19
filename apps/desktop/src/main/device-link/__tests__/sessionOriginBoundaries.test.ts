@@ -104,6 +104,24 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(redactMessageRowForSharedGuest(projectOnly)).toBe(projectOnly);
   });
 
+  it('derives the group name from the active dispatch record after renames and never borrows a name across groups', () => {
+    const named = buildSessionCreatedBy({ sessionId: 'parent', groupId: 'alpha', groupName: 'Alpha Old' });
+    const idOnly = parseSessionCreatedBy(JSON.stringify({ kind: 'session', sessionId: 'legacy', groupId: 'alpha' }));
+    const nameOnly = parseSessionCreatedBy(JSON.stringify({ kind: 'session', sessionId: 'legacy', groupName: 'Alpha Old' }));
+
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'alpha', name: 'Alpha New' }, named))
+      .toEqual({ groupId: 'alpha', groupName: 'Alpha New' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: '   ' }, named)).toEqual({ groupId: 'beta' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: '' }, named)).toEqual({ groupId: 'beta' });
+    expect(resolveDispatchGroupOrigin('buddy', { groupId: 'beta', name: ' \n ' }, named)).toEqual({});
+
+    expect(resolveDispatchGroupOrigin(undefined, undefined, idOnly)).toEqual({ groupId: 'alpha' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'beta', name: 'Beta' }, idOnly))
+      .toEqual({ groupId: 'beta', groupName: 'Beta' });
+    expect(resolveDispatchGroupOrigin(undefined, undefined, nameOnly)).toEqual({});
+    expect(resolveDispatchGroupOrigin('buddy', undefined, named)).toEqual({});
+  });
+
   it('only attributes buddy tasks to the active group and never turns a display name into an owner', () => {
     const prior = buildSessionCreatedBy({ sessionId: 'parent', groupId: 'old', groupName: 'Previous' });
     const active = { groupId: 'current', name: '  Design\nTeam ' };
