@@ -1,5 +1,6 @@
 import type { useRouter } from 'expo-router';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { homeDismissCount } from './teammateNavigation';
 import type { RemoteSessionListItem } from './sessionList';
 import type { RemoteSession } from './types';
 
@@ -201,6 +202,18 @@ export function sessionReturnsToTaskList(
   if (params?.sessionEntry === 'drillDown') return false;
   if (companionChat) return true;
   return params?.sessionEntry === 'taskList' || params?.taskListEntry === 'sidebar';
+}
+
+export function stackBackMatchesTaskListReturn(
+  state: { index?: number; routes?: readonly { key?: string; name: string; params?: object }[] } | undefined,
+  routeKey?: string,
+): boolean {
+  if (!state || !Array.isArray(state.routes) || state.routes.length === 0) return true;
+  const index = routeKey
+    ? state.routes.findIndex(route => route.key === routeKey)
+    : (typeof state.index === 'number' ? state.index : state.routes.length - 1);
+  if (index < 0) return true;
+  return homeDismissCount(state.routes.slice(0, index + 1)) === 1;
 }
 
 export function sessionSwipeReturnsToSource(

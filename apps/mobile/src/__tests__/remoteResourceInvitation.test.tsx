@@ -13,11 +13,11 @@ const h = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   const view = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
-  return { View: view, ActivityIndicator: () => null, StyleSheet: { create: (s: any) => s }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } };
+  return { View: view, ActivityIndicator: () => null, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) }, StyleSheet: { create: (s: any) => s }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } };
 });
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
-  return { Redirect: ({ href }: { href: string }) => { useEffect(() => h.router.replace(href), [href]); return null; }, useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]), useRouter: () => h.router, useNavigation: () => ({ getState: () => undefined }), useLocalSearchParams: () => h.params };
+  return { Stack: { Screen: () => null }, Redirect: ({ href }: { href: string }) => { useEffect(() => h.router.replace(href), [href]); return null; }, useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]), useRouter: () => h.router, useNavigation: () => ({ getState: () => undefined }), useLocalSearchParams: () => h.params };
 });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => h.translation }));

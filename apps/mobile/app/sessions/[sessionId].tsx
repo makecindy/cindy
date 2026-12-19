@@ -950,6 +950,7 @@ import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerG
 import {
   sessionReturnsToTaskList,
   sessionSwipeReturnsToSource,
+  stackBackMatchesTaskListReturn,
   pushSessionDrillDown,
   switchDrawerSessionInPlace,
   taskListSessionTarget,
@@ -1368,6 +1369,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const router = useRouter();
   const route = useRoute();
   const swipeReturnsToSource = useNavigationState(state => sessionSwipeReturnsToSource(state, route.key));
+  const nativeBackMatchesHome = useNavigationState(state => stackBackMatchesTaskListReturn(state, route.key));
   const messageAuthorityRef = useRef<ReturnType<
     typeof remoteSessionStore.enterSessionMessageDetail
   > | null>(null);
@@ -3502,7 +3504,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && router.canGoBack() ? deferredGoBackOneLevel : undefined,
   });
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
-  const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
+  const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock && (!returnsToTaskList || nativeBackMatchesHome);
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
     const targetSession = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item

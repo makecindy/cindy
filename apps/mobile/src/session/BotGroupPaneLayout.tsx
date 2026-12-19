@@ -6,7 +6,7 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop } from '@/platform/windowGeometry';
-import { useTaskListBack } from '@/utils/useTaskListBack';
+import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { MessageHistoryOverlay } from './RecentMessageHistories';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
@@ -36,6 +36,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
     trailingReserve: sharedStatusRowTrailingReserve(geometry, headerHeight) });
   const { persistent, detail } = paneLayout;
   const drawer = useConversationTaskDrawer({ enabled: layout.enabled && !threadRootId, persistent, width: layout.drawerWidth });
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(!threadRootId);
   const [sessionListDrawerDismissingToHome, setSessionListDrawerDismissingToHome] = useState(false);
   const dismissSessionListDrawerToHome = useCallback(() => {
     if (drawer.sessionListDrawerClosingRef.current || drawer.pendingDrawerNavigationRef.current) return;
@@ -72,7 +73,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>
     </ConversationTaskDrawerGesture>
-    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: !drawer.sessionListDrawerFloating && !drawer.sessionListDrawerOverlayMounted }} /> : null}
+    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: !drawer.sessionListDrawerFloating && !drawer.sessionListDrawerOverlayMounted && nativeBackMatchesHome }} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}
         open={persistent || drawer.sessionListDrawerOpen}

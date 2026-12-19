@@ -10,7 +10,7 @@ import { sessionPaneLayout } from '../session/sessionPaneLayout';
 import BotGroupChatRoute from '../../app/companions/groups/[groupId]';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const state = vi.hoisted(() => ({ width: 1000, mounts: 0, unmounts: 0, drawer: null as any, setOptions: vi.fn(), backToTaskList: vi.fn() }));
+const state = vi.hoisted(() => ({ width: 1000, mounts: 0, unmounts: 0, drawer: null as any, setOptions: vi.fn(), backToTaskList: vi.fn(), nativeBackMatchesHome: true, screenOptions: null as any }));
 const geometry = (): WindowGeometry => ({
   width: state.width, height: 800, insets: { top: 0, right: 0, bottom: 0, left: 0 },
   regularWidth: state.width >= 600, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
@@ -32,9 +32,12 @@ vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => geometry(), PaneViewportProvider: ({ children }: any) => children }));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
-vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => state.backToTaskList }));
+vi.mock('@/utils/useTaskListBack', () => ({
+  useTaskListBack: () => state.backToTaskList,
+  useTaskListNativeBackMatchesHome: () => state.nativeBackMatchesHome,
+}));
 vi.mock('expo-router', () => ({
-  Stack: { Screen: () => null },
+  Stack: { Screen: ({ options }: any) => { state.screenOptions = options; return null; } },
   useLocalSearchParams: () => ({ groupId: 'g1', deviceId: 'mac', deviceName: 'Mac' }),
   useNavigation: () => ({ setOptions: state.setOptions }),
 }));
@@ -54,6 +57,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach(root => root.unmount()));
   state.width = 1000; state.mounts = 0; state.unmounts = 0; state.drawer = null;
+  state.nativeBackMatchesHome = true; state.screenOptions = null;
   state.setOptions.mockReset(); state.backToTaskList.mockReset();
 });
 
@@ -95,8 +99,9 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
     expect(state.backToTaskList).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); }
 
-  state.width = 1000; render();
+  state.width = 1000; state.nativeBackMatchesHome = false; render();
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);
+  expect(state.screenOptions).toEqual({ gestureEnabled: false });
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });

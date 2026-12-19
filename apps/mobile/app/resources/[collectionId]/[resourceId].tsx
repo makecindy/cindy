@@ -2,9 +2,9 @@ import { inheritTaskListEntry } from '@/session/taskListNavigationPolicy';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { randomUUID } from 'expo-crypto';
 import { useAuth } from '@/auth/AuthContext';
-import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText, type RemoteResource, type RemoteSessionLinkTarget } from '@cindy/device-link';
@@ -16,7 +16,7 @@ import { MainWindowActionButton, MainWindowEmptyState } from '@/components/Mobil
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, invokeRemoteResourceAction, isMobileRemoteCollectionSupported, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
-import { useTaskListBack } from '@/utils/useTaskListBack';
+import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -61,6 +61,17 @@ function RemoteResourceResolverScreenContent() {
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);
+  const returnsToTaskList = resourceKind === 'bot' || params.taskListEntry === 'sidebar';
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
+  const handleBack = useCallback(() => {
+    if (returnsToTaskList) returnToList();
+    else goBackGuarded(router);
+  }, [returnsToTaskList, returnToList, router]);
+  useFocusEffect(useCallback(() => {
+    if (Platform?.OS !== 'android' || !returnsToTaskList) return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { returnToList(); return true; });
+    return () => sub?.remove?.();
+  }, [returnsToTaskList, returnToList]));
   const deviceId = firstParam(params.deviceId);
   const deviceName = deviceDisplayName(deviceId, firstParam(params.deviceName));
   const title = firstParam(params.title) || t('devices.resources.titleFallback');
@@ -196,9 +207,10 @@ function RemoteResourceResolverScreenContent() {
 
   return (
     <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="remoteResourceResolver.screen">
+      {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
       <SimpleStackHeader
         backTestID="remoteResourceResolver.backButton"
-        onBack={() => goBackGuarded(router)}
+        onBack={handleBack}
         subtitle={deviceName}
         title={title}
         titleTestID="remoteResourceResolver.title"

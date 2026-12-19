@@ -9,6 +9,7 @@ import {
   replaceCreatedSessionRoute,
   sessionReturnsToTaskList,
   sessionSwipeReturnsToSource,
+  stackBackMatchesTaskListReturn,
   switchDrawerSessionInPlace,
 } from '@/session/sessionDrawerNavigation';
 import {
@@ -131,6 +132,9 @@ it('treats sidebar task entries pushed over a group chat as task-list peers inst
   expect(sessionReturnsToTaskList({}, true, true)).toBe(false);
   expect(sessionReturnsToTaskList({ sessionEntry: 'drillDown', taskListEntry: 'sidebar' }, true, false)).toBe(false);
   expect(sessionReturnsToTaskList({}, false, false)).toBe(false);
+  expect(stackBackMatchesTaskListReturn({ routes: [{ key: 'home', name: 'index' }, { key: 'group', name: 'companions/groups/[groupId]' }] }, 'group')).toBe(true);
+  expect(stackBackMatchesTaskListReturn(state, 'task')).toBe(false);
+  expect(stackBackMatchesTaskListReturn({ routes: [{ key: 'cold', name: 'companions/groups/[groupId]' }] }, 'cold')).toBe(false);
 });
 
 it('collapses stacked group and cloud peer routes when creating a new session from a group chat', () => {
