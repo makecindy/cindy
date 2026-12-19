@@ -679,6 +679,8 @@ export function snapshotHandleState(handle: AgentSessionHandle): Record<string, 
     disabledSkillPaths: handle.disabledSkillPaths,
     negotiatedCapabilities: handle.negotiatedCapabilities,
     requiresRuntimeRecycleForExtraDirs: safeCall(handle.requiresRuntimeRecycleForExtraDirs?.bind(handle)),
+    // ACP 的会话命令名单会随 available_commands_update 替换；沿用既有 state 行透给控制端。
+    pluginEngineCommandNames: safeCall(handle.getPluginEngineCommandNames?.bind(handle)),
   };
   for (const key of Object.keys(state)) if (state[key] === undefined) delete state[key];
   return JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
