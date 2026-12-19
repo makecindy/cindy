@@ -1,6 +1,7 @@
 import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import type { ReadTaskArchiveStatus, TaskArchiveSnapshot, TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
+import { Alert } from 'react-native';
 import { useIsFocused, usePathname } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
@@ -224,6 +225,11 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (current()?.status === 'active' || !isMobileAuthOwnerCurrent(owner)) return;
   const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim() || t('devices.list.untitled');
   showTaskArchiveUndo(title, () => {
-    if (isMobileAuthOwnerCurrent(owner)) void patchSession({ ...target, status: 'archived' }, { status: 'active' }).catch(() => {});
+    if (!isMobileAuthOwnerCurrent(owner)) return;
+    void patchSession({ ...target, status: 'archived' }, { status: 'active' }).catch(() => {
+      if (isMobileAuthOwnerCurrent(owner) && current()?.status !== 'active') {
+        Alert.alert(t('session.menu.restore'), t('plugins.actionFailed'));
+      }
+    });
   });
 }
