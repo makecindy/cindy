@@ -616,6 +616,32 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('stops backward parameter-expansion search at offset zero without hanging', async () => {
+    const { parent, workspace, executor } = setup();
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    const localWorkspace = agentStyle(path.join(parent, 'flash-party-retro'));
+    try {
+      expect(workspace.mapCommand(`\${cmd} "${SHADOW}"}`))
+        .toBe(`\${cmd} "${localSibling}"}`);
+      expect(workspace.mapCommand(`\${cmd} '${SHADOW}'}`))
+        .toBe(`\${cmd} '${localSibling}'}`);
+      expect(workspace.mapCommand(`\${a} \${b} "${SHADOW}"}`))
+        .toBe(`\${a} \${b} "${localSibling}"}`);
+      expect(workspace.mapCommand(`\${PYTHON:-python3} -c 'd = {"p": "${SHADOW}"}'`))
+        .toBe(`\${PYTHON:-python3} -c 'd = {"p": "${localSibling}"}'`);
+      expect(workspace.mapCommand(`\${dest:-"${SHADOW}"}/marker.txt`))
+        .toBe(`\${dest:-"${localWorkspace}"}/marker.txt`);
+      expect(workspace.mapCommand(`\${a:-\${b:-"${SHADOW}"}}/marker.txt`))
+        .toBe(`\${a:-\${b:-"${localWorkspace}"}}/marker.txt`);
+      expect(workspace.mapCommand(`\${a:-\${b:-"${SHADOW}"}}}`))
+        .toBe(`\${a:-\${b:-"${localSibling}"}}}`);
+      expect(workspace.mapCommand(`\${cmd} "${SHADOW}"}`, 'cmd'))
+        .toBe(`\${cmd} "${localSibling}"}`);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs a quoted virtual path with a variable suffix against the sibling path', async () => {
     const { workspace, executor } = setup();
     try {
