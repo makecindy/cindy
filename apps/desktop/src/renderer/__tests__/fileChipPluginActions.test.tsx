@@ -1,0 +1,67 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { AgentActionRow } from '@/components/chat/AgentActionRow';
+import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
+import { GeneratedFilesCard, _clearLocalGeneratedFileStatCache } from '@/components/chat/GeneratedFilesCard';
+import { UserMessageImageLink } from '@/components/chat/UserMessageImageLink';
+
+const listFileOpeners = vi.fn(async () => [{ name: 'TestViewer', instanceId: 'viewer' }]);
+const openWithPlugin = vi.fn(async () => true);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      listFileOpeners,
+      openWithPlugin,
+      fsBrowse: { statPath: vi.fn(async () => ({ kind: 'file', birthtimeMs: 1001, mtimeMs: 1001 })) },
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  _clearLocalGeneratedFileStatCache();
+});
+
+it.each([
+  ['generated document', '/repo/report.docx'],
+  ['tool step', '/repo/src/note.md'],
+  ['image link', '/repo/chart.png'],
+])('uses the resolved path for the %s plugin menu', async (kind, path) => {
+  render(
+    <ChatSessionFileProvider value={{
+      sessionId: 'local', workingDir: '/repo', origin: { kind: 'local' }, localConfirmed: true,
+    }}>
+      <FilePreviewLightboxProvider>
+        {kind === 'generated document' ? (
+          <GeneratedFilesCard
+            files={[{ path, name: 'report.docx', source: 'tool', ready: true }]}
+            turnStartMs={1000}
+            turnEndMs={null}
+          />
+        ) : kind === 'tool step' ? (
+          <AgentActionRow
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            message={{
+              clientId: 'read', role: 'tool_use', content: '', toolUseId: 'step',
+              toolName: 'Read', toolInput: { file_path: 'src/note.md' },
+            }}
+          />
+        ) : <UserMessageImageLink path={path} />}
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  const trigger = await screen.findByRole('button');
+  expect(listFileOpeners).not.toHaveBeenCalled();
+  if (kind === 'tool step') fireEvent.keyDown(trigger, { key: 'ContextMenu' });
+  else fireEvent.contextMenu(trigger);
+  await waitFor(() => expect(listFileOpeners).toHaveBeenCalledExactlyOnceWith(path));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /TestViewer/ }));
+  expect(openWithPlugin).toHaveBeenCalledExactlyOnceWith(path, 'viewer');
+});

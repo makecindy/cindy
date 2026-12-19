@@ -19323,6 +19323,7 @@
       "revealImage": "打开图片所在目录",
       "revealImageSidebar": "在文件浏览器中显示",
       "openInBrowser": "在浏览器打开",
+      "openWithPlugin": "用 {{name}} 打开",
       "openWithApp": "用默认应用打开",
       "openWithAppFailed": "打开失败",
       "saveAs": "另存为…",

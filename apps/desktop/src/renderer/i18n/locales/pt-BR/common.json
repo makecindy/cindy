@@ -19586,6 +19586,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no gerenciador de arquivos",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com o aplicativo padrão",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Salvar como…",

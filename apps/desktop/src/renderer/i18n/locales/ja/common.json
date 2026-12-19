@@ -19323,6 +19323,7 @@
       "revealImage": "画像のフォルダを開く",
       "revealImageSidebar": "ファイルブラウザで表示",
       "openInBrowser": "ブラウザで開く",
+      "openWithPlugin": "{{name}} で開く",
       "openWithApp": "デフォルトのアプリで開く",
       "openWithAppFailed": "開けませんでした",
       "saveAs": "名前を付けて保存…",

@@ -19586,6 +19586,7 @@
       "revealImage": "Afficher l'image dans le dossier",
       "revealImageSidebar": "Afficher dans le navigateur de fichiers",
       "openInBrowser": "Ouvrir dans le navigateur",
+      "openWithPlugin": "Ouvrir avec {{name}}",
       "openWithApp": "Ouvrir avec l'application par défaut",
       "openWithAppFailed": "Impossible d'ouvrir",
       "saveAs": "Enregistrer sous…",

@@ -233,6 +233,7 @@ function GeneratedFileChip({
   const ctxMenu = useFileChipContextMenu({
     fileName: file.path,
     getAbsPath: () => file.path,
+    location: { absPath: file.path },
     canOpenInBrowser: isBrowserOpenablePath(file.path),
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
