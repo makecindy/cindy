@@ -93,14 +93,22 @@ import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
+  captureOutboxProjectionGuard,
   clearOutboxSessionHandoffs,
   createOutboxMessageLeases,
   createOutboxSessionAccess,
   outboxNeedsReconciliation,
   outboxSessionKey,
   peekOutboxSessionClearBoundary,
+  subscribeOutboxNetwork,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
+
+const outboxNetworkOptions = () => ({
+  network: localNetworkStore.getSnapshot(),
+  androidForeground: Platform.OS === 'android' && AppState.currentState === 'active',
+  isDeviceUnresponsive: unresponsiveDevicesStore.has,
+});
 
 export function MobileOutboxBridge() {
   const auth = useAuth();
@@ -218,10 +226,7 @@ export function MobileOutboxBridge() {
         canDeliverNewSessionInBackground(record)
         || hasOutboxBackgroundSend(record)
         || attachmentContinuation.canContinue(record),
-      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      }),
+      canConnect: (deviceId, record) => canConnectOutboxPeer(latest.current.link, deviceId, { ...outboxNetworkOptions(), record }),
       isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
@@ -317,6 +322,7 @@ export function MobileOutboxBridge() {
       },
       sessionPolicy,
       connectionEpoch: connectionEpochFor,
+      captureProjectionGuard: deviceId => captureOutboxProjectionGuard(() => latest.current.link, deviceId),
       projection: async (r, fresh) => {
         return invokeOwned(r, fresh ? { noResultCache: true } : undefined)<DeliveryProjection>(
           r.deviceId,
@@ -597,13 +603,10 @@ export function MobileOutboxBridge() {
       prevUnresponsive = new Set(nextUnresponsive);
       run();
     });
-    let prevLocalNetwork = localNetworkStore.getSnapshot().status;
-    const offNetwork = localNetworkStore.subscribe(() => {
-      const nextStatus = localNetworkStore.getSnapshot().status;
-      const recovered = prevLocalNetwork === 'unavailable' && nextStatus !== 'unavailable';
-      prevLocalNetwork = nextStatus;
-      if (recovered) delivery.wake();
-      run();
+    const offNetwork = subscribeOutboxNetwork({
+      readyDevices: () => getCurrentMobileOutboxRecords().filter(canRun).map(r => r.deviceId),
+      wake: delivery.wake,
+      run,
     });
     const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
       if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
@@ -698,10 +701,7 @@ export function MobileOutboxBridge() {
         .map((record) => record.deviceId),
     );
     for (const deviceId of deviceIds) {
-      const ready = canConnectOutboxPeer(currentLink, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      });
+      const ready = canConnectOutboxPeer(currentLink, deviceId, outboxNetworkOptions());
       nextPeerReady.set(deviceId, ready);
       if (ready && prev.peerReady.get(deviceId) === false) {
         recoveredDevices.push(deviceId);

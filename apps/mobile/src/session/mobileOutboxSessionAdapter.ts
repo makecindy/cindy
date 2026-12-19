@@ -1,6 +1,8 @@
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
-import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import { isSameWolPeerLink, isScopedPeer } from '@cindy/device-link';
+import type { DeviceLinkContextValue, DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
@@ -23,18 +25,67 @@ export function outboxSessionKey(record: DurableOutboxRecord): string {
   return JSON.stringify([record.deviceId, record.item.sessionId]);
 }
 
-export function canConnectOutboxPeer(link: {
+type OutboxLink = Pick<DeviceLinkContextValue, 'getReadRecoveryGeneration' | 'getPeerLinkIdentity' | 'getUserCloseEpoch'> & {
   status: string;
   getConnectionState?(deviceId: string): { status: string };
   getPresenceAvailability(deviceId: string): boolean | null;
-}, deviceId: string, options?: {
-  localNetworkStatus?: LocalNetworkStatus;
+};
+
+type OutboxNetwork = ReturnType<typeof localNetworkStore.getSnapshot>;
+
+export function canConnectOutboxPeer(link: OutboxLink, deviceId: string, options?: {
+  network?: OutboxNetwork;
+  androidForeground?: boolean;
+  record?: DurableOutboxRecord;
   isDeviceUnresponsive?: (deviceId: string) => boolean;
 }): boolean {
-  if (options?.localNetworkStatus === 'unavailable') return false;
   if (options?.isDeviceUnresponsive?.(deviceId)) return false;
+  if (options?.network?.status === 'unavailable') {
+    const record = options.record;
+    if (!options.androidForeground || options.network.connectedType !== 'WIFI' || isScopedPeer(deviceId)
+      || record?.creation || record?.chat || record?.cancelRequested || record?.resourceRef || record?.uploads.length
+      || record?.item.attachmentSlots.length || record?.item.sessionRefs?.length
+      || link.getReadRecoveryGeneration?.(deviceId) === undefined) return false;
+  }
   return (link.getConnectionState?.(deviceId).status ?? link.status) === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
+}
+
+export function subscribeOutboxNetwork({ readyDevices, wake, run }: {
+  readyDevices: () => Iterable<string>;
+  wake: (deviceId?: string) => void;
+  run: () => void;
+}) {
+  let previous = localNetworkStore.getSnapshot();
+  return localNetworkStore.subscribe(() => {
+    const next = localNetworkStore.getSnapshot();
+    if (previous.status === 'unavailable') {
+      if (next.status !== 'unavailable') wake();
+      else if (next.connectedType === 'WIFI') {
+        for (const deviceId of new Set(readyDevices())) wake(deviceId);
+      }
+    }
+    previous = next;
+    run();
+  });
+}
+
+export function captureOutboxProjectionGuard(getLink: () => OutboxLink, deviceId: string) {
+  const network = localNetworkStore.getSnapshot();
+  if (network.status !== 'unavailable') return undefined;
+  const link = getLink();
+  const generation = link.getReadRecoveryGeneration?.(deviceId);
+  const peer = link.getPeerLinkIdentity?.(deviceId);
+  const close = link.getUserCloseEpoch?.(deviceId);
+  const authorization = revokedDevicesStore.getRevocationToken(deviceId);
+  return () => {
+    const current = getLink();
+    return network === localNetworkStore.getSnapshot()
+      && generation !== undefined && generation === current.getReadRecoveryGeneration?.(deviceId)
+      && !!peer && isSameWolPeerLink(peer, current.getPeerLinkIdentity?.(deviceId) ?? null)
+      && close === current.getUserCloseEpoch?.(deviceId)
+      && authorization === revokedDevicesStore.getRevocationToken(deviceId);
+  };
 }
 
 export function outboxNeedsReconciliation(record: DurableOutboxRecord, isHistoryActive: boolean): boolean {
@@ -128,7 +179,7 @@ export interface OutboxSessionAccessDeps {
   takeSeededSession?(record: DurableOutboxRecord): RemoteSession | undefined;
   isForeground(): boolean;
   canContinueInBackground?(record: DurableOutboxRecord): boolean;
-  canConnect(deviceId: string): boolean;
+  canConnect(deviceId: string, record?: DurableOutboxRecord): boolean;
   isCreationHeld(sessionId: string): boolean;
   hasCreationTask(sessionId: string): boolean;
   needsReconciliation(record: DurableOutboxRecord): boolean;
@@ -151,6 +202,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
       const result = await deps.invoke(deviceId, channel, args, {
         ...options,
         preSend: guardRecord,
+        onRequestWritten: channel === 'maker:input:enqueue' ? options?.onRequestWritten : undefined,
       });
       guardRecord();
       return result as never;
@@ -192,7 +244,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
         deps.needsReconciliation(record) &&
         !(row?.source === 'side-chat' && row.pendingLocalCreation) &&
         !deps.isCreationHeld(record.item.sessionId) &&
-        deps.canConnect(record.deviceId) &&
+        deps.canConnect(record.deviceId, record) &&
         !deps.hasCreationTask(record.item.sessionId));
   };
   const sessionPolicy = (record: DurableOutboxRecord) =>

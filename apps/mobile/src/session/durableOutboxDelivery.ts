@@ -78,6 +78,7 @@ export interface DurableOutboxDeliveryDeps {
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
   connectionEpoch?(deviceId: string): number;
   projection(record: DurableOutboxRecord, fresh?: boolean): Promise<DeliveryProjection>;
+  captureProjectionGuard?(deviceId: string): (() => boolean) | undefined;
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
   canSkipPreSendProjection?(record: DurableOutboxRecord): boolean;
   staleClearBoundary?(error: unknown): boolean;
@@ -588,11 +589,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
-      let knownProjection = firstAttempt ? deps.knownProjection?.(record) : undefined;
+      const projectionCurrent = deps.captureProjectionGuard?.(record.deviceId);
+      let knownProjection = firstAttempt && !projectionCurrent ? deps.knownProjection?.(record) : undefined;
       if (clearBoundaryAtSend !== undefined && knownProjection?.clearBoundaryMs !== clearBoundaryAtSend) {
         knownProjection = undefined;
       }
-      const optimisticProjection = firstAttempt && !knownProjection && clearBoundaryAtSend !== undefined
+      const optimisticProjection = firstAttempt && !projectionCurrent && !knownProjection && clearBoundaryAtSend !== undefined
         && !requireProjection.has(id(record)) && !record.cancelRequested
         && deps.canSkipPreSendProjection?.(record) === true;
       const applyFetchedProjection = knownProjection || optimisticProjection ? undefined : deps.bindProjection(record);
@@ -636,9 +638,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           clearBoundaryMs: clearBoundaryAtSend,
         };
       } else try {
-        projection = await deps.projection(record);
+        if (projectionCurrent) projection = await deps.projection(record, true);
+        else projection = await deps.projection(record);
       } catch (error) {
-        if (!current(record)) return;
+        if (!current(record) || (projectionCurrent && !projectionCurrent())) return;
         if (isExplicitRemoteNotFoundError(error)) {
           const session = await deps.session(record);
           if (!current(record)) return;
@@ -649,6 +652,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         throw error;
       }
       if (!current(record)) return;
+      if (projectionCurrent && (!projectionCurrent() || !deps.canRun(record)
+        || projection.sessionId !== record.item.sessionId || !Array.isArray(projection.pendingQueue))) return;
       applyFetchedProjection?.(projection);
       stage('projection');
       if (projection.unsentInputs?.length && await settleRetained(projection)) return;
@@ -879,6 +884,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       beginPhase('validate');
       if (record.resourceRef) await deps.validateResource?.(record, record.resourceRef);
       if (!current(record)) return;
+      if (projectionCurrent ? !projectionCurrent() : deps.captureProjectionGuard?.(record.deviceId)) return;
       if (!deps.canRun(record)) {
         if (preparation) await update(preparation);
         return;
@@ -900,9 +906,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       preparation = undefined;
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
+      let blockedByProjection = false;
       let blockedByStatus = false;
       let requestWritten = false;
       const preSend = () => {
+        if (projectionCurrent && (!projectionCurrent() || !deps.canRun(record))) {
+          blockedByProjection = true;
+          throw Object.assign(new Error('OUTBOX_LINK_CHANGED'), { retryable: true });
+        }
         if (creationStatusCurrent && !creationStatusCurrent()) {
           blockedByStatus = true;
           throw new Error('OUTBOX_CREATION_STATUS_CHANGED');
@@ -911,12 +922,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       };
       try {
         preSend();
-        if (creationStatusCurrent) {
+        if (creationStatusCurrent || projectionCurrent) {
           result = await deps.enqueue(record, preSend, () => { requestWritten = true; });
         } else {
           result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
         }
       } catch (error) {
+        if (blockedByProjection && hadNeverEnqueued && !resending && !requestWritten && current(record)) {
+          await update({ state: 'queued', enqueueStarted: false, error: undefined });
+          return;
+        }
         if (blockedByStatus && current(record)) {
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
           await update({ state: 'failed', enqueueStarted: false, error: undefined });
