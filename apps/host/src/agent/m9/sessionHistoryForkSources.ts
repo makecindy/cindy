@@ -267,10 +267,11 @@ export async function openSessionHistoryForkSources(ports: Sources) {
     const operation = enqueue(id, async () => {
       try {
         if (!compact) {
-          const [source] = await snapshot.client.drizzle.select({ agentDeviceId: sessions.agentDeviceId })
+          const [source] = await snapshot.client.drizzle.select({ agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId })
             .from(sessions).where(eq(sessions.id, id)).limit(1);
           write();
-          if (source?.agentDeviceId) throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+          if (source?.agentDeviceId || source?.remoteHostId)
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
         }
         const result = await action(commands, { lease, assertOwner: checkOwner, assertReply: reply, assertHistoryWriter: write });
         reply();

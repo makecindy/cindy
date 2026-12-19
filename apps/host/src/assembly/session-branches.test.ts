@@ -91,17 +91,19 @@ test('a native window forks, opens a side chat and reads receipts through the Ho
   assert.equal(claims(f.profile), 0);
 });
 
-test('a task running on another device is refused before any receipt, claim or native fork', async t => {
-  const f = await fixture(t);
-  const a = await f.window();
-  await f.seed();
-  f.client.drizzle.update(sessions).set({ agentDeviceId: 'peer-device' }).where(eq(sessions.id, 'source')).run();
-  for (const [channel, args] of [[fork, [request()]], [fork, ['source', 'source-reply']], [side, ['source']]] as const) {
-    const refused = await body(await a.call([...args], channel));
-    assert.equal(refused.error?.code, 'UNSUPPORTED_CAPABILITY', channel);
-  }
-  assert.deepEqual([f.forks.calls, f.children().length, receipts().length, claims(f.profile), f.created.length], [0, 0, 0, 0, 0]);
-});
+for (const [where, placement] of [['another device', { agentDeviceId: 'peer-device' }], ['an SSH host', { remoteHostId: 'ssh-peer' }]] as const) {
+  test('a task running on ' + where + ' is refused before any receipt, claim or native fork', async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    f.client.drizzle.update(sessions).set(placement).where(eq(sessions.id, 'source')).run();
+    for (const [channel, args] of [[fork, [request()]], [fork, ['source', 'source-reply']], [side, ['source']], [strip, ['source']]] as const) {
+      const refused = await body(await a.call([...args], channel));
+      assert.equal(refused.error?.code, 'UNSUPPORTED_CAPABILITY', channel);
+    }
+    assert.deepEqual([f.forks.calls, f.children().length, receipts().length, claims(f.profile), f.created.length], [0, 0, 0, 0, 0]);
+  });
+}
 
 for (const reason of ['held', 'hold', 'window', 'lease', 'account'] as const) {
   test('a fork is not committed or announced when the ' + reason + ' authority changes before its write', async t => {
