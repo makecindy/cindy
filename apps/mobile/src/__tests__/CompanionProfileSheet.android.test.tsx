@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, type PropsWithChildren } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' }, StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, Alert: { alert: h.alert }, Image: () => null,
-  View: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>, ScrollView: 'div',
+  View: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
+  ScrollView: ({ children }: PropsWithChildren) => <div>{children}</div>,
+  Modal: ({ visible, children }: PropsWithChildren<{ visible: boolean }>) => visible ? children : null,
   Pressable: ({ children, onPress, disabled, testID }: any) => <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>,
   Switch: ({ accessibilityLabel, value, onValueChange, disabled }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={e => onValueChange(e.currentTarget.checked)} />,
   ActivityIndicator: ({ accessibilityLabel }: any) => <span role="progressbar" aria-label={accessibilityLabel} />,
@@ -18,7 +20,7 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocus
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('@/platform/chrome', () => ({ NativeSwitch: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
+vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'Check', 'ChevronRight', 'RefreshCw', 'X', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles']
   .map(name => [name, Object.assign(() => null, { displayName: name })])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
@@ -41,7 +43,8 @@ vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ bu
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionCreateNativeView', () => ({ CompanionCreateNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; return null; }, CompanionModelPicker: () => null }));
-vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
+vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
 import { CompanionCreateSheet, CompanionProfileSheet } from '@/session/CompanionProfileSheet';
@@ -94,6 +97,40 @@ it('lays out the iOS identity, entry groups, icons and host-ordered management a
   expect(new Set(Object.values(icons)).size).toBe(rows.length);
   const actions = buttons().filter(node => node.dataset.testid?.startsWith('companionProfile.action.'));
   expect(actions.map(node => [node.dataset.testid, node.dataset.destructive])).toEqual([['companionProfile.action.delete', 'true'], ['companionProfile.action.restart', 'false']]);
+});
+
+it.each(['legacy', 'override'])('keeps a manual %s voice draft across Android profile rerenders until the sheet closes', async mode => {
+  const selection = { providerId: 'custom', modelId: 'demo', protocol: 'openai-realtime', voice: 'marin' };
+  h.invoke.mockResolvedValue({
+    models: [{ providerId: 'custom', id: 'demo', name: 'Demo', systemVoices: [] }],
+    ...(mode === 'legacy' ? { selection } : { globalMode: 'realtime', globalRealtimeSelection: selection }),
+  });
+  const openVoice = async () => {
+    await press(byTest('companionProfile.voice'));
+    await act(async () => h.sheet.onClosed());
+  };
+  const label = 'message.voiceCall.settings.manualVoicePlaceholder';
+  const input = () => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+
+  await render();
+  await openVoice();
+  await press(byTest('voiceSettings.voice.manualToggle'));
+  await type(label, 'my-draft');
+  const field = input();
+  expect(field?.value).toBe('my-draft');
+
+  await render();
+  expect(input()).toBe(field);
+  expect(input()?.value).toBe('my-draft');
+  expect(h.invoke).toHaveBeenCalledOnce();
+
+  await press(byTest('voiceSettings.close'));
+  expect(h.closed).not.toHaveBeenCalled();
+  await openVoice();
+  expect(input()).toBeNull();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await press(byTest('voiceSettings.voice.manualToggle'));
+  expect(input()?.value).toBe('');
 });
 
 it('keeps automation absent and hands search to the owner like iOS, without closing first', async () => {
