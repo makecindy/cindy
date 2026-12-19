@@ -300,6 +300,7 @@ import {
   groupMobileMarkdownSelectableBlocks,
   safeUtf16SliceEnd,
   mobileMarkdownListMarkerText,
+  mobileMarkdownTextRunMarker,
   mobileMarkdownTableToTsv,
   mobileMarkdownManagedImagePreviewUrl,
   isMobileMarkdownImageDirectUrl,
@@ -7513,8 +7514,9 @@ function MarkdownBodyBase({
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     ...(boundTextRuns || hasNestedLists && !allowIosUITextView ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
+    includeBlockquotes: Platform.OS === 'android' && selectable === true && blocks.length > 1,
     imageRendersPreview,
-  }), [allowIosUITextView, boundTextRuns, hasNestedLists, imageRendersPreview]);
+  }), [allowIosUITextView, blocks.length, boundTextRuns, hasNestedLists, imageRendersPreview, selectable]);
   const groups = useMemo(
     () => groupMobileMarkdownSelectableBlocks(blocks, textRunGroupingOptions),
     [blocks, textRunGroupingOptions],
@@ -7524,7 +7526,7 @@ function MarkdownBodyBase({
       ? MarkdownSelectableSpan
       : undefined, [allowIosUITextView]);
   const renderTextRunBlock = useCallback((block: MobileMarkdownBlock, leadingGap: boolean): ReactNode => {
-    if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') return null;
+    if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item' && block.type !== 'blockquote') return null;
     const runSelectable = selectable === true;
     const RunSpan = spanFor(runSelectable, hasNestedLists) ?? Text;
     const spans: ReactNode[] = [];
@@ -7539,10 +7541,11 @@ function MarkdownBodyBase({
       ? [styles.markdownHeading, headingSizeStyle(styles, block.level)]
       : styles.messageText;
     const content: ReactNode[] = [];
-    if (block.type === 'list_item' && !('textRunContinuation' in block && block.textRunContinuation)) {
+    const marker = mobileMarkdownTextRunMarker(block);
+    if (marker) {
       content.push(
         <RunSpan key={`${block.key}:marker`} style={[styles.messageText, styles.markdownListMarkerInline]}>
-          {mobileMarkdownListMarkerText(block)}
+          {marker}
         </RunSpan>,
       );
     }

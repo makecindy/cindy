@@ -724,6 +724,26 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
+it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {
+  const originalOS = Platform.OS;
+  Platform.OS = 'android';
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  try {
+    const body = (selectable: boolean) => createElement(MarkdownBody, {
+      layout: buildMessageContentLayout({ screenWidth: 390 }), selectable,
+      text: '前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项',
+    });
+    await act(async () => root!.render(body(false)));
+    expect(host.querySelector('[data-testid="message.markdownQuote"]')).not.toBeNull();
+    await act(async () => root!.render(body(true)));
+    const runs = host.querySelectorAll('[data-testid="message.markdownTextRun"]');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.textContent).toBe('前段\n换行\n\n> 引用\n第二行\n\n• 尾项');
+  } finally {
+    Platform.OS = originalOS;
+  }
+});
+
 it('quotes across nested items after streaming completes without another native layout', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const commitQuote = vi.fn();
