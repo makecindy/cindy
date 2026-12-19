@@ -3196,12 +3196,16 @@ const hostScheduler = createHostScheduler({
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
-  scriptBroker: createHostSchedulerScriptBroker({
-    scriptStateDir: ownerScopedPath(profileDir, runtime.owner!, 'automation-state'),
-    plugins: () => plugins,
-    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
-    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-  }),
+  get scriptBroker() {
+    const ownerId = runtime.owner;
+    if (!ownerId) throw new Error('The Host account is not ready');
+    return createHostSchedulerScriptBroker({
+      scriptStateDir: ownerScopedPath(profileDir, ownerId, 'automation-state'),
+      plugins: () => plugins,
+      restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+      listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId })).providers,
+    });
+  },
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),

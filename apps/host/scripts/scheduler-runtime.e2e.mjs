@@ -19,6 +19,7 @@ import { createHostDeviceLink } from '../src/device-link.ts';
 import { createHostService } from '../src/service.mjs';
 import { startClassicDeviceLinkRelay } from '../src/test-support/classic-device-link-relay.mjs';
 import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
@@ -587,8 +588,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     workingDir: profile, agentKind: 'claude-code',
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
-  const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
+  const brokerForOwner = id => createHostSchedulerScriptBroker({ plugins: () => null,
+    scriptStateDir: ownerScopedPath(profile, id, 'automation-state'),
     listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
+  const hostBroker = brokerForOwner(ownerId);
+  const stateContext = { schedule: { ...input, id: 'shared-schedule' }, runId: 'state-run' };
+  const stateGrants = new Set(['state.set', 'state.get']);
+  const readState = broker => broker.call({ method: 'state.get', params: { key: 'cursor' } }, stateGrants, stateContext);
+  await hostBroker.call({ method: 'state.set', params: { key: 'cursor', value: 42 } }, stateGrants, stateContext);
+  assert.deepEqual(await readState(brokerForOwner('other-owner')), { key: 'cursor', found: false, value: null });
+  assert.deepEqual(await readState(brokerForOwner(ownerId)), { key: 'cursor', found: true, value: 42 });
   const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
     new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
   for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
