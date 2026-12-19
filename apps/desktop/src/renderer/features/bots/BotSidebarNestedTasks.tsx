@@ -131,10 +131,10 @@ function NestedTaskRow({
   onCompleteTask?: CompletePartnerTask;
 }) {
   const { t } = useTranslation();
+  const preferSplitAction = defaultOpenTarget === 'main' && canOpenPanel;
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
-  const preferSplitAction = defaultOpenTarget === 'main' && canOpenPanel;
 
   return (
     <div
@@ -430,6 +430,7 @@ export function BotSidebarNestedTasks({
     navigate(route);
   };
 
+  const canOpenTaskPanel = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
   const openTaskInPanel = (item: BotWorkspaceTaskItem) => {
     if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
       void openTaskInMain(item, false);
@@ -481,10 +482,10 @@ export function BotSidebarNestedTasks({
               rowTestId="bot-nested-task-row"
               buttonPaddingClass="pl-3.5 pr-2"
               defaultOpenTarget={defaultOpenTarget}
-              canOpenPanel={canOpenGlanceOverview}
+              canOpenPanel={canOpenTaskPanel}
               onOpenPanel={() => openTaskInPanel(item)}
               onOpenMain={(newWindow) => void openTaskInMain(item, newWindow)}
-              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item, canOpenGlanceOverview, () => openTaskInPanel(item)))}
+              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item, canOpenTaskPanel, () => openTaskInPanel(item)))}
               onCompleteTask={onCompleteTask}
             />
           ))}
