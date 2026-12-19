@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react';
+import { act, StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
 import type { Editor } from '@tiptap/core';
@@ -383,7 +383,9 @@ it('does not walk backdrop ancestors for unrelated DOM changes', async () => {
   }
 });
 
+let previousTestOwner: ReturnType<typeof getDataOwnerGeneration>;
 beforeEach(() => {
+  previousTestOwner = getDataOwnerGeneration();
   vi.stubGlobal('crypto', webcrypto);
   vi.spyOn(webcrypto.subtle, 'digest').mockImplementation((...args) => {
     const pending = digest(...args);
@@ -394,6 +396,7 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.all(pendingDigests);
   pendingDigests.length = 0;
+  setDataOwnerGeneration(previousTestOwner.dataOwnerId, previousTestOwner.generation);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -1267,6 +1270,7 @@ function realRetentionCard(
   retentionV2: boolean,
   deliverVisibility: (input: { op: string }) => Promise<unknown> = async () => ({}),
   teardown: () => Promise<unknown> = async () => ({}),
+  strict = false,
 ) {
   state.realController = true;
   vi.useFakeTimers();
@@ -1274,13 +1278,14 @@ function realRetentionCard(
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('IntersectionObserver', class {
+    private element: Element | undefined;
     constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
-    observe(element: Element) { state.intersections.set(element, this.callback); }
-    disconnect() {}
+    observe(element: Element) { this.element = element; state.intersections.set(element, this.callback); }
+    disconnect() { if (this.element) state.intersections.delete(this.element); }
   });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   let openCount = 0;
-  const mcpApps = vi.fn(async (_session: string, input: { op: string; viewId?: string }) => {
+  const mcpApps = vi.fn(async (_session: string, input: { op: string; viewId?: string; retentionRelease?: boolean }) => {
     if (input.op === 'open') return { viewId: `retention-view-${++openCount}`, transport: 'sandbox', prefersBorder: true };
     if (input.op === 'wait-for-retention-release') return new Promise(() => {});
     if (input.op === 'suspend' || input.op === 'resume') return deliverVisibility(input);
@@ -1297,7 +1302,7 @@ function realRetentionCard(
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   const intersect = (isIntersecting: boolean) => act(async () => {
-    [...state.intersections.values()].at(-1)!([{ isIntersecting }]);
+    [...state.intersections.values()].at(-1)?.([{ isIntersecting }]);
   });
   const send = (frame: HTMLIFrameElement, method: string, params: Record<string, unknown>) => {
     const origin = `cindy-mcp-app://${new URL(frame.src).host}`;
@@ -1309,15 +1314,18 @@ function realRetentionCard(
   const ready = async (view: number) => {
     const frame = container.querySelector('iframe');
     expect(frame).not.toBeNull();
-    expect(frame!.src).toMatch(new RegExp(`^cindy-mcp-app://retention-view-${view}/sandbox\\?`));
+    expect(new URL(frame!.src)).toMatchObject({
+      protocol: 'cindy-mcp-app:', host: `retention-view-${view}`, pathname: '/sandbox',
+    });
     await act(async () => {
       for (const method of ['initialized', 'sandbox-result-delivered', 'size-changed']) send(frame!, method, { height: 420 });
     });
     expect(frame!.style.opacity).toBe('1');
     return frame!;
   };
-  const render = (title = 'Form') => act(async () => {
-    root.render(<McpAppCard sessionId="retention-task" clientId="form" title={title} plugin={{ name: 'Form' }} />);
+  const render = (title = 'Form', { sessionId = 'retention-task', key = 'card' } = {}) => act(async () => {
+    const card = <McpAppCard key={key} sessionId={sessionId} clientId="form" title={title} plugin={{ name: 'Form' }} />;
+    root.render(strict ? <StrictMode>{card}</StrictMode> : card);
   });
   return {
     container,
@@ -1333,6 +1341,7 @@ function realRetentionCard(
       send(frame, 'sandbox-failed', { code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' });
     }),
     opened: () => openCount,
+    teardowns: () => mcpApps.mock.calls.flatMap(([, input]) => input.op === 'teardown' ? [input] : []),
     closed: () => mcpApps.mock.calls.flatMap(([, input]) => input.op === 'teardown' ? [input.viewId] : []),
     windowVisibility: (...hidden: boolean[]) => act(async () => {
       for (const value of hidden) state.windowHiddenListeners.forEach(listener => listener(value));
@@ -2692,6 +2701,7 @@ it.each([false, true])('closes a hidden V2 card on same-account generation chang
       setDataOwnerGeneration('same-owner', 2);
     });
     expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.teardowns()[0]).not.toHaveProperty('retentionRelease');
     expect(card.container.querySelector('iframe')).toBeNull();
     expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
     await card.intersect(true);
@@ -2707,7 +2717,11 @@ it.each([false, true])('closes a hidden V2 card on same-account generation chang
   }
 });
 
-it('keeps the legacy card mounted without subscribing to same-account generation changes', async () => {
+it.each([
+  { owner: null, transition: 'signed out' },
+  { owner: 'other-owner', transition: 'different account' },
+  { owner: 'same-owner', transition: 'same account' },
+])('keeps the legacy card mounted without an owner subscription ($transition)', async ({ owner }) => {
   const previousOwner = getDataOwnerGeneration();
   setDataOwnerGeneration('same-owner', 1);
   const subscribe = vi.spyOn(dataOwnerGeneration, 'subscribeDataOwnerGeneration');
@@ -2715,8 +2729,7 @@ it('keeps the legacy card mounted without subscribing to same-account generation
   try {
     const frame = await card.open();
     const operations = card.operations();
-    await act(async () => setDataOwnerGeneration('same-owner', 2));
-    await card.render();
+    await act(async () => setDataOwnerGeneration(owner, 2));
     expect(subscribe).not.toHaveBeenCalled();
     expect(card.operations()).toEqual(operations);
     expect(card.container.querySelector('iframe')).toBe(frame);
@@ -2725,6 +2738,103 @@ it('keeps the legacy card mounted without subscribing to same-account generation
   } finally {
     await card.dispose();
     subscribe.mockRestore();
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it.each([0, 2])('waits through a null owner snapshot after binding and reopens once on rollback (generation=%s)', async generation => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('account-a', 1);
+  const card = realRetentionCard(true, undefined, undefined, true);
+  try {
+    const frame = await card.open();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await card.windowVisibility(true);
+    expect(card.operations()).toContain('wait-for-retention-release');
+    await act(async () => setDataOwnerGeneration(null, generation));
+    await card.windowVisibility(false);
+    await card.intersect(true);
+    expect(card.opened()).toBe(1);
+    expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.teardowns()[0]).not.toHaveProperty('retentionRelease');
+    expect(card.container.querySelector('dialog, iframe')).toBeNull();
+    expect(frame.isConnected).toBe(false);
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: false }, expect.any(String));
+    await act(async () => setDataOwnerGeneration('account-a', 1));
+    expect(card.opened()).toBe(1);
+    await card.intersect(true);
+    expect(card.opened()).toBe(2);
+    expect(await card.ready(2)).not.toBe(frame);
+    expect(card.closed()).toEqual(['retention-view-1']);
+  } finally {
+    await card.dispose();
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it.each([
+  { transition: true, replacement: 'new source' },
+  { transition: true, replacement: 'new parent key' },
+  { transition: false, replacement: 'new source' },
+])('does not open old props after switching accounts (transition=$transition, $replacement)', async ({ transition, replacement }) => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('account-a', 1);
+  const card = realRetentionCard(true, undefined, undefined, true);
+  const expectBlocked = async () => {
+    await card.windowVisibility(false);
+    await card.intersect(true);
+    expect(card.opened()).toBe(1);
+    expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.container.querySelector('dialog, iframe')).toBeNull();
+  };
+  try {
+    const oldFrame = await card.open();
+    if (transition) {
+      await act(async () => setDataOwnerGeneration(null, 2));
+      await expectBlocked();
+    }
+    await act(async () => setDataOwnerGeneration('account-b', transition ? 3 : 2));
+    await expectBlocked();
+    if (!transition) {
+      await act(async () => setDataOwnerGeneration('account-a', 3));
+      await expectBlocked();
+    }
+    await card.render('Form', replacement === 'new source' ? { sessionId: 'next-task' } : { key: 'next-card' });
+    await card.intersect(true);
+    expect(card.opened()).toBe(2);
+    expect(await card.ready(2)).not.toBe(oldFrame);
+    expect(card.closed()).toEqual(['retention-view-1']);
+  } finally {
+    await card.dispose();
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it.each([0, 2])('binds a newly mounted V2 card when the first account arrives (initial generation=%s)', async generation => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(null, generation);
+  const card = realRetentionCard(true, undefined, undefined, true);
+  try {
+    await card.render();
+    await card.intersect(true);
+    const openedBeforeHydration = generation === 0 ? 1 : 0;
+    expect(card.opened()).toBe(openedBeforeHydration);
+    const oldFrame = generation === 0 ? await card.ready(1) : null;
+    if (generation !== 0) {
+      expect(card.container.querySelector('dialog, iframe')).toBeNull();
+      await card.render('Form', { sessionId: 'next-task' });
+      await card.intersect(true);
+      expect(card.opened()).toBe(0);
+    }
+    await act(async () => setDataOwnerGeneration('account-a', generation + 1));
+    expect(card.opened()).toBe(openedBeforeHydration);
+    await card.intersect(true);
+    expect(card.opened()).toBe(openedBeforeHydration + 1);
+    expect(await card.ready(openedBeforeHydration + 1)).not.toBe(oldFrame);
+    expect(card.closed()).toEqual(generation === 0 ? ['retention-view-1'] : []);
+  } finally {
+    await card.dispose();
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
 });

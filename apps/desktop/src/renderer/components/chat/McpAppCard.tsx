@@ -36,7 +36,7 @@ import {
   type McpAppSandboxNotification,
 } from '../../../shared/mcpAppSandboxNotifications';
 import { getDraft } from '@/lib/composerDraftStore';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const appFailureCodes = new Set([
@@ -224,11 +224,8 @@ export interface ComposerPetSurface {
 }
 
 const noopSubscribe = () => () => {};
-const emptyOwnerKey = () => '';
-function retentionOwnerKey(): string {
-  const owner = getDataOwnerGeneration();
-  return JSON.stringify([owner.dataOwnerId, owner.generation]);
-}
+const initialOwner: DataOwnerGeneration = { dataOwnerId: null, generation: 0 };
+const getInitialOwner = () => initialOwner;
 
 export function McpAppCard(props: McpAppCardProps) {
   const { t } = useTranslation();
@@ -238,13 +235,32 @@ export function McpAppCard(props: McpAppCardProps) {
       : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
   );
+  const declaredSource = props.source === 'session' ? undefined : props.source;
+  const composerActionId = declaredSource?.composerAction?.id;
   const retentionV2 = typeof window !== 'undefined' && window.electronAPI?.mcpAppRetentionV2 === true &&
-    deviceId === undefined && !(props.source !== 'session' && props.source?.composerAction?.id);
-  const ownerKey = useSyncExternalStore(
+    deviceId === undefined && !composerActionId;
+  const owner = useSyncExternalStore(
     retentionV2 ? subscribeDataOwnerGeneration : noopSubscribe,
-    retentionV2 ? retentionOwnerKey : emptyOwnerKey,
-    emptyOwnerKey,
+    retentionV2 ? getDataOwnerGeneration : getInitialOwner,
+    getInitialOwner,
   );
+  const ownerGate = useRef<{ sourceKey: string; ownerId: string | null; invalidated: boolean }>({
+    sourceKey: '', ownerId: null, invalidated: false,
+  });
+  let nextGate: typeof ownerGate.current | undefined;
+  let ownerKey: string | undefined = '';
+  if (retentionV2) {
+    const sourceKey = JSON.stringify([props.sessionId, props.clientId, deviceId, declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
+    const previous = ownerGate.current.sourceKey === sourceKey ? ownerGate.current : { ownerId: null, invalidated: false };
+    const ownerId = previous.ownerId ?? owner.dataOwnerId;
+    const invalidated = previous.invalidated || (owner.dataOwnerId !== null && owner.dataOwnerId !== ownerId);
+    nextGate = { sourceKey, ownerId, invalidated };
+    const waitingForOwner = owner.dataOwnerId === null && (owner.generation !== 0 || ownerId !== null);
+    ownerKey = invalidated || waitingForOwner ? undefined : JSON.stringify([owner.dataOwnerId, owner.generation]);
+  }
+  useLayoutEffect(() => {
+    if (nextGate) ownerGate.current = nextGate;
+  }, [nextGate]);
   if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
     return (
@@ -259,6 +275,7 @@ export function McpAppCard(props: McpAppCardProps) {
       </section>
     );
   }
+  if (ownerKey === undefined) return null;
   return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} retentionV2={retentionV2} />;
 }
 
