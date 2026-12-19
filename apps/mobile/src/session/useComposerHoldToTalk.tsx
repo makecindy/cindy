@@ -22,6 +22,7 @@ import {
   presentMobileVoiceOverlay,
   releaseMobileVoiceOverlayPointer,
   updateMobileVoiceOverlay,
+  type MobileVoiceHistoryScope,
   type MobileVoiceOverlayStrings,
 } from './mobileVoiceOverlayStore';
 
@@ -46,6 +47,7 @@ export interface HoldToTalkHybridDriver {
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
+  historyScope?: MobileVoiceHistoryScope;
   inputFocused?: boolean;
   onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
@@ -84,6 +86,7 @@ function voiceCallActive(): boolean {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  historyScope,
   inputFocused = false,
   onAction,
   onHoldStart,
@@ -110,6 +113,8 @@ export function useComposerHoldToTalk({
   onHoldActiveChangeRef.current = onHoldActiveChange;
   const onShortPressRef = useRef(onShortPress);
   onShortPressRef.current = onShortPress;
+  const historyScopeRef = useRef(historyScope);
+  historyScopeRef.current = historyScope;
   const hybridDriverRef = useRef(hybridDriver);
   hybridDriverRef.current = hybridDriver;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
@@ -292,6 +297,7 @@ export function useComposerHoldToTalk({
       sessionId,
       tapMode,
       minimizeSupported: tapMode,
+      historyScope: historyScopeRef.current,
       startedAt: startedAtMs,
       limitSeconds,
       strings: stringsRef.current,

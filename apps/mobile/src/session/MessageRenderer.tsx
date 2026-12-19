@@ -490,6 +490,7 @@ import {
   shouldUnpinMobileFollowOnDrag,
   mobileMessageListNearBottomThreshold,
 } from '@/session/messageScroll';
+import { getMobileVoiceHistoryBottomInset, subscribeMobileVoiceOverlay, type MobileVoiceHistoryScope } from './mobileVoiceOverlayStore';
 import { createMobileTailFollower, type MobileTailFollower } from '@/session/messageTailFollower';
 import {
   captureMobileHistoryAnchor,
@@ -828,6 +829,7 @@ export function MessageRenderer({
   emptyMessage,
   bottomOverlayHeight,
   contentBottomInset,
+  voiceHistoryScope,
   renderScrollComponent,
   isSessionStreaming,
   makerTurnRunning,
@@ -866,6 +868,7 @@ export function MessageRenderer({
   bottomOverlayHeight?: number;
   renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
   contentBottomInset?: number;
+  voiceHistoryScope?: MobileVoiceHistoryScope;
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
@@ -1886,7 +1889,16 @@ export function MessageRenderer({
   const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
     : undefined);
-  const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
+  const readVoiceHistoryInset = useCallback(
+    () => getMobileVoiceHistoryBottomInset(voiceHistoryScope, windowDimensions.width, windowDimensions.height),
+    [voiceHistoryScope, windowDimensions.width, windowDimensions.height],
+  );
+  const subscribeVoiceHistoryInset = useCallback(
+    (listener: () => void) => voiceHistoryScope ? subscribeMobileVoiceOverlay(listener) : () => {},
+    [voiceHistoryScope],
+  );
+  const voiceHistoryBottomInset = useSyncExternalStore(subscribeVoiceHistoryInset, readVoiceHistoryInset, readVoiceHistoryInset);
+  const bottomPadding = Math.max(mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset), voiceHistoryBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
   listTopPaddingRef.current = topPadding;
