@@ -122,10 +122,10 @@ function startJob(options: Record<string, unknown>, addon?: string, events = new
       if (events.listenerCount('error')) events.emit('error', error);
     }
     pollTimer = setTimeout(poll, exit === null || waiters.size ? 50 : 500);
-    pollTimer.unref();
+    if (!streams || exit !== null) pollTimer.unref();
   }
   pollTimer = setTimeout(poll, 0);
-  pollTimer.unref();
+  if (!streams) pollTimer.unref();
 
   return {
     child,

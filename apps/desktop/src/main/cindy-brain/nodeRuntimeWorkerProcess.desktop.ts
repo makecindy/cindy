@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { runNodeRuntimeWorker, type NodeWorkerParentPort } from './nodeRuntimeWorkerProcess.js';
 
 const parentPort = (process as unknown as { parentPort?: NodeWorkerParentPort & {
@@ -6,7 +7,7 @@ const parentPort = (process as unknown as { parentPort?: NodeWorkerParentPort & 
 } }).parentPort;
 if (!parentPort) throw new Error('Node 插件工作进程缺少 parentPort');
 
-if (process.platform === 'win32' && process.argv[4] === '--cindy-pre-run-job') {
+if (process.platform === 'win32' && process.argv[3] === '--cindy-pre-run-job') {
   const port = parentPort;
   let state = 'start';
   let nonce = '';
@@ -33,7 +34,7 @@ if (process.platform === 'win32' && process.argv[4] === '--cindy-pre-run-job') {
         state = 'done';
         clearTimeout(timer);
         port.removeListener('message', onMessage);
-        runNodeRuntimeWorker(port, process.argv[2], process.argv.slice(3, 4));
+        runNodeRuntimeWorker(port, process.argv[2], [GHOST_NODE_CHILD_MODE_FLAG]);
       } else {
         throw new Error('Invalid Job handshake');
       }
@@ -42,7 +43,7 @@ if (process.platform === 'win32' && process.argv[4] === '--cindy-pre-run-job') {
     }
   };
   port.on('message', onMessage);
-} else if (process.platform !== 'win32' && process.argv[4] === '--cindy-pre-run-group') {
+} else if (process.platform !== 'win32' && process.argv[3] === '--cindy-pre-run-group') {
   const port = parentPort;
   let state = 'start';
   let nonce = '';
@@ -70,7 +71,7 @@ if (process.platform === 'win32' && process.argv[4] === '--cindy-pre-run-job') {
         state = 'done';
         clearTimeout(timer);
         port.removeListener('message', onMessage);
-        runNodeRuntimeWorker(port, process.argv[2], process.argv.slice(3, 4));
+        runNodeRuntimeWorker(port, process.argv[2], [GHOST_NODE_CHILD_MODE_FLAG]);
       } else {
         throw new Error('Invalid process group handshake');
       }

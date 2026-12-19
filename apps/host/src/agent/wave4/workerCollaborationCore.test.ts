@@ -31,6 +31,8 @@ import { batchTwoSources } from '../../assembly/wiring/services.js';
 import { createEventHub } from '../../events.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+
 import { admitHostProfile } from '../handover-admission.js';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { createInputQueue } from '../input-queue.mjs';
@@ -41,6 +43,9 @@ import {
   createWorkerCollaborationCore,
   type CollaborationScope,
 } from './workerCollaborationCore.js';
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 
 const getRoles = ORCA_WORKER_ROLES_GET;
 const applyRoles = ORCA_WORKER_ROLES_APPLY;
