@@ -67,6 +67,13 @@ let historyViewport: {
   run: string;
   value: MobileVoiceHistoryViewport | null;
 } | null = null;
+type MobileVoiceHistoryControls = Readonly<{
+  frame: MobileVoiceOverlayRect;
+  height: number;
+  windowWidth: number;
+  windowHeight: number;
+}>;
+let historyControls: MobileVoiceHistoryControls | null = null;
 let cancelRect: MobileVoiceOverlayRect | null = null;
 let editRect: MobileVoiceOverlayRect | null = null;
 const listeners = new Set<() => void>();
@@ -127,6 +134,42 @@ export function readMobileVoiceHistoryViewport(run: string): MobileVoiceHistoryV
     ? viewport.value : null;
 }
 
+export function setMobileVoiceHistoryControls(scope: MobileVoiceHistoryScope, run: string, next: MobileVoiceHistoryControls | null): void {
+  if (getMobileVoiceHistoryRun(scope) !== run) return;
+  if (next) {
+    const { frame, height, windowWidth, windowHeight } = next;
+    if (![frame.x, frame.y, frame.width, frame.height, height, windowWidth, windowHeight].every(Number.isFinite)
+      || frame.width <= 0 || frame.height <= 0 || height <= 0 || height > frame.height || windowWidth <= 0 || windowHeight <= 0) next = null;
+  }
+  const old = historyControls;
+  if (old === next || (old && next && old.height === next.height
+    && old.windowWidth === next.windowWidth && old.windowHeight === next.windowHeight
+    && old.frame.x === next.frame.x && old.frame.y === next.frame.y
+    && old.frame.width === next.frame.width && old.frame.height === next.frame.height)) return;
+  historyControls = next;
+  emit();
+}
+
+export function getMobileVoiceHistoryBottomInset(
+  scope: MobileVoiceHistoryScope | undefined,
+  windowWidth: number,
+  windowHeight: number,
+): number {
+  const run = getMobileVoiceHistoryRun(scope);
+  const viewport = run ? readMobileVoiceHistoryViewport(run) : null;
+  const controls = historyControls;
+  if (!viewport || !controls || !Number.isFinite(windowWidth) || !Number.isFinite(windowHeight)
+    || Math.abs(viewport.windowWidth - windowWidth) >= 1 || Math.abs(viewport.windowHeight - windowHeight) >= 1
+    || Math.abs(controls.windowWidth - windowWidth) >= 1 || Math.abs(controls.windowHeight - windowHeight) >= 1) return 0;
+  const list = viewport.frame;
+  const overlay = controls.frame;
+  const controlsTop = overlay.y + overlay.height - controls.height;
+  if (Math.min(list.x + list.width, overlay.x + overlay.width) <= Math.max(list.x, overlay.x)
+    || controlsTop <= list.y || controlsTop >= list.y + list.height
+    || list.y >= overlay.y + overlay.height) return 0;
+  return Math.ceil(list.y + list.height - controlsTop);
+}
+
 export function registerMobileVoiceHistoryViewport(scope: MobileVoiceHistoryScope, run: string) {
   if (getMobileVoiceHistoryRun(scope) !== run) return null;
   const previous = historyViewport?.value;
@@ -184,6 +227,7 @@ export function presentMobileVoiceOverlay(input: {
 }): boolean {
   if (currentEntry) return false;
   historyViewport = null;
+  historyControls = null;
   cancelRect = null;
   editRect = null;
   currentEntry = {
@@ -328,6 +372,7 @@ export function dismissMobileVoiceOverlay(sessionId?: string): void {
   if (sessionId && entry.state.sessionId !== sessionId) return;
   if (entry.safetyTimer) clearTimeout(entry.safetyTimer);
   currentEntry = null;
+  historyControls = null;
   cancelRect = null;
   editRect = null;
   emit();

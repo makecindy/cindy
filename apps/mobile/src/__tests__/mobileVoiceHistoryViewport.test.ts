@@ -99,3 +99,38 @@ it('does not let hold-to-talk use the minimize action', () => {
   expect(onAction).not.toHaveBeenCalled();
   expect(voice.getMobileVoiceOverlaySnapshot()?.sessionId).toBe('hold');
 });
+
+it('reserves the part of the history pane covered by the measured tap controls', () => {
+  voice.presentMobileVoiceOverlay({ sessionId: 'run-a', tapMode: true, historyScope: owner, limitSeconds: 180, strings, onAction: vi.fn() });
+  const lease = voice.registerMobileVoiceHistoryViewport(owner, 'run-a')!;
+  lease.publish(lease.beginMeasure()!, viewport);
+  const controls = { frame: { x: 0, y: 24, width: 840, height: 640 }, windowWidth: 840, windowHeight: 640, height: 216 };
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(0);
+  voice.setMobileVoiceHistoryControls?.(owner, 'run-a', controls);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(216);
+  voice.setMobileVoiceHistoryControls?.(owner, 'run-a', { ...controls, height: 276 });
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(276);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(other, 840, 640) ?? 0).toBe(0);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 640, 840) ?? 0).toBe(0);
+  voice.dismissMobileVoiceOverlay('run-a');
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(0);
+});
+
+it('rejects stale measurements after a pane change or an earlier tap recording', () => {
+  const controls = { frame: { x: 0, y: 24, width: 840, height: 640 }, windowWidth: 840, windowHeight: 640, height: 216 };
+  voice.presentMobileVoiceOverlay({ sessionId: 'run-a', tapMode: true, historyScope: owner, limitSeconds: 180, strings, onAction: vi.fn() });
+  const lease = voice.registerMobileVoiceHistoryViewport(owner, 'run-a')!;
+  lease.publish(lease.beginMeasure()!, viewport);
+  voice.setMobileVoiceHistoryControls?.(owner, 'run-a', controls);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(216);
+  lease.publish(lease.beginMeasure()!, { ...viewport, frame: { ...viewport.frame, height: 350 } });
+  expect(voice.getMobileVoiceHistoryBottomInset?.(owner, 840, 640) ?? 0).toBe(0);
+  voice.dismissMobileVoiceOverlay('run-a');
+  voice.presentMobileVoiceOverlay({ sessionId: 'run-b', tapMode: true, historyScope: other, limitSeconds: 180, strings, onAction: vi.fn() });
+  const otherLease = voice.registerMobileVoiceHistoryViewport(other, 'run-b')!;
+  otherLease.publish(otherLease.beginMeasure()!, viewport);
+  voice.setMobileVoiceHistoryControls?.(owner, 'run-a', controls);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(other, 840, 640) ?? 0).toBe(0);
+  voice.setMobileVoiceHistoryControls?.(other, 'run-b', controls);
+  expect(voice.getMobileVoiceHistoryBottomInset?.(other, 840, 640) ?? 0).toBe(216);
+});

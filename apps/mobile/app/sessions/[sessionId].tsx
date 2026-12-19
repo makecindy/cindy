@@ -14396,6 +14396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     companionPluginInvocations={companionPluginInvocations}
                     remoteDeviceId={deviceId}
                     bottomOverlayHeight={bottomOverlayHeight}
+                    voiceHistoryScope={Platform.OS === 'android' && historyFocus ? historyScope : undefined}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
                       ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed

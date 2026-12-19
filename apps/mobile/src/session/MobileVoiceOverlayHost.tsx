@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -24,6 +24,7 @@ import {
   chooseMobileVoiceOverlayAction,
   getMobileVoiceOverlaySnapshot,
   readMobileVoiceHistoryViewport,
+  setMobileVoiceHistoryControls,
   setMobileVoiceOverlayZoneRects,
   subscribeMobileVoiceOverlay,
   type MobileVoiceOverlayState,
@@ -83,6 +84,9 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const [rootFrame, setRootFrame] = useState<{ run: string; windowWidth: number; windowHeight: number; rect: MobileVoiceOverlayRect } | null>(null);
   const rootRef = useRef<ViewInstance | null>(null);
   const rootMeasureRevisionRef = useRef(0);
+  const controlsMeasureRevisionRef = useRef(0);
+  const bubbleMeasureRef = useRef<ViewInstance | null>(null);
+  const panelMeasureRef = useRef<ViewInstance | null>(null);
   const readHistoryViewport = useCallback(() => readMobileVoiceHistoryViewport(state.sessionId), [state.sessionId]);
   const historyViewport = useSyncExternalStore(subscribeMobileVoiceOverlay, readHistoryViewport, readHistoryViewport);
   const measureRootFrame = useCallback(() => {
@@ -189,6 +193,28 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, []);
 
   const showBubble = !transcriptEmpty || state.phase === 'preparing';
+  const historyScope = state.historyScope;
+  const historyRun = state.sessionId;
+  const measureHistoryControls = useCallback(() => {
+    if (!historyScope || rootFrame?.run !== historyRun
+      || rootFrame.windowWidth !== windowWidth || rootFrame.windowHeight !== windowHeight) return;
+    const target = showBubble ? bubbleMeasureRef.current : panelMeasureRef.current;
+    const revision = ++controlsMeasureRevisionRef.current;
+    target?.measureInWindow((_x, y, width, height) => {
+      if (revision !== controlsMeasureRevisionRef.current || !(width > 0 && height > 0) || !Number.isFinite(y)) return;
+      setMobileVoiceHistoryControls(historyScope, historyRun, {
+        frame: rootFrame.rect,
+        height: rootFrame.rect.y + rootFrame.rect.height - y,
+        windowWidth, windowHeight,
+      });
+    });
+  }, [historyScope, historyRun, rootFrame, showBubble, windowWidth, windowHeight]);
+  useLayoutEffect(() => {
+    if (!historyScope) return;
+    // Request fresh positions even if a fixed-height child emits no new layout event.
+    const frame = requestAnimationFrame(measureHistoryControls);
+    return () => { cancelAnimationFrame(frame); ++controlsMeasureRevisionRef.current; };
+  }, [historyScope, measureHistoryControls]);
   const heightAbovePanel = showBubble ? (bubbleFrame?.run === state.sessionId ? bubbleFrame.height + 6 : null) : 0;
   const historyShields = heightAbovePanel !== null && rootFrame?.run === state.sessionId
     && rootFrame.windowWidth === windowWidth && rootFrame.windowHeight === windowHeight
@@ -265,7 +291,12 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
               cancelling && styles.bubbleCancelling,
             ]}
-            onLayout={state.historyScope ? event => setBubbleFrame({ run: state.sessionId, height: event.nativeEvent.layout.height }) : undefined}
+            ref={historyScope ? bubbleMeasureRef : undefined}
+            collapsable={historyScope ? false : undefined}
+            onLayout={historyScope ? event => {
+              setBubbleFrame({ run: historyRun, height: event.nativeEvent.layout.height });
+              measureHistoryControls();
+            } : undefined}
             testID="mobileVoiceOverlay.bubble"
           >
             {transcriptEmpty ? (
@@ -298,7 +329,15 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
           </View>
         ) : null}
 
-        <View onLayout={handlePanelLayout} testID="mobileVoiceOverlay.panel">
+        <View
+          ref={historyScope ? panelMeasureRef : undefined}
+          collapsable={historyScope ? false : undefined}
+          onLayout={historyScope ? event => {
+            handlePanelLayout(event);
+            if (!showBubble) measureHistoryControls();
+          } : handlePanelLayout}
+          testID="mobileVoiceOverlay.panel"
+        >
           <View style={styles.zoneRow}>
             <View ref={cancelRef} collapsable={false} onLayout={measureZones}>
               <Pressable
