@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
 import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
+import { useTextPreviewWrapPosition } from "./useTextPreviewWrapPosition";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
 export function TextDocumentPreview({
@@ -40,6 +41,7 @@ export function TextDocumentPreview({
     null,
   );
   const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
+  const wrapPosition = useTextPreviewWrapPosition(lines, initialLine);
   const hits = useMemo(
     () =>
       query
@@ -63,6 +65,7 @@ export function TextDocumentPreview({
       ref={list}
       testID={testID}
       data={lines}
+      initialScrollIndex={wrapPosition.initialScrollIndex}
       keyExtractor={(_, index) => String(index)}
       onLoad={() => {
         if (
@@ -127,7 +130,10 @@ export function TextDocumentPreview({
           icon={WrapText}
           systemImage="arrow.turn.down.left"
           label={t("message.attachmentPreview.wrap")}
-          onPress={() => setWrap((value) => !value)}
+          onPress={() => {
+            wrapPosition.remember(list.current, hits[match]);
+            setWrap((value) => !value);
+          }}
         />
         <PreviewIconButton
           icon={ListOrdered}
