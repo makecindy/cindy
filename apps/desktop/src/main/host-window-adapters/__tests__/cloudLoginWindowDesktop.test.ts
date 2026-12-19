@@ -178,7 +178,7 @@ describe('cloudLoginWindow.desktop attached single-writer integration', () => {
     cloudLoginWindowLifecycle.reset();
   });
 
-  it('claims all 17 wave4-cloud-windows channels uniquely, keeps native state/presented/locale/completed, and enforces auth origin without local accessToken', async () => {
+  it('claims all 17 cloud login and settings channels of wave4-cloud-windows uniquely, keeps native state/presented/locale/completed, and enforces auth origin without local accessToken', async () => {
     const opener = Object.assign(new EventEmitter(), {
       id: 101,
       isDestroyed: () => false,
@@ -234,7 +234,9 @@ describe('cloudLoginWindow.desktop attached single-writer integration', () => {
     };
 
     const entries = HOST_IPC_FAMILIES['wave4-cloud-windows'];
-    expect(entries).toHaveLength(17);
+    expect(entries).toHaveLength(27);
+    const cloudWindowEntries = entries.filter(entry => /^cloud-(?:login-window|settings-client):/.test(entry.channel));
+    expect(cloudWindowEntries).toHaveLength(17);
     const routed = registerHostIpcProxies({
       ipcMain: ipcMain as never,
       proxy: proxy as never,
@@ -265,7 +267,7 @@ describe('cloudLoginWindow.desktop attached single-writer integration', () => {
       hostWindow: createHostCloudLoginRuntimeHooks(isOpenSender as never),
     });
 
-    for (const entry of entries) {
+    for (const entry of cloudWindowEntries) {
       expect(dropped).toContain(entry.channel);
     }
     expect(dropped).toContain(CLOUD_CLIENT_CHANNELS.instanceUpgrade);
