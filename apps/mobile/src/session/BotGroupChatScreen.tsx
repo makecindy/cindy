@@ -2819,6 +2819,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       mode={emojiSheet?.mode ?? 'pick'}
       messageId={emojiSheet?.messageId ?? null}
       reactions={emojiSheetReactions}
+      confirmedReactions={emojiSheetMessage.reactions}
       initialEmoji={emojiSheet?.initialEmoji}
       readOnly={readOnlyGroup || !onReact || !online}
       onSelect={(emoji, nextPresent) => {

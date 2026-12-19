@@ -4651,6 +4651,51 @@ describe('mobile group threads', () => {
     expect(divider?.children[0]?.textContent).toBe('groupChat.newMessagesBoundary');
   });
 
+  it.each(['count', 'viewer'] as const)('refreshes an open reactor list from the confirmed %s', async field => {
+    h.chat.server = true;
+    const actor = (name: string) => ({ actorId: name, name, isSelf: false, formerMember: false });
+    type Reactors = ReturnType<typeof actor>[];
+    const requests: Array<{ emoji: string; signal?: AbortSignal; respond(list: Reactors): void }> = [];
+    h.chat.reactors = vi.fn((_message: string, emoji: string, signal?: AbortSignal) =>
+      new Promise<Reactors>((respond) => requests.push({ emoji, signal, respond })),
+    );
+    const show = (count: number, me: boolean, otherCount: number) => render(threadGroup({ messages: [message(rootId, 1, {
+      authorKind: 'user', isSelf: false, content: 'Available for reactions',
+      reactions: [
+        { emoji: '👍', count, me },
+        { emoji: '❤️', count: otherCount, me: false },
+        { emoji: '😂', count: 1, me: false },
+        { emoji: '🎉', count: 1, me: false },
+        { emoji: '🔥', count: 1, me: false },
+      ],
+    })] }), 'ready', undefined, '');
+    const sheet = () => byId('botGroup.reactions.detailsSheet');
+
+    await show(2, false, 1);
+    await click(`botGroup.reactions.more.${rootId}`);
+    expect(requests.map(({ emoji }) => emoji)).toEqual(['👍']);
+    await act(async () => requests[0]!.respond([actor('Alex'), actor('Bao')]));
+    expect(sheet()?.textContent).toContain('Alex');
+
+    await show(2, false, 2);
+    expect(requests).toHaveLength(1);
+    await show(field === 'count' ? 3 : 2, field === 'viewer', 2);
+    expect(byId('botGroup.reactions.tab.👍')?.textContent).toBe(field === 'count' ? '👍3' : '👍2');
+    expect(requests.map(({ emoji }) => emoji)).toEqual(['👍', '👍']);
+    expect(requests[0]!.signal?.aborted).toBe(true);
+    expect(sheet()?.textContent).toContain('Alex');
+
+    await show(4, true, 2);
+    expect(requests.map(({ emoji }) => emoji)).toEqual(['👍', '👍', '👍']);
+    expect(requests[1]!.signal?.aborted).toBe(true);
+    await act(async () => requests[2]!.respond([actor('Alex'), actor('Bao'), actor('Chen'), actor('Dee')]));
+    await act(async () => requests[1]!.respond([actor('Retired reply')]));
+    expect(sheet()?.textContent).toContain('Chen');
+    expect(sheet()?.textContent).not.toContain('Retired reply');
+    await click('botGroup.reactions.detailsSheet.close');
+    expect(requests[2]!.signal?.aborted).toBe(true);
+  });
+
   it('supports optimistic emoji reactions, tab retention, abortable reactor loads, read-only inspection, and select-text sheet', async () => {
     resetOptimisticReactionsForTest();
     setMobileAuthOwner('quick-picker-owner');
