@@ -812,6 +812,7 @@
     "toolUseLoopDetectedRotationWithCount": "Model terus bergantian memanggil beberapa tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
     "codexThreadLost": "Mode autentikasi Codex sudah berubah, jadi tugas ini tidak bisa dilanjutkan. Buat tugas baru.",
     "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
+    "combinedAudioLimit": "Total audio dalam tugas ini melebihi batas model. Jika pesan teks saja masih gagal, mulai tugas baru dengan ringkasan tertulis. Kirim lebih sedikit rekaman sekaligus atau gunakan rekaman yang lebih pendek.",
     "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
     "encryptedContentInvalid": "Setelah berganti penyedia, enkripsi tidak tersedia, jadi tugas ini hanya bisa dipakai dengan penyedia aslinya. Tangani di komputer (pakai “Mulai tugas baru dari sini” untuk membuang konten protokol terenkripsi lalu melanjutkan di tugas baru).",
     "claudeRefusalFallbackUnavailable": "Kebijakan keamanan memblokir balasan model awal. Claude Code mencoba lagi, tetapi model cadangan tidak tersedia dari penyedia ini.",

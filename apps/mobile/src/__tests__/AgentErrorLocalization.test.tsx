@@ -902,3 +902,23 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
   await act(async () => render('acp-plugin:ordinary:droid'));
   expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
 });
+
+it('explains a persisted combined-audio limit without changing retry behavior', async () => {
+  await i18n.changeLanguage('en');
+  const bare = 'The combined audio input is too large.';
+  const wrapped = 'stream disconnected before completion: Codex: ' + bare;
+  for (const text of [bare, bare + ' Please shorten the recordings or send fewer recordings together.', wrapped]) {
+    const errorRow = row(text);
+    const state = resolveSessionTailBanner({
+      messages: [errorRow], session: null, projection: { error: null, credentialSwitchWait: null },
+      isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+      interruptAcked: false, hiddenErrorClientIds: new Set(),
+    });
+    expect(state).toMatchObject({
+      kind: 'error-tail', text: i18n.t('session.tail.combinedAudioLimit'), rawError: text, retryable: true,
+    });
+  }
+  for (const other of ['An individual recording is too large.', 'stream disconnected before completion', bare + ' (HTTP 503)']) {
+    expect(localizeAgentError(undefined, null, other)).not.toBe(i18n.t('session.tail.combinedAudioLimit'));
+  }
+});
