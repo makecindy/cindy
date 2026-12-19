@@ -290,6 +290,49 @@ describe('recent message reading positions', () => {
     await flushMessageReadingPositions();
   });
 
+  it.each(['queued', 'failed', 'unavailable'] as const)('merges unseen bookmarks before flushing a failed restore (%s)', async (stage) => {
+    setMobileAuthOwner('flush-retry');
+    let saved: string | null = null;
+    let failures = 0;
+    installMessageReadingPositionStorage({
+      getItem: async () => {
+        if (failures > 0) {
+          failures--;
+          throw new Error('storage unavailable');
+        }
+        return saved;
+      },
+      setItem: async (_, value) => { saved = value; },
+      removeItem: async () => { saved = null; },
+      getAllKeys: async () => [],
+    });
+    for (const task of ['untouched', 'updated']) messageReadingPosition('dev', task).write(position);
+    messageReadingPosition('removed', 'untouched').write(position);
+    await flushMessageReadingPositions();
+    const original = saved;
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('flush-retry');
+    failures = stage === 'unavailable' ? 2 : 1;
+    const restore = hydrateMessageReadingPositions();
+    if (stage !== 'queued') await restore;
+    clearMessageReadingPositions('removed');
+    const latest = { anchor: null, atEnd: true };
+    messageReadingPosition('dev', 'updated').write(latest);
+    await flushMessageReadingPositions();
+    if (stage === 'unavailable') {
+      expect(saved).toBe(original);
+      await flushMessageReadingPositions();
+    }
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('flush-retry');
+    await hydrateMessageReadingPositions();
+    expect(messageReadingPosition('dev', 'untouched').read()).toEqual(position);
+    expect(messageReadingPosition('dev', 'updated').read()).toEqual(latest);
+    expect(messageReadingPosition('removed', 'untouched').read()).toBeUndefined();
+  });
+
   it.each(['read', 'write'] as const)('keeps new account changes protected after a late %s', async (stage) => {
     setMobileAuthOwner('late-reader');
     const started = Promise.withResolvers<void>();
