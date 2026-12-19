@@ -1,3 +1,5 @@
+import { safeWindowRect, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
+
 export type PayloadBodyLayoutKind = 'text' | 'diff' | 'media' | 'mermaid' | 'file';
 
 export interface PayloadBodyLayoutInput {
@@ -26,6 +28,8 @@ export interface PayloadBodyLayout {
 
 const DEFAULT_SCREEN_WIDTH = 390;
 const COMPACT_WIDTH = 360;
+const MIN_COMPACT_DIFF_WIDTH = 276;
+const MIN_DIFF_WIDTH = 300;
 const LARGE_WIDTH = 600;
 const COMPACT_PADDING = 12;
 const STANDARD_PADDING = 16;
@@ -93,10 +97,42 @@ function buildDiffPaneWidth({
     return Math.floor((contentWidth - diffPaneGap) / 2);
   }
 
-  const minimum = compact ? 276 : 300;
+  const minimum = compact ? MIN_COMPACT_DIFF_WIDTH : MIN_DIFF_WIDTH;
   const maximum = compact ? 300 : 340;
   const comfortable = screenWidth - (compact ? 44 : 64);
   return Math.max(minimum, Math.min(maximum, comfortable));
+}
+
+export function diffComparisonLayout(layout: PayloadBodyLayout, window: WindowGeometry | null) {
+  const { diffPaneGap: gap, diffPaneWidth: width, bodyPadding } = layout;
+  const standard = { oldWidth: width, newWidth: width, gap, section: undefined };
+  if (!window) return standard;
+  const safe = safeWindowRect(window);
+  const split = windowDivision(window);
+  const vertical = split?.axis === 'vertical' ? split : null;
+  if (!vertical && (window.width < LARGE_WIDTH || safe.width === window.width)) return standard;
+
+  const edge = bodyPadding + gap / 2;
+  if (vertical) {
+    const { first, second } = vertical;
+    const oldWidth = Math.floor(first.width - edge);
+    const newWidth = Math.floor(second.width - edge);
+    if (Math.min(oldWidth, newWidth) >= MIN_COMPACT_DIFF_WIDTH) {
+      const hinge = second.x - first.x - first.width;
+      return { oldWidth, newWidth, gap: gap + hinge, section: { direction: 'ltr' as const } };
+    }
+  }
+
+  const area = vertical
+    ? (vertical.first.width > vertical.second.width ? vertical.first : vertical.second)
+    : safe;
+  const pane = Math.min(width, Math.max(MIN_DIFF_WIDTH, Math.floor(area.width / 2 - edge)));
+  const section = vertical ? {
+    direction: 'ltr' as const,
+    marginStart: area.x - safe.x,
+    marginEnd: safe.x + safe.width - area.x - area.width,
+  } : undefined;
+  return { oldWidth: pane, newWidth: pane, gap, section };
 }
 
 function normalizeDimension(value: number, fallback: number): number {
