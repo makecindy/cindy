@@ -153,6 +153,24 @@ describe('history FTS ranking through production search', () => {
     expect(ids).toEqual(['tie-7','tie-5','tie-6','tie-3','tie-8','tie-4','tie-2']);
   });
 
+  it.each([49, 50, 51])('reports FTS pool saturation with %i eligible matches', async count => {
+    for (let i = 0; i < count; i++) add(`candidate-${i}`, 'a', 'user', 7000 + i, 'capneedle');
+    add('blocked', 'hidden', 'user', 10000, 'capneedle');
+
+    const fetch = await prepareChatHistorySearch({ ...defaults, query: 'capneedle' });
+    const expectedSize = Math.min(count, 50);
+    const expectedCap = count >= 50;
+    const first = await fetch({ offset: 0, limit: 1 });
+    const last = await fetch({ offset: expectedSize - 1, limit: 1 });
+
+    expect(first).toMatchObject({
+      hits: [{ ftsRank: 1 }], poolSize: expectedSize, poolCapped: expectedCap, hasMore: true, nextOffset: 1,
+    });
+    expect(last).toMatchObject({
+      hits: [{ ftsRank: expectedSize }], poolSize: expectedSize, poolCapped: expectedCap, hasMore: false, nextOffset: null,
+    });
+  });
+
   it('avoids an external sort for high-hit FTS ranking', async () => {
     await searchChatHistoryHybrid(defaults);
     expect(plans.some(detail => detail.includes('USE TEMP B-TREE FOR ORDER BY'))).toBe(false);

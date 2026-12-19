@@ -147,9 +147,12 @@ export async function prepareChatHistorySearch(
   );
 
   const fusePoolLimit = clampInternalPoolLimit(args.fusePoolLimit, FUSE_POOL_CAP);
-  const poolCapped = fused.length > fusePoolLimit;
-  const pool = poolCapped ? fused.slice(0, fusePoolLimit) : fused;
-  if (poolCapped) {
+  const fusePoolCapped = fused.length > fusePoolLimit;
+  const poolCapped = fusePoolCapped
+    || ftsRows.length >= clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL)
+    || vec.rows.length >= clampInternalPoolLimit(args.vectorPoolLimit, ARM_POOL);
+  const pool = fusePoolCapped ? fused.slice(0, fusePoolLimit) : fused;
+  if (fusePoolCapped) {
     log.info(
       JSON.stringify({
         event: 'chatHistorySearch.poolCapped',
