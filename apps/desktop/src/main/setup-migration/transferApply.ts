@@ -16,7 +16,7 @@ import {
   type SetupMigrationPlan,
 } from '../../shared/setupMigration.js';
 import type { SetupExecution, SetupStep, SetupWriter } from './setupExecutionCore.js';
-import type { SetupTransferOutcome } from './transfer.js';
+import { isSetupTransferDeclined, type SetupTransferOutcome } from './transfer.js';
 
 export interface SetupTransferApplyDeps {
   transfer(input: {
@@ -216,7 +216,16 @@ export async function prepareSetupTransferStep(
         ...(sshKey ? hosts.map(item => item.key) : []),
         ...(secretsRequest ? [SETUP_MIGRATION_SECRETS_KEY, ...providers.map(item => item.key), ...mcpServers.map(item => item.key)] : []),
       ];
-      await guardedStep(deps, 'transfer', requested, async () => { resource.value = await transfer(); });
+      let declined: Error | null = null;
+      await guardedStep(deps, 'transfer', requested, async () => {
+        try {
+          resource.value = await transfer();
+        } catch (error) {
+          if (!isSetupTransferDeclined(error)) throw error;
+          declined = error as Error;
+        }
+      });
+      if (declined) throw declined;
     } catch (error) {
       transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
     }

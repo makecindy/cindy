@@ -41,6 +41,8 @@ import { hostAssemblySources } from './wiring/index.js';
 import { SETUP_SNAPSHOT_CHANNEL } from '@cindy/device-link';
 import type { SetupWriter } from '../../../desktop/src/main/setup-migration/setupExecutionCore.js';
 import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.js';
+import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
+import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
@@ -457,7 +459,9 @@ test('native proxy does not replay a committed dismissal after losing the respon
   assert.equal((await read(f.migration)).suggestionDismissed, true);
 });
 
-async function setupWindows(t: TestContext) {
+type SetupTransferPort = ReturnType<Parameters<typeof createSetupMigrationService>[0]['transfer']>;
+
+async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort, 'transfer' | 'importLocalSkill'>> = {}) {
   const f = await fixture(t);
   const client = new WebSocket(f.url.replace('http:', 'ws:') + '/control/platform/socket', {
     headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': 'device-host' },
@@ -512,8 +516,9 @@ async function setupWindows(t: TestContext) {
       readHints: unused, readSshHosts: unused,
     },
     transfer: () => ({
-      transfer: unused, createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
+      transfer: port.transfer ?? unused, createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
       pluginInstanceKey: unused, storePluginSecrets: unused, generateSshKey: unused, addSshHost: unused,
+      importLocalSkill: port.importLocalSkill,
     }),
     apply: {
       marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
@@ -1489,4 +1494,125 @@ test('setup hold after settings publication prevents the next write and resumes 
   assert.equal((await apply()).results[0].outcome, 'skipped');
   assert.equal((await fs.stat(f.settingsPath, { bigint: true })).mtimeNs, original.mtimeNs);
   assert.equal((await read(f.ledger)).current.settled, true);
+});
+
+async function peerTransferWindows(t: TestContext) {
+  const source = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'setup-peer-source-')));
+  t.after(() => fs.rm(source, { recursive: true, force: true }));
+  await fs.mkdir(path.join(source, 'sample'));
+  await fs.writeFile(path.join(source, 'sample', 'SKILL.md'), '---\nname: sample\ndescription: Synthetic\n---\nSynthetic sample\n');
+  const wire = {
+    allow: false, confirms: 0, packs: 0, requests: 0, installs: [] as string[],
+    fail: undefined as undefined | ((action: string, reply: () => Promise<unknown>) => Promise<unknown>),
+  };
+  const peer = createSetupTransferSource({
+    ownerKey: () => 'synthetic-peer', requesterName: async () => 'This', describeSecrets: async () => [],
+    describeSshHosts: async () => [], describeSkills: async names => [...names],
+    async packSkill(name) {
+      wire.packs++;
+      return packSkillZip(path.join(source, name), { timeoutMs: 30_000 });
+    },
+    sshKeyFingerprint: () => null,
+    async confirm() {
+      wire.confirms++;
+      return wire.allow;
+    },
+    collectSecrets: async () => assert.fail('Unexpected secrets'), authorizeSsh: async () => assert.fail('Unexpected SSH'),
+  });
+  const answer = async (op: unknown) => {
+    try {
+      return await peer(op, 'controller');
+    } catch (error) {
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec((error as Error).message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      throw Object.assign(new Error(`[${code}] setup transfer unavailable`), { code: 'IPC_ERROR' });
+    }
+  };
+  const f = await setupWindows(t, {
+    transfer: input => requestSetupTransfer({
+      randomId: randomUUID,
+      invoke: async (_target, op) => {
+        const action = (op as { action: string }).action;
+        if (action === 'transfer') wire.requests++;
+        return wire.fail ? wire.fail(action, () => answer(op)) : answer(op);
+      },
+    }, { deviceId: 'peer', ...input }),
+    async importLocalSkill(name, archive) {
+      assert.ok(archive.length > 0);
+      wire.installs.push(name);
+      return { absolutePath: path.join(source, 'installed', name) };
+    },
+  });
+  f.session.value = snapshot({ transfer: 2, skills: [
+    { name: 'sample', version: null, enabled: true, catalogScope: null, origin: null },
+  ] });
+  const ledger = async () => (await read(f.ledger)) as {
+    current: { settled: boolean; effects: { key: string; result: string }[] };
+  };
+  const step = async () => (await ledger()).current.effects.find(entry => entry.key === createHash('sha256').update('transfer|skill:sample').digest('hex'))?.result;
+  return { ...f, wire, ledger, step };
+}
+
+test('setup a refusal on the source computer lets a fresh preview ask again and installs the Skill once', async t => {
+  const f = await peerTransferWindows(t);
+  const first = await f.a.plan();
+  const refused = await f.a.apply(first);
+  assert.deepEqual(refused.results, [{ key: 'skill:sample', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.packs, f.wire.installs.length], [1, 1, 0, 0]);
+  assert.equal(await f.step(), 'returned');
+  assert.equal((await f.ledger()).current.settled, true);
+  f.wire.allow = true;
+  const again = await f.b.plan();
+  assert.notEqual(again.planId, first.planId);
+  const retry = await f.b.apply(again);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.packs], [2, 2, 1]);
+  assert.deepEqual(f.wire.installs, ['sample']);
+  assert.ok((await f.ledger()).current.effects.every(entry => entry.result === 'returned'));
+});
+
+for (const [name, code, message, allowed] of [
+  ['a timeout that mentions the refusal', 'INVOKE_TIMEOUT', 'lost response while waiting for SETUP_TRANSFER_DECLINED or acceptance', false],
+  ['a reset link that mentions the refusal', 'PEER_RESET', 'lost response while waiting for SETUP_TRANSFER_DECLINED or acceptance', false],
+  ['a plain timeout', 'INVOKE_TIMEOUT', 'lost response', false],
+  ['a lost reply after the source allowed', 'INVOKE_TIMEOUT', 'lost response after SETUP_TRANSFER_DECLINED', true],
+  ['an unreadable reply after the source allowed', 'IPC_ERROR', '[INTERNAL] invalid invoke result transfer: SETUP_TRANSFER_DECLINED', true],
+] as const) {
+  test(`setup ${name} stays unknown and is not requested again after a fresh preview`, async t => {
+    const f = await peerTransferWindows(t);
+    f.wire.allow = allowed;
+    f.wire.fail = async (action, reply) => {
+      if (action !== 'transfer') return reply();
+      if (allowed) await reply();
+      throw Object.assign(new Error(message), { code });
+    };
+    const first = await f.a.plan();
+    const answer = await f.a.apply(first);
+    assert.equal(answer.results[0].outcome, 'failed');
+    assert.equal(await f.step(), 'unknown');
+    const again = await f.b.plan();
+    assert.notEqual(again.planId, first.planId);
+    const retry = await f.b.apply(again);
+    assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.installs.length], [1, allowed ? 1 : 0, 0]);
+  });
+}
+
+test('setup a refusal while fetching an allowed Skill does not reuse the old approval on the next preview', async t => {
+  const f = await peerTransferWindows(t);
+  f.wire.allow = true;
+  f.wire.fail = async (action, reply) => {
+    if (action !== 'skill-chunk') return reply();
+    f.wire.fail = undefined;
+    throw Object.assign(new Error('[SETUP_TRANSFER_DECLINED] setup transfer unavailable'), { code: 'IPC_ERROR' });
+  };
+  const first = await f.a.plan();
+  const refused = await f.a.apply(first);
+  assert.deepEqual(refused.results, [{ key: 'skill:sample', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' }]);
+  assert.equal(await f.step(), 'returned');
+  assert.deepEqual(f.wire.installs, []);
+  const again = await f.b.plan();
+  const retry = await f.b.apply(again);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms], [2, 2]);
+  assert.deepEqual(f.wire.installs, ['sample']);
 });
