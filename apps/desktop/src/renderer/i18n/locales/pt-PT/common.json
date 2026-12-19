@@ -3629,6 +3629,7 @@
         "dbSlimmingBackupDirectoryFailed": "Não foi possível escolher uma pasta para a cópia de segurança. Tente novamente.",
         "dbSlimmingScanFailed": "Não foi possível analisar a base de dados. Tente novamente.",
         "dbSlimmingScheduleFailed": "Não foi possível agendar a limpeza da base de dados. Analise novamente e volte a tentar.",
+        "dbSlimmingRestartRefused": "O Cindy não conseguiu reiniciar para limpar a base de dados. Nada foi alterado. Tente novamente mais tarde",
         "dbSlimmingBackupMissing": "Não foi possível encontrar a cópia de segurança da limpeza mais recente.",
         "dbSlimmingBackupOpenFailed": "Não foi possível abrir a localização da cópia de segurança da limpeza. Tente novamente.",
         "dbSlimmingReportTasks": "Serão limpas {{deleted}} tarefas marcadas como eliminadas e {{archived}} tarefas arquivadas",

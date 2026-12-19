@@ -3578,6 +3578,7 @@
         "dbSlimmingBackupDirectoryFailed": "Tidak dapat memilih direktori cadangan. Coba lagi.",
         "dbSlimmingScanFailed": "Tidak dapat memindai basis data. Coba lagi.",
         "dbSlimmingScheduleFailed": "Tidak dapat menjadwalkan pembersihan basis data. Pindai ulang lalu coba lagi.",
+        "dbSlimmingRestartRefused": "Cindy tidak dapat dimulai ulang untuk membersihkan database. Tidak ada yang diubah. Coba lagi nanti",
         "dbSlimmingBackupMissing": "Cadangan pembersihan terakhir tidak ditemukan.",
         "dbSlimmingBackupOpenFailed": "Tidak dapat membuka lokasi cadangan pembersihan. Coba lagi.",
         "dbSlimmingReportTasks": "Akan membersihkan {{deleted}} tugas yang dihapus lunak dan {{archived}} tugas yang diarsipkan",

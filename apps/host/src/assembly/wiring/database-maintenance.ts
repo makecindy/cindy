@@ -79,6 +79,7 @@ export function wireDatabaseMaintenance(ports: DatabaseMaintenanceServices) {
             ports.taskWriteAdmission.readOwnerStamp(), ctx.signal, () => scope.assertCurrent()),
         },
       } : {}),
+      ...(ports.maintenanceBridge ? { stopOutcome: () => ports.maintenanceBridge!.currentStopOutcome() } : {}),
       confirm: (registration, options, scope) => {
         const confirmations = ports.targetedConfirmations;
         if (!confirmations) return Promise.resolve(false);
@@ -119,6 +120,10 @@ export function wireDatabaseMaintenance(ports: DatabaseMaintenanceServices) {
     async databaseMaintenanceCancelStartup(request: HostIpcHandlerContext) {
       localSessionOnly();
       return ensureRuntime().cancelStartup(request);
+    },
+    async databaseMaintenanceRestartOutcome(attempt: unknown, request: HostIpcHandlerContext) {
+      localSessionOnly();
+      return ensureRuntime().restartOutcome(attempt, request);
     },
     async databaseMaintenanceChooseBackupDirectory(request: HostIpcHandlerContext) {
       localSessionOnly();

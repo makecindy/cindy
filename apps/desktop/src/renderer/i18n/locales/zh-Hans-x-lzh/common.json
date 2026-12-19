@@ -3543,6 +3543,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能择备份目录，请再试",
         "dbSlimmingScanFailed": "未能扫描数据库，请再试",
         "dbSlimmingScheduleFailed": "未能安排数据库清理，请重扫后再试",
+        "dbSlimmingRestartRefused": "此番未能重启以清理数据库，数据未易，请稍后再试",
         "dbSlimmingBackupMissing": "未见最近一次清理备份",
         "dbSlimmingBackupOpenFailed": "未能启清理备份之处，请再试",
         "dbSlimmingReportTasks": "将清软删除差事 {{deleted}} 件、封存差事 {{archived}} 件",

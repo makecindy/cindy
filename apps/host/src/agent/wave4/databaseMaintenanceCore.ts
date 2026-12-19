@@ -21,6 +21,7 @@ export interface HostDatabaseMaintenancePorts {
   readonly scanDatabase?: LocalDbMaintenanceIpcDeps['scanDatabase'];
   readonly executor?: (slot: { readonly ownerId: string; readonly ownerGeneration: number }) => DbMaintenanceExecutor | null;
   readonly confirm?: GrantPorts['confirm'];
+  readonly stopOutcome?: GrantPorts['stopOutcome'];
   readonly startup?: {
     active(ownerId: string): boolean;
     cancelBeforeReady(ctx: HostIpcHandlerContext, scope: RequestDocumentScope): Promise<{ cancelled: boolean }>;
@@ -142,6 +143,7 @@ export function createHostDatabaseMaintenanceRuntime(ports: HostDatabaseMaintena
         return { registration: scope.registration, signal: scope.signal, assertCurrent };
       },
       ...(executor ? { executor: () => executor } : {}),
+      ...(ports.stopOutcome ? { stopOutcome: ports.stopOutcome } : {}),
       confirm: ports.confirm ?? (async () => false),
     });
     const created: ActiveSlot = {
@@ -174,6 +176,10 @@ export function createHostDatabaseMaintenanceRuntime(ports: HostDatabaseMaintena
       } finally {
         if (!concurrent) scheduling.delete(slot);
       }
+    },
+    async restartOutcome(attempt: unknown, ctx: HostIpcHandlerContext) {
+      const slot = ensureSlot();
+      return slot.grants.restartOutcome(attempt, ctx);
     },
     async chooseBackupDirectory(ctx: HostIpcHandlerContext) {
       const slot = ensureSlot();

@@ -55,6 +55,7 @@ const SCAN = 'local-db:maintenance:scan';
 const SCHEDULE = 'local-db:maintenance:schedule';
 const CANCEL_STARTUP = 'local-db:maintenance:cancel-startup';
 const CHOOSE = 'local-db:maintenance:choose-backup-directory';
+const RESTART_OUTCOME = 'local-db:maintenance:restart-outcome';
 const SHELL = 'app://cindy/index.html';
 const OWNER = 'owner-db-exec';
 const dbKind = resolveMaintenanceReceiptKind(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID)!;
@@ -163,7 +164,11 @@ function startDesktopPicker(t: TestContext) {
   return { picker, platform, connect, choose, latch };
 }
 
-async function setup(context: TestContext, options: { picker?: boolean } = {}) {
+async function setup(context: TestContext, options: {
+  picker?: boolean;
+  beforeCommitControl?: () => Promise<void>;
+  afterCommitControl?: (status: number) => void;
+} = {}) {
   const state = {
     held: null as string | null, holdGeneration: 0, refuseNext: false, refuseReply: false, approve: true,
     remote: 0, phase: 'idle', remoteBeforeCommit: false, remoteReads: {} as Record<string, number>,
@@ -195,6 +200,8 @@ async function setup(context: TestContext, options: { picker?: boolean } = {}) {
     host,
     observation,
     hostControl: () => endpoint!,
+    ...(options.beforeCommitControl ? { beforeCommitControl: options.beforeCommitControl } : {}),
+    ...(options.afterCommitControl ? { afterCommitControl: options.afterCommitControl } : {}),
   });
   const drain = createMaintenanceDrain({
     ...idleMaintenanceSources(),
@@ -447,7 +454,10 @@ test('the original window confirms, a refused reply never stops the Host, its re
 
   const retried = await h.scheduleOnce(scanId);
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
-  assert.deepEqual(retried.body.result, { scheduled: true });
+  const { restartAttempt, ...scheduled } = retried.body.result as { scheduled: boolean; restartAttempt?: string };
+  assert.deepEqual(scheduled, { scheduled: true });
+  const accepted = await h.window.invoke<{ outcome: string }>(RESTART_OUTCOME, [restartAttempt]);
+  assert.deepEqual(accepted.body.result, { outcome: 'accepted' });
   await h.stopped;
   await h.supervisor.commitSettled();
   assert.deepEqual({ commits: h.supervisor.commits, stops: h.stops }, { commits: [scanId], stops: 1 });
@@ -625,8 +635,20 @@ test('a backup without a chosen folder still schedules into the default location
   assert.deepEqual({ commits: h.supervisor.commits, stops: h.stops }, { commits: [scanId], stops: 1 });
 });
 
-test('remote activity that starts after the drained prepare and before the stop commit never stops or cleans, but leaves the delivered schedule unrecoverable in this Host', { timeout: 90_000 }, async (context) => {
-  const h = await setup(context, { picker: true });
+test('remote activity that starts after the drained prepare and before the stop commit is reported to the original window as a refused stop, and its explicit retry stops once, backs up once and cleans once', { timeout: 90_000 }, async (context) => {
+  const events: string[] = [];
+  let gate: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
+  const h = await setup(context, {
+    picker: true,
+    async beforeCommitControl() {
+      if (!gate) return;
+      gate.entered.resolve();
+      await gate.release.promise;
+    },
+    afterCommitControl(status) {
+      events.push(`decided:${status}`);
+    },
+  });
   const picker = h.desktopPicker!;
   const children: ChildProcess[] = [];
   context.after(async () => {
@@ -641,43 +663,65 @@ test('remote activity that starts after the drained prepare and before the stop 
   const granted = await picker.choose(h.window);
   const grantId = granted.body.result!.grantId!;
   const { scanId } = await h.scan();
-  const observe = () => ({
-    stops: h.stops, commits: [...h.supervisor.commits], prepares: h.supervisor.prepareCalls(), prepared: h.supervisor.preparedReceiptId(),
-    registered: h.supervisor.registeredReceiptIds(), pending: h.runtime.bridge.hasPendingCommit(), drainClosed: h.drain.closed,
-    request: readDbSlimmingRequest(h.profile)?.id ?? null, journal: journalPhase(h.profile, scanId), reads: { ...h.state.remoteReads },
-    backups: backupFiles(chosen),
-  });
-  const stuck = (reads: Record<string, number>) => ({
-    stops: 0, commits: [], prepares: 1, prepared: null, registered: [scanId], pending: false, drainClosed: false,
-    request: scanId, journal: 'scheduled', reads, backups: [],
-  });
+  const outcomeOf = (window: typeof h.window, attempt: string) =>
+    window.invoke<{ outcome: string }>(RESTART_OUTCOME, [attempt]);
 
   h.state.phase = 'schedule';
   h.state.remoteBeforeCommit = true;
   const delivered = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  assert.equal(delivered.status, 200, JSON.stringify(delivered.body));
+  assert.equal(delivered.body.result?.scheduled, true);
+  const firstAttempt = (delivered.body.result as { restartAttempt?: string }).restartAttempt;
+  assert.equal(typeof firstAttempt, 'string');
+  const refused = await outcomeOf(h.window, firstAttempt!);
+  assert.deepEqual({ status: refused.status, result: refused.body.result }, { status: 200, result: { outcome: 'refused' } });
   await h.supervisor.commitSettled();
-  assert.deepEqual({ status: delivered.status, result: delivered.body.result }, { status: 200, result: { scheduled: true } });
-  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
+  assert.deepEqual(
+    { stops: h.stops, commits: h.supervisor.commits, refusedCommits: h.supervisor.refusedCommits, drainClosed: h.drain.closed, request: readDbSlimmingRequest(h.profile)?.id, journal: journalPhase(h.profile, scanId), backups: backupFiles(chosen), reads: { ...h.state.remoteReads } },
+    { stops: 0, commits: [], refusedCommits: [scanId], drainClosed: false, request: scanId, journal: 'scheduled', backups: [], reads: { schedule: 2, 'schedule:commit': 1 } },
+  );
+
+  const other = await h.server.openWindow({ approve: () => true });
+  const foreign = await outcomeOf(other, firstAttempt!);
+  assert.equal(foreign.body.ok, false, JSON.stringify(foreign.body));
+  const late = await outcomeOf(h.window, firstAttempt!);
+  assert.deepEqual(late.body.result, { outcome: 'refused' });
 
   h.state.remote = 0;
   h.state.phase = 'retry';
+  gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
   const retried = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  const retryAttempt = (retried.body.result as { restartAttempt?: string }).restartAttempt;
+  assert.ok(retryAttempt && retryAttempt !== firstAttempt);
+  const pendingOutcome = outcomeOf(h.window, retryAttempt).then(reply => {
+    events.push('outcome');
+    return reply;
+  });
+  await gate.entered.promise;
+  events.push('released');
+  gate.release.resolve();
+  const accepted = await pendingOutcome;
+  await h.stopped;
   await h.supervisor.commitSettled();
-  assert.deepEqual({ status: retried.status, code: retried.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
-  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
-
-  const rescanned = await h.scan();
-  h.state.phase = 'fresh';
-  const fresh = await h.scheduleOnce(rescanned.scanId, { backupEnabled: false });
-  assert.deepEqual({ status: fresh.status, code: fresh.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
-  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
+  assert.deepEqual(accepted.body.result, { outcome: 'accepted' });
+  assert.deepEqual(events, ['decided:409', 'released', 'decided:202', 'outcome']);
+  const stale = await outcomeOf(h.window, firstAttempt!);
+  assert.deepEqual(stale.body.result, { outcome: 'refused' });
+  const again = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  assert.notEqual(again.status, 200);
+  assert.deepEqual(
+    { stops: h.stops, commits: h.supervisor.commits, refusedCommits: h.supervisor.refusedCommits, prepares: h.supervisor.prepareCalls(), reads: { ...h.state.remoteReads } },
+    { stops: 1, commits: [scanId], refusedCommits: [scanId], prepares: 2, reads: { schedule: 2, 'schedule:commit': 1, retry: 1, 'retry:commit': 1 } },
+  );
 
   await h.closeDatabase();
-  const unsupervised = await runSuccessor(h, children, 'none', 'none');
-  await waitExit(unsupervised.child);
-  const outcome = readOutcome(unsupervised.resultFile);
+  const { outcome } = await runVerifiedSuccessor(h, children, scanId);
+  assert.equal(outcome.ok, true, outcome.message);
+  const backups = backupFiles(chosen);
+  assert.equal(backups.length, 1, JSON.stringify(backups));
   assert.deepEqual(
-    { ok: outcome.ok, messages: outcome.messages, request: readDbSlimmingRequest(h.profile)?.id, journal: journalPhase(h.profile, scanId), backups: backupFiles(chosen), stops: h.stops },
-    { ok: true, messages: 5, request: scanId, journal: 'scheduled', backups: [], stops: 0 },
+    { messages: outcome.messages, backupMessages: countBackupMessages(path.join(chosen, backups[0]!)), request: readDbSlimmingRequest(h.profile), journal: journalPhase(h.profile, scanId), stops: h.stops },
+    { messages: 1, backupMessages: 5, request: null, journal: 'completed', stops: 1 },
   );
 });

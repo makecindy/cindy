@@ -88,6 +88,13 @@ export const DATABASE_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   },
   {
     ...read,
+    channel: 'local-db:maintenance:restart-outcome',
+    timeoutMs: 120_000,
+    params: [{ ...text, nonBlank: true, maxLength: 128 }],
+    result: { type: 'object', properties: { outcome: { ...text, enum: ['accepted', 'refused'] } } },
+  },
+  {
+    ...read,
     channel: 'local-db:maintenance:scan',
     timeoutMs: 270_000,
     params: [scanInput],
@@ -98,6 +105,9 @@ export const DATABASE_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
     channel: 'local-db:maintenance:schedule',
     timeoutMs: 120_000,
     params: [scheduleInput],
-    result: { type: 'object', properties: { scheduled: flag } },
+    result: {
+      type: 'object',
+      properties: { scheduled: flag, restartAttempt: { ...text, nonBlank: true, maxLength: 128, optional: true } },
+    },
   },
 ];
