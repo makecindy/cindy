@@ -62,6 +62,7 @@ import {
   officialChannelFormatting,
   type OutboundFileStream,
   type ImOutboundAdapter,
+  type FeishuOutboundPlacement,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
   type ImOutboundDeleteOutcome,
@@ -494,6 +495,21 @@ function defaultOfficialCapabilities(
     readMessages: true,
     sendPoll: true,
   };
+}
+
+function feishuPlacementArgs(
+  target: ParsedImTargetId,
+  { feishuPlacement: placement, threadId, replyToMessageId }: {
+    feishuPlacement?: FeishuOutboundPlacement;
+    threadId: string | null;
+    replyToMessageId?: string;
+  },
+) {
+  if (!placement || threadId || replyToMessageId || target.channel !== 'feishu' ||
+    target.kind !== 'group' || target.chatId !== placement.chatId) return {};
+  const binding = getImOutboundBridge()?.availability().feishu.bindings.find(row => row.bindingId === target.scopeId);
+  return binding?.scopeId === placement.appId && binding.principalId === placement.openId
+    ? { feishuPlacementRequestId: placement.requestId } : {};
 }
 
 export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImOutboundAdapter {
@@ -2471,6 +2487,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
@@ -2512,6 +2529,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.asDocument !== undefined ? { asDocument: params.asDocument } : {}),

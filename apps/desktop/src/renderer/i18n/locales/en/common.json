@@ -7993,7 +7993,29 @@
           "workingDeviceLabel": "Working computer: {{name}}",
           "workingDeviceThisComputer": "This computer",
           "workingDeviceUnknown": "Working computer not yet synced",
-          "workingDeviceUnnamed": "Unnamed computer"
+          "workingDeviceUnnamed": "Unnamed computer",
+          "groupSettings": {
+            "title": "Group chat",
+            "deviceHint": "Group chat settings are saved on this computer. If you switch working computers, Cindy uses the settings on the new one.",
+            "requireMention": "Require @mentions in group chats",
+            "requireMentionHint": "When enabled, Cindy only replies to group messages that @mention it, including messages in threads and direct replies to Cindy. Private chats are unaffected.",
+            "alwaysUseThread": "Always reply in a thread",
+            "alwaysUseThreadHint": "When enabled, Cindy uses a thread for each reply. When off, Cindy replies where the message was sent without starting a new thread.",
+            "overrides": "Thread replies by group",
+            "overrideCount_one": "{{count}} group customized",
+            "overrideCount_other": "{{count}} groups customized",
+            "default": "Default",
+            "mentionRequired": "@mention required",
+            "threadReply": "Thread replies",
+            "inherit": "Follow general settings",
+            "replyInPlace": "Don’t require threads",
+            "groupsHint": "Ordinary groups where you’ve mentioned Cindy appear here.",
+            "empty": "No groups yet.",
+            "loading": "Loading groups…",
+            "listFailed": "Couldn’t load groups.",
+            "retry": "Retry",
+            "saveFailed": "Couldn’t sync group settings. Try again."
+          }
         },
         "discord": {
           "description": "Link your Discord account and dispatch sessions to Cindy via the official bot, in direct messages or servers.",

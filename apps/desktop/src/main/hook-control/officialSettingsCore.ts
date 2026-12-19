@@ -1,3 +1,5 @@
+import { isFeishuAppId } from '../../shared/feishuAppId.js';
+import { DEFAULT_FEISHU_GROUP_SETTINGS, feishuGroupListKey, parseFeishuGroupSettings, type FeishuMentionedGroup } from '../../shared/feishuGroupSettings.js';
 import type { NeutralHookProvider, SlackHookView } from '../../shared/hookControlIpc.js';
 import { requireNullableString, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import type { HookControlManager } from './manager.js';
@@ -20,10 +22,10 @@ export type OfficialSettingsManager = Pick<
   | 'revokeTeam'
   | 'refreshHello'
   | 'sync'
->;
+> & Partial<Pick<HookControlManager, 'syncFeishuGroupSettings' | 'validateFeishuGroups'>>;
 export type OfficialSettingsStore = Pick<
   SlackHookStore,
-  'get' | 'setProviderDefaultWorkspace' | 'setCompanionBotId' | 'setXCompanionBotId'
+  'get' | 'setProviderDefaultWorkspace' | 'setCompanionBotId' | 'setXCompanionBotId' | 'setFeishuGroupSettings' | 'removeFeishuMentionedGroups'
 >;
 
 const NEUTRAL_PROVIDER_DISPLAY_NAMES: Record<NeutralHookProvider, string> = {
@@ -200,4 +202,97 @@ export async function changeCompanionBinding(
   const hook = m.snapshot();
   deps.broadcast(hook);
   return hook;
+}
+
+function requireFeishuGroupApp(manager: OfficialSettingsManager, payload: unknown): string {
+  const appId = requireObject(payload).appId;
+  const view = manager.snapshot().feishu;
+  if (!isFeishuAppId(appId)) return throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
+  if (!view.feishuGroupSettingsAvailable) {
+    return throwIpcError('UNSUPPORTED_CAPABILITY', 'Feishu group settings were not negotiated');
+  }
+  if (!([view.binding, ...(view.bindings ?? [])].some(row => row?.scopeId === appId && row.state === 'confirmed'))) {
+    return throwIpcError('HOOK_NOT_CONNECTED', 'Feishu app is not bound to this device');
+  }
+  return appId;
+}
+
+const feishuSettingsWrites = new WeakMap<OfficialSettingsStore, Promise<void>>();
+
+function writeFeishuSettings<T>(store: OfficialSettingsStore, action: () => Promise<T>): Promise<T> {
+  const write = (feishuSettingsWrites.get(store) ?? Promise.resolve()).then(action);
+  feishuSettingsWrites.set(store, write.then(() => {}, () => {}));
+  return write;
+}
+
+function feishuBinding(manager: OfficialSettingsManager, appId: string) {
+  const view = manager.snapshot().feishu;
+  return [view.binding, ...(view.bindings ?? [])].find(row => row?.scopeId === appId && row.state === 'confirmed');
+}
+
+export async function listOfficialFeishuGroups(
+  store: OfficialSettingsStore, manager: OfficialSettingsManager, payload: unknown,
+  assertCurrent: () => void,
+): Promise<{ groups: FeishuMentionedGroup[]; hook?: SlackHookView }> {
+  assertCurrent();
+  const scopeId = requireFeishuGroupApp(manager, payload);
+  const binding = feishuBinding(manager, scopeId);
+  const principalId = binding?.principalId;
+  if (!principalId) return { groups: [] };
+  const key = feishuGroupListKey(scopeId, principalId);
+  const groups = () => store.get().feishuMentionedGroups?.[key] ?? [];
+  const initial = groups();
+  if (initial.length === 0 || !manager.validateFeishuGroups || !store.removeFeishuMentionedGroups) {
+    return { groups: initial };
+  }
+  const removed = await manager.validateFeishuGroups(scopeId, principalId, initial.map(group => group.chatId)).catch(() => []);
+  const assertBinding = () => {
+    assertCurrent();
+    if (feishuBinding(manager, scopeId)?.bindingId !== binding.bindingId) {
+      throwIpcError('PRECONDITION_FAILED', 'Feishu binding changed');
+    }
+  };
+  assertBinding();
+  if (removed.length === 0) return { groups: groups() };
+  return writeFeishuSettings(store, async () => {
+    assertBinding();
+    const changed = store.removeFeishuMentionedGroups!(scopeId, principalId, removed);
+    if (changed) await manager.syncFeishuGroupSettings?.(scopeId).catch(() => undefined);
+    assertBinding();
+    return { groups: groups(), ...(changed ? { hook: manager.snapshot() } : {}) };
+  });
+}
+
+export async function setOfficialFeishuGroupSettings(
+  store: OfficialSettingsStore,
+  manager: OfficialSettingsManager,
+  payload: unknown,
+  assertCurrent: () => void,
+): Promise<{ hook: SlackHookView }> {
+  const scopeId = requireFeishuGroupApp(manager, payload);
+  const settings = parseFeishuGroupSettings(requireObject(payload).settings);
+  if (!settings) return throwIpcError('INVALID_PARAMS', 'Invalid Feishu group settings');
+  const { setFeishuGroupSettings } = store;
+  const { syncFeishuGroupSettings } = manager;
+  if (!setFeishuGroupSettings || !syncFeishuGroupSettings) {
+    return throwIpcError('UNSUPPORTED_CAPABILITY', 'Feishu group settings are unavailable');
+  }
+  return writeFeishuSettings(store, async () => {
+    assertCurrent();
+    requireFeishuGroupApp(manager, payload);
+    const previous = store.get().feishuGroupSettings?.[scopeId] ?? DEFAULT_FEISHU_GROUP_SETTINGS;
+    setFeishuGroupSettings.call(store, scopeId, settings);
+    const response = await syncFeishuGroupSettings.call(manager, scopeId).catch((error: unknown) => {
+      assertCurrent();
+      setFeishuGroupSettings.call(store, scopeId, previous);
+      throw error;
+    });
+    assertCurrent();
+    if (response.ok) return { hook: manager.snapshot() };
+    setFeishuGroupSettings.call(store, scopeId, previous);
+    if (response.error.code === 'DELIVERY_UNKNOWN') {
+      void syncFeishuGroupSettings.call(manager, scopeId).catch(() => undefined);
+    }
+    return throwIpcError('HOOK_NOT_CONNECTED', response.error.message);
+  });
 }

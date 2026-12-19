@@ -7932,7 +7932,28 @@
           "workingDeviceLabel": "作業用パソコン：{{name}}",
           "workingDeviceThisComputer": "このパソコン",
           "workingDeviceUnknown": "作業用パソコンはまだ同期されていません",
-          "workingDeviceUnnamed": "名前のないパソコン"
+          "workingDeviceUnnamed": "名前のないパソコン",
+          "groupSettings": {
+            "title": "グループチャット",
+            "deviceHint": "グループチャットの設定はこのコンピューターに保存されます。作業用コンピューターを切り替えると、切り替え先の設定が使われます。",
+            "requireMention": "グループでは @ メンションが必要",
+            "requireMentionHint": "オンにすると、グループでは Cindy を @ メンションしたメッセージにのみ返信します。スレッド内のメッセージや Cindy への直接返信も対象です。個別チャットには影響しません。",
+            "alwaysUseThread": "常にスレッドで返信",
+            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、新しいスレッドを作らずにメッセージの送信場所で返信します。",
+            "overrides": "グループごとにスレッド返信を設定",
+            "overrideCount_other": "{{count}} 件のグループを設定済み",
+            "default": "既定",
+            "mentionRequired": "@ メンションが必要",
+            "threadReply": "スレッドで返信",
+            "inherit": "共通設定に従う",
+            "replyInPlace": "スレッドを必須にしない",
+            "groupsHint": "Cindy をメンションした通常のグループが表示されます。",
+            "empty": "グループはまだありません。",
+            "loading": "グループを読み込み中…",
+            "listFailed": "グループ一覧を読み込めませんでした。",
+            "retry": "再試行",
+            "saveFailed": "グループ設定を同期できませんでした。もう一度お試しください。"
+          }
         },
         "discord": {
           "description": "Discord アカウントを連携し、DM やサーバーで公式 bot 経由で Cindy にタスクを依頼できます。",

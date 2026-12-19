@@ -19,6 +19,7 @@ function lane(key: string) {
       applications: 'optional', companionBotId: 'optional', enabled: 'required', url: 'required', status: 'required',
       lastError: 'required', available: 'required', capabilityPending: 'required', behaviorAvailable: 'optional',
       binding: 'required', bindings: 'optional', multiBindAvailable: 'optional', defaultWorkspace: 'required',
+      feishuGroupSettingsAvailable: 'optional', feishuGroupSettings: 'optional',
     } satisfies ResultFields<ProviderHookView>,
     [key + '.applications[]']: { appId: 'required', brand: 'required', appType: 'required', botName: 'required',
       organization: 'required', tenantName: 'optional' } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
