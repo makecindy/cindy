@@ -6,12 +6,12 @@ function fixture(deps: XdtHelperMcpDeps = {}) {
   const providers = createLiziMcpProviders({ xdtHelper: deps }).map(provider => ({
     ...provider, capability: { title: provider.name, description: '', source: 'builtin' as const },
   }));
-  return { agentKind: 'acp' as const, providers,
+  return { agentKind: 'acp' as const, providers, supportsRemote: !!deps.sendToRemoteSession,
     context: { agentKind: 'pi' as const, workingDir: '/fixture', sessionId: 'fixture-task', sessionInstanceId: 'fixture-runtime' },
     hasAcceptedHelper: () => true, isCurrent: () => true };
 }
 
-describe('ACP buddy delivery capability', () => {
+describe('ACP session delivery capability', () => {
   it('uses actual progressive discovery without authorizing or sending a message', async () => {
     const sendToSession = vi.fn();
     const authorizeCall = vi.fn();
@@ -24,7 +24,7 @@ describe('ACP buddy delivery capability', () => {
   it.each(['missing-port', 'restricted', 'no-bridge', 'review', 'remote', 'stale'] as const)
     ('keeps %s unavailable', async state => {
       const sendToSession = vi.fn();
-      const input = fixture({ ...(state === 'missing-port' ? {} : { sendToSession }),
+      const input = fixture({ ...(state === 'missing-port' ? {} : { sendToSession }), sendToRemoteSession: vi.fn(),
         resolveSurface: async () => state === 'restricted' ? 'restricted' : 'default' });
       expect(await readAcpSendToSessionHint({ ...input,
         reviewMode: state === 'review', hasAcceptedHelper: () => state !== 'no-bridge',
@@ -38,12 +38,12 @@ describe('ACP buddy delivery capability', () => {
     let restricted = false;
     let current = true;
     let duringRead = () => {};
-    const input = fixture({ sendToSession: vi.fn(), resolveSurface: async () => {
+    const input = fixture({ sendToSession: vi.fn(), sendToRemoteSession: vi.fn(), resolveSurface: async () => {
       duringRead();
       return restricted ? 'restricted' : 'default';
     } });
     input.isCurrent = () => current;
-    expect(await readAcpSendToSessionHint(input)).toBeDefined();
+    expect(await readAcpSendToSessionHint(input)).toEqual({ agentKind: 'acp', supportsRemote: true });
     restricted = true;
     expect(await readAcpSendToSessionHint(input)).toBeUndefined();
     restricted = false;
@@ -51,6 +51,6 @@ describe('ACP buddy delivery capability', () => {
     expect(await readAcpSendToSessionHint(input)).toBeUndefined();
     current = true;
     duringRead = () => {};
-    expect(await readAcpSendToSessionHint(input)).toBeDefined();
+    expect(await readAcpSendToSessionHint(input)).toEqual({ agentKind: 'acp', supportsRemote: true });
   });
 });

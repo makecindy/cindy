@@ -11779,7 +11779,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertResumeRecoveryCurrent();
     }
     const readSendToSessionHint = o.agentKind === 'acp'
-      ? () => readSessionAcpSendToSessionHint(session!, o.reviewMode)
+      ? () => readSessionAcpSendToSessionHint(session!, {
+          reviewMode: o.reviewMode,
+          supportsRemote: options.supportsRemoteSessionHandoff === true,
+        })
       : undefined;
     Object.assign(session, {
       readSendToSessionHint,

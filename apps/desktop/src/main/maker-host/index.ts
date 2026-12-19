@@ -883,7 +883,10 @@ function companionToolAgentKind(kind: EngineKind): AgentKind {
   return kind === 'acp' ? 'pi' : kind;
 }
 
-export async function readSessionAcpSendToSessionHint(session: Session, reviewMode?: boolean) {
+export async function readSessionAcpSendToSessionHint(
+  session: Session,
+  options: { reviewMode?: boolean; supportsRemote: boolean },
+) {
   const owner = getCurrentDbClientSnapshot();
   return readAcpSendToSessionHint({
     agentKind: session.agentKind,
@@ -892,7 +895,8 @@ export async function readSessionAcpSendToSessionHint(session: Session, reviewMo
     })),
     context: { agentKind: 'pi', workingDir: session.workDir, sessionId: session.id,
       sessionInstanceId: session.instanceId, remoteHostId: session.remoteHostId },
-    reviewMode,
+    reviewMode: options.reviewMode,
+    supportsRemote: options.supportsRemote,
     hasAcceptedHelper: () => session.hasAcceptedMcpServer('cindy_helper') === true,
     isCurrent: () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
       && _maker?.getSession(session.id) === session && !session.hasStartedClosing(),
