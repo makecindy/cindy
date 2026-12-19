@@ -2859,6 +2859,7 @@ const inputQueue = createInputQueue({
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
+  onSessionCleared: (sessionId: string) => { companionAssembly?.runtime()?.onMessage(sessionId); },
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -6115,6 +6116,7 @@ function startDeviceLink(): void {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
       hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
+      applyCompanionClearBoundary: inputQueue.applyCompanionClearBoundary,
       closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
     },

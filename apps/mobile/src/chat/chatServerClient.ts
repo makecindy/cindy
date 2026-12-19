@@ -1567,6 +1567,24 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return chatId(room?.id ?? '');
     },
+    async companionClearBoundary(actorId: string): Promise<number | null> {
+      const id = chatId(actorId);
+      const key = 'companion.session-clear.v1';
+      const rows = await request<Array<{ key?: unknown; value?: unknown }>>(
+        `/preferences?key=${encodeURIComponent(key)}`,
+        'GET',
+        undefined,
+        id,
+      );
+      if (!Array.isArray(rows)) return null;
+      const row = rows.find(item => item?.key === key);
+      const value = row?.value;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const clearedAtMs = (value as { clearedAtMs?: unknown }).clearedAtMs;
+      return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0
+        ? clearedAtMs
+        : null;
+    },
     history,
     async message(roomId: string, messageId: string): Promise<ChatMessage> {
       const room = chatId(roomId), id = chatId(messageId);

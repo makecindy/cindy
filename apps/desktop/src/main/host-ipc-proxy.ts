@@ -1,3 +1,4 @@
+import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, nativeWindowPublicKeySpki, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
@@ -12,6 +13,7 @@ import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.j
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
+import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
@@ -250,6 +252,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
 
   type DocumentLease = {
+    signal: AbortSignal;
     instance: string;
     owner: HostIpcOwnerView;
     ready: Promise<string>;
@@ -304,10 +307,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(id, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection) {
+  function requireQuotaLease(lease: DocumentLease | undefined, signal: AbortSignal) {
+    if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
+      throw createIpcError('PERMISSION_DENIED', 'Original quota window expired');
+  }
+  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, quota = false) {
     signal.throwIfAborted();
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
+    if (quota && old) {
+      requireQuotaLease(old, signal);
+      if (old.instance !== instance || old.stream !== stream || !matchesHostIpcOwnerStamp(old.owner, owner))
+        throw createIpcError('PERMISSION_DENIED', 'Quota window changed');
+    }
     if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       return acquireDocument(old);
     }
@@ -325,8 +337,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const bindWindow = (generation: number) => stream && deps.windows?.open(id, signal, stream, owner, born, () =>
       generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp);
     const binding = bindWindow(connectionGeneration);
+    if (quota && !binding) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
     const opened = control(id, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
-    const lease: DocumentLease = { instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, ready: opened.then(reply => {
+    const lease: DocumentLease = { signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
@@ -720,7 +733,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const reply = await post(hostIpcPath(entry.channel), {
         downloadId: download?.downloadId,
         ...lifetime,
-        ...(entry.channel === 'maker:worker:project-context' && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
+        ...((entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:create')
+          && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
@@ -903,9 +917,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     },
     async invoke(entry, args, document) {
-      document?.signal.throwIfAborted();
+      if (!isQuotaChannel(entry.channel)) document?.signal.throwIfAborted();
       const before = { instanceId, owner: { ...deps.readOwner() } };
       if (entry.channel === 'maker:review:start' && (args[0] as { step?: string } | null)?.step === 'observe') manifest = null;
+      if (isQuotaChannel(entry.channel)) {
+        const stream = deps.modelConnection?.();
+        const { dataOwnerId, ownerGeneration } = before.owner;
+        if (!document?.id || document.signal.aborted || !stream || stream.signal.aborted || stream.instance !== before.instanceId ||
+            !dataOwnerId || !before.owner.canEnterApp || args.length !== 1 ||
+            !matchesHostIpcOwnerStamp(before.owner, stream.owner) || deps.isOwnerBoundaryPending?.())
+          throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
+        const { id, signal } = document;
+        const { binding } = await openDocument(id, signal, stream.instance, before.owner, stream, true);
+        if (!binding) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
+        const check = () => {
+          requireQuotaLease(connectedLeases.get(id), signal);
+          binding.check();
+        };
+        return invokeQuotaProxy({
+          sender: binding.senderId, signal: binding.signal, check, owner: { dataOwnerId, ownerGeneration },
+        }, entry.channel, args, target => {
+          check();
+          return attempt(entry, [args[0], target], before.owner, document, stream.instance);
+        });
+      }
       if (isModelPageChannel(entry.channel)) {
         const stream = deps.modelConnection?.();
         if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
@@ -1187,6 +1222,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'ghosts:card:action') {
         return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (isSessionShareWindowChannel(entry.channel)) {
+        return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (entry.channel === 'maker:scan-at-resources' && args.length === 3 && typeof args[2] === 'string') {
         return withAtResourceRequest(current, args[2], signal => {
