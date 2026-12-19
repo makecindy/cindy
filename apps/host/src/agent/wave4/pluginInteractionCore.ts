@@ -14,7 +14,7 @@ import type { createHostPluginGateway } from '../../plugins/gateway.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 import { createHostScheduleAgentLocation } from '../scheduler-agent-location.js';
-import { createPluginAnswerSource } from './plugin43/answers.js';
+import { createPluginAnswerSource, type PluginAnswerPorts } from './plugin43/answers.js';
 import { createPluginCards } from './plugin43/cards.js';
 import { createPluginMailRemoteSource } from './plugin43/mailRemote.js';
 import { createPluginTaskRouteRuntime, type TaskRouteCatalog, type TaskRouteUsage } from './plugin43/taskRoute.js';
@@ -45,6 +45,7 @@ export interface PluginInteractionCorePorts {
   device(): LiveDevice;
   gateway(): HostPluginGateway | null;
   capturePluginAnswer: SharedWiringServices['capturePluginAnswer'];
+  captureTaskSource?: PluginAnswerPorts['captureTaskSource'];
   getLiveSession(id: string): { readonly instanceId: string } | undefined;
   localViews(scope: GhostNewTaskReadScope): Promise<ProviderView[]>;
   localAgents(): readonly string[];
@@ -100,6 +101,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     const generation = ports.getLiveSession(id)?.instanceId ?? record;
     return {
       id: row.id,
+      active: row.status === 'active',
       remoteHostId: row.remoteHostId ?? null,
       clearedAt: row.clearedAt ?? null,
       sharedTask: isSessionSharedTaskActive(id),
@@ -227,7 +229,23 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     warn: (message, fields) => ports.warn(message, fields),
   });
 
+  const answered = new WeakSet<HostIpcHandlerContext>();
   const answer = createPluginAnswerSource({
+    captureTaskSource(request, registration, id, instance) {
+      const grant = grants.get(request);
+      if (!grant || grant.registration !== registration) unavailable();
+      const source = ports.captureTaskSource?.(request, registration, id, instance);
+      if (!source) return null;
+      return {
+        lease: source.lease,
+        assertCurrent() {
+          grant.assertBeforeCommit();
+          const row = readSession(id);
+          if (!row?.active || row.instance !== instance) unavailable();
+          source.assertCurrent();
+        },
+      };
+    },
     profileDir: ports.profileDir,
     lease: () => ports.lease(),
     readOwnerStamp: () => ports.admission.readOwnerStamp(),
@@ -376,6 +394,8 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     },
     answerPluginCallLocal(request: HostIpcHandlerContext, grant: PluginInteractionGrant, sessionId: unknown, raw: unknown) {
       if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
+      if (answered.has(request)) unavailable();
+      answered.add(request);
       return withGrant(request, grant, () => answer.local(request, sessionId, raw));
     },
     answerPluginCallRemote: answer.remote,
