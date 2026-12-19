@@ -10,6 +10,7 @@ import {
   type AuxiliaryModelSettingsTestResult,
 } from '../../shared/auxiliaryModelSettings.js';
 import { decodeCatalogModelPin } from '../../shared/catalogModelPin.js';
+import { decodeRemoteAuxiliaryModelRef } from '../../shared/remoteAuxiliaryModelRef.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   getUtilityModelProfile,
@@ -43,6 +44,9 @@ export interface AuxiliaryModelSettingsPorts {
   cindyAiProviderName(): string;
   readModelDisableOverrides(): ModelDisableOverrides | undefined;
   readProviderOrder(): readonly string[];
+  readRemoteCapabilities?(deviceId: string): Promise<{
+    allowedRoutes: readonly { providerId: string; agentKind: string; model: string }[];
+  } | null>;
   hasCredential: OneshotCredentialProbe;
   isRouteDisabled: OneShot['isUtilityRouteDisabled'];
   isRoutePaymentRequired: OneShot['isUtilityRoutePaymentRequired'];
@@ -337,8 +341,33 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   async function updateAuxiliarySettings(rawPatch: unknown, guard?: AppSettingsWriteGuard) {
     try {
+      const owner = ports.ownerScopeKey();
       const allowed = allowedPins();
       const persistedPins = new Set(ports.readSettings().models);
+      const input = rawPatch && typeof rawPatch === 'object' ? (rawPatch as { models?: unknown }).models : undefined;
+      const readCapabilities = ports.readRemoteCapabilities;
+      if (readCapabilities && isValidAuxiliaryModelListInput(input)) {
+        const reads = new Map<string, ReturnType<typeof readCapabilities>>();
+        for (const ref of input) {
+          if (persistedPins.has(ref)) continue;
+          const route = decodeRemoteAuxiliaryModelRef(ref);
+          if (!route) continue;
+          if (ports.isSessionBoundaryPending() || owner !== ports.ownerScopeKey()) {
+            throwIpcError('INVALID_PARAMS', 'Session changed');
+          }
+          let pending = reads.get(route.deviceId);
+          if (!pending) {
+            pending = readCapabilities(route.deviceId);
+            reads.set(route.deviceId, pending);
+          }
+          const caps = await pending;
+          if (caps?.allowedRoutes.some((candidate) => candidate.providerId === route.providerId
+            && candidate.agentKind === route.agentKind && candidate.model === route.model)) allowed.add(ref);
+        }
+      }
+      if (ports.isSessionBoundaryPending() || owner !== ports.ownerScopeKey()) {
+        throwIpcError('INVALID_PARAMS', 'Session changed');
+      }
       const result = await saveAuxiliaryModelSettings(rawPatch, allowed, persistedPins, undefined, guard);
       if (!result.ok) return result;
       ports.refreshHealth();

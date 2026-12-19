@@ -649,7 +649,12 @@ it.each(['caller cancelled', 'target disabled', 'link closed', 'still valid'])(
   },
 );
 
-it.each([false, true])('never reopens a link for late file cleanup (ready=%s)', async (ready) => {
+it.each([
+  [false, FILE_PEER_CHANNEL, { action: 'close', connection: 'old' }],
+  [true, FILE_PEER_CHANNEL, { action: 'close', connection: 'old' }],
+  [false, 'maker:utility-text:v1', { version: 1, op: 'cancel', requestId: 'old', hostEpoch: 'epoch' }],
+  [true, 'maker:utility-text:v1', { version: 1, op: 'cancel', requestId: 'old', hostEpoch: 'epoch' }],
+] as const)('never reopens a link for cleanup (ready=%s, channel=%s)', async (ready, channel, request) => {
   const online = vi.fn();
   const reopen = vi.fn();
   const invoke = vi.fn().mockRejectedValue(new DeviceLinkError('LINK_NOT_OPEN', 'closed'));
@@ -658,7 +663,7 @@ it.each([false, true])('never reopens a link for late file cleanup (ready=%s)', 
     client: { isLinkReady: () => ready, invoke },
     openRemoteLink: reopen,
   });
-  await expect(remoteInvoke('host', FILE_PEER_CHANNEL, [{ action: 'close', connection: 'old' }]))
+  await expect(remoteInvoke('host', channel, [request]))
     .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
   expect(invoke).toHaveBeenCalledTimes(ready ? 1 : 0);
   expect(online).not.toHaveBeenCalled();

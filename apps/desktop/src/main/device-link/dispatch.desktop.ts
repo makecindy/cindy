@@ -73,6 +73,7 @@ export const {
   invalidateRemoteTerminalAuthorization,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
+  setRemoteUtilityTextHandler,
   setProviderGroupRemoteHandler,
   getProviderGroupRemoteHandler,
   setCloudPrivateInvokeHandler,

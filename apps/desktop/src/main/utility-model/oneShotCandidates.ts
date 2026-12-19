@@ -13,6 +13,7 @@ import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
 import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
+import { getRemoteUtilityTextClient } from './remote/registry.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { accountProviderId } from '../subscription-accounts/placement.js';
@@ -33,6 +34,8 @@ export type {
 } from './oneShotCandidatesCore.js';
 
 const desktopOneShot = createOneShotCandidates({
+  requestRemoteUtilityText: (route, prompt, opts) => getRemoteUtilityTextClient()?.request(route, prompt, opts)
+    ?? Promise.resolve({ ok: false, reason: 'no_candidate', attempts: [] }),
   getCatalog: () => getDesktopSelectableCatalog(),
   acquireSubscriptionAccount: async (...args) => {
     const lease = await acquireSubscriptionAccount(...args);
