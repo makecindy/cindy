@@ -44,6 +44,7 @@ data class CrashHistoryState(
 
 object CrashDiagnosticsLogic {
   const val MAX_STORED_RECORDS = 5
+  const val MAX_PENDING_JAVA_CRASHES = MAX_STORED_RECORDS
   const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
   const val MAX_STACK_FRAMES = 24
   const val MAX_CAUSE_DEPTH = 2
@@ -344,60 +345,121 @@ object CrashDiagnosticsLogic {
 
   fun mergeCrashHistory(
     previous: CrashHistoryState,
-    pendingJava: PendingJavaCrash?,
+    pendingJavas: List<PendingJavaCrash>,
     exitSnapshots: List<HistoricalExitSnapshot>,
     nowMs: Long,
   ): CrashHistoryState {
     val minTimestamp = maxOf(previous.clearedBeforeMs, nowMs - RETENTION_MS)
+    fun inRetention(timestampMs: Long): Boolean =
+      timestampMs >= minTimestamp && timestampMs <= nowMs + 60_000L
+
     val byId = LinkedHashMap<String, NativeCrashRecord>()
     for (existing in previous.records) {
-      if (existing.timestampMs >= minTimestamp && existing.timestampMs <= nowMs + 60_000L) {
+      if (inRetention(existing.timestampMs)) {
         byId[existing.id] = existing
       }
     }
+    val previousRecords = byId.values.toList()
 
-    val incomingJava = pendingJava?.takeIf {
-      it.timestampMs >= minTimestamp && it.timestampMs <= nowMs + 60_000L
-    }
-    var javaMerged = false
-
+    val validPending = pendingJavas.filter { inRetention(it.timestampMs) }
+    val classifiedSnapshots = ArrayList<ClassifiedExitSnapshot>()
     for (snapshot in exitSnapshots) {
-      if (snapshot.timestampMs < minTimestamp || snapshot.timestampMs > nowMs + 60_000L) continue
+      if (!inRetention(snapshot.timestampMs)) continue
       val reason = classifyExitReason(snapshot.reasonCode) ?: continue
+      classifiedSnapshots.add(ClassifiedExitSnapshot(snapshot, reason))
+    }
+
+    val snapshotsByPending = LinkedHashMap<Int, MutableList<HistoricalExitSnapshot>>()
+    val unclaimedSnapshots = ArrayList<ClassifiedExitSnapshot>()
+    for (item in classifiedSnapshots) {
+      var matchedPendingIndex = -1
+      if (item.reason == "java_crash") {
+        var bestDelta = Long.MAX_VALUE
+        for (index in validPending.indices) {
+          val pending = validPending[index]
+          if (!matchesJavaCrash(pending, item.snapshot.pid, item.snapshot.timestampMs)) continue
+          val delta = kotlin.math.abs(item.snapshot.timestampMs - pending.timestampMs)
+          if (delta < bestDelta) {
+            bestDelta = delta
+            matchedPendingIndex = index
+          }
+        }
+      }
+      if (matchedPendingIndex >= 0) {
+        snapshotsByPending.getOrPut(matchedPendingIndex) { ArrayList() }.add(item.snapshot)
+      } else {
+        unclaimedSnapshots.add(item)
+      }
+    }
+
+    for ((pendingIndex, snapshots) in snapshotsByPending) {
+      val pending = validPending[pendingIndex]
+      val primary = snapshots.minWithOrNull(
+        compareBy<HistoricalExitSnapshot> { kotlin.math.abs(it.timestampMs - pending.timestampMs) }
+          .thenBy { it.timestampMs }
+          .thenBy { it.pid },
+      ) ?: continue
+      val primaryId = "exit:${primary.timestampMs}:${primary.pid}"
+      val groupIds = snapshots.mapTo(HashSet()) { "exit:${it.timestampMs}:${it.pid}" }
+      val pendingId = "java:${pending.timestampMs}:${pending.pid}"
+      val absorbed = previousRecords.filter { candidate ->
+        val sameRecord = candidate.id == primaryId || candidate.id == pendingId || candidate.id in groupIds
+        val sameCrash = candidate.reason == "java_crash" &&
+          (candidate.source == "uncaught_java" || hasJavaExceptionDetails(candidate)) &&
+          matchesJavaCrashTimestamp(candidate.pid, candidate.timestampMs, pending.pid, pending.timestampMs)
+        sameRecord || sameCrash
+      }
+      for (record in absorbed) byId.remove(record.id)
+      val orderedSnapshots = listOf(primary) +
+        snapshots.filter { it !== primary }.sortedBy { it.timestampMs }
+      val memorySnapshot = orderedSnapshots.firstOrNull { it.pssKb > 0L || it.rssKb > 0L }
+      byId[primaryId] = NativeCrashRecord(
+        id = primaryId,
+        source = "exit_info",
+        timestampMs = primary.timestampMs,
+        pid = primary.pid,
+        reason = "java_crash",
+        status = primary.status,
+        foreground = isForegroundImportance(primary.importance),
+        pssBucket = memorySnapshot?.let { bucketMemoryKb(if (it.pssKb > 0L) it.pssKb else it.rssKb) },
+        exceptionClass = sanitizeExceptionClass(pending.exceptionClass),
+        threadName = sanitizeThreadName(pending.threadName),
+        detailTrace = sanitizeTraceSummary(pending.stackFrames.joinToString("\n"))
+          ?: absorbed.firstNotNullOfOrNull { it.detailTrace }
+          ?: orderedSnapshots.firstNotNullOfOrNull { sanitizeTraceSummary(it.traceSummary) },
+        autoReported = absorbed.any { it.autoReported },
+      )
+    }
+
+    for (item in unclaimedSnapshots) {
+      val snapshot = item.snapshot
+      val reason = item.reason
       val id = "exit:${snapshot.timestampMs}:${snapshot.pid}"
       val existing = byId[id]
-      val matchesPendingJava = incomingJava != null &&
-        reason == "java_crash" &&
-        matchesJavaCrash(incomingJava, snapshot.pid, snapshot.timestampMs)
-      if (matchesPendingJava) javaMerged = true
-      val javaStack = if (matchesPendingJava) {
-        sanitizeTraceSummary(incomingJava.stackFrames.joinToString("\n"))
-      } else {
-        null
-      }
-      val exceptionClass = if (matchesPendingJava) {
-        sanitizeExceptionClass(incomingJava.exceptionClass)
-      } else {
-        existing?.exceptionClass
-      }
-      val threadName = if (matchesPendingJava) {
-        sanitizeThreadName(incomingJava.threadName)
-      } else {
-        existing?.threadName
-      }
-      val matchedExistingJavaKey = if (reason == "java_crash") {
+      val matchedPreviousJava = if (reason == "java_crash") {
         byId.values.firstOrNull { candidate ->
-          candidate.source == "uncaught_java" &&
+          candidate.id != id &&
+            candidate.reason == "java_crash" &&
+            (candidate.source == "uncaught_java" || hasJavaExceptionDetails(candidate)) &&
             matchesJavaCrashTimestamp(candidate.pid, candidate.timestampMs, snapshot.pid, snapshot.timestampMs)
-        }?.id
+        }
       } else {
         null
       }
-      val mergedPreviousJava = matchedExistingJavaKey?.let { byId.remove(it) }
-      val trace = javaStack
-        ?: existing?.detailTrace
-        ?: mergedPreviousJava?.detailTrace
-        ?: sanitizeTraceSummary(snapshot.traceSummary)
+      if (matchedPreviousJava != null && matchedPreviousJava.source == "exit_info") {
+        val memoryBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb)
+        if (existing != null && existing.id != matchedPreviousJava.id) byId.remove(existing.id)
+        byId[matchedPreviousJava.id] = matchedPreviousJava.copy(
+          pssBucket = matchedPreviousJava.pssBucket ?: existing?.pssBucket ?: memoryBucket,
+          detailTrace = matchedPreviousJava.detailTrace
+            ?: existing?.detailTrace
+            ?: sanitizeTraceSummary(snapshot.traceSummary),
+          autoReported = matchedPreviousJava.autoReported || existing?.autoReported == true,
+        )
+        continue
+      }
+      val legacyJava = matchedPreviousJava?.takeIf { it.source == "uncaught_java" }
+        ?.let { byId.remove(it.id) }
       byId[id] = NativeCrashRecord(
         id = id,
         source = "exit_info",
@@ -407,40 +469,43 @@ object CrashDiagnosticsLogic {
         status = snapshot.status,
         foreground = isForegroundImportance(snapshot.importance),
         pssBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb),
-        exceptionClass = exceptionClass ?: mergedPreviousJava?.exceptionClass,
-        threadName = threadName ?: mergedPreviousJava?.threadName,
-        detailTrace = trace,
-        autoReported = existing?.autoReported == true || mergedPreviousJava?.autoReported == true,
+        exceptionClass = existing?.exceptionClass ?: legacyJava?.exceptionClass,
+        threadName = existing?.threadName ?: legacyJava?.threadName,
+        detailTrace = existing?.detailTrace
+          ?: legacyJava?.detailTrace
+          ?: sanitizeTraceSummary(snapshot.traceSummary),
+        autoReported = existing?.autoReported == true || legacyJava?.autoReported == true,
       )
     }
 
-    if (incomingJava != null && !javaMerged) {
+    for ((index, pending) in validPending.withIndex()) {
+      if (snapshotsByPending.containsKey(index)) continue
+      val javaTrace = sanitizeTraceSummary(pending.stackFrames.joinToString("\n"))
       val matchingExit = byId.values.firstOrNull { candidate ->
         candidate.source == "exit_info" &&
           candidate.reason == "java_crash" &&
-          matchesJavaCrash(incomingJava, candidate.pid, candidate.timestampMs)
+          matchesJavaCrash(pending, candidate.pid, candidate.timestampMs)
       }
-      val javaTrace = sanitizeTraceSummary(incomingJava.stackFrames.joinToString("\n"))
       if (matchingExit != null) {
         byId[matchingExit.id] = matchingExit.copy(
-          exceptionClass = sanitizeExceptionClass(incomingJava.exceptionClass),
-          threadName = sanitizeThreadName(incomingJava.threadName),
+          exceptionClass = sanitizeExceptionClass(pending.exceptionClass),
+          threadName = sanitizeThreadName(pending.threadName),
           detailTrace = javaTrace ?: matchingExit.detailTrace,
         )
       } else {
-        val id = "java:${incomingJava.timestampMs}:${incomingJava.pid}"
+        val id = "java:${pending.timestampMs}:${pending.pid}"
         val existing = byId[id]
         byId[id] = NativeCrashRecord(
           id = id,
           source = "uncaught_java",
-          timestampMs = incomingJava.timestampMs,
-          pid = incomingJava.pid,
+          timestampMs = pending.timestampMs,
+          pid = pending.pid,
           reason = "java_crash",
           status = 0,
           foreground = true,
           pssBucket = null,
-          exceptionClass = sanitizeExceptionClass(incomingJava.exceptionClass),
-          threadName = sanitizeThreadName(incomingJava.threadName),
+          exceptionClass = sanitizeExceptionClass(pending.exceptionClass),
+          threadName = sanitizeThreadName(pending.threadName),
           detailTrace = javaTrace ?: existing?.detailTrace,
           autoReported = existing?.autoReported == true,
         )
@@ -455,6 +520,14 @@ object CrashDiagnosticsLogic {
       records = sorted,
     )
   }
+
+  private data class ClassifiedExitSnapshot(
+    val snapshot: HistoricalExitSnapshot,
+    val reason: String,
+  )
+
+  private fun hasJavaExceptionDetails(record: NativeCrashRecord): Boolean =
+    record.source == "exit_info" && record.exceptionClass != null && record.threadName != null
 
   private fun matchesJavaCrash(java: PendingJavaCrash, exitPid: Int, exitTs: Long): Boolean =
     matchesJavaCrashTimestamp(java.pid, java.timestampMs, exitPid, exitTs)

@@ -88,7 +88,7 @@ class CrashDiagnosticsLogicTest {
 
     val merged = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(clearedBeforeMs = now - 50_000L),
-      pendingJava = pending,
+      pendingJavas = listOf(pending),
       exitSnapshots = listOf(exit, oldClearedExit),
       nowMs = now,
     )
@@ -138,7 +138,7 @@ class CrashDiagnosticsLogicTest {
 
     val state = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(),
-      pendingJava = null,
+      pendingJavas = emptyList(),
       exitSnapshots = exits,
       nowMs = now,
     )
@@ -209,13 +209,13 @@ class CrashDiagnosticsLogicTest {
 
     val firstRead = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(),
-      pendingJava = pending,
+      pendingJavas = listOf(pending),
       exitSnapshots = listOf(exit),
       nowMs = now,
     )
     val secondRead = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = firstRead,
-      pendingJava = null,
+      pendingJavas = emptyList(),
       exitSnapshots = listOf(exit),
       nowMs = now + 10_000L,
     )
@@ -255,5 +255,248 @@ class CrashDiagnosticsLogicTest {
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter8execImplEv"))
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter24veryLongDiagnosticSymbolNameForChunkTest10Ev"))
     assertTrue(summary.contains("libsys1.so"))
+  }
+
+  @Test
+  fun keepsAllPendingJavaCrashesWhenNoExitSnapshotsExist() {
+    val now = 1_759_600_000_000L
+    val first = PendingJavaCrash(
+      timestampMs = now - 45_000L,
+      pid = 8864,
+      exceptionClass = "android.app.RemoteServiceException",
+      threadName = "main",
+      stackFrames = listOf(
+        "android.app.RemoteServiceException",
+        "  at android.app.ActivityThread.deliverResults(ActivityThread.java:1)",
+      ),
+    )
+    val second = PendingJavaCrash(
+      timestampMs = now - 4_000L,
+      pid = 9584,
+      exceptionClass = "android.app.RemoteServiceException",
+      threadName = "main",
+      stackFrames = listOf(
+        "android.app.RemoteServiceException",
+        "  at android.os.Handler.dispatchMessage(Handler.java:2)",
+      ),
+    )
+
+    val merged = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(),
+      pendingJavas = listOf(first, second),
+      exitSnapshots = emptyList(),
+      nowMs = now,
+    )
+
+    assertEquals(2, merged.records.size)
+    assertEquals(listOf(9584, 8864), merged.records.map { it.pid })
+    assertTrue(merged.records.all { it.source == "uncaught_java" && it.reason == "java_crash" })
+    assertTrue(
+      merged.records.all {
+        it.exceptionClass == "android.app.RemoteServiceException" && it.threadName == "main"
+      },
+    )
+    assertTrue(merged.records[0].detailTrace!!.contains("Handler.java:2"))
+    assertTrue(merged.records[1].detailTrace!!.contains("ActivityThread.java:1"))
+
+    val repeated = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = merged,
+      pendingJavas = emptyList(),
+      exitSnapshots = emptyList(),
+      nowMs = now + 5_000L,
+    )
+    assertEquals(merged.records, repeated.records)
+  }
+
+  @Test
+  fun mergesDuplicateExitSummariesOfSameJavaCrashIntoOneRecordAcrossReads() {
+    val crashAt = 1_759_591_405_178L
+    val firstExitAt = crashAt + 4L
+    val delayedExitAt = crashAt + 30_373L
+    val secondCrashAt = crashAt + 49_293L
+    val secondExitAt = secondCrashAt + 5L
+    val now = secondExitAt + 30_000L
+    val exceptionClass = "android.app.RemoteServiceException\$CrashedByAdbException"
+    val firstPending = PendingJavaCrash(
+      timestampMs = crashAt,
+      pid = 20920,
+      exceptionClass = exceptionClass,
+      threadName = "main",
+      stackFrames = listOf(exceptionClass) +
+        (1..10).map { idx -> "  at android.app.ActivityThread.frame$idx(ActivityThread.java:$idx)" },
+    )
+    val secondPending = PendingJavaCrash(
+      timestampMs = secondCrashAt,
+      pid = 23423,
+      exceptionClass = exceptionClass,
+      threadName = "main",
+      stackFrames = listOf(exceptionClass, "  at android.os.Looper.loop(Looper.java:2)"),
+    )
+    val exits = listOf(
+      HistoricalExitSnapshot(
+        timestampMs = delayedExitAt,
+        pid = 20920,
+        reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+        status = 0,
+        importance = 100,
+        pssKb = 300_000L,
+        rssKb = 320_000L,
+        traceSummary = "description: crash",
+      ),
+      HistoricalExitSnapshot(
+        timestampMs = firstExitAt,
+        pid = 20920,
+        reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+        status = 0,
+        importance = 100,
+        pssKb = 300_000L,
+        rssKb = 320_000L,
+        traceSummary = "description: crash",
+      ),
+      HistoricalExitSnapshot(
+        timestampMs = secondExitAt,
+        pid = 23423,
+        reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+        status = 0,
+        importance = 100,
+        pssKb = 310_000L,
+        rssKb = 330_000L,
+        traceSummary = "description: crash",
+      ),
+    )
+
+    val firstRead = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(),
+      pendingJavas = listOf(firstPending, secondPending),
+      exitSnapshots = exits,
+      nowMs = now,
+    )
+
+    assertEquals(2, firstRead.records.size)
+    assertEquals(listOf(23423, 20920), firstRead.records.map { it.pid })
+    assertTrue(firstRead.records.all { it.source == "exit_info" && it.reason == "java_crash" })
+    assertTrue(firstRead.records.all { it.exceptionClass == exceptionClass && it.threadName == "main" })
+    val firstCrashRecord = firstRead.records.first { it.pid == 20920 }
+    assertEquals(firstExitAt, firstCrashRecord.timestampMs)
+    assertTrue(firstCrashRecord.detailTrace!!.contains(" at android.app.ActivityThread.frame10(ActivityThread.java:10)"))
+
+    val acked = CrashDiagnosticsLogic.acknowledgeRecords(firstRead, setOf(firstCrashRecord.id))
+    val secondRead = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = acked,
+      pendingJavas = emptyList(),
+      exitSnapshots = exits,
+      nowMs = now + 10_000L,
+    )
+    assertEquals(acked.records, secondRead.records)
+
+    val thirdRead = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = secondRead,
+      pendingJavas = emptyList(),
+      exitSnapshots = exits,
+      nowMs = now + 20_000L,
+    )
+    assertEquals(acked.records, thirdRead.records)
+  }
+
+  @Test
+  fun doesNotMergeExitSummariesByPidAloneWithoutPendingJavaCrash() {
+    val now = 1_750_000_000_000L
+    val exits = listOf(
+      HistoricalExitSnapshot(
+        timestampMs = now - 30_000L,
+        pid = 7000,
+        reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+        status = 0,
+        importance = 100,
+        pssKb = 0L,
+        rssKb = 0L,
+        traceSummary = "description: crash",
+      ),
+      HistoricalExitSnapshot(
+        timestampMs = now - 5_000L,
+        pid = 7000,
+        reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+        status = 0,
+        importance = 100,
+        pssKb = 0L,
+        rssKb = 0L,
+        traceSummary = "description: crash",
+      ),
+    )
+
+    val merged = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(),
+      pendingJavas = emptyList(),
+      exitSnapshots = exits,
+      nowMs = now,
+    )
+
+    assertEquals(2, merged.records.size)
+  }
+
+  @Test
+  fun respectsClearBoundaryForAllPendingJavaCrashes() {
+    val now = 1_750_000_000_000L
+    fun pending(ts: Long, pid: Int) = PendingJavaCrash(
+      timestampMs = ts,
+      pid = pid,
+      exceptionClass = "java.lang.IllegalStateException",
+      threadName = "main",
+      stackFrames = listOf("java.lang.IllegalStateException"),
+    )
+
+    val merged = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(clearedBeforeMs = now - 20_000L),
+      pendingJavas = listOf(pending(now - 30_000L, 1001), pending(now - 5_000L, 1002)),
+      exitSnapshots = emptyList(),
+      nowMs = now,
+    )
+
+    assertEquals(listOf(1002), merged.records.map { it.pid })
+  }
+
+  @Test
+  fun foldsLegacyUncaughtJavaRecordIntoLaterMatchedExitSnapshot() {
+    val now = 1_750_000_000_000L
+    val crashAt = now - 60_000L
+    val legacy = NativeCrashRecord(
+      id = "java:$crashAt:4100",
+      source = "uncaught_java",
+      timestampMs = crashAt,
+      pid = 4100,
+      reason = "java_crash",
+      status = 0,
+      foreground = true,
+      pssBucket = null,
+      exceptionClass = "java.lang.IllegalStateException",
+      threadName = "main",
+      detailTrace = "java.lang.IllegalStateException\n  at app.cindy.Main.run(Main.kt:7)",
+      autoReported = true,
+    )
+    val exit = HistoricalExitSnapshot(
+      timestampMs = crashAt + 3_000L,
+      pid = 4100,
+      reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+      status = 1,
+      importance = 100,
+      pssKb = 300_000L,
+      rssKb = 320_000L,
+      traceSummary = "description: java.lang.IllegalStateException",
+    )
+
+    val merged = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(records = listOf(legacy)),
+      pendingJavas = emptyList(),
+      exitSnapshots = listOf(exit),
+      nowMs = now,
+    )
+
+    val record = merged.records.single()
+    assertEquals("exit:${crashAt + 3_000L}:4100", record.id)
+    assertEquals("exit_info", record.source)
+    assertEquals("java.lang.IllegalStateException", record.exceptionClass)
+    assertEquals("main", record.threadName)
+    assertTrue(record.detailTrace!!.contains("Main.kt:7"))
+    assertTrue(record.autoReported)
   }
 }
