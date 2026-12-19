@@ -123,16 +123,21 @@ function gh(args: string[]) {
   return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 1 << 30 });
 }
 
+function rawLogArgs(apiHelp: string) {
+  return /(^|\s)--allow-escape-sequences\b/m.test(apiHelp) ? ['--allow-escape-sequences'] : [];
+}
+
 function ci(runId: string, repo: string, out: string) {
   const sha = gh(['api', `repos/${repo}/actions/runs/${runId}`, '--jq', '.head_sha']).trim();
   const jobs = gh(['api', '--paginate', `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, '--jq', '.jobs[] | [.id, .name, .conclusion] | @tsv'])
     .split('\n').filter(Boolean).map(line => line.split('\t'));
   const result: CiRun = { run: runId, sha, jobs: [] };
+  const rawLogs = rawLogArgs(gh(['api', '--help']));
   for (const [id, name, conclusion] of jobs) {
     const match = /^Host regressions \(([a-z]+)-latest, (\d+)\/(\d+)\)$/.exec(name);
     if (!match) continue;
     if (conclusion !== 'success') throw new Error(`${name} did not succeed (${conclusion}); pick a run where every Host shard passed`);
-    const parsed = parseTap(gh(['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, ''));
+    const parsed = parseTap(gh(['api', ...rawLogs, `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, ''));
     result.jobs.push({ os: match[1], shard: Number(match[2]), count: Number(match[3]), ...parsed });
   }
   if (result.jobs.length === 0) throw new Error(`run ${runId} has no Host regression jobs`);

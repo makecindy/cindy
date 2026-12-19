@@ -136,6 +136,49 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
     }
   }
 });
+test('duration refresh reads CI logs with GitHub CLIs that do and do not know --allow-escape-sequences', {
+  skip: process.platform === 'win32',
+}, t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'host-durations-gh-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const gh = join(cwd, 'gh');
+  writeFileSync(gh, `#!${process.execPath}
+    const args = process.argv.slice(2);
+    const modern = process.env.FAKE_GH_MODERN === '1';
+    const allow = args.includes('--allow-escape-sequences');
+    if (allow && !modern) { process.stderr.write('unknown flag: --allow-escape-sequences\\n'); process.exit(1); }
+    if (args[1] === '--help') {
+      process.stdout.write('Usage: gh api <endpoint> [flags]\\n' + (modern ? '      --allow-escape-sequences   Allow printing terminal escape sequences\\n' : ''));
+      process.exit(0);
+    }
+    const endpoint = args.find(arg => arg.startsWith('repos/'));
+    if (endpoint.endsWith('/runs/7')) process.stdout.write('abc123\\n');
+    else if (endpoint.includes('/runs/7/jobs')) process.stdout.write('11\\tHost regressions (windows-latest, 1/2)\\tsuccess\\n12\\tlint\\tsuccess\\n');
+    else if (modern && !allow) { process.stderr.write('the response contains terminal escape sequences\\n'); process.exit(1); }
+    else process.stdout.write([
+      '2026-12-20T03:00:00.0000000Z \\x1b[36;1mpnpm test\\x1b[0m',
+      '2026-12-20T03:00:01.0000000Z ok 1 - has \\\\# hash # SKIP',
+      '2026-12-20T03:00:01.0000000Z   duration_ms: 1500.5',
+      '2026-12-20T03:00:02.0000000Z     ok 1 - nested',
+      '2026-12-20T03:00:02.0000000Z       duration_ms: 99',
+      '2026-12-20T03:00:02.0000000Z not ok 2 - second',
+      '2026-12-20T03:00:02.0000000Z   duration_ms: 250',
+      '2026-12-20T03:00:03.0000000Z # duration_ms 1800',
+    ].join('\\n'));
+  `, { mode: 0o755 });
+  const script = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
+  for (const modern of ['0', '1']) {
+    const out = join(cwd, `ci-${modern}.json`);
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', script, 'ci', '7', out, 'owner/repo'], {
+      cwd, encoding: 'utf8', env: { ...env, FAKE_GH_MODERN: modern, PATH: `${cwd}:${env.PATH}` },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {
+      run: '7', sha: 'abc123',
+      jobs: [{ os: 'windows', shard: 1, count: 2, tests: [{ name: 'has # hash', ms: 1500.5 }, { name: 'second', ms: 250 }], batchMs: [1800] }],
+    });
+  }
+});
 test('slow Host shards annotate CI without failing the test job', t => {
   const cwd = fixture(t);
   writeFileSync(join(cwd, 'src/fast.test.mjs'), '');
