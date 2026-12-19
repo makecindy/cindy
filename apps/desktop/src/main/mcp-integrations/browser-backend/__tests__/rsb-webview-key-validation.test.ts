@@ -2,7 +2,7 @@
 import type { WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
-import { RsbWebviewAutomation } from '../rsb-webview-automation.js';
+import { dispatchGuestCdpInput, RsbWebviewAutomation } from '../rsb-webview-automation.js';
 
 function dispatchSyntheticNativeKey(
   target: Element,
@@ -604,6 +604,279 @@ describe('native key validation through the actual page translator', () => {
     } finally {
       automation.dispose();
       iframe.remove();
+    }
+  });
+
+  it('inserts text inside the guest translator without raw CDP and tolerates unfocused targets', async () => {
+    const textarea = document.createElement('textarea');
+    document.body.append(textarea);
+    textarea.focus();
+    const sendDebuggerCommand = vi.fn(async () => ({}));
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+    } as unknown as WebContents;
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.insertText',
+        { text: 'line1\nline2' },
+        () => {},
+      );
+      expect(textarea.value).toBe('line1\nline2');
+      expect(sendDebuggerCommand).not.toHaveBeenCalled();
+
+      textarea.blur();
+      await expect(
+        dispatchGuestCdpInput(
+          wc,
+          sendDebuggerCommand,
+          'Input.insertText',
+          { text: 'ignored' },
+          () => {},
+        ),
+      ).resolves.toEqual({});
+      expect(textarea.value).toBe('line1\nline2');
+      expect(sendDebuggerCommand).not.toHaveBeenCalled();
+    } finally {
+      textarea.remove();
+    }
+  });
+
+  it('falls back to raw CDP with host focus restoration when clicking a cross-origin iframe', async () => {
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, value: null });
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: {} });
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => iframe,
+    });
+    const hostInput = document.createElement('textarea');
+    document.body.append(hostInput);
+    hostInput.focus();
+    const sendDebuggerCommand = vi.fn(async (method: string) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 1280, clientHeight: 720 } };
+      }
+      if (method === 'Input.dispatchMouseEvent') {
+        hostInput.blur();
+      }
+      return {};
+    });
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: (source: string) => window.eval(source),
+      },
+    } as unknown as WebContents;
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 },
+        () => {},
+      );
+      expect(sendDebuggerCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: 25,
+        y: 25,
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(document.activeElement).toBe(hostInput);
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: originalElementFromPoint,
+      });
+      iframe.remove();
+      hostInput.remove();
+    }
+  });
+
+  it('does not mutate readOnly or disabled controls on Input.insertText or Backspace', async () => {
+    const readOnlyInput = document.createElement('input');
+    readOnlyInput.type = 'text';
+    readOnlyInput.readOnly = true;
+    readOnlyInput.value = 'locked';
+    const events: string[] = [];
+    readOnlyInput.addEventListener('beforeinput', () => events.push('beforeinput'));
+    readOnlyInput.addEventListener('input', () => events.push('input'));
+    document.body.append(readOnlyInput);
+    readOnlyInput.focus();
+
+    const sendDebuggerCommand = vi.fn(async () => ({}));
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+    } as unknown as WebContents;
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.insertText',
+        { text: 'injected' },
+        () => {},
+      );
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchKeyEvent',
+        { type: 'keyDown', key: 'Backspace' },
+        () => {},
+      );
+      expect(readOnlyInput.value).toBe('locked');
+      expect(events).toEqual([]);
+      expect(sendDebuggerCommand).not.toHaveBeenCalled();
+    } finally {
+      readOnlyInput.remove();
+    }
+  });
+
+  it('falls back to raw CDP with host focus preservation when inserting text into a cross-origin iframe', async () => {
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, value: null });
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: {} });
+    iframe.focus();
+
+    const hostInput = document.createElement('textarea');
+    document.body.append(hostInput);
+    let hostActive: Element | null = hostInput;
+    const hostDoc = {
+      get activeElement() {
+        return hostActive;
+      },
+      body: document.body,
+      documentElement: document.documentElement,
+    };
+    const hostWindow: Record<string | symbol, unknown> = {};
+    const hostFocus = vi.fn(() => {
+      hostActive = hostInput;
+    });
+    Object.defineProperty(hostInput, 'focus', { configurable: true, value: hostFocus });
+
+    const sendDebuggerCommand = vi.fn(async (method: string) => {
+      if (method === 'Input.insertText' || method === 'Input.dispatchKeyEvent') {
+        hostActive = null;
+      }
+      return {};
+    });
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: (source: string) =>
+          new Function('window', 'document', `return (${source});`)(hostWindow, hostDoc),
+      },
+    } as unknown as WebContents;
+
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.insertText',
+        { text: 'cross-origin text' },
+        () => {},
+      );
+      expect(sendDebuggerCommand).toHaveBeenCalledWith('Input.insertText', {
+        text: 'cross-origin text',
+      });
+      expect(hostActive).toBe(hostInput);
+
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchKeyEvent',
+        { type: 'keyDown', key: 'Enter' },
+        () => {},
+      );
+      expect(sendDebuggerCommand).toHaveBeenCalledWith('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+      });
+      expect(hostActive).toBe(hostInput);
+    } finally {
+      iframe.remove();
+      hostInput.remove();
+    }
+  });
+
+  it('keeps native CDP drag sequence intact for draggable targets and restores host focus only after mouseReleased', async () => {
+    const card = document.createElement('div');
+    card.setAttribute('draggable', 'true');
+    const dropZone = document.createElement('div');
+    document.body.append(card, dropZone);
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (x: number) => (x < 100 ? card : dropZone),
+    });
+
+    const hostInput = document.createElement('textarea');
+    document.body.append(hostInput);
+    hostInput.focus();
+
+    const cdpMouseTypes: string[] = [];
+    const sendDebuggerCommand = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 1280, clientHeight: 720 } };
+      }
+      if (method === 'Input.dispatchMouseEvent') {
+        cdpMouseTypes.push(String(params?.type));
+        if (params?.type === 'mousePressed') {
+          hostInput.blur();
+        }
+      }
+      return {};
+    });
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: (source: string) => window.eval(source),
+      },
+    } as unknown as WebContents;
+
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x: 20, y: 20, button: 'left', clickCount: 1 },
+        () => {},
+      );
+      expect(document.activeElement).not.toBe(hostInput);
+
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchMouseEvent',
+        { type: 'mouseMoved', x: 150, y: 20, button: 'left', buttons: 1 },
+        () => {},
+      );
+      expect(document.activeElement).not.toBe(hostInput);
+
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchMouseEvent',
+        { type: 'mouseReleased', x: 150, y: 20, button: 'left', clickCount: 1 },
+        () => {},
+      );
+      expect(cdpMouseTypes).toEqual(['mousePressed', 'mouseMoved', 'mouseReleased']);
+      expect(document.activeElement).toBe(hostInput);
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: originalElementFromPoint,
+      });
+      card.remove();
+      dropZone.remove();
+      hostInput.remove();
     }
   });
 });
