@@ -58,6 +58,12 @@ vi.mock('@/session/sessionPaneLayout', () => ({ sessionPaneLayout: () => ({ pers
 vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({ gesture: {}, edge: null, rowInset: 0 }),
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: () => {} }));
+vi.mock('@/session/TaskDrawerPresentation', () => ({ useTaskDrawerPresentation: () => null }));
+vi.mock('@/session/SessionListDrawer', () => ({
+  useSessionListDrawerMotion: () => useRef({}).current,
+  useSessionListDrawerOpenGesture: () => null,
+}));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { releaseIdleMessageCaches: () => ({ messageCacheMiBTotal: 1, evictedCount: 1 }) },
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
@@ -86,16 +92,19 @@ vi.mock('react-native', () => ({
     },
   },
   Platform: { OS: 'android', select: (values: Record<string, unknown>) => values.android ?? values.default },
+  BackHandler: { addEventListener: () => ({ remove() {} }) },
   StyleSheet: { create: (styles: unknown) => styles },
-  View: ({ children, pointerEvents, accessibilityElementsHidden, ref, style, onLayout }: {
-    children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
+  View: ({ children, pointerEvents, accessibilityElementsHidden, importantForAccessibility, ref, style, onLayout }: {
+    children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; importantForAccessibility?: string;
+    ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
   }) => {
     useImperativeHandle(ref, () => ({
       measureInWindow: (fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
       measureLayout: (_host: unknown, fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
     }), []);
     useEffect(() => { onLayout?.(); }, [onLayout]);
-    return <div data-input={pointerEvents} aria-hidden={accessibilityElementsHidden} data-layout={JSON.stringify(style)}>{children}</div>;
+    return <div data-input={pointerEvents} aria-hidden={accessibilityElementsHidden}
+      data-important-for-accessibility={importantForAccessibility} data-layout={JSON.stringify(style)}>{children}</div>;
   },
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
@@ -105,6 +114,8 @@ import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/rec
 import { useCompanionThreads } from '@/session/CompanionThreads';
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
+import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
 
@@ -315,6 +326,73 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await show('a');
     expect(container.querySelector<HTMLButtonElement>('[data-task="a"]')!.dataset.positioning).toBe('false');
   });
+  async function showWithTaskDrawer(width: number, height: number) {
+    state.width = width; state.height = height;
+    const { sessionPaneLayout } = await vi.importActual<typeof import('@/session/sessionPaneLayout')>('@/session/sessionPaneLayout');
+    const pane = sessionPaneLayout({
+      width, height, regularWidth: width >= 600, regularHeight: height >= 600,
+      insets: { top: 24, bottom: 24, left: 0, right: 0 },
+      barEdge: 'none', regions: [], reservedRegionsSupported: false,
+    });
+    const { enabled, drawerWidth } = buildWideSessionNavLayout({ windowWidth: width });
+    function Route() {
+      const drawer = useConversationTaskDrawer({ enabled, persistent: pane.persistent, width: drawerWidth });
+      return <>
+        <button data-open-drawer onClick={drawer.openSessionListDrawer}>Tasks</button>
+        {drawer.sessionListDrawerOverlayMounted ? <div data-task-drawer>
+          <button data-close-drawer onClick={drawer.closeSessionListDrawer}>Close tasks</button>
+          <button data-drawer-closed onClick={drawer.handleSessionListDrawerClosed}>Native close completion</button>
+        </div> : null}
+        <RecentMessageHistories activeKey={key('a')} interactive={!drawer.sessionListDrawerOverlayMounted}>
+          <History id="a" text="History" />
+        </RecentMessageHistories>
+      </>;
+    }
+    await act(async () => {
+      remember('a');
+      root.render(<RecentMessageHistoriesProvider><Route /></RecentMessageHistoriesProvider>);
+    });
+    const history = container.querySelector<HTMLButtonElement>('[data-task="a"]')!;
+    const clip = () => history.closest<HTMLElement>('[data-important-for-accessibility]')!;
+    const press = (selector: string) => act(() => container.querySelector<HTMLButtonElement>(selector)!.click());
+    return { history, clip, press };
+  }
+
+  it('keeps covered Android landscape history out of accessibility focus until the task drawer closes', async () => {
+    const { history, clip, press } = await showWithTaskDrawer(930, 444);
+    expect(clip().getAttribute('aria-hidden')).toBe('false');
+    expect(clip().dataset.importantForAccessibility).toBe('auto');
+    act(() => history.click());
+
+    press('[data-open-drawer]');
+    expect(clip().dataset.input).toBe('none');
+    expect(clip().dataset.importantForAccessibility).toBe('no-hide-descendants');
+    expect(clip().getAttribute('aria-hidden')).toBe('true');
+    expect(history.dataset.active).toBe('true');
+    expect(history.closest('[data-store-gate]')?.getAttribute('data-store-gate')).toBe('true');
+
+    press('[data-close-drawer]');
+    expect(clip().dataset.importantForAccessibility).toBe('no-hide-descendants');
+    expect(clip().dataset.input).toBe('none');
+
+    press('[data-drawer-closed]');
+    expect(container.querySelector('[data-task="a"]')).toBe(history);
+    expect(history.textContent).toBe('History:420');
+    expect(clip().dataset.input).toBe('auto');
+    expect(clip().dataset.importantForAccessibility).toBe('auto');
+    expect(clip().getAttribute('aria-hidden')).toBe('false');
+    expect(mounts.get('a')).toBe(1);
+  });
+
+  it.each([[390, 844], [1030, 700]])('leaves the uncovered history accessible at %s × %s dp', async (width, height) => {
+    const { clip, press } = await showWithTaskDrawer(width, height);
+    press('[data-open-drawer]');
+    expect(container.querySelector('[data-task-drawer]')).toBeNull();
+    expect(clip().dataset.input).toBe('auto');
+    expect(clip().dataset.importantForAccessibility).toBe('auto');
+    expect(clip().getAttribute('aria-hidden')).toBe('false');
+  });
+
   it('resizes the same list on rotation without changing its state', async () => {
     await show('a');
     const original = container.querySelector<HTMLButtonElement>('button')!;

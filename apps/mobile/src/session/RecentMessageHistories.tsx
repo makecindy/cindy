@@ -85,8 +85,9 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
   </NativeHistoryHost>;
   const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
   const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
-  return <View collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
-    accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+  const interactive = active && entry.interactive;
+  return <View collapsable={false} pointerEvents={interactive ? 'auto' : 'none'}
+    accessibilityElementsHidden={!interactive} importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
     style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
       width: entry.frame.width, height: entry.frame.height - top - bottom,
       backgroundColor: showWallpaper && active ? 'transparent' : surfaceColor, opacity: active || covered ? 1 : 0 }]}>
