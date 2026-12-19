@@ -26,11 +26,13 @@ interface Bucket {
   data: MemoryMap;
   tombstones: Set<string>;
   hydrated: boolean;
+  pendingWrite: boolean;
 }
 
 const buckets = new Map<string, Bucket>();
 const accessorsByDevice = new Map<string, MobileModelMemoryAccessors>();
 
+const inFlightWrites = new Map<string, Promise<void>>();
 let writeChain: Promise<void> = Promise.resolve();
 let epoch = 0;
 
@@ -62,7 +64,7 @@ function accountNow(): string {
 function bucketFor(account: string): Bucket {
   let bucket = buckets.get(account);
   if (!bucket) {
-    bucket = { data: {}, tombstones: new Set(), hydrated: false };
+    bucket = { data: {}, tombstones: new Set(), hydrated: false, pendingWrite: false };
     buckets.set(account, bucket);
   }
   return bucket;
@@ -152,8 +154,8 @@ function overlay(disk: MemoryMap, patch: MemoryMap, deletes: ReadonlySet<string>
 }
 
 async function readDisk(account: string): Promise<MemoryMap> {
+  const raw = await AsyncStorage.getItem(storageKey(account));
   try {
-    const raw = await AsyncStorage.getItem(storageKey(account));
     return raw ? sanitize(JSON.parse(raw)) : {};
   } catch {
     return {};
@@ -182,6 +184,11 @@ function publish(account: string, next: MemoryMap): void {
 async function ensureHydrated(account: string, ticket: number): Promise<void> {
   const bucket = bucketFor(account);
   if (bucket.hydrated) return;
+  const priorWrite = inFlightWrites.get(account);
+  if (priorWrite) {
+    await priorWrite.catch(() => undefined);
+    if (ticket !== epoch) return;
+  }
   const disk = await readDisk(account);
   if (ticket !== epoch) return;
   const current = bucketFor(account);
@@ -190,23 +197,25 @@ async function ensureHydrated(account: string, ticket: number): Promise<void> {
   current.hydrated = true;
 }
 
-function persist(account: string): void {
+function queueSync(account: string, mode: 'hydrate' | 'persist'): void {
   enqueue(async (ticket) => {
+    const bucket = bucketFor(account);
+    if (mode === 'persist') bucket.pendingWrite = true;
     await ensureHydrated(account, ticket);
-    if (ticket !== epoch) return;
+    if (ticket !== epoch || !bucket.pendingWrite) return;
+    const write = AsyncStorage.setItem(storageKey(account), JSON.stringify(bucket.data));
+    inFlightWrites.set(account, write);
     try {
-      await AsyncStorage.setItem(storageKey(account), JSON.stringify(bucketFor(account).data));
-    } catch {
-      return;
+      await write;
+      bucket.pendingWrite = false;
+    } finally {
+      if (inFlightWrites.get(account) === write) inFlightWrites.delete(account);
     }
   });
 }
 
 export function hydrateDraftModelMemory(): Promise<void> {
-  const account = accountNow();
-  enqueue(async (ticket) => {
-    await ensureHydrated(account, ticket);
-  });
+  queueSync(accountNow(), 'hydrate');
   return writeChain;
 }
 
@@ -264,7 +273,7 @@ function clearField(
   if (value) dropEmpty(place.bucket, deviceId, agent, providerId, value);
   if (!place.bucket.hydrated) place.bucket.tombstones.add(id);
   emit();
-  persist(place.account);
+  queueSync(place.account, 'persist');
 }
 
 export function draftModelMemoryFor(deviceId: string): MobileModelMemoryAccessors {
@@ -289,7 +298,7 @@ export function draftModelMemoryFor(deviceId: string): MobileModelMemoryAccessor
         slot.effortByModel[modelId] = effort;
         place.bucket.tombstones.delete(tombstoneId(deviceId, agent, providerId, 'effort', modelId));
         emit();
-        persist(place.account);
+        queueSync(place.account, 'persist');
       },
       getFast: (agent, providerId, modelId) => {
         const place = located(deviceId, providerId, modelId);
@@ -303,7 +312,7 @@ export function draftModelMemoryFor(deviceId: string): MobileModelMemoryAccessor
         slot.fastByModel[modelId] = enabled;
         place.bucket.tombstones.delete(tombstoneId(deviceId, agent, providerId, 'fast', modelId));
         emit();
-        persist(place.account);
+        queueSync(place.account, 'persist');
       },
     };
     accessorsByDevice.set(deviceId, accessors);

@@ -19,6 +19,7 @@ interface Bucket {
   data: MemoryMap;
   tombstones: Set<string>;
   hydrated: boolean;
+  pendingWrite: boolean;
 }
 
 const buckets = new Map<string, Bucket>();
@@ -59,7 +60,7 @@ function accountNow(): string {
 function bucketFor(account: string): Bucket {
   let bucket = buckets.get(account);
   if (!bucket) {
-    bucket = { data: {}, tombstones: new Set(), hydrated: false };
+    bucket = { data: {}, tombstones: new Set(), hydrated: false, pendingWrite: false };
     buckets.set(account, bucket);
   }
   return bucket;
@@ -149,8 +150,8 @@ function overlay(disk: MemoryMap, patch: MemoryMap, deletes: ReadonlySet<string>
 }
 
 async function readDisk(account: string): Promise<MemoryMap> {
+  const raw = await AsyncStorage.getItem(storageKey(account));
   try {
-    const raw = await AsyncStorage.getItem(storageKey(account));
     return raw ? sanitize(JSON.parse(raw)) : {};
   } catch {
     return {};
@@ -178,7 +179,7 @@ function publish(account: string, next: MemoryMap): void {
 
 async function ensureHydrated(account: string, ticket: number): Promise<void> {
   const bucket = bucketFor(account);
-  if (bucket.hydrated && bucket.tombstones.size === 0) return;
+  if (bucket.hydrated) return;
   const disk = await readDisk(account);
   if (ticket !== epoch) return;
   const current = bucketFor(account);
@@ -187,22 +188,19 @@ async function ensureHydrated(account: string, ticket: number): Promise<void> {
   current.hydrated = true;
 }
 
-function persist(account: string): void {
+function queueSync(account: string, mode: 'hydrate' | 'persist'): void {
   enqueue(async (ticket) => {
+    const bucket = bucketFor(account);
+    if (mode === 'persist') bucket.pendingWrite = true;
     await ensureHydrated(account, ticket);
-    if (ticket !== epoch) return;
-    try {
-      await AsyncStorage.setItem(storageKey(account), JSON.stringify(bucketFor(account).data));
-    } catch {
-    }
+    if (ticket !== epoch || !bucket.pendingWrite) return;
+    await AsyncStorage.setItem(storageKey(account), JSON.stringify(bucket.data));
+    bucket.pendingWrite = false;
   });
 }
 
 export function hydrateRemoteAgentModelMemory(): Promise<void> {
-  const account = accountNow();
-  enqueue(async (ticket) => {
-    await ensureHydrated(account, ticket);
-  });
+  queueSync(accountNow(), 'hydrate');
   return writeChain;
 }
 
@@ -258,7 +256,7 @@ export function remoteAgentModelMemoryFor(deviceId: string): MobileModelMemoryAc
         value.effortByModel[modelId] = effort;
         place.bucket.tombstones.delete(tombstoneId(deviceId, agent, providerId, 'effort', modelId));
         emit();
-        persist(place.account);
+        queueSync(place.account, 'persist');
       },
       clearEffort: (agent, providerId, modelId) => {
         clearField(deviceId, agent, providerId, modelId, 'effort');
@@ -275,7 +273,7 @@ export function remoteAgentModelMemoryFor(deviceId: string): MobileModelMemoryAc
         value.fastByModel[modelId] = enabled;
         place.bucket.tombstones.delete(tombstoneId(deviceId, agent, providerId, 'fast', modelId));
         emit();
-        persist(place.account);
+        queueSync(place.account, 'persist');
       },
       clearFast: (agent, providerId, modelId) => {
         clearField(deviceId, agent, providerId, modelId, 'fast');
@@ -299,12 +297,12 @@ function clearField(
   const value = slot(place.bucket, deviceId, agent, providerId, false);
   const record = field === 'effort' ? value?.effortByModel : value?.fastByModel;
   const had = record?.[modelId] !== undefined;
-  if (!had && place.bucket.hydrated && !place.bucket.tombstones.has(id)) return;
+  if (!had && place.bucket.hydrated) return;
   if (record) delete record[modelId];
   if (value) dropEmpty(place.bucket, deviceId, agent, providerId, value);
-  place.bucket.tombstones.add(id);
+  if (!place.bucket.hydrated) place.bucket.tombstones.add(id);
   emit();
-  persist(place.account);
+  queueSync(place.account, 'persist');
 }
 
 export function __resetForTest(): void {

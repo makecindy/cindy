@@ -101,6 +101,85 @@ describe('draftModelMemory', () => {
     expect(mem.getFast('codex', 'openai', 'bad')).toBeUndefined();
   });
 
+  it('首次读取失败后，改另一台电脑的档位会合并原有的 Fast 设置', async () => {
+    setMobileAuthOwner('user-a', 'global');
+    const mod = await load();
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    mod.draftModelMemoryFor('devA').setFast('codex', 'openai', 'gpt-a', 'ultrafast');
+    await mod.__flushForTest();
+    mod.__resetForTest();
+
+    vi.mocked(storage.getItem).mockRejectedValueOnce(new Error('read failed'));
+    await mod.hydrateDraftModelMemory();
+    mod.draftModelMemoryFor('devB').setEffort('codex', 'openai', 'gpt-b', 'high');
+    await mod.__flushForTest();
+
+    mod.__resetForTest();
+    await mod.hydrateDraftModelMemory();
+    expect(mod.draftModelMemoryFor('devA').getFast('codex', 'openai', 'gpt-a')).toBe('ultrafast');
+    expect(mod.draftModelMemoryFor('devB').getEffort('codex', 'openai', 'gpt-b')).toBe('high');
+  });
+
+  it('暂时读不到旧设置时不写入，重新载入后保留清除操作', async () => {
+    const mod = await load();
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const before = mod.draftModelMemoryFor('devA');
+    before.setFast('codex', 'openai', 'gpt-a', true);
+    before.setEffort('codex', 'openai', 'gpt-a', 'high');
+    await mod.__flushForTest();
+    mod.__resetForTest();
+    vi.mocked(storage.setItem).mockClear();
+
+    vi.mocked(storage.getItem).mockRejectedValueOnce(new Error('read failed'));
+    mod.draftModelMemoryFor('devA').clearEffort?.('codex', 'openai', 'gpt-a');
+    await mod.__flushForTest();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await mod.hydrateDraftModelMemory();
+
+    mod.__resetForTest();
+    await mod.hydrateDraftModelMemory();
+    const after = mod.draftModelMemoryFor('devA');
+    expect(after.getFast('codex', 'openai', 'gpt-a')).toBe(true);
+    expect(after.getEffort('codex', 'openai', 'gpt-a')).toBeUndefined();
+  });
+
+  it('切回原账号时，先前还没写完的 Fast 和后选的档位都保留', async () => {
+    const mod = await load();
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    let start!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const blocked = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+      start();
+      await blocked;
+      store.set(key, value);
+    });
+
+    setMobileAuthOwner('user-a');
+    mod.draftModelMemoryFor('devA').setFast('codex', 'openai', 'gpt-a', true);
+    const firstWrite = mod.__flushForTest();
+    await started;
+    setMobileAuthOwner('user-b');
+    mod.draftModelMemoryFor('devA').setEffort('codex', 'openai', 'gpt-a', 'low');
+    await mod.__flushForTest();
+
+    setMobileAuthOwner('user-a');
+    mod.draftModelMemoryFor('devA').setEffort('codex', 'openai', 'gpt-a', 'high');
+    finish();
+    await Promise.all([firstWrite, mod.__flushForTest()]);
+
+    mod.__resetForTest();
+    await mod.hydrateDraftModelMemory();
+    const memory = mod.draftModelMemoryFor('devA');
+    expect(memory.getFast('codex', 'openai', 'gpt-a')).toBe(true);
+    expect(memory.getEffort('codex', 'openai', 'gpt-a')).toBe('high');
+    setMobileAuthOwner('user-b');
+    await mod.hydrateDraftModelMemory();
+    expect(memory.getFast('codex', 'openai', 'gpt-a')).toBeUndefined();
+    expect(memory.getEffort('codex', 'openai', 'gpt-a')).toBe('low');
+  });
+
   it('损坏 JSON → 静默回退空表(不抛)', async () => {
     store.set('xdtm:draftModelMemory:v1', '{oops');
     const mod = await load();
