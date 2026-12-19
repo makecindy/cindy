@@ -68,6 +68,41 @@ it.each(['device', 'scope', 'epoch'] as const)('discards a late response and for
   expect(sheet).toHaveBeenLastCalledWith(false);
 });
 
+it.each(['cancel', 'choose folder', 'choose dialogue', 'late Back', 'single close'])(
+  'restores the hidden form exactly once after picker dismissal: %s', async action => {
+    const target = maker();
+    await act(async () => root.render(<Probe source={target} />));
+    await act(async () => {
+      if (action === 'choose dialogue') picker.openPicker();
+      else if (action === 'late Back') { picker.openPicker(); picker.browse(); }
+      else picker.openDirectoryPicker();
+      await flush();
+    });
+    const directory = picker.path;
+    const back = picker.back;
+    act(() => {
+      if (action === 'choose folder') picker.choose(directory);
+      else if (action === 'choose dialogue') picker.choose(null);
+      else picker.close();
+    });
+    if (action === 'late Back') act(() => back());
+    else if (action !== 'single close') act(() => picker.close());
+    expect(picker.page).toBeNull();
+    expect(sheet.mock.calls).toEqual([[false]]);
+    act(() => { picker.closed(); picker.closed(); });
+    expect(sheet.mock.calls).toEqual([[false], [true]]);
+    if (action === 'choose folder') expect(choose).toHaveBeenCalledExactlyOnceWith(directory);
+    else if (action === 'choose dialogue') expect(choose).toHaveBeenCalledExactlyOnceWith(null);
+    else expect(choose).not.toHaveBeenCalled();
+    expect(target.fs.listDir).toHaveBeenCalledTimes(action === 'choose dialogue' ? 0 : 1);
+    await act(async () => { picker.openPicker(); picker.browse(); await flush(); });
+    act(() => picker.back());
+    expect(picker.page).toBe('workspace');
+    act(() => { picker.close(); picker.closed(); });
+    expect(sheet.mock.calls).toEqual([[false], [true], [false], [true]]);
+  },
+);
+
 it('cancels without changing the folder and ignores an earlier read after reopening', async () => {
   let resolve!: (value: RemoteDirectoryListResult) => void;
   const list = vi.fn(async () => result('D:\\new'));
