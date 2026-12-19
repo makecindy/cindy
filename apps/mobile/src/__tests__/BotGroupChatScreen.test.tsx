@@ -3536,6 +3536,43 @@ describe('group settings', () => {
     expect(byId('botGroup.settings.notice')?.textContent).toContain('groupChat.groupSettings.inviteBotsAdded');
   });
 
+  it('saves the last cloud group details without waiting for a render', async () => {
+    h.platform.OS = 'android';
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Original' });
+    data.members[0] = { ...data.members[0], isOwned: true, role: 'owner' };
+    const manage = vi.fn(async () => ({ effects: [] }));
+    h.chat.server = true;
+    h.management = { group: data, editable: true, ready: true, loading: false, reason: null, act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.editAbout');
+    await act(async () => {
+      h.inputs['botGroup.settings.topic'].onChangeText('Launch');
+      h.inputs['botGroup.settings.description'].onChangeText('');
+      byId('botGroup.settings.editSave')!.click();
+    });
+    expect(manage).toHaveBeenCalledWith('update', { topic: 'Launch', description: '', expectedRevision: 5 });
+    expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
+  it.each(['  New name  ', '   '])('rechecks the final group name before saving through a computer (%s)', async name => {
+    h.platform.OS = 'android';
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Kept' });
+    data.members[0] = { ...data.members[0], actorId: 'human', isSelf: true, isOwned: true, role: 'owner' };
+    await openSettings(data);
+    await click('botGroup.settings.manage');
+    await click('botGroup.settings.rename');
+    await act(async () => { h.inputs['botGroup.settings.name'].onChangeText('Draft'); });
+    await act(async () => {
+      h.inputs['botGroup.settings.name'].onChangeText(name);
+      byId('botGroup.settings.editSave')!.click();
+    });
+    if (name.trim()) expect(h.chat.act).toHaveBeenCalledWith('update', { name: 'New name', expectedRevision: 5 });
+    else {
+      expect(h.chat.act).not.toHaveBeenCalled();
+      expect(byId('botGroup.settings.editSave')?.disabled).toBe(true);
+    }
+  });
+
   it('preserves a conflicted cloud draft and changes a member role', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Original' });
     data.members[0] = { ...data.members[0], isOwned: true, role: 'owner' };

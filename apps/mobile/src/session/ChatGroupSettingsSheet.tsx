@@ -98,6 +98,11 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState({ name: '', topic: '', description: '', base: { name: '', topic: '', description: '' }, revision: group.revision, failed: false });
+  const draftRef = useRef(draft);
+  const updateDraft = (next: typeof draft) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
   const [nickname, setNickname] = useState('');
   const [opening, setOpening] = useState(0);
   useEffect(() => { if (visible) setOpening(count => count + 1); }, [visible]);
@@ -171,7 +176,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const home = () => setPage({ kind: 'home' });
   const openEdit = () => {
     const base = { name: group.name, topic: group.topic ?? '', description: group.description ?? '' };
-    setDraft({ ...base, base, revision: group.revision, failed: false });
+    updateDraft({ ...base, base, revision: group.revision, failed: false });
     setPage({ kind: 'edit' });
   };
 
@@ -241,16 +246,28 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     };
   } else if (page.kind === 'edit') {
     title = k('editTitle');
-    const name = draft.name.trim();
-    const changes = { ...(name !== draft.base.name ? { name } : {}),
-      ...(direct && draft.topic !== draft.base.topic ? { topic: draft.topic } : {}),
-      ...(direct && draft.description !== draft.base.description ? { description: draft.description } : {}) };
-    dirty = Object.keys(changes).length > 0;
-    content = <EditPage k={k} draft={draft} full={direct} editable={writable && !busy} onChange={change => setDraft(current => ({ ...current, ...change }))} />;
-    trailing = { label: k('save'), busy, disabled: !writable || !name, testID: 'botGroup.settings.editSave',
-      onPress: () => { if (!Object.keys(changes).length) { home(); return; }
-        void settings('update', { ...changes, expectedRevision: draft.failed ? group.revision : draft.revision })
-          .then(ok => { if (ok) home(); else setDraft(current => ({ ...current, failed: true })); }); } };
+    const changesFor = (value: typeof draft) => {
+      const name = value.name.trim();
+      return { ...(name !== value.base.name ? { name } : {}),
+        ...(direct && value.topic !== value.base.topic ? { topic: value.topic } : {}),
+        ...(direct && value.description !== value.base.description ? { description: value.description } : {}) };
+    };
+    dirty = Object.keys(changesFor(draft)).length > 0;
+    content = <EditPage k={k} draft={draft} full={direct} editable={writable && !busy}
+      onChange={change => updateDraft({ ...draftRef.current, ...change })} />;
+    trailing = { label: k('save'), busy, disabled: !writable || !draft.name.trim(), testID: 'botGroup.settings.editSave',
+      onPress: () => {
+        const latest = draftRef.current;
+        if (live.current !== scope || !writable || busyRef.current || !latest.name.trim()) return;
+        const changes = changesFor(latest);
+        if (!Object.keys(changes).length) { home(); return; }
+        void settings('update', { ...changes, expectedRevision: latest.failed ? group.revision : latest.revision })
+          .then(ok => {
+            if (live.current !== scope || draftRef.current !== latest) return;
+            if (ok) home();
+            else updateDraft({ ...latest, failed: true });
+          });
+      } };
   } else if (page.kind === 'profile' && me?.actorId) {
     title = k('myProfile');
     dirty = nickname.trim() !== (me.nickname ?? '');
