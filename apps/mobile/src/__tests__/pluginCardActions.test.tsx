@@ -38,9 +38,18 @@ vi.mock('lucide-react-native', async () => {
 });
 
 const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+type Layout = (event: { nativeEvent: { layout: { width: number } } }) => void;
+const layouts = vi.hoisted(() => ({
+  view: vi.fn<(layout: Layout) => void>(),
+  text: vi.fn<(text: string, layout: Layout) => void>(),
+}));
 vi.mock("react-native", () => {
-  const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
-    createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
+  const View = ({ children, accessibilityLabel, accessibilityRole, onLayout }: {
+    children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string; onLayout?: Layout;
+  }) => {
+    if (onLayout) layouts.view(onLayout);
+    return createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
+  };
   return {
     View,
     ScrollView: ({ children }: { children: ReactNode }) => createElement('div', { 'data-scroll': true }, children),
@@ -111,8 +120,10 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("@/components/AppText", () => ({
-  Text: ({ children }: { children?: ReactNode }) =>
-    createElement("span", {}, children),
+  Text: ({ children, onLayout }: { children?: ReactNode; onLayout?: Layout }) => {
+    if (onLayout) layouts.text(String(children), onLayout);
+    return createElement("span", {}, children);
+  },
   TextInput: ({
     value,
     onChangeText,
@@ -1417,6 +1428,48 @@ describe("native plugin card deliberate actions", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect([...container.querySelectorAll('button')].find(b => b.textContent === 'Publish')!.disabled).toBe(false);
   });
+});
+
+it('refits recipients across split widths without rebuilding hidden address measurements', async () => {
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (names: string[]) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'recipients',
+    data: {
+      pluginId: 'mail', revision: '1', items: [],
+      form: [{ name: 'to', label: 'To', kind: 'recipients',
+        value: names.map(name => `${name} <${name}@example.test>`).join(', ') }],
+    },
+  }));
+  const layout = (width: number) => ({ nativeEvent: { layout: { width } } });
+  const resize = (width: number) => layouts.view.mock.lastCall![0](layout(width));
+  const visible = () => [...container.querySelectorAll('button[aria-label^="To:"]')].map(b => b.textContent);
+  const names = ['Ada', 'Bea', 'Cy', 'Dan'];
+  await act(async () => render(names));
+  const measure = () => {
+    for (const [text, report] of layouts.text.mock.calls) {
+      const width = text === 'To' ? 18 : text === 'plugins.expandFields' ? 50 : undefined;
+      report(layout(width ?? (text.startsWith('+') ? 24 : 100)));
+    }
+    resize(800);
+  };
+  const reportAda = layouts.text.mock.calls.find(([text]) => text === 'Ada')![1];
+  await act(async () => measure());
+  expect(visible()).toEqual(names);
+  layouts.text.mockClear();
+  await act(async () => { render(names); resize(320); });
+  expect(visible()).toEqual(['Ada', 'Bea', '+2']);
+  await act(async () => reportAda(layout(160)));
+  expect(visible()).toEqual(['Ada', '+3']);
+  await act(async () => resize(800));
+  expect(visible()).toEqual(names);
+  expect(layouts.text.mock.calls.filter(([text]) => names.includes(text))).toHaveLength(0);
+  layouts.text.mockClear();
+  const revised = ['Eve', 'Bea', 'Cy', 'Dan'];
+  await act(async () => render(revised));
+  expect(visible()).toEqual(['+4']);
+  await act(async () => measure());
+  expect(visible()).toEqual(revised);
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {
