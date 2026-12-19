@@ -475,29 +475,33 @@ export const orcaTeamEnableRuns = {
     dismissRun(run, viewId);
     return true;
   },
-  async complete(run: TeamEnableRun, viewId: string) {
+  async complete(run: TeamEnableRun, viewId: string): Promise<boolean> {
     const state = runState.get(run);
-    if (!state || !isViewing(run, viewId)) return;
+    const initialViewing = snapshot.viewing;
+    if (!state || !isViewing(run, viewId)) return false;
+    const isCurrent = () => runState.get(run) === state && snapshot.viewing === initialViewing;
     const { queue } = run;
     const current = queue.getSnapshot();
     if (current.status === 'finished' && isTeamEnableRunBlocking(run)) {
       if ((run.appendTeam || run.single) && current.members.every(({ id, progress }) =>
         progress.status !== 'uncertain' || current.reconciliation?.some(match => match.memberId === id))) {
         state.released = true;
-        dismissRun(run, viewId);
-        return;
-      }
-      const ended = state.teamEnded || await queue.confirmTeamEnded(state.deviceId ?? null);
-      if (runState.get(run) !== state) return;
-      if (ended || state.teamEnded) {
-        queue.stop('team-changed');
-        state.released = true;
-        state.backgrounded = true;
-        publish({ ...snapshot, viewing: isViewing(run, viewId) ? null : snapshot.viewing });
-        return;
+      } else {
+        const ended = state.teamEnded || await queue.confirmTeamEnded(state.deviceId ?? null);
+        if (!isCurrent()) return false;
+        if (ended || state.teamEnded) {
+          queue.stop('team-changed');
+          state.released = true;
+          state.backgrounded = true;
+          if (!isCurrent()) return false;
+          publish({ ...snapshot, viewing: null });
+          return true;
+        }
       }
     }
+    if (!isCurrent()) return false;
     dismissRun(run, viewId);
+    return true;
   },
   captureTeamEnd,
   confirmTeamEnd(leadSessionId: string, deviceId?: string) {

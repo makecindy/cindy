@@ -133,6 +133,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     const byUrl = new Map<string, { opts: HookTransportOpts; frames: HookMessage[] }>();
     const manager = createHookControlManager({
       store: memoryStore(init),
+      resolveTelegramDispatcher: async () => undefined,
       getTelegramUrl: () => 'wss://telegram.test',
       getXUrl: () => '',
       getFeishuUrl: () => 'wss://feishu.test',

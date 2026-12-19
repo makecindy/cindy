@@ -1,7 +1,7 @@
 import { cardPrSlotKey } from '@cindy/maker-shared';
 
 import { parseGhostCardForm, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
+import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel, normalizeGhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
 import {
   GHOST_CARD_ACTION_ID_RE,
   GHOST_CARD_HTML_MAX_BYTES,
@@ -264,6 +264,16 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
       }
     }
     if (attrs['data-ghost-submit'] === 'true') parts.push(' data-ghost-submit="true"');
+    if (tag === 'button' && rawAction && attrs['data-ghost-task-shortcut'] !== undefined &&
+        !['disabled', 'data-ghost-prompt', 'data-ghost-submit', 'data-ghost-link', 'data-ghost-session-link',
+          'data-ghost-model-select', 'data-ghost-toggle', 'data-ghost-disclosure', 'data-ghost-pr-merge-ready',
+          'data-ghost-pr-open-only'].some(name => name in attrs)) {
+      const shortcut = normalizeGhostCardTaskShortcut(attrs['data-ghost-task-shortcut'], attrs['data-ghost-task-shortcut-title']);
+      if (shortcut) {
+        parts.push(` data-ghost-task-shortcut="${shortcut.icon}"`);
+        if (shortcut.title) parts.push(` data-ghost-task-shortcut-title="${escapeAttr(shortcut.title)}"`);
+      }
+    }
     const pendingLabel = normalizeGhostCardPendingLabel(attrs[GHOST_CARD_PENDING_LABEL_ATTR]);
     if (pendingLabel) parts.push(` ${GHOST_CARD_PENDING_LABEL_ATTR}="${escapeAttr(pendingLabel)}"`);
     const promptDecl = attrs['data-ghost-prompt'];

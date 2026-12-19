@@ -5,6 +5,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { AuthorizationBrowser, launchAuthorizationBrowser } from '../instance-runtime/authorization-browser.js';
 import { HookAuthorizationWindows } from '../instance-runtime/hook-authorization-windows.js';
 import { onQuit } from '../lifecycle.js';
+import { resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { registerGroupImageReader, fetchOfficialGroupImage } from './groupImageBridge.js';
 
 import { requireXCompanion, resolveOfficialCompanionTarget } from './xCompanion.js';
@@ -819,6 +820,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       store,
       isAvailable: hookControlAvailable,
       createTransport: createDesktopHookTransport,
+      resolveTelegramDispatcher: (url, options) => resolveOutboundDispatcher(url, options),
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
