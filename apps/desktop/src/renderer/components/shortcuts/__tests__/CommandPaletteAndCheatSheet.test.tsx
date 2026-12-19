@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppShortcutId } from '../../../../shared/appShortcuts';
+import type { AppShortcutCombo, AppShortcutId, AppShortcutOverrides } from '../../../../shared/appShortcuts';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   dispatchCommand: vi.fn(() => true),
   dispatchInput: vi.fn(),
   platform: 'darwin' as NodeJS.Platform,
+  shortcutOverrides: {} as AppShortcutOverrides,
+  shortcutYields: [] as AppShortcutCombo[],
+  shortcutListeners: new Set<() => void>(),
   taskListMode: 'tasks' as 'tasks' | 'inbox',
   remoteSessions: [] as unknown[],
   switcherDevices: [] as { deviceId: string; name: string; status: string; online: boolean }[],
@@ -147,11 +150,14 @@ vi.mock('@/lib/appShortcutStore', async () => {
   const shared = await import('../../../../shared/appShortcuts');
   return {
     getAppShortcutCombos: (id: AppShortcutId) =>
-      shared.getEffectiveAppShortcuts({}, mocks.platform).get(id) ?? [],
-    getAppShortcutOverrides: () => ({}),
+      shared.getEffectiveAppShortcuts(mocks.shortcutOverrides, mocks.platform, mocks.shortcutYields).get(id) ?? [],
+    getAppShortcutOverrides: () => mocks.shortcutOverrides,
     getAppShortcutPlatform: () => mocks.platform,
     getAppShortcutLinuxX11: () => false,
-    subscribeAppShortcuts: () => () => {},
+    subscribeAppShortcuts: (listener: () => void) => {
+      mocks.shortcutListeners.add(listener);
+      return () => { mocks.shortcutListeners.delete(listener); };
+    },
   };
 });
 
@@ -267,6 +273,8 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     vi.clearAllMocks();
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     mocks.taskListMode = 'tasks';
+    mocks.shortcutOverrides = {};
+    mocks.shortcutYields = [];
     mocks.remoteSessions = [];
     mocks.switcherDevices = [];
     Element.prototype.scrollIntoView = vi.fn();
@@ -1042,6 +1050,68 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     fireEvent.click(statusTab(/filterStatus\.archived/));
     expect(mocks.requestRemoteSessionStatus).toHaveBeenCalledWith('dev-idle', 'archived');
     expect(mocks.requestRemoteSessionStatus).not.toHaveBeenCalledWith('dev-offline', 'archived');
+  });
+
+  function renderCheatSheet() {
+    return render(
+      <MemoryRouter>
+        <ShortcutCheatSheetDialog open onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+  }
+
+  it.each(['darwin', 'win32'] as const)('keeps the default quick-switch range compact on %s', (platform) => {
+    setPlatform(platform);
+    renderCheatSheet();
+    expect(screen.getByText('settings.shortcuts.quickSwitchRange.label')).toBeTruthy();
+    expect(screen.queryByText('settings.shortcuts.items.switch-session-4.label')).toBeNull();
+  });
+
+  it('lists a rebound middle shortcut rather than claiming the default range still applies', () => {
+    mocks.shortcutOverrides = {
+      'switch-session-4': { code: 'F12', meta: false, ctrl: false, alt: true, shift: false },
+    };
+    renderCheatSheet();
+
+    expect(screen.queryByText('settings.shortcuts.quickSwitchRange.label')).toBeNull();
+    const fourth = screen.getByText('settings.shortcuts.items.switch-session-4.label');
+    expect(fourth.parentElement?.querySelector('[aria-label="⌥F12"]')).not.toBeNull();
+    expect(screen.getByText('settings.shortcuts.items.switch-session-9.label')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'switch-session-4' } });
+    expect(screen.getByText('settings.shortcuts.items.switch-session-4.label')).toBeTruthy();
+    expect(screen.queryByText('settings.shortcuts.items.switch-session-9.label')).toBeNull();
+  });
+
+  it('does not imply a disabled fourth shortcut is registered', () => {
+    mocks.shortcutOverrides = { 'switch-session-4': null };
+    renderCheatSheet();
+
+    expect(screen.queryByText('settings.shortcuts.quickSwitchRange.label')).toBeNull();
+    expect(screen.getByText('settings.shortcuts.items.switch-session-5.label')).toBeTruthy();
+    expect(screen.queryByText('settings.shortcuts.items.switch-session-4.label')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'switch-session-4' } });
+    const fourth = screen.getByText('settings.shortcuts.items.switch-session-4.label');
+    expect(fourth.parentElement?.textContent).toContain('settings.shortcuts.none');
+  });
+
+  it('refreshes the displayed range if a delegated binding changes while the sheet is open', () => {
+    renderCheatSheet();
+    expect(screen.getByText('settings.shortcuts.quickSwitchRange.label')).toBeTruthy();
+
+    act(() => {
+      mocks.shortcutYields = [{ code: 'Digit4', meta: true, ctrl: false, alt: false, shift: false }];
+      mocks.shortcutListeners.forEach((notify) => notify());
+    });
+    expect(screen.queryByText('settings.shortcuts.quickSwitchRange.label')).toBeNull();
+    expect(screen.getByText('settings.shortcuts.items.switch-session-5.label')).toBeTruthy();
+    expect(screen.queryByText('settings.shortcuts.items.switch-session-4.label')).toBeNull();
+
+    act(() => {
+      mocks.shortcutYields = [];
+      mocks.shortcutListeners.forEach((notify) => notify());
+    });
+    expect(screen.getByText('settings.shortcuts.quickSwitchRange.label')).toBeTruthy();
   });
 
   it('renders ShortcutCheatSheetDialog groups and navigates to shortcut settings on customize click', () => {

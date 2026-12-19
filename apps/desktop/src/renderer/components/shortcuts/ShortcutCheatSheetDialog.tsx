@@ -8,6 +8,8 @@ import {
   APP_SHORTCUT_DEFINITIONS,
   APP_SHORTCUT_GROUPS,
   SWITCH_SESSION_SHORTCUT_IDS,
+  appShortcutCombosEqual,
+  getAppShortcutDefinition,
   isAppShortcutAvailableOnPlatform,
   matchesAppShortcutSearch,
   type AppShortcutCombo,
@@ -47,9 +49,12 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  const overridesJson = useSyncExternalStore(
+  const bindingsJson = useSyncExternalStore(
     subscribeAppShortcuts,
-    () => JSON.stringify(getAppShortcutOverrides()),
+    () => JSON.stringify({
+      overrides: getAppShortcutOverrides(),
+      quickSwitch: SWITCH_SESSION_SHORTCUT_IDS.map(getAppShortcutCombos),
+    }),
     () => '{}',
   );
 
@@ -69,23 +74,27 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
     >();
     for (const group of APP_SHORTCUT_GROUPS) byGroup.set(group, []);
 
+    const showSwitchRange = terms.length === 0 && SWITCH_SESSION_SHORTCUT_IDS.every((id) => {
+      const [defaultCombo] = getAppShortcutDefinition(id).getDefaultCombos(platform);
+      const effective = getAppShortcutCombos(id);
+      return effective.length === 1 && defaultCombo && appShortcutCombosEqual(defaultCombo, effective[0]);
+    });
     let addedSwitchSummary = false;
     for (const def of APP_SHORTCUT_DEFINITIONS) {
       if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
-      if (SWITCH_SESSION_SET.has(def.id)) {
-        if (!addedSwitchSummary && terms.length === 0) {
+      if (showSwitchRange && SWITCH_SESSION_SET.has(def.id)) {
+        if (!addedSwitchSummary) {
           addedSwitchSummary = true;
           const firstCombo = getAppShortcutCombos('switch-session-1')[0];
           const lastCombo = getAppShortcutCombos('switch-session-9')[0];
           byGroup.get('navigation')?.push({
             id: 'switch-session-range',
             label: t('settings.shortcuts.quickSwitchRange.label'),
-            combos: firstCombo && lastCombo ? [firstCombo, lastCombo] : [],
+            combos: [firstCombo, lastCombo],
             separator: '–',
           });
-          continue;
         }
-        if (terms.length === 0) continue;
+        continue;
       }
       const combos = getAppShortcutCombos(def.id);
       const label = t(def.labelKey, { defaultValue: def.id });
@@ -106,7 +115,7 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
       items: byGroup.get(group) ?? [],
     })).filter((section) => section.items.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linuxX11, overridesJson, platform, query, t]);
+  }, [linuxX11, bindingsJson, platform, query, t]);
 
   return (
     <Dialog.Root
