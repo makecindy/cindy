@@ -31,6 +31,7 @@ import {
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
 
+import { readRemoteAgentErrorInfo } from '../remoteError.js';
 import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
@@ -77,8 +78,12 @@ const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
 export class RemoteAgentRemoteError extends Error {
-  constructor(readonly info: RemoteAgentErrorInfo, readonly phase?: 'start') {
+  readonly info: RemoteAgentErrorInfo;
+
+  constructor(raw: RemoteAgentErrorInfo, readonly phase?: 'start') {
+    const info = readRemoteAgentErrorInfo(raw);
     super(info.message || info.code);
+    this.info = info;
     this.name = info.name ?? 'RemoteAgentRemoteError';
   }
 }
