@@ -293,6 +293,7 @@ export function useAutomationsData(focused: boolean) {
   const runsLimitByKeyRef = useRef(new Map<string, number>());
   const runsLoadGenRef = useRef(new Map<string, number>());
   const inFlightLoadMoreKeysRef = useRef(new Set<string>());
+  const inFlightRunNowKeysRef = useRef(new Set<string>());
   const deviceItemsCacheRef = useRef(new Map<string, CachedDeviceItemsEntry>());
   const fetchedEpochByDeviceRef = useRef(new Map<string, number>());
   const topicSubscriptionsRef = useRef(new Map<string, () => void>());
@@ -923,6 +924,9 @@ export function useAutomationsData(focused: boolean) {
     async (item: HostedAutomationItem): Promise<'unconfirmed' | void> => {
       const { deviceId, schedule } = item;
       const key = item.key;
+      const pending = inFlightRunNowKeysRef.current;
+      if (pending.has(key)) return;
+      pending.add(key);
       setKeyBusy(key, true);
       try {
         await openLink(deviceId);
@@ -946,6 +950,7 @@ export function useAutomationsData(focused: boolean) {
           ]);
         }
       } finally {
+        pending.delete(key);
         if (isCurrent()) setKeyBusy(key, false);
       }
     },

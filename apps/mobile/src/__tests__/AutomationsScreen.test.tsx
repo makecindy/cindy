@@ -894,6 +894,56 @@ describe('AutomationsScreen', () => {
     expect(promptInput?.value).toBe('Full hydrated prompt for sched-1');
   });
 
+  it.each(['detail', 'swipe'])('launches a manual run only once before %s actions disable and permits retry', async (origin) => {
+    h.devices = h.devices.slice(0, 1);
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => { fail = reject; });
+    const run = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({ runId: 'retry' });
+    h.invoke.mockImplementation(async (deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'daily', name: 'Daily', kind: 'cron', cronExpr: '0 9 * * *', status: 'active', recurring: true,
+      }];
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:run-now') return run(deviceId, args);
+      return null;
+    });
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    if (origin === 'detail') {
+      await act(async () => container.querySelector<HTMLElement>('[data-testid="automations.row.daily"]')!.click());
+    }
+    const id = origin === 'detail' ? 'automations.detail.runNow' : 'automations.swipeRun.daily';
+    const button = () => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    await act(async () => {
+      button().click();
+      button().click();
+    });
+    const beforeRetry = run.mock.calls.slice();
+    await act(async () => fail(new Error('Run failed')));
+    expect(beforeRetry).toEqual([['mac-1', ['daily']]]);
+    expect(h.alert).toHaveBeenCalledOnce();
+    await act(async () => button().click());
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps manual runs independent for matching schedule ids on different computers', async () => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'daily', name: 'Daily', kind: 'cron', cronExpr: '0 9 * * *', status: 'active', recurring: true,
+      }];
+      return [];
+    });
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const actions = container.querySelectorAll<HTMLElement>('[data-testid="automations.swipeRun.daily"]');
+    expect(actions).toHaveLength(2);
+    await act(async () => actions.forEach((button) => button.click()));
+    expect(h.invoke.mock.calls
+      .filter(([, channel]) => channel === 'maker:schedule:run-now')
+      .map(([device]) => device)
+      .sort()).toEqual(['mac-1', 'win-2']);
+  });
+
   it('supports directory swipe run-now/delete and detail run swipe delete', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
