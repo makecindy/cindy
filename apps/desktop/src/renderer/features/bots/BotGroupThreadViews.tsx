@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from 'react';
-import { CornerDownRight, MessageSquare } from 'lucide-react';
+import { ChevronRight, CornerDownRight, Lock, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
-import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer, type MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
 import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
@@ -20,18 +20,12 @@ import { BotAvatar } from './BotAvatar';
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-const FLASH_CLASSES = ['ring-2', 'ring-[var(--focus-ring)]', 'rounded-xl'];
-const FLASH_MS = 1600;
 export function findThreadMessageElement(container: HTMLElement | null, messageId: string) {
   return [...container?.querySelectorAll<HTMLElement>(`[${SHARE_MESSAGE_ATTR}]`) ?? []]
-    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId) ?? null;
-}
-
-export function flashThreadTarget(target: HTMLElement) {
-  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  target.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
-  target.classList.add(...FLASH_CLASSES);
-  window.setTimeout(() => target.classList.remove(...FLASH_CLASSES), FLASH_MS);
+    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId)
+    ?? [...container?.querySelectorAll<HTMLElement>('[data-bot-group-message-id]') ?? []]
+      .find(element => element.dataset.botGroupMessageId === messageId)
+    ?? null;
 }
 
 function memberFor(members: readonly BotGroupMemberView[], botId: string | null) {
@@ -47,8 +41,10 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   return <>{reply.attachments.length > 1 ? t(key('attachmentsSummary'), { label, name: first.name, count: reply.attachments.length }) : `${label} · ${first.name}`}</>;
 }
 
-export function BotGroupThreadPreview({ message, members, onOpen }: {
-  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void;
+export function BotGroupThreadPreview({ message, members, onOpen, active = false, variant = 'default', tone = 'assistant' }: {
+  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
+  variant?: 'default' | 'in-bubble';
+  tone?: 'assistant' | 'user';
 }) {
   const { t, i18n } = useTranslation();
   const linesId = useId();
@@ -60,28 +56,197 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
   if (count <= 0) return null;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
+  const inBubble = variant === 'in-bubble';
+  const avatarRing = inBubble
+    ? (active
+      ? (tone === 'user'
+        ? 'ring-[color-mix(in_srgb,var(--msg-user-bg)_92%,var(--focus-ring))]'
+        : 'ring-[color-mix(in_srgb,var(--surface-elevated)_92%,var(--focus-ring))]')
+      : (tone === 'user' ? 'ring-[var(--msg-user-bg)]' : 'ring-[var(--surface-elevated)]'))
+    : (active ? 'ring-[color-mix(in_srgb,var(--surface)_91%,var(--focus-ring))]' : 'ring-[var(--surface)]');
   return (
-    <button type="button" data-thread-preview={message.id} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    <button type="button" data-thread-preview={message.id} data-thread-variant={inBubble ? 'in-bubble' : undefined} data-thread-active={active ? 'true' : undefined} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       aria-label={t(key('open'), { count })}
+      aria-expanded={active ? true : undefined}
       aria-describedby={replies.length ? linesId : undefined}
+      title={inBubble && lastReplyIso ? formatAbsolute(lastReplyIso) : undefined}
       onClick={onOpen}
-      className={cn('group/thread flex min-h-6 min-w-0 max-w-full flex-wrap self-stretch select-none items-center gap-2 rounded-full text-left text-13 leading-5', FOCUS)}>
+      className={cn(
+        'group/thread flex select-none items-center text-left',
+        inBubble
+          ? cn(
+            'bot-group-thread-in-bubble min-h-7 w-fit max-w-full gap-2 self-start rounded-lg text-13 leading-[1.54] transition-colors duration-[var(--motion-fast)]',
+            active
+              ? 'bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_16%,transparent)]'
+              : 'hover:bg-[var(--surface-hover-soft)]',
+          )
+          : 'min-h-6 min-w-0 max-w-full flex-wrap self-stretch gap-2 rounded-full text-13 leading-5',
+        FOCUS,
+      )}>
       {repliers.length ? (
         <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
           {repliers.map(reply => {
             const member = memberFor(members, reply.authorBotId);
-            return <BotAvatar key={reply.id} size="xs" className="h-[18px] w-[18px] text-11 ring-2 ring-[var(--surface)]"
+            return <BotAvatar key={reply.id} size="xs" className={cn(
+              inBubble ? 'h-[21px] w-[21px] text-11 ring-[1.5px]' : 'h-[18px] w-[18px] text-11 ring-2',
+              avatarRing,
+            )}
               bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />;
           })}
         </span>
-      ) : <MessageSquare size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
-      <span className="shrink-0 font-medium text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline">
+      ) : (
+        <MessageSquare
+          size={inBubble ? 14 : 13}
+          aria-hidden
+          className={cn(
+            'shrink-0 text-[var(--text-tertiary)]',
+            inBubble && cn('transition-colors duration-[var(--motion-fast)]', active ? 'text-[var(--text-secondary)]' : 'group-hover/thread:text-[var(--text-secondary)]'),
+          )}
+        />
+      )}
+      <span className={cn(
+        'shrink-0 font-medium',
+        inBubble
+          ? cn(
+            'transition-colors duration-[var(--motion-fast)]',
+            active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] group-hover/thread:text-[var(--text-primary)] group-focus-visible/thread:text-[var(--text-primary)]',
+          )
+          : 'text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline',
+      )}>
         {t('bots.groupChat.server.replyCount', { count })}
       </span>
-      {lastReplyAt !== undefined ? (
+      {!inBubble && lastReplyAt !== undefined ? (
         <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
           {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
         </time>
+      ) : null}
+      {inBubble ? (
+        <ChevronRight
+          size={14}
+          strokeWidth={1.9}
+          aria-hidden
+          className={cn(
+            '-ml-1 shrink-0 transition-[color,transform] duration-[var(--motion-fast)]',
+            active
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--text-tertiary)] group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-focus-visible/thread:text-[var(--text-secondary)]',
+          )}
+        />
+      ) : null}
+      {replies.length ? (
+        <span id={linesId} className="sr-only">
+          {replies.slice(-2).map(reply => <span key={reply.id}>{reply.authorName}: <ReplySummary reply={reply} />. </span>)}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+export function BotGroupTopicCardFooter({ message, members, onOpen, active = false }: {
+  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const linesId = useId();
+  const count = message.replyCount ?? 0;
+  const replies = message.threadPreview?.replies ?? [];
+  const latestAt = replies.at(-1)?.createdAt;
+  const unreadCount = message.threadUnread?.count ?? 0;
+  const unreadMentioned = message.threadUnread?.mentioned === true;
+  const lastReplyAt = !unreadCount && !unreadMentioned && latestAt !== undefined ? latestAt : undefined;
+  const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
+  const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
+    replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
+
+  return (
+    <button
+      type="button"
+      data-testid="bot-group-topic-reply-bar"
+      data-thread-preview={count > 0 ? message.id : undefined}
+      data-thread-active={active ? 'true' : undefined}
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+      aria-label={count > 0 ? t(key('open'), { count }) : t('bots.groupChat.topicCard.replyTopic')}
+      aria-expanded={active ? true : undefined}
+      aria-describedby={replies.length ? linesId : undefined}
+      onClick={onOpen}
+      className={cn(
+        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+        active
+          ? 'border-[color-mix(in_srgb,var(--focus-ring)_24%,var(--border-default))] bg-[color-mix(in_srgb,var(--focus-ring)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)]'
+          : 'border-[var(--border-default)] hover:bg-[var(--surface-hover-soft)]',
+      )}
+    >
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        {count > 0 ? (
+          <>
+            {repliers.length ? (
+              <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
+                {repliers.map(reply => {
+                  const member = memberFor(members, reply.authorBotId);
+                  return (
+                    <BotAvatar
+                      key={reply.id}
+                      size="xs"
+                      className={cn(
+                        'h-[18px] w-[18px] text-11 ring-2',
+                        active
+                          ? 'ring-[color-mix(in_srgb,var(--surface-elevated)_86%,var(--focus-ring))]'
+                          : 'ring-[var(--surface-elevated)]',
+                      )}
+                      bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
+                    />
+                  );
+                })}
+              </span>
+            ) : (
+              <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+            )}
+            <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
+              {t('bots.groupChat.server.replyCount', { count })}
+            </span>
+            {unreadMentioned ? (
+              <span
+                data-testid="bot-group-topic-unread-mention"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]"
+              >
+                <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
+                {t('bots.groupChat.server.thread.mentionedYou')}
+              </span>
+            ) : null}
+            {unreadCount > 0 ? (
+              <span
+                data-testid="bot-group-topic-unread-count"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]"
+              >
+                {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
+              </span>
+            ) : null}
+            {lastReplyAt !== undefined ? (
+              <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
+                {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
+              </time>
+            ) : null}
+          </>
+        ) : message.locked ? (
+          <>
+            <Lock size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+            <span className="text-12 text-[var(--text-tertiary)]">
+              {t('bots.groupChat.topicCard.lockedBadge')}
+            </span>
+          </>
+        ) : (
+          <>
+            <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]" />
+            <span className="text-12 text-[var(--text-secondary)] transition-colors group-hover/topic-footer:text-[var(--text-primary)]">
+              {t('bots.groupChat.topicCard.replyTopic')}
+            </span>
+          </>
+        )}
+      </span>
+      {count > 0 ? (
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]">
+          <span>{t(message.locked ? 'bots.groupChat.topicCard.viewTopic' : 'bots.groupChat.topicCard.replyTopic')}</span>
+          <ChevronRight size={13} aria-hidden />
+        </span>
       ) : null}
       {replies.length ? (
         <span id={linesId} className="sr-only">
@@ -97,12 +262,14 @@ export function botGroupThreadShareLabel(share: BotGroupThreadShareView, t: (key
   return share.sharedByAuthor ? t(key('alsoSent')) : t(key('sharedReplyFrom'), { name: share.authorName });
 }
 
-export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner }: {
+export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner, resolveInlineAttachment, onOpenInlineAttachment }: {
   richScope?: string;
   corner?: ReactNode;
   share: BotGroupThreadShareView; members: readonly BotGroupMemberView[]; attachments: ReactNode;
   onOpenThread?: () => void;
   inset?: boolean;
+  resolveInlineAttachment?: (attachmentId: string) => MarkdownInlineAttachmentInfo | null;
+  onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
@@ -110,7 +277,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const available = share.status === 'available';
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',
-      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)]')}>
+      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]')}>
       {corner}
       {available ? (
         <>
@@ -126,6 +293,8 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
             <blockquote className={`min-w-0 break-words text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
               <SessionQuickSendProvider value={null}>
                 <MarkdownRenderer workingDir="" content={share.content} allowPrivilegedLinks={false}
+                  resolveInlineAttachment={resolveInlineAttachment}
+                  onOpenInlineAttachment={onOpenInlineAttachment}
                   preserveGroupMessageLines={share.authorKind === 'user'}
                   renderRichAnswers={share.authorKind === 'bot'} streamFadeKey={`group:${richScope}:${share.messageId}`} />
               </SessionQuickSendProvider>

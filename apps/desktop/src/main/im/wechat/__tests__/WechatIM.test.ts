@@ -1,4 +1,7 @@
 import { getEventListeners } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,7 +18,7 @@ import {
 import type { SharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 import { encryptWechatContextToken } from '../contextCrypto';
-import { deps, host, fakeDb, blockingLiveTransport } from './wechatFixtures';
+import { deps, host, fakeDb, blockingLiveTransport, restoredConnection } from './wechatFixtures';
 import { __testing, sessionIdFor, WechatIM } from '../WechatIM';
 
 const mediaMocks = vi.hoisted(() => ({
@@ -34,6 +37,38 @@ beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('WechatIM host boundary', () => {
+  it('blocks attachment delivery when the caller changes during upload', async () => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    const query = vi.mocked(db.queryOne);
+    const originalQuery = query.getMockImplementation()!;
+    const context = encryptWechatContextToken('test-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+    query.mockImplementation((async (sql: string, params: unknown[]) => {
+      if (!sql.includes('context_nonce AS contextNonce')) return originalQuery(sql, params);
+      return { taskId: 'owner-message', sessionId: 'companion-canonical',
+        contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag };
+    }) as DbClient['queryOne']);
+    let revoked = false;
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async () => {
+      revoked = true;
+      return { fileName: 'report.txt', ref: { kind: 'file' } };
+    });
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-outbound-'));
+    try {
+      await im.init();
+      const file = join(dir, 'report.txt');
+      await writeFile(file, 'attachment');
+      await expect(im.sendFile('owner', file, 'report.txt', {
+        assertCurrent: () => { if (revoked) throw new Error('CALLER_CHANGED'); },
+      })).resolves.toEqual({ ok: false, reason: 'SEND_FAIL' });
+      expect(transport.uploadMedia).toHaveBeenCalledOnce();
+      expect(transport.sendMedia).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([true, false])('discovers the owner only with known reply context: %s', async (known) => {
     const { im, db, transport } = restoredConnection(() => 0);
     transport.sendMessage = vi.fn(async () => { throw new Error('Unexpected send during discovery'); });
@@ -218,6 +253,9 @@ describe('WechatIM host boundary', () => {
     { companion: true, peer: 'guest' },
     { companion: true, peer: '' },
     { companion: false, peer: 'owner' },
+    { companion: false, peer: 'guest' },
+    { companion: false, peer: '' },
+    { companion: false, peer: '   ' },
   ])('preserves the permission boundary: %j', async ({ companion, peer }) => {
     const { im, db } = restoredConnection(() => 0);
     let leased = false;
@@ -233,9 +271,21 @@ describe('WechatIM host boundary', () => {
       };
     }) as DbClient['tx']);
     const dispatchAgentTurn = vi.fn(async (_input: {
-      turnPermissionPolicy?: { confirmationSurface: string }; requesterIsOwner?: boolean;
+      turnPermissionPolicy?: { confirmationSurface: string; autoReviewContext?: { requesterAuthority: string; source: string } };
+      requesterIsOwner?: boolean;
+      messageOrigin?: { chat?: { kind: string }; sender?: { id: string; isOwner: boolean } };
       inheritCompanionOwnerPermissions?: boolean;
       groupHistoryAccess?: { access: string; lane: { chatId: string; threadId: string } };
+      channelToolScope?: {
+        channel: string;
+        botId: string;
+        laneUserId: string;
+        chatId: string;
+        chatKind: string;
+        requesterIsOwner: boolean;
+        companion: boolean;
+        assertCurrent?: () => void;
+      };
     }) => {
       void _input;
       return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
@@ -245,14 +295,41 @@ describe('WechatIM host boundary', () => {
       dispatchAgentTurn,
     } } as never);
     await im.init();
+    let capturedScope: { assertCurrent?: () => void } | undefined;
     try {
       await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
       const input = dispatchAgentTurn.mock.calls[0]![0];
       expect(input.inheritCompanionOwnerPermissions).toBe(true);
-      expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
+      expect(input.requesterIsOwner).toBe(peer === 'owner');
+      expect(input.messageOrigin).toEqual(
+        companion ? { chat: { kind: 'direct' }, sender: { id: peer, isOwner: peer === 'owner' } } : undefined,
+      );
       expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
+      expect(input.turnPermissionPolicy?.autoReviewContext).toEqual({
+        requesterAuthority: peer === 'owner' ? 'owner' : 'guest',
+        source: 'direct',
+      });
       expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
+      if (peer.trim()) {
+        expect(input.channelToolScope).toEqual({
+          channel: 'wechat',
+          botId: 'wechat-bot',
+          laneUserId: peer,
+          chatId: peer.trim(),
+          chatKind: 'direct',
+          requesterIsOwner: peer === 'owner',
+          companion,
+          assertCurrent: expect.any(Function),
+        });
+        capturedScope = input.channelToolScope;
+        expect(() => capturedScope?.assertCurrent?.()).not.toThrow();
+      } else {
+        expect(input.channelToolScope).toBeUndefined();
+      }
     } finally { await im.dispose(); }
+    if (capturedScope) {
+      expect(() => capturedScope?.assertCurrent?.()).toThrow('WECHAT_SCOPE_CHANGED');
+    }
   });
 
   it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {
@@ -972,6 +1049,39 @@ describe('WechatIM host boundary', () => {
     expect(transport.notifyStart).not.toHaveBeenCalled();
   });
 
+  it('uses an existing session before preparing defaults for a new WeChat session', async () => {
+    const { im, transport, db } = restoredConnection(() => 0);
+    let receive!: (result: Awaited<ReturnType<WechatTransport['poll']>>) => void;
+    vi.mocked(transport.poll).mockImplementationOnce(() => new Promise((resolve) => { receive = resolve; }));
+    const existing = { id: 'existing-session' };
+    const created = { id: 'new-session' };
+    const findActiveSession = vi.fn(async (_bot: string, peer: string) => peer === 'existing-peer' ? existing : null);
+    const prepareNewSession = vi.fn(async (_bot: string, peer: string) => {
+      if (peer === 'existing-peer') throw new Error('New session has no available model');
+      return created;
+    });
+    const createSession = vi.fn(async () => created);
+    im.attachTurnRuntime({
+      runner: {}, repo: { findActiveSession, prepareNewSession, createSession },
+      config: {}, resetSessionToDefaults: vi.fn(),
+    } as never);
+    await im.init();
+    try {
+      receive({ cursor: 'next', messages: ['existing-peer', 'new-peer'].map((senderId) => ({
+        senderId, messageId: senderId, text: 'hello', contextToken: 'context', media: [],
+      })) });
+      await vi.waitFor(() => expect(db.tx).toHaveBeenCalledWith('wechatCommitPollBatch', expect.objectContaining({
+        nextCursor: 'next',
+        messages: [
+          expect.objectContaining({ peerId: 'existing-peer', sessionId: existing.id }),
+          expect.objectContaining({ peerId: 'new-peer', sessionId: created.id }),
+        ],
+      })));
+      expect(prepareNewSession).toHaveBeenCalledExactlyOnceWith('wechat-bot', 'new-peer');
+      expect(createSession).toHaveBeenCalledExactlyOnceWith('wechat-bot', 'new-peer', undefined, created);
+    } finally { await im.dispose(); }
+  });
+
   it('persists companion ingress against the resolved task before dispatch', async () => {
     const { im, transport, db } = restoredConnection(() => 0);
     let receive!: (result: Awaited<ReturnType<WechatTransport['poll']>>) => void;
@@ -1069,22 +1179,4 @@ function authorizationTransportReturning(credentials: WechatCredentials): Wechat
     })),
     waitAuthorization: vi.fn(async () => credentials),
   } as unknown as WechatTransport;
-}
-
-function restoredConnection(queued: () => number, policyDisabled = false, now?: () => number) {
-  const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
-    userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
-  const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
-    ? Buffer.alloc(32, 3).toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null });
-  const db = fakeDb({
-    queryOne: vi.fn(async (sql: string) => sql.includes('FROM wechat_sync_state')
-      ? { bindingEpoch: 'epoch', cursor: '' } : sql.includes('COUNT(*)') ? { count: queued() } : undefined) as DbClient['queryOne'],
-    query: vi.fn(async () => []),
-    tx: vi.fn(async (name: string) => name === 'wechatCommitPollBatch'
-      ? { committed: false, reason: 'stale-cursor' } : null),
-  });
-  const transport = blockingLiveTransport();
-  const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport: () => transport,
-    isCompatibilityDisabled: () => policyDisabled, now }));
-  return { im, transport, db, testHost };
 }

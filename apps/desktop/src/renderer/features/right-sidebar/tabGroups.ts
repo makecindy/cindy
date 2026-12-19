@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { isTabGroupId, TAB_GROUP_IDS, type TabGroupId } from '../../../shared/layoutTree';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 
 export { TAB_GROUP_IDS };
@@ -10,6 +10,7 @@ export type { TabGroupId };
 const log = createLogger('rightSidebar.tabGroups');
 
 const STORAGE_KEY_PREFIX = 'xdt:sidebarTabGroups:v1:';
+const RESET_KEY_PREFIX = 'xdt:sidebarTabGroupReset:v1:';
 const MAX_ENTRIES = 1000;
 export const DEFAULT_TAB_GROUP: TabGroupId = 'right';
 
@@ -25,6 +26,64 @@ const groupActive = new Map<string, string>();
 
 function ownerKey(): string {
   return STORAGE_KEY_PREFIX + (getDataOwnerGeneration().dataOwnerId ?? 'none');
+}
+
+function resetKey(key: string): string {
+  return RESET_KEY_PREFIX + key.slice(STORAGE_KEY_PREFIX.length);
+}
+
+export function prepareTabGroupReset(): { token: string; finish: (persisted: boolean) => boolean } | null {
+  const key = ownerKey();
+  const pendingKey = resetKey(key);
+  const token = crypto.randomUUID();
+  try {
+    window.localStorage.setItem(pendingKey, token);
+  } catch (err) {
+    log.warn('prepare tab group reset failed', { err });
+    return null;
+  }
+  notify();
+  return {
+    token,
+    finish: (persisted) => {
+      let cleared = false;
+      try {
+        if (window.localStorage.getItem(pendingKey) !== token) return persisted;
+        if (persisted) {
+          window.localStorage.removeItem(key);
+          if (cacheOwnerKey === key) cache = EMPTY;
+          cleared = true;
+        }
+      } catch (err) {
+        log.warn('reset tab group assignments failed', { err });
+      } finally {
+        try {
+          if (window.localStorage.getItem(pendingKey) === token) {
+            window.localStorage.removeItem(pendingKey);
+          }
+        } catch (err) {
+          log.warn('release tab group reset failed', { err });
+          try {
+            if (window.localStorage.getItem(pendingKey) === token) {
+              window.localStorage.setItem(pendingKey, '');
+            }
+          } catch {
+            cleared = false;
+          }
+        }
+        notify();
+      }
+      return cleared;
+    },
+  };
+}
+
+export function getPendingTabGroupResetToken(): string | null {
+  try {
+    return window.localStorage.getItem(resetKey(ownerKey())) || null;
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeTabGroupAssignments(raw: unknown): TabGroupAssignments {
@@ -57,7 +116,7 @@ function ensureStorageListener(): void {
   if (storageListenerWired || typeof window === 'undefined') return;
   storageListenerWired = true;
   window.addEventListener('storage', (event) => {
-    if (event.key !== null && event.key !== cacheOwnerKey) return;
+    if (event.key !== null && event.key !== cacheOwnerKey && event.key !== resetKey(ownerKey())) return;
     cache = null;
     notify();
   });
@@ -146,13 +205,19 @@ export function setGroupActiveTabId(
 export function subscribeTabGroups(cb: () => void): () => void {
   getTabGroupAssignments();
   subscribers.add(cb);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(cb);
   return () => {
     subscribers.delete(cb);
+    unsubscribeOwner();
   };
 }
 
 export function useTabGroupAssignments(): TabGroupAssignments {
   return useSyncExternalStore(subscribeTabGroups, getTabGroupAssignments);
+}
+
+export function usePendingTabGroupResetToken(): string | null {
+  return useSyncExternalStore(subscribeTabGroups, getPendingTabGroupResetToken);
 }
 
 export function tabGroupLabelKey(groupId: TabGroupId): string {

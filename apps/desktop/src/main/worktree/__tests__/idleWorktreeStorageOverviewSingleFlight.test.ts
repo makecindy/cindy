@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface GateEntry {
   release: () => void;
@@ -54,6 +54,7 @@ vi.mock('../recycleJournal', () => ({
 
 vi.mock('../runtimeLeases', () => ({
   readWorktreeRuntimePaths,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 
 vi.mock('../piSubagentReferences', () => ({
@@ -131,11 +132,13 @@ vi.mock('../gitExec', async (importOriginal) => {
 
 import {
   _setWorktreeAutoCleanupPolicyStoreForTest,
+  invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   runIdleWorktreeAutoCleanupIfEnabled,
 } from '../idleWorktreeCleanup';
 import * as worktreeStore from '../worktreeStore';
+import { worktreeProbeQueue } from '../worktreeProbeQueue';
 
 let root: string;
 let repoA: string;
@@ -197,7 +200,11 @@ function createRepoWithWorktrees(
   return { repo, worktrees };
 }
 
-beforeAll(() => {
+beforeEach(() => {
+  vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+  invalidateWorktreeSizeCache();
+  state.porcelainByRepo.clear();
+  state.gitDirByWorktree.clear();
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-overview-singleflight-')));
   const a = createRepoWithWorktrees('repo-owner-a', ['idle-a']);
   repoA = a.repo;
@@ -205,13 +212,7 @@ beforeAll(() => {
   const b = createRepoWithWorktrees('repo-owner-b', ['idle-b']);
   repoB = b.repo;
   wtB = b.worktrees[0];
-});
 
-afterAll(() => {
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-beforeEach(() => {
   pendingScans = [];
   state.snapshot = { userId: 'owner-a', clientEpoch: 1 };
   state.refsByOwner = new Map([
@@ -247,6 +248,10 @@ afterEach(async () => {
   for (const waiter of state.gateWaiters.values()) waiter();
   state.gateWaiters.clear();
   await Promise.allSettled(pendingScans);
+  invalidateWorktreeSizeCache();
+  await worktreeProbeQueue.whenIdle();
+  fs.rmSync(root, { recursive: true, force: true });
+  vi.restoreAllMocks();
   pendingScans = [];
   worktreeStore._setStoreForTests(null);
   _setWorktreeAutoCleanupPolicyStoreForTest(null);
@@ -334,14 +339,19 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
       { id: 's-r2', status: 'archived', workingDir: r2.repo, worktreePath: null, source: 'desktop', currentDatabase: true },
     ]);
 
+    const cold = await track(listWorktreeStorageOverview());
+    expect(cold.repos).toHaveLength(2);
+    expect(cold.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBeLessThan(8);
+    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
+    await worktreeProbeQueue.whenIdle();
     const overview = await track(listWorktreeStorageOverview());
-    expect(overview.repos).toHaveLength(2);
     expect(overview.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBe(8);
     expect(state.gitDirFallbackCalls).toHaveLength(8);
     expect(state.gitDirFallbackCalls.every((c) => c.timeoutMs === 5_000 && c.repairSafeDirectory === false)).toBe(true);
     expect(state.peakGitConcurrency).toBeLessThanOrEqual(4);
-    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
+    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(2);
 
+    invalidateWorktreeSizeCache();
     state.unpushedMode = true;
     state.peakGitConcurrency = 0;
     state.gitDirFallbackCalls = [];
@@ -361,5 +371,5 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(state.gitDirFallbackCalls.every((c) => c.timeoutMs === 5_000 && c.repairSafeDirectory === false)).toBe(true);
     expect(state.peakGitConcurrency).toBeLessThanOrEqual(2);
     expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
-  });
+  }, 15_000);
 });

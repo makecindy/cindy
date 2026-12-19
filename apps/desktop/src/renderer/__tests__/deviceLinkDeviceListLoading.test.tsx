@@ -1488,3 +1488,308 @@ it('reconciles cached and rejected machine options only when the directory confi
   expect(result.current).toEqual(['offline']);
   unmount();
 });
+
+describe('useDeviceLinkDeviceList permission denied and stopped gating', () => {
+  it.each([false, true])('recovers from PERMISSION_DENIED while subscribed or after remount (remount: %s)', async (remount) => {
+    vi.useFakeTimers();
+    let presenceChanged: ((payload: DeviceLinkPresenceSnapshot) => void) | undefined;
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    let controlChanged: (() => void) | undefined;
+    const peer: DeviceLinkDeviceView = {
+      deviceId: 'peer-mac',
+      name: 'Peer Mac',
+      platform: 'darwin',
+      appVersion: '0.1.171',
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({ linkStatus: 'online' })
+      .mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error("Error occurred in handler for 'device-link:list-devices': Error: [PERMISSION_DENIED] Device Link requires a Cindy account."),
+      )
+      .mockResolvedValue({ devices: [peer] });
+    vi.stubGlobal('electronAPI', {
+      deviceLink: {
+        getState,
+        listDevices,
+        onPresenceChanged: vi.fn((cb: (payload: DeviceLinkPresenceSnapshot) => void) => {
+          presenceChanged = cb;
+        }),
+        onStatusChanged: vi.fn((cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+          statusChanged = cb;
+        }),
+        onControlTargetChanged: vi.fn((cb: () => void) => {
+          controlChanged = cb;
+        }),
+      },
+    });
+    const { setDataOwnerGeneration, __testing: ownerTesting } = await import('@/contexts/dataOwnerGeneration');
+    setDataOwnerGeneration('local-v1', 1);
+    try {
+      const {
+        useDeviceLinkDeviceList,
+        useDeviceLinkDeviceListRequestState,
+        useDeviceLinkDeviceListSettled,
+      } = await import('@/features/device-link/useDeviceLinkDeviceList');
+      const useDirectorySnapshot = () => ({
+        devices: useDeviceLinkDeviceList(),
+        request: useDeviceLinkDeviceListRequestState(),
+        settled: useDeviceLinkDeviceListSettled(),
+      });
+      const { result, unmount } = renderHook(useDirectorySnapshot);
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+      expect(result.current).toEqual({
+        devices: null,
+        request: { status: 'ready', error: null },
+        settled: true,
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      act(() => {
+        presenceChanged?.({
+          deviceId: 'peer-mac',
+          deviceName: 'Peer Mac',
+          platform: 'darwin',
+          appVersion: '0.1.171',
+          lastSeenAt: 1_000,
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+        });
+        controlChanged?.();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+
+      act(() => statusChanged?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(2);
+      expect(result.current.devices?.map((d) => d.deviceId)).toEqual(['peer-mac']);
+
+      listDevices.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+      act(() => controlChanged?.());
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(3);
+      expect(result.current.devices).toBeNull();
+
+      listDevices.mockResolvedValueOnce({ devices: [peer] });
+      if (remount) unmount();
+      act(() => setDataOwnerGeneration('cloud-user', 2));
+      if (remount) expect(listDevices).toHaveBeenCalledTimes(3);
+      const recovered = remount ? renderHook(useDirectorySnapshot) : { result, unmount };
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(4);
+      expect(recovered.result.current.devices?.map((d) => d.deviceId)).toEqual(['peer-mac']);
+      recovered.unmount();
+    } finally {
+      ownerTesting.reset();
+    }
+  });
+
+  it('retries getState transiently without calling listDevices while linkStatus is unknown, and recovers when getState returns online', async () => {
+    vi.useFakeTimers();
+    const peer: DeviceLinkDeviceView = {
+      deviceId: 'peer-1',
+      name: 'Peer Mac',
+      platform: 'darwin',
+      appVersion: '0.1.171',
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+    const getState = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary ipc error'))
+      .mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi.fn().mockResolvedValue({ devices: [peer] });
+    vi.stubGlobal('electronAPI', {
+      deviceLink: {
+        getState,
+        listDevices,
+        onPresenceChanged: vi.fn(),
+        onStatusChanged: vi.fn(),
+        onControlTargetChanged: vi.fn(),
+      },
+    });
+    const {
+      useDeviceLinkDeviceList,
+      useDeviceLinkDeviceListRequestState,
+      nextDeviceListRetryDelay,
+    } = await import('@/features/device-link/useDeviceLinkDeviceList');
+    const { result, unmount } = renderHook(() => ({
+      devices: useDeviceLinkDeviceList(),
+      request: useDeviceLinkDeviceListRequestState(),
+    }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getState).toHaveBeenCalledTimes(1);
+    expect(listDevices).not.toHaveBeenCalled();
+    expect(result.current.request.status).toBe('error');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(result.current.request.status).toBe('ready');
+    expect(result.current.devices?.map((d) => d.deviceId)).toEqual(['peer-1']);
+    unmount();
+  });
+
+  it('useControllableDevices shares the stopped gate and recovers on stopped -> online', async () => {
+    let presenceChanged: ((payload: DeviceLinkPresenceSnapshot) => void) | undefined;
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    let controlChanged: (() => void) | undefined;
+    const peer: DeviceLinkDeviceView = {
+      deviceId: 'studio',
+      name: 'Mac Studio',
+      platform: 'darwin',
+      appVersion: '0.1.171',
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+    const getState = vi.fn().mockResolvedValue({ linkStatus: 'stopped' });
+    const listDevices = vi.fn().mockResolvedValue({ devices: [peer] });
+    vi.stubGlobal('electronAPI', {
+      deviceLink: {
+        getState,
+        listDevices,
+        onPresenceChanged: vi.fn((cb: (payload: DeviceLinkPresenceSnapshot) => void) => {
+          presenceChanged = cb;
+          return () => {};
+        }),
+        onStatusChanged: vi.fn((cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+          statusChanged = cb;
+          return () => {};
+        }),
+        onControlTargetChanged: vi.fn((cb: () => void) => {
+          controlChanged = cb;
+          return () => {};
+        }),
+      },
+    });
+    const { useControllableDevices } = await import('@/hooks/useControllableDevices');
+    const { result, unmount } = renderHook(() => useControllableDevices());
+
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(1));
+    act(() => {
+      presenceChanged?.({
+        deviceId: 'studio',
+        deviceName: 'Mac Studio',
+        platform: 'darwin',
+        appVersion: '0.1.171',
+        lastSeenAt: 1_000,
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+      });
+      controlChanged?.();
+    });
+    expect(listDevices).not.toHaveBeenCalled();
+    expect(result.current).toEqual([]);
+
+    act(() => statusChanged?.({ status: 'online' }));
+    await waitFor(() =>
+      expect(result.current).toEqual([{ deviceId: 'studio', name: 'Mac Studio', platform: 'darwin' }]),
+    );
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('aborts scheduled retry cleanly without unhandled rejection or further timers when electronAPI.deviceLink is cleared', async () => {
+    vi.useFakeTimers();
+    const getState = vi.fn().mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi.fn().mockRejectedValueOnce(new Error('transient offline'));
+    const electronAPI: { deviceLink?: Record<string, unknown> } = {
+      deviceLink: {
+        getState,
+        listDevices,
+        onPresenceChanged: vi.fn(),
+        onStatusChanged: vi.fn(),
+        onControlTargetChanged: vi.fn(),
+      },
+    };
+    vi.stubGlobal('electronAPI', electronAPI);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { useDeviceLinkDeviceList, nextDeviceListRetryDelay } = await import(
+        '@/features/device-link/useDeviceLinkDeviceList'
+      );
+      const { unmount } = renderHook(() => useDeviceLinkDeviceList());
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(listDevices).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      electronAPI.deviceLink = undefined;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await Promise.resolve();
+      });
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      unmount();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});

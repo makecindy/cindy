@@ -78,17 +78,26 @@ export function isRemoteMaterializationValid(
   return true;
 }
 
+function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string | null): string | undefined {
+  if (targetRemoteDeviceId && file.category === 'image' && !file.url && file.base64) {
+    return `clipboard://${file.id}`;
+  }
+  return undefined;
+}
+
 export function serializeAttachedFiles(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
+  imageTargetRemoteDeviceId = targetRemoteDeviceId,
 ): SerializedAttachedFile[] | undefined {
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
-    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
+    const deviceId = file.category === 'image' ? imageTargetRemoteDeviceId : targetRemoteDeviceId;
+    const materializedOnTarget = isRemoteMaterializationValid(file, deviceId);
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
-      : file.path;
+      : remoteInlineImageKey(file, deviceId) ?? file.path;
     return {
       id: file.id,
       name: file.name,
@@ -139,8 +148,9 @@ function buildImageAttachment(file: AttachedFile): RenderImageAttachment | null 
 export function buildUserMessageAttachmentPayload(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
+  imageTargetRemoteDeviceId = targetRemoteDeviceId,
 ): UserMessageAttachmentPayload {
-  const serializedFiles = serializeAttachedFiles(files, targetRemoteDeviceId)?.map((file) => (
+  const serializedFiles = serializeAttachedFiles(files, targetRemoteDeviceId, imageTargetRemoteDeviceId)?.map((file) => (
     getAgentInputAttachmentBlockType(file.category, file.ext) === 'image'
       ? { ...file, pathOrigin: 'desktop-host' as const }
       : file
@@ -153,8 +163,9 @@ export function buildUserMessageAttachmentPayload(
     .map((file) => ({ name: file.name, path: file.path }));
   const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
     if (file.category !== 'image') return [];
-    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
-    const url = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
+    const url = isRemoteMaterializationValid(file, imageTargetRemoteDeviceId)
+      ? (file.remoteMediaUrl ?? file.url)
+      : file.url || remoteInlineImageKey(file, imageTargetRemoteDeviceId);
     if (!url) return [];
     return [{
       url,

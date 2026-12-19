@@ -13,6 +13,7 @@ import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDi
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -51,7 +52,7 @@ import type {
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
 import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
-import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
+import { SHARE_EXCLUDE_ATTR, SHARE_SOURCE_ATTR, SHARE_STRIP_CLASS_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
@@ -94,7 +95,7 @@ import {
 } from '@/features/cc-agent/embeddedSessionNavigation';
 import { RewindPreviewDialog } from './RewindPreviewDialog';
 import { UserMessageEditBox } from './UserMessageEditBox';
-import HookTaskCard from './HookTaskCard';
+import HookTaskCard, { usePluginRelayPlatform } from './HookTaskCard';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { UserAttachmentChip } from './UserAttachmentChip';
 import { UserMessageImageLink } from './UserMessageImageLink';
@@ -119,6 +120,7 @@ import {
   type GhostSummonDisplay,
 } from './GhostSummonCard';
 import { MessageSourceLabels } from './MessageSourceLabels';
+import { AutomationRequestOpen, AutomationRequestPill } from './AutomationOriginBadge';
 import { BotTaskLetterOpen, BotTaskLetterPill } from './BotStartedTasks';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { UserAgentMessage } from './UserAgentMessage';
@@ -150,6 +152,11 @@ interface UserMessageProps {
   pendingIndicator?: ReactNode;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
+  viewerAccountId?: string | null;
+  ownBubble?: boolean;
+  isSyntheticTrigger?: boolean;
+  isLocalPending?: boolean;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
   content: string;
@@ -676,6 +683,11 @@ export function UserMessage({
   pendingIndicator,
   sharedAuthorName,
   sharedAuthorMemberId,
+  sharedAuthorAccountId,
+  viewerAccountId,
+  ownBubble: ownBubbleProp,
+  isSyntheticTrigger,
+  isLocalPending,
   workingDir,
   allowPrivilegedLinks = true,
   content,
@@ -709,12 +721,25 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  const relayPlatform = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
   const sessionFileCtx = useChatSessionFile();
   const remoteDeviceId = originDeviceId(sessionFileCtx.origin);
   const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const ownBubble = ownBubbleProp ?? isDesktopOwnUserBubble(
+    {
+      sharedAuthorName,
+      sharedAuthorAccountId,
+      sourcePlugin,
+      automationOrigin,
+      hookSource,
+      isSyntheticTrigger,
+      isLocalPending: Boolean(isLocalPending || isPendingPersist),
+    },
+    { accountId: viewerAccountId ?? null, remoteDeviceId: remoteDeviceId ?? undefined },
+  );
   const remoteMediaOrigin = useMemo(
     () => toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir),
     [sessionFileCtx],
@@ -736,6 +761,7 @@ export function UserMessage({
   } | null>(null);
   const [orcaExpanded, setOrcaExpanded] = useState(false);
   const [letterExpanded, setLetterExpanded] = useState(false);
+  const [automationExpanded, setAutomationExpanded] = useState(false);
   const [longMessageExpanded, setLongMessageExpanded] = useState(false);
   const [pastedTextPreview, setPastedTextPreview] = useState<string | null>(null);
   const activeFileChipRef = useRef<HTMLElement | null>(null);
@@ -850,8 +876,6 @@ export function UserMessage({
   const { mirrorRef: collapseMirrorRef, shouldCollapse: shouldCollapseLongMessage } =
     useUserMessageAutoCollapse(collapseMeasureBody, collapseMeasureEnabled, collapseThreshold);
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
-
-  const [hovered, setHovered] = useState(false);
 
   const projectedSource = projectSlashCommandsInText(ghostBody, slashCommandRanges);
   const copyBody = quotesEncoded ? stripChatQuoteMarkerLines(projectedSource) : projectedSource;
@@ -1007,12 +1031,25 @@ export function UserMessage({
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
     && automationOrigin?.kind === 'session' && !automationOrigin.orca;
+  const pluginBodyOptions: Parameters<typeof renderPluginUiBody>[0] = pluginUi.messageBody ? {
+    position: 'message.body',
+    role: 'user',
+    sessionId,
+    clientId: messageClientId ?? clientId,
+    disabled: isRemoteFileOrigin(sessionFileCtx.origin),
+    plugin: sourcePlugin?.pluginId,
+    context: () => ({ message: { clientId: messageClientId, role: 'user', content } }),
+  } : undefined;
+  const collapsedAutomationRequest =
+    isScheduledAutomation && !editing && !orcaCommunication && !hookSource && !botLetter;
   const letterPreview = botLetter
     ? (displayContent.split('\n').find((line) => line.trim()) ?? '').trim()
     : '';
+  const showAutomationPluginBody = collapsedAutomationRequest && automationExpanded && !!pluginBodyOptions;
+  const automationBodyClass = 'chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]';
   const attachmentsInBubble =
-    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && (hasImages || hasFiles);
-  const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter
+    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFiles);
+  const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   const dmThread = useBotDmThreadForMessage(
     simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
@@ -1025,8 +1062,8 @@ export function UserMessage({
       createdAt={createdAt}
       copyText={copyText}
       copyLinkText={messageDeepLink}
-      align={hookSource || botLetter ? 'left' : 'right'}
-      hovered={hovered}
+      align={hookSource || botLetter || collapsedAutomationRequest ? 'left' : 'right'}
+      messageRole={collapsedAutomationRequest ? 'user' : undefined}
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
       replyAction={dmThread && bubbleActions ? {
@@ -1054,7 +1091,6 @@ export function UserMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
-      hovered={hovered}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
     />
   )) : null;
@@ -1069,7 +1105,7 @@ export function UserMessage({
       ? (
           <UserImageStrip
             tileHeight={imageTileHeight}
-            align={hookSource || botLetter || attachmentsInBubble ? 'start' : 'end'}
+            align={hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'start' : 'end'}
           >
             {images.map((img, idx) => {
               const isUrlMode = 'url' in img;
@@ -1098,7 +1134,7 @@ export function UserMessage({
       <div
         className={cn(
           'flex flex-wrap items-end gap-1.5',
-          hookSource || botLetter || attachmentsInBubble ? 'justify-start' : 'justify-end',
+          hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'justify-start' : 'justify-end',
         )}
       >
         {files.map((f, idx) => (
@@ -1124,22 +1160,27 @@ export function UserMessage({
     <div
       {...(messageClientId ? { 'data-user-msg-id': messageClientId } : {})}
       data-selection-quote-scope=""
+      data-automation-summary={collapsedAutomationRequest && !automationExpanded && !simplifiedBotConversation
+        && !hasImages && !hasFiles && !historyNotice && !pendingIndicator && !sharedAuthorName
+        && !(dispatchRoute?.selected && messageDispatchRouteMismatch(dispatchRoute)) ? '' : undefined}
       className={cn(
         'flex w-full',
-        orcaCommunication || hookSource || botLetter ? 'justify-start' : 'justify-end',
-        bubbleActions && 'group/message',
+        orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
+        'group/message',
         simplifiedBotConversation && 'chat-bubble-layout',
-        botLetter && 'group/letter pl-[38px]',
+        (botLetter || collapsedAutomationRequest) && 'group/letter',
+        (botLetter || (collapsedAutomationRequest && simplifiedBotConversation)) && 'pl-[38px]',
+        collapsedAutomationRequest && !automationExpanded && simplifiedBotConversation && '-mb-1.5',
       )}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
     >
       {pendingIndicator && <span className="mr-2 flex h-12 shrink-0 items-center text-[var(--text-secondary)]">{pendingIndicator}</span>}
       <div
         className={cn(
           'flex min-w-0 flex-col gap-2',
-          botLetter || (simplifiedBotConversation && hookSource)
+          botLetter || (collapsedAutomationRequest && simplifiedBotConversation) || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
+            : collapsedAutomationRequest
+            ? 'w-full min-w-0 items-start'
             : orcaSender
             ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
@@ -1185,6 +1226,7 @@ export function UserMessage({
           <UserAgentMessage
             sender={orcaSender}
             text={displayContent}
+            followUpEvent={automationOrigin?.kind === 'session' && automationOrigin.orcaFollowUpEvent}
             hostSessionId={sessionId}
             allowPrivilegedLinks={allowPrivilegedLinks}
             footer={historyNotice}
@@ -1243,14 +1285,17 @@ export function UserMessage({
           </>
         ) : botLetter ? (
           <>
-            <BotTaskLetterPill
-              senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
-              senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
-              hostSessionId={sessionId}
-              preview={letterPreview}
-              expanded={letterExpanded}
-              onToggle={() => setLetterExpanded((value) => !value)}
-            />
+            <div className="flex w-full items-center gap-2">
+              <BotTaskLetterPill
+                senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
+                senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
+                hostSessionId={sessionId}
+                preview={letterPreview}
+                expanded={letterExpanded}
+                onToggle={() => setLetterExpanded((value) => !value)}
+              />
+              {pendingActions && <div className="shrink-0">{pendingActions}</div>}
+            </div>
             {letterExpanded && (
               <div className="flex w-full flex-col items-start gap-1.5 border-l-2 border-[var(--border-default)] pl-3">
                 <div className="chat-content-text w-full select-text whitespace-pre-wrap text-13 leading-5 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
@@ -1266,7 +1311,51 @@ export function UserMessage({
             {imageAttachmentNodes}
             {fileAttachmentNodes}
             {historyNotice}
-            {letterExpanded && (
+            {letterExpanded && !pendingActions && (
+              <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
+                {messageActions}
+              </div>
+            )}
+          </>
+        ) : collapsedAutomationRequest && automationOrigin ? (
+          <>
+            <AutomationRequestPill
+              automationOrigin={automationOrigin}
+              expanded={automationExpanded}
+              onToggle={() => setAutomationExpanded((value) => !value)}
+            />
+            {(automationExpanded || displayBubbleBody.trim()) && (
+              <div
+                data-testid="automation-request-body"
+                {...{ [SHARE_STRIP_CLASS_ATTR]: 'hidden' }}
+                className={cn(
+                  'w-full flex-col items-start gap-1.5 border-l border-[var(--border-default)] pl-2.5',
+                  automationExpanded ? 'flex' : 'hidden',
+                )}
+              >
+                {displayBubbleBody.trim() && (
+                  <div
+                    data-selection-quote-body={automationExpanded && !showAutomationPluginBody ? '' : undefined}
+                    {...(showAutomationPluginBody ? { [SHARE_STRIP_CLASS_ATTR]: 'hidden' } : {})}
+                    className={cn(automationBodyClass, showAutomationPluginBody && 'hidden')}
+                  >
+                    {displayBubbleBody}
+                  </div>
+                )}
+                {showAutomationPluginBody && displayBubbleBody.trim() && (
+                  <div className="w-full" {...{ [SHARE_EXCLUDE_ATTR]: '' }}>
+                    {renderPluginUiBody(pluginBodyOptions,
+                      <div data-selection-quote-body="" className={automationBodyClass}>{displayBubbleBody}</div>
+                    )}
+                  </div>
+                )}
+                {automationExpanded && <AutomationRequestOpen automationOrigin={automationOrigin} />}
+              </div>
+            )}
+            {imageAttachmentNodes}
+            {fileAttachmentNodes}
+            {historyNotice}
+            {automationExpanded && (
               <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                 {messageActions}
               </div>
@@ -1284,6 +1373,8 @@ export function UserMessage({
             {fileAttachmentNodes}
             <HookTaskCard
               im={hookSource.im}
+              platformName={relayPlatform.name}
+              platformIcon={relayPlatform.icon}
               origin={hookSource.origin}
               userText={displayContent}
               collapseUserText={hookSource.contentFormat === 'user-text'}
@@ -1329,6 +1420,7 @@ export function UserMessage({
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
+                ownBubble={ownBubble}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}
@@ -1362,6 +1454,7 @@ export function UserMessage({
                     data-plugin-appearance-region
                     data-plugin-appearance-speaker="user"
                     speaker="user"
+                    own={ownBubble}
                     {...(inlineQuoteCount === 0 && !displayBubbleBody.trim() && !attachmentsInBubble
                       ? { [SHARE_SOURCE_ATTR]: '' }
                       : {})}
@@ -1474,9 +1567,7 @@ export function UserMessage({
                         )}
                       </div>
                     ) : displayBubbleBody.trim() ? (
-                      renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'user', sessionId, clientId: messageClientId ?? clientId,
-                        disabled: isRemoteFileOrigin(sessionFileCtx.origin), plugin: sourcePlugin?.pluginId,
-                        context: () => ({ message: { clientId: messageClientId, role: 'user', content } }) } : undefined,
+                      renderPluginUiBody(pluginBodyOptions,
                       <div
                         data-selection-quote-body=""
                         className={cn(

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -18,6 +19,7 @@ import {
   readZhipuCodingPlanAccountUsage,
   isZhipuCodingPlanProvider,
   parseDeepSeekAccountUsage,
+  peekMeteredProviderAccountUsage,
   parseZhipuCodingPlanQuota,
   readProviderAccountUsage,
   recordProviderAccountActivity,
@@ -539,6 +541,63 @@ describe('readProviderAccountUsage', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { firstHasKey: true, status: 200, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: true, status: 401, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: false, status: 200, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+    { firstHasKey: false, status: 401, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+  ])('identifies the actual mixed-provider read and refresh ($agent, HTTP $status)', async ({ firstHasKey, status, kind, agent, endpoint }) => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'pi' || (agent === 'claude-code' && firstHasKey) ? `fixture-${agent}` : null);
+    const requests: Array<{ endpoint: string; agentMatches: boolean }> = [];
+    setAccountUsageFetch(async (input, init) => {
+      requests.push({ endpoint: String(input), agentMatches: new Headers(init?.headers).get('Authorization') === `Bearer fixture-${agent}` });
+      return jsonRes(status === 200 ? (firstHasKey ? DEEPSEEK_BALANCE : OPENCODE_GO_USAGE) : {}, status);
+    });
+    const first = await readProviderAccountUsage({ providerId: 'mixed' });
+    nowMs += 16_000;
+    const refresh = await readProviderAccountUsage({ providerId: 'mixed', forceRefresh: true });
+    expect(requests).toEqual(Array.from({ length: 2 }, () => ({ endpoint, agentMatches: true })));
+    for (const result of [first, refresh]) {
+      expect(result).toMatchObject(status === 200
+        ? { status: 'ready', agent, snapshot: { kind } }
+        : { status: 'unavailable', usageKind: kind, error: 'auth' });
+    }
+  });
+
+  it('delivers reverse-order provider refresh replies to their original accounts', async () => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: id === 'a' ? {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } : { pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } } }));
+    setAccountUsageKeyReader((id, agent) => `fixture-${id}-${agent}`);
+    const requests: Array<{ endpoint: string; role: string }> = [];
+    let resolveDeepSeek!: (response: Response) => void;
+    setAccountUsageFetch(async (input, init) => {
+      const endpoint = String(input);
+      const auth = new Headers(init?.headers).get('Authorization');
+      requests.push({ endpoint, role: auth === 'Bearer fixture-a-claude-code' ? 'A' : auth === 'Bearer fixture-b-pi' ? 'B' : 'unexpected' });
+      if (endpoint === 'https://api.deepseek.com/user/balance') return new Promise(resolve => { resolveDeepSeek = resolve; });
+      return jsonRes(OPENCODE_GO_USAGE);
+    });
+    const a = readProviderAccountUsage({ providerId: 'a', forceRefresh: true });
+    const b = await readProviderAccountUsage({ providerId: 'b', forceRefresh: true });
+    resolveDeepSeek(jsonRes(DEEPSEEK_BALANCE));
+    const aResult = await a;
+    expect(requests).toEqual([
+      { endpoint: 'https://api.deepseek.com/user/balance', role: 'A' },
+      { endpoint: 'https://opencode.ai/zen/go/v1/usage', role: 'B' },
+    ]);
+    expect(b).toMatchObject({ status: 'ready', agent: 'pi', snapshot: { kind: 'opencode-go-quota', windows: [{ id: 'rolling', usedPercent: 25 }, { id: 'weekly', usedPercent: 40 }, { id: 'monthly', usedPercent: 100 }] } });
+    expect(aResult).toMatchObject({ status: 'ready', agent: 'claude-code', snapshot: { kind: 'deepseek-balance', balances: [{ totalBalance: '194.06' }] } });
+    expect(await readProviderAccountUsage({ providerId: 'a' })).toEqual(aResult);
+    expect(await readProviderAccountUsage({ providerId: 'b' })).toEqual(b);
+    expect(requests).toHaveLength(2);
+  });
+
   it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {
     const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
     setAccountUsageProviderReader((id) => mkProvider({ id, routing: {
@@ -775,6 +834,7 @@ describe('readProviderAccountUsage', () => {
     upstream = 'https://api.z.ai/api/anthropic';
     await expect(readProviderAccountUsage({ providerId: 'deepseek' })).resolves.toEqual({
       status: 'unavailable', error: 'auth',
+      usageKind: 'zhipu-coding-plan-quota',
       dashboardUrl: 'https://z.ai/manage-apikey/coding-plan/personal/my-plan',
     });
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -894,6 +954,38 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([200, 503])('drops an in-flight DeepSeek HTTP %s result from a replaced key', async (status) => {
+    let key = 'fake-deepseek-key-a';
+    setAccountUsageKeyReader(() => key);
+    const request = { providerId: 'deepseek' };
+    const newBalance = { ...DEEPSEEK_BALANCE, balance_infos: [{
+      ...DEEPSEEK_BALANCE.balance_infos[0], total_balance: '80.00', topped_up_balance: '80.00',
+    }] };
+    let finishOld!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(jsonRes(newBalance));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'ready', snapshot: { balances: [{ totalBalance: '194.06' }] },
+    });
+    nowMs += 31 * 60_000;
+    const old = readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    key = 'fake-deepseek-key-b';
+    const fresh = await readProviderAccountUsage(request);
+    expect(fresh).toMatchObject({ status: 'ready', snapshot: { balances: [{ totalBalance: '80.00' }] } });
+    finishOld(jsonRes(DEEPSEEK_BALANCE, status));
+
+    await expect(old).resolves.toEqual({ status: 'unavailable', error: 'updating' });
+    await expect(readProviderAccountUsage(request)).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([, options]) => options.headers.Authorization)).toEqual([
+      'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-b',
+    ]);
+  });
+
   it('serves stale snapshot without network while inside the Retry-After window', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
@@ -936,7 +1028,7 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('maps upstream failures to error codes and keeps stale snapshots', async () => {
+  it('clears the DeepSeek snapshot when its API key is rejected', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
       calls += 1;
@@ -948,8 +1040,88 @@ describe('readProviderAccountUsage', () => {
     expect(first.status).toBe('ready');
     nowMs += 31 * 60_000;
     const second = await readProviderAccountUsage({ providerId: 'deepseek' });
-    expect(second).toMatchObject({ status: 'ready', stale: true, error: 'auth' });
-    expect((second as { snapshot: { balances: unknown[] } }).snapshot.balances).toHaveLength(1);
+    expect(second).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(second).not.toHaveProperty('snapshot');
+    await expect(readProviderAccountUsage({ providerId: 'deepseek', forceRefresh: true })).resolves.toEqual(second);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('handles a late DeepSeek auth rejection after a concurrent HTTP %s', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    await readProviderAccountUsage(request);
+    nowMs += 31 * 60_000;
+    let finishAuth!: (response: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishAuth = resolve; }))
+      .mockResolvedValueOnce(status === 200 ? jsonRes(DEEPSEEK_BALANCE) : jsonRes({}, status));
+    const auth = readProviderAccountUsage({ ...request, forceRefresh: true });
+    const settled = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    finishAuth(jsonRes({}, 401));
+    if (status === 200) {
+      expect(settled).toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+      await expect(auth).resolves.toEqual(settled);
+    } else {
+      expect(settled).toMatchObject({ status: 'ready', stale: true, error: 'server' });
+      await expect(auth).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['success', 'auth'] as const)('keeps a newer DeepSeek auth rejection when the %s response settles last', async (settlesLast) => {
+    let finishLast!: (response: Response) => void;
+    const pending = () => new Promise<Response>(resolve => { finishLast = resolve; });
+    const immediate = async (response: Response) => response;
+    const unauthorized = jsonRes({}, 401);
+    const success = jsonRes(DEEPSEEK_BALANCE);
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(settlesLast === 'success' ? pending : () => immediate(success))
+      .mockImplementationOnce(settlesLast === 'auth' ? pending : () => immediate(unauthorized))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek', forceRefresh: true };
+    const olderRead = readProviderAccountUsage(request);
+    const newerRead = readProviderAccountUsage(request);
+    if (settlesLast === 'success') {
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      finishLast(success);
+      await expect(olderRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    } else {
+      await expect(olderRead).resolves.toMatchObject({ status: 'ready', stale: false });
+      finishLast(unauthorized);
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 16_000;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([503, 429])('keeps the last DeepSeek amount and timestamp when a manual read returns %s', async (status) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockResolvedValueOnce(jsonRes({}, status, { 'retry-after': '60' }))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    const first = await readProviderAccountUsage(request);
+    expect(first).toMatchObject({ status: 'ready' });
+    if (first.status !== 'ready') throw new Error('Expected the original balance');
+    nowMs += 60_000;
+    const failed = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(failed).toMatchObject({ status: 'ready', stale: true, snapshot: first.snapshot });
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: true, snapshot: first.snapshot,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 61_000;
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: false, snapshot: { fetchedAt: nowMs },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('rate-limited manual refresh reports throttled', async () => {
@@ -1069,17 +1241,38 @@ describe('Kimi Code subscription quota', () => {
     setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
     fetcher.mockImplementation(async () => jsonRes(payload));
     const both = () => Promise.all([read(), readKimiCodingAccountUsage({ providerId: current.id, agent: 'pi' })]);
-    expect(await both()).toMatchObject([
+    const [codex, pi] = await both();
+    expect([codex, pi]).toMatchObject([
       { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
     ]);
+    const ref = codex[PROVIDER_QUOTA_REF];
+    expect(ref).toMatch(/^[0-9a-f]{64}$/);
+    expect(pi[PROVIDER_QUOTA_REF]).toBe(ref);
+    expect(JSON.stringify(codex)).not.toContain(ref);
+    expect(structuredClone(pi)[PROVIDER_QUOTA_REF]).toBeUndefined();
     expect(fetcher).toHaveBeenCalledTimes(1);
     recordProviderAccountActivity(current.id);
     nowMs += 300_001;
-    await both();
+    expect((await both()).map(result => result[PROVIDER_QUOTA_REF])).toEqual([ref, ref]);
     expect(fetcher).toHaveBeenCalledTimes(2);
     invalidateKimiAccountUsage();
-    expect(await read()).toMatchObject({ status: 'ready' });
+    expect((await read())[PROVIDER_QUOTA_REF]).not.toBe(ref);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['endpoint', 'credential'] as const)('keeps equal Kimi quota readings from different %s scopes separate', async difference => {
+    current.routing.codex = { ...current.routing.pi!, upstream: difference === 'endpoint'
+      ? 'https://api.kimi.ai/coding' : 'https://api.kimi.com/coding' };
+    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
+    setAccountUsageOAuthReader((_id, agent) => difference === 'credential' && agent === 'pi' ? 'second-fixture' : 'first-fixture', async () => {});
+    fetcher.mockImplementation(async () => jsonRes(payload));
+    const results = await Promise.all(['codex', 'pi'].map(agent =>
+      readKimiCodingAccountUsage({ providerId: current.id, agent: agent as AgentKind })));
+    const refs = results.map(result => result[PROVIDER_QUOTA_REF]);
+    expect(results.map(result => result.status)).toEqual(['ready', 'ready']);
+    expect(refs.every(ref => typeof ref === 'string')).toBe(true);
+    expect(new Set(refs).size).toBe(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes OAuth through the host before reading its token, without using an API key', async () => {
@@ -1644,6 +1837,87 @@ describe('Command Code subscription quota', () => {
   });
 });
 
+describe('MiniMax plan usage', () => {
+  const start = 1796660400000;
+  const end = start + 5 * 60 * 60_000;
+  const weekEnd = start + 3 * 86_400_000;
+  const payload = {
+    base_resp: { status_code: 0 },
+    model_remains: [
+      { model_name: 'video', current_interval_remaining_percent: 100 },
+      { model_name: 'general', start_time: start, end_time: end, weekly_end_time: weekEnd,
+        current_interval_usage_count: 88, current_interval_remaining_percent: 27,
+        current_weekly_status: 2, current_weekly_remaining_percent: 0 },
+    ],
+  };
+  const fetcher = vi.fn<typeof fetch>();
+  beforeEach(() => {
+    setAccountUsageNow(() => start + 600);
+    setAccountUsageProviderReader(() => mkProvider({ id: 'minimax', routing: {
+      'claude-code': { upstream: 'https://api.minimax.io/anthropic', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://api.minimax.io.proxy.example/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'codex' ? 'fixture-cn' : 'fixture-global');
+    fetcher.mockReset().mockImplementation(async () => jsonRes(payload));
+    setAccountUsageFetch(fetcher);
+  });
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('pins requests to the regional plan endpoint and the selected runtime key without following redirects', async () => {
+    for (const [agent, domain, key] of [
+      ['claude-code', 'www.minimax.io', 'fixture-global'],
+      ['codex', 'www.minimaxi.com', 'fixture-cn'],
+    ] as const) {
+      const input = { providerId: 'minimax', agent };
+      const expected = { status: 'ready', stale: false, agent, snapshot: { kind: 'minimax-plan-quota',
+        windows: [{ id: 'current', remainingPercent: 27, resetsAt: end, durationMs: end - start },
+          { id: 'weekly', remainingPercent: 0, resetsAt: weekEnd, durationMs: null }] } };
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(fetcher).toHaveBeenLastCalledWith(`https://${domain}/v1/token_plan/remains`, expect.objectContaining({
+        redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${key}` }),
+      }));
+    }
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'pi' });
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' }, undefined, false);
+    setAccountUsageKeyReader(() => 'sk-api-fixture');
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toEqual({ status: 'unsupported' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([1004, 2049])('classifies MiniMax service code %s as auth and drops cached quota', async (code) => {
+    const input = { providerId: 'minimax', agent: 'codex' as const };
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready' });
+    setAccountUsageNow(() => start + 60_000);
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code }, model_remains: payload.model_remains }));
+    expect(await readProviderAccountUsage({ ...input, forceRefresh: true })).toEqual({ status: 'unavailable', error: 'auth', usageKind: 'minimax-plan-quota' });
+    expect(await readProviderAccountUsage(input)).toEqual({ status: 'unavailable', error: 'auth', usageKind: 'minimax-plan-quota' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    setAccountUsageKeyReader(() => 'fixture-replacement');
+    fetcher.mockResolvedValue(jsonRes(payload));
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready', stale: false });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([1000, '1004', null])('does not classify an unrelated or malformed MiniMax service code %s as auth', async (code) => {
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code } }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'unavailable', error: 'invalid-response',
+    });
+  });
+
+  it('does not infer missing percentages, display unlimited as full, or substitute other model buckets', async () => {
+    fetcher.mockResolvedValueOnce(jsonRes({ ...payload, model_remains: [payload.model_remains[0],
+      { model_name: 'MiniMax-M*', current_interval_total_count: 100, current_interval_usage_count: 90,
+        current_weekly_status: 3, current_weekly_remaining_percent: 100 },
+    ] }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'ready', snapshot: { windows: [] },
+    });
+  });
+});
+
 describe('Copilot local account quota', () => {
   const now = Date.parse('2026-12-06T00:00:00Z');
   const reset = '2027-01-01T00:00:00Z';
@@ -1772,5 +2046,60 @@ describe('Copilot local account quota', () => {
     expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt: now + 120_000 });
     expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: now + 120_000 });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('peekMeteredProviderAccountUsage', () => {
+  afterEach(() => resetProviderAccountUsageForTest());
+
+  it('reads only the cache for the current owner and credential', async () => {
+    const provider = mkProvider();
+    let dataOwnerId = 'owner';
+    let generation = 1;
+    let key = 'fixture-key';
+    const request = { providerId: provider.id, agent: 'codex' as const };
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation }));
+    setAccountUsageKeyReader(() => key);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetcher);
+
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+    await readProviderAccountUsage(request);
+    expect(peekMeteredProviderAccountUsage(request)).toMatchObject({ balances: [{ currency: 'CNY', totalBalance: '194.06' }] });
+    key = 'new-key';
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    key = 'fixture-key';
+    dataOwnerId = 'another-owner';
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    dataOwnerId = 'owner';
+    generation += 1;
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an evicted credential identity as a miss even when its old balance is still cached', async () => {
+    const provider = mkProvider();
+    const request = { providerId: provider.id, agent: 'codex' as const };
+    let key = 'initial-fixture-key';
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageKeyReader(() => key);
+    const fetcher = vi.fn(async () => jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage(request);
+
+    for (let index = 0; index < 256; index += 1) {
+      key = `rotation-fixture-${index}`;
+      const pending = readProviderAccountUsage(request);
+      key = 'initial-fixture-key';
+      await expect(pending).resolves.toMatchObject({ status: 'unavailable', error: 'updating' });
+    }
+
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    const fetches = fetcher.mock.calls.length;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(fetches + 1);
+    expect(peekMeteredProviderAccountUsage(request)).toMatchObject({ balances: [{ totalBalance: '194.06' }] });
   });
 });

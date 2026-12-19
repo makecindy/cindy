@@ -2,8 +2,10 @@ import type { PrStatusResult } from '@cindy/maker-shared';
 import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
 import type { MrRunObservation, Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
-import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization';
+import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context';
+import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
+import { withoutScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 
 import type { PrStatusQuery } from './prStatusService';
 
@@ -28,6 +30,7 @@ export interface PrFollowWatchDeps {
   autoRunAllowed(): boolean;
   hasCapacity(schedule?: Schedule): boolean;
   isSessionBusy?(sessionId: string): boolean;
+  canPrecheckBusyPrWatch?(schedule: Schedule): Promise<boolean>;
   refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
   siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
@@ -194,6 +197,12 @@ interface ObservedMergedState {
   observedAt: number;
 }
 
+function runDetached<T>(work: () => T): T {
+  return withoutScheduleReplyOrigin(() =>
+    runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(work)));
+}
+
 export class PrFollowWatch {
   private readonly signatures = new Map<string, string>();
   private readonly mergedStateByKey = new Map<string, ObservedMergedState>();
@@ -328,7 +337,7 @@ export class PrFollowWatch {
     if (existing) clearTimeout(existing);
     const generation = this.generation;
     const delayMs = this.deps.siblingConflictDebounceMs ?? SIBLING_CONFLICT_DEBOUNCE_MS;
-    const timer = setTimeout(() => {
+    const timer = runDetached(() => setTimeout(() => {
       this.siblingRefreshTimers.delete(repoKey);
       if (generation !== this.generation || !this.deps.autoRunAllowed()) return;
       void this.deps.refreshSiblingOpenPrs?.({ owner, repo, mergedNumber }).catch((error) => {
@@ -338,7 +347,7 @@ export class PrFollowWatch {
           error: error instanceof Error ? error.message : String(error),
         });
       });
-    }, Math.max(0, delayMs));
+    }, Math.max(0, delayMs)));
     timer.unref?.();
     this.siblingRefreshTimers.set(repoKey, timer);
   }
@@ -410,11 +419,11 @@ export class PrFollowWatch {
     }
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimerAt = targetAt;
-    this.retryTimer = setTimeout(() => {
+    this.retryTimer = runDetached(() => setTimeout(() => {
       this.retryTimer = undefined;
       this.retryTimerAt = undefined;
       this.retryPending();
-    }, Math.max(0, targetAt - now));
+    }, Math.max(0, targetAt - now)));
     this.retryTimer.unref?.();
   }
 
@@ -526,7 +535,10 @@ export class PrFollowWatch {
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
       const targetSessionId = schedule.targetSessionId;
-      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+      const busy = targetSessionId && this.deps.isSessionBusy?.(targetSessionId);
+      const canPrecheck = busy && await this.deps.canPrecheckBusyPrWatch?.(schedule);
+      if (!isCurrent() || this.generation !== generation) return;
+      if (busy && !canPrecheck && this.deps.isSessionBusy?.(targetSessionId)) {
         const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {
@@ -559,7 +571,7 @@ export class PrFollowWatch {
       this.lastTriggered.set(schedule.id, now);
       const isReconcileOnly = changes.length === 1 && changes[0] === 'reconcile';
       this.deps.log?.info?.('pr follow watch: status changed, running schedule now', { scheduleId: schedule.id, url });
-      void runTaskActionRequest(() =>
+      void runDetached(() =>
         this.deps.runNow(
           schedule.id,
           {

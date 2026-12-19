@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
@@ -9,7 +10,13 @@ import {
   type ShellId,
   type ResolvedShell,
 } from './shellResolver.js';
-import { defaultPtySpawn, type PtySpawnFn } from './ptyFactory.js';
+import {
+  defaultPtySpawn,
+  killWindowsPty,
+  releaseWindowsPtyOnDispose,
+  releaseWindowsPtyOnExit,
+  type PtySpawnFn,
+} from './ptyFactory.js';
 
 const log = createLogger('terminal/pty-manager');
 
@@ -147,21 +154,36 @@ export interface PtyManagerDeps<Owner extends PtyOwner = WebContents> {
   sink: PtyEventSink<Owner>;
   platform?: NodeJS.Platform;
   resolveFallbackOwner?: (deadOwner: Owner) => Owner | null;
+  observeDisposedExit?: boolean;
 }
 
 export class PtyManager<Owner extends PtyOwner = WebContents> {
   private readonly sessions = new Map<string, PtySession<Owner>>();
   private readonly trackedOwners = new WeakSet<Owner>();
+  private readonly disposedExiting = new Set<PtySession<Owner>>();
+  private readonly uncertainDisposedExits = new Set<PtySession<Owner>>();
+  private untrackedDisposedExits = 0;
   private readonly spawnFn: PtySpawnFn;
   private readonly sink: PtyEventSink<Owner>;
   private readonly platform: NodeJS.Platform;
   private readonly resolveFallbackOwner?: (deadOwner: Owner) => Owner | null;
+  private readonly observeDisposedExit: boolean;
 
   constructor(deps: PtyManagerDeps<Owner>) {
     this.spawnFn = deps.spawn ?? defaultPtySpawn;
     this.sink = deps.sink;
     this.platform = deps.platform ?? process.platform;
     this.resolveFallbackOwner = deps.resolveFallbackOwner;
+    this.observeDisposedExit = deps.observeDisposedExit === true;
+  }
+
+  unexitedCount(): number | null {
+    if (this.untrackedDisposedExits > 0 || this.uncertainDisposedExits.size > 0) return null;
+    let count = this.disposedExiting.size;
+    for (const session of this.sessions.values()) {
+      if (session.exit === null) count += 1;
+    }
+    return count;
   }
 
   has(id: string): boolean {
@@ -211,7 +233,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     if (!session || session.exit || session.stopping) return;
     session.stopping = true; session.pendingInput = '';
     try {
-      if (this.platform === 'win32') session.pty.kill();
+      if (this.platform === 'win32') killWindowsPty(session.pty, { emitExit: true });
       else session.pty.kill('SIGKILL');
     } catch (error) { session.stopping = false; throw error; }
   }
@@ -308,18 +330,62 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     session.active = false;
     try {
       session.dataDisposer.dispose();
-      session.exitDisposer.dispose();
     } catch {
     }
-    if (!session.exit && !session.stopping) {
+    if (!this.observeDisposedExit) {
       try {
-        session.pty.kill();
+        session.exitDisposer.dispose();
+      } catch {
+      }
+      if (!session.exit) {
+        this.untrackedDisposedExits += 1;
+        if (!session.stopping) {
+          try {
+            if (this.platform === 'win32') killWindowsPty(session.pty);
+            else session.pty.kill();
+          } catch (err) {
+            log.warn('pty kill failed on dispose', {
+              safe: { id },
+              sensitive: { error: err },
+            });
+          }
+        }
+      }
+      if (this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
+      log.info('pty disposed', { safe: { id, alreadyExited: session.exit != null } });
+      return;
+    }
+    if (session.exit) {
+      try {
+        session.exitDisposer.dispose();
+      } catch {
+      }
+      if (this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
+      log.info('pty disposed', { safe: { id, alreadyExited: true } });
+      return;
+    }
+    this.disposedExiting.add(session);
+    if (!session.stopping) {
+      try {
+        if (this.platform === 'win32') killWindowsPty(session.pty);
+        else session.pty.kill();
       } catch (err) {
+        if (!session.exit) this.uncertainDisposedExits.add(session);
         log.warn('pty kill failed on dispose', {
           safe: { id },
           sensitive: { error: err },
         });
       }
+    }
+    if (!session.exit && this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
+    if (session.exit) {
+      this.disposedExiting.delete(session);
+      this.uncertainDisposedExits.delete(session);
+      try {
+        session.exitDisposer.dispose();
+      } catch {
+      }
+      if (this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
     }
     log.info('pty disposed', { safe: { id, alreadyExited: session.exit != null } });
   }
@@ -388,16 +454,28 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     for (const k of ENV_KEYS_TO_STRIP) delete env[k];
     env.TERM = TERMINAL_NAME;
 
-    const spawnOpts: IPtyForkOptions | IWindowsPtyForkOptions = {
-      name: TERMINAL_NAME,
-      cols,
-      rows,
-      cwd: opts.cwd,
-      env,
-      encoding: 'utf8',
-    };
+    const spawnOpts: IPtyForkOptions | IWindowsPtyForkOptions =
+      this.platform === 'win32'
+        ? {
+            name: TERMINAL_NAME,
+            cols,
+            rows,
+            cwd: opts.cwd,
+            env,
+            encoding: 'utf8',
+            useConptyDll: true,
+          }
+        : {
+            name: TERMINAL_NAME,
+            cols,
+            rows,
+            cwd: opts.cwd,
+            env,
+            encoding: 'utf8',
+          };
 
     const pty = this.spawnFn(resolved.command, resolved.args, spawnOpts);
+    if (this.platform === 'win32') releaseWindowsPtyOnExit(pty);
     const session: PtySession<Owner> = {
       id: opts.id,
       pty,
@@ -450,12 +528,21 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     } : (chunk: string) => emitData(chunk));
 
     session.exitDisposer = pty.onExit(({ exitCode, signal }) => {
-      if (!session.active) return;
       const exitInfo: ExitInfo = {
         code: typeof exitCode === 'number' ? exitCode : null,
         signal: signal != null ? String(signal) : null,
       };
       session.exit = exitInfo;
+      const removedDisposed = this.disposedExiting.delete(session);
+      const removedUncertain = this.uncertainDisposedExits.delete(session);
+      if (removedDisposed || removedUncertain) {
+        try {
+          session.exitDisposer.dispose();
+        } catch {
+        }
+        return;
+      }
+      if (!session.active) return;
       if (session.retainOutput) {
         while (session.outputBytes > SETTLED_OUTPUT_BYTES) {
           session.outputBytes -= Buffer.byteLength(session.output.shift()!.data);
@@ -478,7 +565,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
   private trackOwner(owner: Owner): void {
     if (this.trackedOwners.has(owner)) return;
     this.trackedOwners.add(owner);
-    owner.once('destroyed', () => {
+    onceWebContentsEvent(owner, 'destroyed', () => {
       this.handleOwnerDestroyed(owner);
     });
   }

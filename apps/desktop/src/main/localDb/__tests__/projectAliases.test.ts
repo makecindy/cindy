@@ -214,7 +214,7 @@ describe('projectAliases localDb helpers', () => {
   }
 });
 
-vi.mock('../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', prepareNewProject: vi.fn() }));
+vi.mock('../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }), prepareNewProject: vi.fn() }));
 
 vi.mock('../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));
 vi.mock('../../projectInfoCore.js', () => ({ readProjectIconImage: vi.fn(), updateProjectInfo: vi.fn() }));

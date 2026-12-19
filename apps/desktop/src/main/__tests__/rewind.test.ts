@@ -106,7 +106,7 @@ vi.mock('../maker-host/model-context-settings.js', async (importOriginal) => {
 });
 vi.mock('../localDb/agentHandoffHistory.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../localDb/agentHandoffHistory.js')>()),
-  listMessagesForAgentHandoff: listMessagesForAgentHandoffMock,
+  readReplayHistoryPage: async (...args: unknown[]) => ({ messages: await listMessagesForAgentHandoffMock(...args), complete: true }),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({
@@ -139,7 +139,10 @@ vi.mock('../git-snapshot/gitSnapshotService', () => ({
     pathspecs.length > 0 ? [Array.from(pathspecs)] : [],
 }));
 
-vi.mock('../worktree/gitExec', () => ({ gitExec: gitExecMock }));
+vi.mock('../worktree/gitExec', async importOriginal => ({
+  ...await importOriginal<typeof import('../worktree/gitExec')>(),
+  gitExec: gitExecMock,
+}));
 
 const setLastAssistantTranscriptUuidMock = vi.fn();
 vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
@@ -1057,7 +1060,7 @@ describe('commitRewindAtMessage', () => {
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', 2000, undefined, 'replay', { createdAt: 3000, rowid: 10 });
+    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', { createdAt: 3000, rowid: 10 });
     expect(commitRewindFilesMock).toHaveBeenCalledTimes(1);
     expect(commitRewindFilesMock).toHaveBeenCalledWith('sdk-msg-uuid-target', '', { rewindsToNativeThreadStart: true });
     expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
@@ -1570,6 +1573,23 @@ describe('commitRewindAtMessage', () => {
       sdkSessionId: 'pi-session-rewound',
     });
     expect(result.id).toBe('sess-1');
+  });
+
+  it('drops the preview when the original anchor expires while waiting for Git', async () => {
+    useFakeSession('codex');
+    let current = true;
+    detectCwdMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      current = false;
+      return { gitInstalled: false, isGitRepo: false, isInsideWorktree: false };
+    });
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [],
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    await expect(previewRewindAtMessage('sess-1', 'client-id', () => {
+      if (!current) throw new Error('Preview anchor expired');
+    })).rejects.toThrow('Preview anchor expired');
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(txCalls).toHaveLength(0);
   });
 
   it('Codex: previews file rewind savepoints before commit (legacy numstat 方向对调)', async () => {

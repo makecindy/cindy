@@ -17,12 +17,15 @@ import {
 import { tokenBrokerIssuesClientId } from './ghostOauthBroker.js';
 import {
   changedBuiltinOauthClientSecretKeys,
-  ghostNetworkHostPatternWithinCap,
+  ghostSecretInjectHosts,
+  ghostSecretInjectionsWithinCap,
   type GhostManifest,
   type GhostSecretOauthDecl,
 } from '../../shared/ghost.js';
 
 export const GHOST_OAUTH_MAX_ACCOUNTS = 8;
+
+const sameHeaderName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export const GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS = 2000;
 
@@ -75,7 +78,7 @@ export interface GhostOauthAccountManagerDeps {
   ) => boolean;
   withMutationLock?: <T>(instanceKey: string, task: () => Promise<T> | T) => Promise<T>;
   sleep?: (ms: number) => Promise<void>;
-  isTokenBrokerAuthorized?: (instanceKey: string) => boolean;
+  isTokenBrokerAuthorized?: (instanceKey: string, brokerSlug?: string) => boolean;
   fetchAvatarHop?: GhostOauthAvatarHop;
 }
 
@@ -255,6 +258,10 @@ export class GhostOauthAccountManager {
   private readonly tokenCache = new Map<string, CachedAccessToken>();
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
+
+  activeCount(): number {
+    return this.refreshInflight.size;
+  }
 
   constructor(deps: GhostOauthAccountManagerDeps) {
     this.deps = deps;
@@ -557,6 +564,35 @@ export class GhostOauthAccountManager {
     ).length;
   }
 
+  projectSecretStates(
+    instanceKey: string,
+    runtimeManifest: GhostManifest,
+  ): { expiredAccountCount: number; oauthScopeStale?: { secretKey: string; missingScopeCount: number } } {
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    for (const secret of runtimeManifest.network?.secrets ?? []) {
+      if (secret.source !== 'oauth' || !secret.oauth) continue;
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secret.key)));
+      for (const account of manifest.accounts) {
+        if (account.status === 'expired' && account.expiredReason === 'oauth_client_changed') {
+          expiredAccountCount += 1;
+        }
+      }
+      if (oauthScopeStale !== undefined) continue;
+      const defaultRow = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
+      if (!defaultRow) continue;
+      const defaultExpired = defaultRow.reused
+        ? this.resolveReusableAccount(instanceKey, secret.key, secret.oauth, defaultRow.reused) === null
+        : defaultRow.status === 'expired';
+      if (defaultExpired) continue;
+      const missing = accountMissingScopes(secret.oauth.scopes ?? [], defaultRow);
+      if (missing.length > 0) {
+        oauthScopeStale = { secretKey: secret.key, missingScopeCount: missing.length };
+      }
+    }
+    return { expiredAccountCount, oauthScopeStale };
+  }
+
   private readClientConfig(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
@@ -586,6 +622,7 @@ export class GhostOauthAccountManager {
       tokenUrl: decl.tokenUrl,
       scopes: decl.scopes ?? [],
       ...(decl.scopeDelimiter !== undefined ? { scopeDelimiter: decl.scopeDelimiter } : {}),
+      ...(decl.scopeParam !== undefined ? { scopeParam: decl.scopeParam } : {}),
       pkce: decl.pkce,
       extraAuthorizeParams: decl.extraAuthorizeParams,
       ...(clientId ? { clientId } : {}),
@@ -628,13 +665,12 @@ export class GhostOauthAccountManager {
     const target = this.connectionSecret(instanceKey, secretKey);
     const source = this.connectionSecret(ref.instanceKey, ref.secretKey);
     if (!target || !source || !isDeepStrictEqual(target.secret.oauth, decl) ||
-        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl ||
-        target.secret.inject.header.toLowerCase() !== source.secret.inject.header.toLowerCase() || target.secret.inject.format !== source.secret.inject.format) return null;
-    if ((decl.tokenBroker && !this.isTokenBrokerAuthorized(instanceKey)) ||
-        (source.secret.oauth.tokenBroker && !this.isTokenBrokerAuthorized(ref.instanceKey))) return null;
-    const targetHosts = target.secret.inject.hosts ?? target.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    const sourceHosts = source.secret.inject.hosts ?? source.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    if (!targetHosts.length || !targetHosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
+        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl) return null;
+    if ((decl.tokenBroker && !this.isTokenBrokerAuthorized(instanceKey, decl.tokenBroker)) ||
+        (source.secret.oauth.tokenBroker && !this.isTokenBrokerAuthorized(ref.instanceKey, source.secret.oauth.tokenBroker))) return null;
+    const targetHosts = ghostSecretInjectHosts(target.secret.inject, target.source.manifest.network!.hosts);
+    if (!targetHosts.length || !ghostSecretInjectionsWithinCap(target.secret.inject, target.source.manifest.network!.hosts,
+      source.secret.inject, source.source.manifest.network!.hosts, sameHeaderName)) return null;
     const row = parseManifest(this.deps.vault.read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
     if (!row || row.reused || row.status !== 'connected') return null;
     const scopes = row.authScopes ?? source.secret.oauth.scopes ?? [];
@@ -658,7 +694,7 @@ export class GhostOauthAccountManager {
     return accounts;
   }
 
-  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference): Promise<GhostOauthConnectResult> {
+  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference, assertCurrent?: () => void): Promise<GhostOauthConnectResult> {
     const source = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
     if (!source) return { ok: false, error: 'INVALID_CONFIG' };
     const target = this.captureConnectTarget(instanceKey);
@@ -677,6 +713,7 @@ export class GhostOauthAccountManager {
       const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
         status: 'connected', createdAt: Date.now(), authScopes: [...source.scopes], authFace: 'subset', reused: { ...ref } };
       const next = { ...manifest, accounts: existing ? manifest.accounts : [...manifest.accounts, row], defaultAccountId: row.id };
+      assertCurrent?.();
       if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(next))) return { ok: false as const, error: 'VAULT_WRITE_FAILED' as const };
       this.notifyConnected(instanceKey, secretKey, row.displayLabel ?? row.label);
       return { ok: true as const, account: toView(row, row.id, this.readAvatar(ref.instanceKey, ref.secretKey, ref.accountId), decl.scopes) };
@@ -772,8 +809,8 @@ export class GhostOauthAccountManager {
     );
   }
 
-  private isTokenBrokerAuthorized(instanceKey: string): boolean {
-    return this.deps.isTokenBrokerAuthorized?.(instanceKey) === true;
+  private isTokenBrokerAuthorized(instanceKey: string, brokerSlug?: string): boolean {
+    return this.deps.isTokenBrokerAuthorized?.(instanceKey, brokerSlug) === true;
   }
 
   captureConnectTarget(instanceKey: string): unknown {
@@ -826,7 +863,7 @@ export class GhostOauthAccountManager {
       detail: '插件或授权声明已变更',
     };
     if (targetCaptured && !isConnectTargetCurrent()) return targetChanged;
-    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey)) {
+    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey, decl.tokenBroker)) {
       return {
         ok: false,
         error: 'BROKER_FORBIDDEN',
@@ -1070,7 +1107,7 @@ export class GhostOauthAccountManager {
     decl: GhostOauthDecl,
     accountId?: string,
   ): Promise<GhostOauthAccessTokenResult> {
-    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey)) {
+    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey, decl.tokenBroker)) {
       return { ok: false, error: 'BROKER_FORBIDDEN' };
     }
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));

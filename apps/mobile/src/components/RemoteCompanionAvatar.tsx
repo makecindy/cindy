@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
+import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
 import {
@@ -17,9 +18,9 @@ import { useTheme } from '@/theme';
 import { lineHeight, radius, typeScale } from '@/theme/tokens';
 
 const presets: Record<string, number> = {
-  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.png'),
-  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.png'),
-  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.png'),
+  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.webp'),
+  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.webp'),
+  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.webp'),
 };
 
 const MAX_MEMORY_AVATARS = 256;
@@ -56,7 +57,7 @@ export function clearRemoteCompanionAvatarMemoryCache(): void {
 
 export function useCachedRemoteAvatarUri({
   avatar,
-  imageUrl,
+  imageUrl: explicitImageUrl,
   deviceId,
   online,
 }: {
@@ -71,6 +72,7 @@ export function useCachedRemoteAvatarUri({
   const auth = useAuth();
   const { invoke } = useDeviceLinkActions();
   const value = avatar?.value || '';
+  const imageUrl = explicitImageUrl || botGroupPictureUrl(value);
   const realm = getActiveMobileSessionRealm();
   const owner = JSON.stringify([realm, auth.user?.id ?? '']);
   const identity = JSON.stringify([imageUrl ? '' : deviceId, imageUrl || value]);
@@ -217,7 +219,7 @@ export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online
       />
     );
   }
-  const glyph = avatar?.kind === 'emoji' ? value : avatar?.fallbackText || Array.from(name)[0];
+  const glyph = avatar?.kind === 'emoji' && !botGroupPictureUrl(value) ? value : avatar?.fallbackText || Array.from(name)[0];
   if (!framed) return <Text style={{ color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body }}>{glyph}</Text>;
   return <View style={[styles.frame, { width: size, height: size, backgroundColor: colors.surfaceChip }]}>
     <Text style={{ color: colors.textPrimary, fontSize: Math.round(size / 2), lineHeight: Math.round(size * 0.7) }}>{glyph}</Text>

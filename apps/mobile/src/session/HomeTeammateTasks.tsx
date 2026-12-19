@@ -20,7 +20,10 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
+import { isNestedTaskActive, resolveSidebarActiveFill, useHomeActiveSelection } from './HomeActiveSelectionContext';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -29,9 +32,9 @@ import type {
 } from './teammateWorkspaceTasks';
 import type { RemoteSession } from './types';
 
-const MAX_NESTED_PREVIEW = 4;
-const MAX_NESTED_EXPANDED = 20;
-const TASK_ROW_MIN_HEIGHT = 44;
+const MAX_NESTED_PREVIEW = 3;
+const TASK_ROW_MIN_HEIGHT = 34;
+const TASK_SUMMARY_MIN_HEIGHT = 32;
 const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
@@ -148,37 +151,52 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   onOpenTask(session: RemoteSession): void;
 }) {
   const { t } = useTranslation();
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHomeActiveSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
   const tasks = summary.sidebarTasks;
   if (tasks.length === 0 || !expanded) return null;
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleTasks = tasks.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(tasks.length, MAX_NESTED_EXPANDED) - visibleTasks.length);
+  const visibleTasks = showAll ? tasks : tasks.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = tasks.length - visibleTasks.length;
   const canToggleMore = tasks.length > MAX_NESTED_PREVIEW;
 
   return (
     <View
       testID={`home.teammateTasks.${teammateKey}`}
-      style={[styles.nestedContainer, !lastPartner && styles.nestedDivider]}
+      style={[readingSurface, styles.nestedContainer, !lastPartner && styles.nestedDivider]}
     >
       {visibleTasks.map((item) => {
         const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+        const active = isNestedTaskActive(activeSelection, item.session);
         return (
           <Pressable
             key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
             accessibilityRole="button"
             accessibilityLabel={title}
+            accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
             onPress={() => onOpenTask(item.session)}
-            style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
+            style={({ pressed }) => [
+              styles.nestedRow,
+              activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+              active && { backgroundColor: activeFill },
+              pressed && mobileInteractionStyles.pressed,
+            ]}
             testID={`home.teammateTask.${item.session.id}`}
           >
             <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
             <Text
               numberOfLines={1}
-              style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
+              style={[
+                styles.taskTitle,
+                item.bucket === 'archived' && !active && styles.taskTitleDone,
+                active && styles.taskTitleActive,
+              ]}
             >
               {title}
             </Text>
@@ -233,38 +251,35 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   onOpenTask(session: RemoteSession): void;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHomeActiveSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
   if (entries.length === 0) return null;
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
-  const inboxCount = entries.filter((entry) => entry.item.bucket === 'inbox').length;
-  const workingCount = entries.filter((entry) => entry.item.bucket === 'working').length;
+  const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
   const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryParts: string[] = [];
-  if (inboxCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.inbox')} ${inboxCount}`);
-  }
-  if (workingCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.working')} ${workingCount}`);
-  }
   const summaryLabel =
-    summaryParts.length > 0
-      ? summaryParts.join(' · ')
-      : `${t('devices.list.menu.inbox.inbox')} ${entries.length}`;
+    workingCount > 0 && workingCount < entries.length
+      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
+      : workingCount > 0
+        ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
+        : t('devices.sessionImport.groupTasks', { count: entries.length });
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleEntries = entries.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(entries.length, MAX_NESTED_EXPANDED) - visibleEntries.length);
+  const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = entries.length - visibleEntries.length;
   const canToggleMore = entries.length > MAX_NESTED_PREVIEW;
 
   return (
-    <View testID="home.teammatesStripTasks" style={styles.stripTasksContainer}>
+    <View testID="home.teammatesStripTasks" style={[readingSurface, styles.stripTasksContainer]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
@@ -300,13 +315,20 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
           {visibleEntries.map((entry) => {
             const { item } = entry;
             const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+            const active = isNestedTaskActive(activeSelection, item.session);
             return (
               <Pressable
                 key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 accessibilityRole="button"
                 accessibilityLabel={`${entry.teammateName}, ${title}`}
+                accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                 onPress={() => onOpenTask(item.session)}
-                style={({ pressed }) => [styles.stripTaskRow, pressed && mobileInteractionStyles.pressed]}
+                style={({ pressed }) => [
+                  styles.stripTaskRow,
+                  activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+                  active && { backgroundColor: activeFill },
+                  pressed && mobileInteractionStyles.pressed,
+                ]}
                 testID={`home.teammatesStripTask.${item.session.id}`}
               >
                 <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
@@ -321,7 +343,11 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                 ) : null}
                 <Text
                   numberOfLines={1}
-                  style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
+                  style={[
+                    styles.taskTitle,
+                    item.bucket === 'archived' && !active && styles.taskTitleDone,
+                    active && styles.taskTitleActive,
+                  ]}
                 >
                   {title}
                 </Text>
@@ -377,7 +403,8 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.statusDone,
     },
     nestedContainer: {
-      marginLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
+      gap: spacing.xs,
+      paddingLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
       paddingRight: spacing.lg,
       paddingBottom: spacing.xs,
     },
@@ -399,6 +426,14 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.regular,
+    },
+    sidebarTaskRow: {
+      paddingHorizontal: spacing.sm,
+      marginHorizontal: -spacing.sm,
+    },
+    taskTitleActive: {
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     taskTitleDone: {
       color: colors.textSecondary,
@@ -426,7 +461,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.sm,
     },
     stripHeaderRow: {
-      minHeight: TASK_ROW_MIN_HEIGHT,
+      minHeight: TASK_SUMMARY_MIN_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,

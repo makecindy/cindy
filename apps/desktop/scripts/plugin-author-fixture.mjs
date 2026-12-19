@@ -148,10 +148,10 @@ export async function packAuthorFixture({ manifest, main, html, assets = {} }, t
     } }],
   });
   const { packGhostDir, FORGE_GUIDE, extractForgeGuideSection } = createRequire(import.meta.url)(packer);
-  for (const query of ['4.23', 'ui', 'mcp app', '交互页面']) {
+  for (const query of ['4.23', 'ui', 'mcp app', '交互页面', '交互视图', '插件交互视图']) {
     const section = extractForgeGuideSection(FORGE_GUIDE, query);
     assert.equal(section.ok, true, JSON.stringify(section));
-    assert.ok(section.text.startsWith('## 4.23 交互页面 MCP Apps'));
+    assert.equal(section.text.split('\n', 1)[0], '## 4.23 插件交互视图（交互页面，兼容 MCP Apps 标准，`mcpApps.ui`）');
   }
   const packed = await packGhostDir(dir, { sessionWorkdir: temporary });
   assert.equal(packed.ok, true, JSON.stringify(packed.ok ? {} : packed));

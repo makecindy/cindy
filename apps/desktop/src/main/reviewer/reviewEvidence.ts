@@ -42,12 +42,18 @@ import {
 import type { readStagedIndexIdentity } from '../git-review/indexIdentityReader.js';
 import type { readReviewSubmoduleIdentity } from './reviewSubmoduleIdentity.js';
 
+interface ManagedReviewFile {
+  absPath: string;
+  mimeType: string;
+  expectedRealPath?: string;
+}
+
 export interface ReviewEvidencePorts {
-  readDb(): DbClient['drizzle'];
+  readDb(sourceSessionId: string): DbClient['drizzle'];
   collectSessionImageUrls(content: unknown): string[];
   collectCindyMediaUrls(content: unknown): string[];
-  resolveImageCacheUrl(url: string): { absPath: string; mimeType: string };
-  resolveCindyMediaUrl(url: string): { absPath: string; mimeType: string };
+  resolveImageCacheUrl(url: string): ManagedReviewFile | Promise<ManagedReviewFile>;
+  resolveCindyMediaUrl(url: string): ManagedReviewFile | Promise<ManagedReviewFile>;
   readReviewData(sessionId: string): Promise<ReviewData>;
   readReviewBranchDiff(sessionId: string, baseRef: string | null): Promise<ReviewBranchDiffData>;
   readStagedIndexIdentity: typeof readStagedIndexIdentity;
@@ -363,7 +369,7 @@ async function readReviewVisibleRows(
   ports: ReviewEvidencePorts,
   sourceSessionId: string,
 ): Promise<ReviewVisibleRow[]> {
-  const db = ports.readDb();
+  const db = ports.readDb(sourceSessionId);
   const rows: ReviewVisibleRow[] = [];
   let cursor: { createdAt: number; id: string } | null = null;
 
@@ -505,13 +511,13 @@ async function resolveReviewArtifactPath(
   workingDir: string,
 ): Promise<(ResolvedReviewArtifactPath & { mimeType?: string }) | null> {
   try {
-    let candidate: { absPath: string; mimeType?: string; managed: boolean };
+    let candidate: { absPath: string; mimeType?: string; managed: boolean; expectedRealPath?: string };
     if (rawPath.startsWith('xdt-image://')) {
-      const resolved = ports.resolveImageCacheUrl(rawPath);
-      candidate = { absPath: resolved.absPath, mimeType: resolved.mimeType, managed: true };
+      const resolved = await ports.resolveImageCacheUrl(rawPath);
+      candidate = { ...resolved, managed: true };
     } else if (rawPath.startsWith('cindy-media://')) {
-      const resolved = ports.resolveCindyMediaUrl(rawPath);
-      candidate = { absPath: resolved.absPath, mimeType: resolved.mimeType, managed: true };
+      const resolved = await ports.resolveCindyMediaUrl(rawPath);
+      candidate = { ...resolved, managed: true };
     } else {
       if (rawPath.startsWith('clipboard://')) return null;
       candidate = {
@@ -522,6 +528,7 @@ async function resolveReviewArtifactPath(
       };
     }
     const realPath = await fs.realpath(candidate.absPath);
+    if (candidate.expectedRealPath && path.relative(candidate.expectedRealPath, realPath) !== '') return null;
     if (
       isReviewSensitiveCredentialPath(rawPath) ||
       isReviewSensitiveCredentialPath(candidate.absPath) ||
@@ -591,7 +598,7 @@ async function loadReviewEvidence(
     category?: ReviewAttachmentInput['category'];
     mimeType?: string;
     filePath?: string;
-    data?: Uint8Array;
+    inlineBase64?: string;
   }): Promise<void> => {
     const artifactKind = classifyReviewArtifact(params);
     if (artifactKind === 'pdf') {
@@ -733,7 +740,7 @@ async function loadReviewEvidence(
             label: attachmentLabel,
             category: attachment.category,
             mimeType: attachment.mimeType,
-            data: Buffer.from(attachment.base64, 'base64'),
+            inlineBase64: attachment.base64,
           });
         }
       }

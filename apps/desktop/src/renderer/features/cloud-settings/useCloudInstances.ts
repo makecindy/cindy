@@ -15,10 +15,8 @@ import { cloudBusyRetryAfterMs } from '../../../shared/cloudSettingsErrors';
 import { SETTLE_DELAYS_MS, useSettleUnknownByKey } from './useSettleUnknown';
 import { cloudRefusalKey } from './refusal';
 
-export type CloudInstancesApi = Pick<
-  CloudSettingsRendererApi,
-  'instanceList' | 'instanceInitialize' | 'instancePower'
-> & {
+export type CloudInstancesApi = Pick<CloudSettingsRendererApi, 'instanceList' | 'instancePower'> & {
+    instanceInitialize(input: { deviceId: string }): Promise<void>;
     onLoginCompleted?(cb: () => void): () => void;
   };
 export type PowerPending = { deviceId: string; action: 'wake' | 'sleep'; uncertain: boolean };

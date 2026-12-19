@@ -93,6 +93,7 @@ type ActiveRemoteCall = {
   uplinkQueue: Uint8Array[];
   uplinkQueuedBytes: number;
   uplinkInFlight: boolean;
+  uplinkIdleWaiters: Array<() => void>;
   uplinkFlushTimer: ReturnType<typeof setTimeout> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
   speechStreams: Map<string, SpeechStreamQueue>;
@@ -133,69 +134,110 @@ function extractErrorDetails(error: unknown): { code: string; message: string } 
   return { code, message };
 }
 
+const STRUCTURED_BRACKET_RE = /^\[([A-Z][A-Z0-9_]*)\](?:\s+(.*))?$/;
+const STRUCTURED_TAG_RE = /^([A-Z][A-Z0-9_]*):\s*(.*)$/;
+const STRUCTURED_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+const UNSUPPORTED_HOST_TOKENS = new Set([
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'VOICE_CALL_UNAVAILABLE',
+]);
+const BUSY_TOKENS = new Set(['VOICE_CONVERSATION_BUSY', 'busy']);
+const QUOTA_EXCEEDED_TOKENS = new Set(['VOICE_QUOTA_EXCEEDED', 'quota_exceeded']);
+const GUIDE_OUTDATED_TOKENS = new Set([
+  'VOICE_REALTIME_GUIDE_OUTDATED',
+  'realtime_guide_outdated',
+]);
+const MODEL_UNAVAILABLE_TOKENS = new Set([
+  'VOICE_MODEL_UNAVAILABLE',
+  'model_unavailable',
+  'realtime_model_unavailable',
+  'speech_format_unsupported',
+]);
+const CALL_ENDED_TOKENS = new Set(['VOICE_CALL_ENDED', 'call_ended']);
+const HOST_OFFLINE_TOKENS = new Set([
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'REMOTE_DISABLED',
+  'DEVICE_LINK_REMOTE_DISABLED',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'NOT_CONNECTED',
+  'LINK_NOT_OPEN',
+  'PEER_UNAVAILABLE',
+  'PEER_OFFLINE',
+  'STANDBY',
+  'DEVICE_LINK_NOT_CONNECTED',
+]);
+
+function parseStructuredErrorTokens(code: string, message: string): Set<string> {
+  const tokens = new Set<string>();
+  const trimmedCode = code.trim();
+  if (trimmedCode) tokens.add(trimmedCode);
+
+  let remainder = message.trim();
+  for (let depth = 0; depth < 3 && remainder; depth += 1) {
+    if (STRUCTURED_TOKEN_RE.test(remainder)) {
+      tokens.add(remainder);
+      break;
+    }
+    const bracketMatch = STRUCTURED_BRACKET_RE.exec(remainder);
+    if (bracketMatch) {
+      tokens.add(bracketMatch[1]!);
+      remainder = (bracketMatch[2] ?? '').trim();
+      continue;
+    }
+    const tagMatch = STRUCTURED_TAG_RE.exec(remainder);
+    if (tagMatch) {
+      tokens.add(tagMatch[1]!);
+      remainder = (tagMatch[2] ?? '').trim();
+      continue;
+    }
+    break;
+  }
+  return tokens;
+}
+
+function hasAnyToken(tokens: ReadonlySet<string>, candidates: ReadonlySet<string>): boolean {
+  for (const candidate of candidates) {
+    if (tokens.has(candidate)) return true;
+  }
+  return false;
+}
+
 function classifyRemoteError(error: unknown, isOrdinarySession = false): ClassifiedRemoteError {
   if (error instanceof RemoteVoiceInvokeError) return error.kind;
   const { code, message } = extractErrorDetails(error);
+  const tokens = parseStructuredErrorTokens(code, message);
   if (
-    code === 'CHANNEL_NOT_ALLOWED' ||
-    message.includes('CHANNEL_NOT_ALLOWED') ||
-    message.includes('VOICE_CALL_UNAVAILABLE') ||
-    (isOrdinarySession && message.includes('invalid_request'))
+    hasAnyToken(tokens, UNSUPPORTED_HOST_TOKENS) ||
+    (isOrdinarySession && tokens.has('invalid_request'))
   ) {
     return 'remote_unsupported_host';
   }
-  if (
-    code === 'VOICE_CONVERSATION_BUSY' ||
-    message.includes('VOICE_CONVERSATION_BUSY') ||
-    message.includes('busy')
-  ) {
+  if (hasAnyToken(tokens, BUSY_TOKENS)) {
     return 'busy';
   }
-  if (
-    code === 'VOICE_QUOTA_EXCEEDED' ||
-    message.includes('VOICE_QUOTA_EXCEEDED') ||
-    message.includes('quota_exceeded')
-  ) {
+  if (hasAnyToken(tokens, QUOTA_EXCEEDED_TOKENS)) {
     return 'quota_exceeded';
   }
-  if (
-    code === 'VOICE_REALTIME_GUIDE_OUTDATED' ||
-    message.includes('VOICE_REALTIME_GUIDE_OUTDATED') ||
-    message.includes('realtime_guide_outdated')
-  ) {
+  if (hasAnyToken(tokens, GUIDE_OUTDATED_TOKENS)) {
     return 'realtime_guide_outdated';
   }
-  if (
-    code === 'VOICE_MODEL_UNAVAILABLE' ||
-    message.includes('VOICE_MODEL_UNAVAILABLE') ||
-    message.includes('model_unavailable') ||
-    message.includes('speech_format_unsupported')
-  ) {
+  if (hasAnyToken(tokens, MODEL_UNAVAILABLE_TOKENS)) {
     return 'remote_model_unavailable';
   }
-  if (message.includes('VOICE_CALL_ENDED') || message.includes('call_ended')) {
+  if (hasAnyToken(tokens, CALL_ENDED_TOKENS)) {
     return 'call_ended';
   }
-  if (message.includes('invalid_companion')) {
+  if (tokens.has('invalid_companion')) {
     return 'invalid_companion';
   }
-  if (message.includes('invalid_session')) {
+  if (tokens.has('invalid_session')) {
     return 'invalid_session';
   }
-  if (
-    code === 'DEVICE_OFFLINE' ||
-    code === 'REMOTE_DISABLED' ||
-    code === 'ACCESS_REVOKED' ||
-    code === 'NOT_CONNECTED' ||
-    code === 'LINK_NOT_OPEN' ||
-    code === 'PEER_UNAVAILABLE' ||
-    code === 'PEER_OFFLINE' ||
-    code === 'STANDBY' ||
-    message.includes('DEVICE_OFFLINE') ||
-    message.includes('REMOTE_DISABLED') ||
-    message.includes('ACCESS_REVOKED') ||
-    message.includes('DEVICE_LINK_NOT_CONNECTED')
-  ) {
+  if (hasAnyToken(tokens, HOST_OFFLINE_TOKENS)) {
     return 'remote_host_offline';
   }
   return 'connection';
@@ -227,6 +269,11 @@ function mergeArrayBuffers(chunks: readonly ArrayBuffer[]): ArrayBuffer {
 
 function wakeStream(stream: SpeechStreamQueue): void {
   const waiters = stream.waiters.splice(0);
+  for (const wake of waiters) wake();
+}
+
+function wakeUplinkWaiters(call: ActiveRemoteCall): void {
+  const waiters = call.uplinkIdleWaiters.splice(0);
   for (const wake of waiters) wake();
 }
 
@@ -286,6 +333,7 @@ export class DesktopRemoteVoiceClient {
       uplinkQueue: [],
       uplinkQueuedBytes: 0,
       uplinkInFlight: false,
+      uplinkIdleWaiters: [],
       uplinkFlushTimer: null,
       pingTimer: null,
       speechStreams: new Map(),
@@ -606,8 +654,10 @@ export class DesktopRemoteVoiceClient {
         const kind = classifyRemoteError(error);
         if (kind === 'remote_host_offline') {
           this.failActiveCall(call, 'host_offline', false);
-        } else {
+        } else if (kind === 'call_ended') {
           this.failActiveCall(call, 'connection', false);
+        } else {
+          this.failActiveCall(call, 'connection', call.started);
         }
         return;
       }
@@ -733,11 +783,11 @@ export class DesktopRemoteVoiceClient {
   }
 
   private async flushUplink(call: ActiveRemoteCall, force = false): Promise<void> {
-    if (call.uplinkInFlight) {
-      if (!force) return;
-      while (call.uplinkInFlight && this.call === call && !call.ended) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+    while (call.uplinkInFlight) {
+      if (!force || this.call !== call || call.ended) return;
+      await new Promise<void>((resolve) => {
+        call.uplinkIdleWaiters.push(resolve);
+      });
     }
     this.clearUplinkFlushTimer(call);
     if (
@@ -813,6 +863,7 @@ export class DesktopRemoteVoiceClient {
       }
     } finally {
       call.uplinkInFlight = false;
+      wakeUplinkWaiters(call);
     }
   }
 
@@ -1010,6 +1061,7 @@ export class DesktopRemoteVoiceClient {
       call.pingTimer = null;
     }
     this.clearUplink(call);
+    wakeUplinkWaiters(call);
     this.detachAudioGate(call);
     this.clearSpeechStreams(call);
     call.unsubEvent?.();

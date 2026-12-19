@@ -11,6 +11,13 @@ export const persistUserMessage = createImUserMessagePersistence({
   enqueueDurableWrite: (_sessionId, ...args) => enqueueDurableWrite(...args),
 });
 
+export async function persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void> {
+  const clientId = createId();
+  await enqueueDurableWrite('im-dispatch-error', async () => {
+    await createMessage(sessionId, { clientId, role: 'error', content: { ...content, diagnosticOnly: true } });
+  });
+}
+
 export async function persistChannelDeliveryFailure(sessionId: string, text: string): Promise<void> {
   await enqueueDurableWrite('im-delivery-unconfirmed', async () => {
     await createMessage(sessionId, { clientId: createId(), role: 'assistant', content: text,

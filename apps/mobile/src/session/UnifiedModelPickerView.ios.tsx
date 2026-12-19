@@ -11,6 +11,7 @@ import {
   Image,
   Menu,
   Picker,
+  ProgressView,
   RNHostView,
   ScrollView,
   Section as MenuSection,
@@ -30,6 +31,7 @@ import {
   background,
   buttonStyle,
   contentShape,
+  controlSize,
   disabled,
   shapes,
   font,
@@ -235,6 +237,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed,
   showQuota,
   busy,
+  selecting,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -247,6 +250,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed: boolean;
   showQuota: boolean;
   busy: boolean;
+  selecting: boolean;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -255,12 +259,13 @@ const IosModelRow = memo(function IosModelRow({
   t: TFunction;
 }) {
   const quick = rowQuick?.optionsOf(row) ?? null;
+  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
     : "";
   const quota = showQuota ? row.quotaLabel : null;
-  const hasDetails = !!(origin || row.sourceUnavailableReason || quota);
+  const hasDetails = !!(origin || notice || quota);
   const parts = quick
     ? row.effortLabel
       ? { text: row.effortLabel, fast: row.config.fast }
@@ -272,7 +277,7 @@ const IosModelRow = memo(function IosModelRow({
     row.entry.displayName,
     mobileAgentLabel(row.config.agent),
     row.subtitle,
-    row.sourceUnavailableReason,
+    notice,
     row.quotaLabel,
   ].filter(Boolean).join(", ");
   const trailingContent = quick ? (
@@ -383,7 +388,7 @@ const IosModelRow = memo(function IosModelRow({
                     {origin}
                   </Text>
                 ) : null}
-                {row.sourceUnavailableReason ? (
+                {notice ? (
                   <Text
                     modifiers={[
                       font({ textStyle: "caption" }),
@@ -392,7 +397,7 @@ const IosModelRow = memo(function IosModelRow({
                       multilineTextAlignment("leading"),
                     ]}
                   >
-                    {row.sourceUnavailableReason}
+                    {notice}
                   </Text>
                 ) : null}
                 {quota ? (
@@ -402,7 +407,9 @@ const IosModelRow = memo(function IosModelRow({
             ) : null}
           </VStack>
           <Spacer />
-          {row.selected ? (
+          {selecting ? (
+            <ProgressView testID={`${testID}.selecting`} modifiers={[accessibilityLabel(t("models.picker.loadingDefault"))]} />
+          ) : row.selected ? (
             <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
           ) : null}
         </HStack>
@@ -490,6 +497,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded,
   onToggleQuota,
   busy,
+  selectingModelKey,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -502,6 +510,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded: boolean;
   onToggleQuota(groupKey: string): void;
   busy: boolean;
+  selectingModelKey?: string;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -640,6 +649,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
           mixed={mixed}
           showQuota={showRowQuota}
           busy={busy}
+          selecting={selectingModelKey === row.key}
           testIDPrefix={testIDPrefix}
           rowQuick={rowQuick}
           onSelect={onSelect}
@@ -1025,6 +1035,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     accessibility: string;
     selected: boolean;
     disabled: boolean;
+    busy?: boolean;
     onPress(): void;
     trailing?: ReactNode;
     testID: string;
@@ -1059,7 +1070,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             {row.details}
           </VStack>
           <Spacer />
-          {row.selected ? (
+          {row.busy ? (
+            <ProgressView modifiers={[controlSize("small")]} />
+          ) : row.selected ? (
             <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
           ) : null}
         </HStack>
@@ -1102,6 +1115,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy || row.disabled,
+      busy: p.selectingModelKey === `pluginEngine:${row.key}`,
       onPress: () => p.pluginEngines?.onSelect(row),
       trailing: onQuickEffort ? (
         <Menu
@@ -1200,6 +1214,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy,
+      busy: p.selectingModelKey === `modelGroup:${row.id}`,
       onPress: () => p.modelGroups?.onSelect(row.id),
       trailing: effortMenu ? (
         <Menu
@@ -1364,6 +1379,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           quotaExpanded={quotaOpen === group.key}
           onToggleQuota={toggleQuotaOpen}
           busy={p.busy}
+          selectingModelKey={p.selectingModelKey}
           testIDPrefix={p.testID}
           rowQuick={p.rowQuick}
           onSelect={p.onSelect}
@@ -1425,6 +1441,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                   mixed={mixed}
                   showQuota={showRowQuota}
                   busy={p.busy}
+                  selecting={p.selectingModelKey === item.row.key}
                   testIDPrefix={p.testID}
                   rowQuick={p.rowQuick}
                   onSelect={p.onSelect}
@@ -1438,13 +1455,19 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
   const plainRow = [listRowBackground("transparent"), listRowSeparator("hidden"), listRowInsets({ top: 0, bottom: 0, leading: 4, trailing: 4 })];
+  const failureNotice = p.error ? (
+    <Section>
+      <NativeErrorNotice message={p.error} />
+      {p.errorDisclosure ? (
+        <Button onPress={p.errorDisclosure.onPress} testID="picker.errorDetails">
+          <Text>{p.errorDisclosure.label}</Text>
+        </Button>
+      ) : null}
+    </Section>
+  ) : null;
   const listContent = (
     <>
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {p.warningNotice ? (
         <Section>
           <Text
@@ -1465,6 +1488,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibility: [p.fallbackOption.title, p.fallbackOption.subtitle].filter(Boolean).join(", "),
             selected: p.fallbackOption.selected,
             disabled: p.busy,
+            busy: p.selectingModelKey === "fallback",
             onPress: p.fallbackOption.onSelect,
           })}
         </Section>
@@ -1685,6 +1709,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     Platform.OS === "ios" &&
     Number.parseInt(String(Platform.Version ?? ""), 10) >= 18;
   const [formResetEpoch, setFormResetEpoch] = useState(0);
+  useEffect(() => {
+    if (p.visible && p.error && !p.errorDisclosure?.expanded) setFormResetEpoch(value => value + 1);
+  }, [p.visible, p.error, p.errorDisclosure?.expanded]);
   const scrolledAwayRef = useRef(Boolean(initialScrollTargetId));
   const baselineOffsetYRef = useRef<number | null>(null);
   const scrollViewKey = searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`;
@@ -1768,11 +1795,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         scrollModifiers,
       }}
     >
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {page === "harness" && options && config ? (
         <>
           <Section>

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
-import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import { familyLogo, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   allModelsDiffer,
@@ -14,6 +14,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { sharedSubscription } from '../sharedSubscriptions';
 import { codexSource, pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
@@ -974,7 +975,7 @@ describe('plugin engine menubar and widget projection', () => {
     expect(view.manage[0]?.title).toBe('主力订阅');
     expect(view.details.openai).toMatchObject({
       title: '主力订阅',
-      actionLabel: 'Start a task with 主力订阅',
+      actionLabel: 'Start a session with 主力订阅',
     });
     expect(view.details.openai.facts).toContainEqual(expect.objectContaining({ value: 'pricky@gmail.com' }));
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.name).toBe('主力订阅');
@@ -1033,8 +1034,12 @@ describe('plugin engine menubar and widget projection', () => {
       title: 'Antigravity · grok-bot',
       plan: 'Claude & GPT',
       rings: [
-        { fraction: 0.92, color: 'fill' },
-        { fraction: 1, color: 'ink3' },
+        { fraction: 0.92, color: 'ink' },
+        { fraction: 1, color: 'ink2' },
+      ],
+      legend: [
+        { label: 'Weekly 92%', color: 'ink' },
+        { label: '5-hour 100%', color: 'ink2' },
       ],
     });
 
@@ -1134,6 +1139,14 @@ describe('plugin engine menubar and widget projection', () => {
       detail: expect.objectContaining({
         plan: 'Google AI Ultra · Gemini',
         bigValue: '95',
+        rings: [
+          { fraction: 0.95, color: 'ink' },
+          { fraction: 0.98, color: 'ink2' },
+        ],
+        legend: [
+          { label: locale === 'en' ? 'Weekly 95%' : '本周 95%', color: 'ink' },
+          { label: locale === 'en' ? '5-hour 98%' : '5 小时 98%', color: 'ink2' },
+        ],
       }),
     });
 
@@ -1254,6 +1267,32 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
+  it('counts all authorized OpenAI accounts once in a merged provider and keeps the standalone share representative', () => {
+    const local = [10, 20, 30, 40].map((remaining, index) =>
+      pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
+    const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const shared = sharedSubscription({
+      shareId: 'one', memberId: 'member', providerId: 'openai', providerLabel: 'OpenAI',
+      deviceName: 'Cindy', hostDeviceId: 'remote', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: true, accounts: [
+        ...[95, 96, 97, 98, 99].map(n => account(n)), account(100, NOW), { ...account(100), state: 'offline' },
+      ] },
+    }, NOW)!;
+    const received = member('openai', undefined, { agentDeviceId: shared.id });
+    const view = routed([...local, shared], [{
+      kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
+    }]);
+    expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
+    expect(view.sources.find(source => source.id === shared.id)?.value).toBe('99');
+    expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
+  });
+
   it('keeps Qianfan visible without counting it in merged or custom routes', () => {
     const mimo = codex('mixed', 20, { providerId: 'mixed', family: 'mimo-token-plan', brand: 'MiMo' });
     const qianfan = codex('qianfan-personal:mixed', 95, {
@@ -1270,6 +1309,8 @@ describe('buildMenubarView routing tree', () => {
     const view = routed([mimo, qianfan, other], routes);
     expect(view.sources).toContainEqual(expect.objectContaining({ id: qianfan.id, value: '5' }));
     expect(view.routing!.nodes[`a:${qianfan.id}`]?.cell.value).toBe('5');
+    const snapshot = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', [mimo, qianfan, other]);
+    expect(JSON.stringify(snapshot)).not.toContain(qianfan.id);
     for (const id of ['m:team', 'r:daily', 'r:daily/c:0']) {
       expect(baseline.nodes[id]).toBeDefined();
       expect(view.routing!.nodes[id]).toEqual(baseline.nodes[id]);
@@ -1301,6 +1342,53 @@ describe('buildMenubarView routing tree', () => {
     ]);
     for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
+  });
+
+  it('shares the selected top layer with widgets, island and lowest status without losing flat account readings', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'smart', name: 'Daily', sources: [
+      { model: fable, name: 'Anthropic', logoSvg: '', members: [member('anthropic', 'sub2')] },
+    ] };
+    const view = (routingScope?: MenubarSettings['routingScope']) =>
+      routed([...anthropicPool, cindyBalance()], [anthropicRoute, smart], { order: ['anthropic', 'anthropic:account:sub2', 'cindy'], routingScope });
+    const providers = view();
+    const mobile = buildUsageWidgetSnapshot(providers, NOW, () => null)!;
+    expect(mobile.sources.map(source => source.value)).toEqual(['0', '92', '$12.00']);
+    expect(mobile.routing).toMatchObject({
+      defaultScope: 'merged', allModelsLabel: 'All models',
+      scopes: [
+        { id: 'merged', label: 'Providers', sources: [
+          { name: 'Anthropic', value: '46', accountCount: 2, children: [
+            { sourceId: 'anthropic', value: '0' }, { sourceId: 'anthropic:account:sub2', value: '92' },
+          ] },
+          { kind: 'balance' },
+        ] },
+        { id: 'routes', sources: [{ name: 'Daily', logo: 'route', value: '92' }, { kind: 'balance' }] },
+      ],
+    });
+    expect(providers.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(providers).map(item => [item.text, item.lowest])).toEqual([['46%', true], ['$12.00', false]]);
+    const routes = view('routes');
+    expect(buildAgentIslandQuota(routes).map(item => item.text)).toEqual(['92%', '$12.00']);
+    const mac = buildUsageWidgetSnapshot(routes, NOW, () => null, undefined, 'desktop')!;
+    expect(mac.routing?.scopes.map(scope => scope.id)).toEqual(['routes']);
+    expect(mac.routing?.scopes[0]?.sources[0]).not.toHaveProperty('children');
+    expect(buildUsageWidgetSnapshot(view('all'), NOW, () => null, undefined, 'desktop')!.routing).toBeUndefined();
+    expect(buildAgentIslandQuota(view('all')).map(item => item.text)).toEqual(['0%', '92%', '$12.00']);
+  });
+
+  it('falls back to measured providers when the preferred smart route has no quota', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'missing', name: 'Daily', sources: [
+      { model: fable, name: 'Unavailable', logoSvg: '', members: [member('missing')] },
+    ] };
+    const view = routed(anthropicPool, [anthropicRoute, smart], { routingScope: 'routes' });
+    expect(view.routing?.defaultScope).toBe('routes');
+    expect(view.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(view).map(item => item.text)).toEqual(['46%']);
+    for (const target of ['desktop', 'mobile'] as const) {
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target)?.routing).toMatchObject({
+        defaultScope: 'merged', scopes: [{ id: 'merged', sources: [{ name: 'Anthropic', value: '46' }] }],
+      });
+    }
   });
 
   it('judges the quota alert on top-level scopes and omits redundant pills on drilled-in layers', () => {
@@ -1376,9 +1464,9 @@ describe('buildMenubarView routing tree', () => {
       ['Gone · Signed out', 'Gone', null, 'No reading'],
     ]);
     expect(routing.nodes['r:daily']).toMatchObject({
-      cell: { value: '96', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
+      cell: { value: '92', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
       subtitle: '3 models',
-      headlinePrimary: 'Daily driver has 96% left.',
+      headlinePrimary: 'Daily driver has 92% left.',
     });
     expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
   });
@@ -1697,13 +1785,13 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:' + providerId]);
     const provider = routing.nodes['m:auto:anthropic'];
-    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 22, resetsAtMs: NOW + 14 * HOUR });
+    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 21, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
     expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '80', when: '4d' } });
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota refills soon, so use it freely.',
       headlineAlert: true,
-      headlineExpiringPercent: 22,
+      headlineExpiringPercent: 21,
       headlineExpiringBadge: '1 to use freely',
     });
     expect(provider.headlineExpiringBadge).toBe('1 to use freely');
@@ -2095,14 +2183,14 @@ describe('buildMenubarView routing tree', () => {
     const routing = routed(accounts, [anthropicRoute]).routing!;
     const merged = routing.nodes['m:auto:anthropic'];
     expect(merged.cell).toMatchObject({
-      value: '96',
-      fill: 0.96,
-      expiringPercent: 16,
+      value: '93',
+      fill: 0.93,
+      expiringPercent: 27,
       when: '12h',
       whenLevel: 'warn',
       unusedAtReset: true,
     });
-    expect(merged.headlineExpiringPercent).toBe(16);
+    expect(merged.headlineExpiringPercent).toBe(27);
     expect(routing.nodes[merged.childIds[1]!].cell.expiringPercent).toBe(80);
   });
 
@@ -2181,6 +2269,12 @@ describe('buildMenubarView routing tree', () => {
       whenLevel: 'normal',
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
+    for (const target of ['desktop', 'mobile'] as const) {
+      const snapshot = buildUsageWidgetSnapshot(allView, NOW, () => null, undefined, target);
+      expect(snapshot?.routing?.scopes[0]?.sources).toMatchObject([
+        { value: '0', fill: 0, cycleFill: 0.7, resetsAtMs: NOW + HOUR, accountCount: 2 },
+      ]);
+    }
     expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
     expect(allView.quotaVerdict).toEqual({ text: 'anthropic resets in 1 hour', level: 'normal', detail: null, count: '2 accounts' });
     expect(allView.sources.map(({ fill, cycleFill, low }) => [fill, cycleFill, low])).toEqual([[0, 0.8, undefined], [0, 0.6, undefined]]);
@@ -2242,6 +2336,230 @@ describe('buildMenubarView routing tree', () => {
     });
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell.cycleFill).toBeUndefined();
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
+  });
+
+  it('keeps the Anthropic mark on merged Anthropic routes when lending Antigravity accounts are lifted or sorted first', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:antigravity';
+    const anthropicLogo = logoForKind('anthropic', 'Anthropic');
+    const googleLogo = logoForKind('google', 'Google Gemini');
+    const claudeWindow = {
+      kind: 'week' as const,
+      label: 'Claude and GPT models · weekly',
+      displayLabel: 'Claude and GPT models · weekly',
+      models: ['claude-opus-4-6'],
+      usedPercent: 92,
+      resetsAtMs: NOW + 8 * HOUR,
+      windowMinutes: 10_080,
+    };
+    const geminiWindow = {
+      kind: 'week' as const,
+      label: 'Gemini Models · weekly',
+      displayLabel: 'Gemini Models · weekly',
+      models: ['gemini-4-neon'],
+      usedPercent: 25,
+      resetsAtMs: NOW + 3 * DAY,
+      windowMinutes: 10_080,
+    };
+    const agyAccount = (suffix: string): MenubarSubscriptionInput => ({
+      ...codex(`${agyProviderId}:account:${suffix}`, 0),
+      providerId: agyProviderId,
+      family: 'plugin',
+      logoSvg: googleLogo,
+      brand: 'Google Gemini',
+      account: `${suffix}@example.com`,
+      pooled: true,
+      windows: [geminiWindow, claudeWindow],
+    });
+    const agyA = agyAccount('a');
+    const agyB = agyAccount('b');
+    const anthropicPayg: MenubarSourceInput = {
+      kind: 'payg',
+      id: 'anthropic',
+      providerId: 'anthropic',
+      logoSvg: anthropicLogo,
+      name: 'Anthropic',
+      billing: 'api',
+    };
+    const anthropicSub = codex('anthropic', 40, {
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: anthropicLogo,
+      brand: 'Claude',
+    });
+
+    const autoConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [
+            { providerId: 'anthropic' },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: agyProviderId }],
+        },
+      ],
+      routes: [
+        {
+          id: 'src:auto:anthropic:opus',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6' },
+          candidates: [
+            { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, model: 'claude-opus-4-6' },
+          ],
+        },
+        {
+          id: 'daily',
+          name: 'Daily',
+          strategy: 'expiring' as const,
+          candidates: [
+            {
+              agentKind: 'cc' as const,
+              providerId: 'anthropic',
+              model: 'claude-opus-4-6',
+              merged: { id: 'auto:anthropic', model: 'claude-opus-4-6' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const liftedRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicPayg],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const liftedView = routed([agyA, agyB, anthropicPayg], liftedRoutes);
+    const liftedAnthropic = liftedView.routing!.nodes['m:auto:anthropic'];
+    expect(liftedAnthropic.cell.logoSvg).toBe(anthropicLogo);
+    expect(liftedAnthropic.cell.accountCount).toBe(2);
+    expect(liftedAnthropic.childIds.map((childId) => liftedView.routing!.nodes[childId].cell.logoSvg)).toEqual([
+      googleLogo,
+      googleLogo,
+    ]);
+    expect(liftedView.routing!.nodes['m:auto:antigravity'].cell.logoSvg).toBe(googleLogo);
+    expect(liftedView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const agyOnlyRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const agyOnlyView = routed([agyA, agyB], agyOnlyRoutes);
+    expect(agyOnlyView.routing!.nodes['m:auto:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(agyOnlyView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const singleLendingRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const singleLendingView = routed([agyA], singleLendingRoutes);
+    expect(singleLendingView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const hiddenOwnerRoutes = menubarRouteInputs({
+      sourceRoutes: [
+        { ...autoConfig.sourceRoutes[0], hidden: true as const },
+      ],
+      routes: autoConfig.routes,
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const hiddenOwnerView = routed([agyA, agyB], hiddenOwnerRoutes);
+    expect(hiddenOwnerView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const multiRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicSub],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const multiView = routed([agyA, agyB, anthropicSub], multiRoutes);
+    expect(multiView.routing!.nodes['m:auto:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(multiView.routing!.nodes[`m:auto:anthropic/s:${agyProviderId}`].cell.logoSvg).toBe(googleLogo);
+    expect(multiView.routing!.nodes['m:auto:anthropic/s:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(multiView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualConfig = {
+      sourceRoutes: [
+        {
+          id: 'manual:claude-pool',
+          name: 'Claude Pool',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'anthropic' },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+      ],
+      routes: [
+        {
+          id: 'src:manual:claude-pool:opus',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring' as const,
+          parent: { id: 'manual:claude-pool', name: 'Claude Pool', model: 'claude-opus-4-6' },
+          candidates: [
+            { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, model: 'claude-opus-4-6' },
+          ],
+        },
+      ],
+    };
+    const manualRoutes = menubarRouteInputs(manualConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicPayg],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualView = routed([agyA, agyB, anthropicPayg], manualRoutes);
+    expect(manualView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualSortedRoutes = menubarRouteInputs(manualConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicSub],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualSortedView = routed([agyA, agyB, anthropicSub], manualSortedRoutes);
+    expect(manualSortedView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualPrimaryOffRoutes = menubarRouteInputs({
+      sourceRoutes: [
+        {
+          id: 'manual:claude-pool',
+          name: 'Claude Pool',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'anthropic', off: true as const },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+      ],
+      routes: manualConfig.routes,
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualPrimaryOffView = routed([agyA, agyB], manualPrimaryOffRoutes);
+    expect(manualPrimaryOffView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
   });
 });
 

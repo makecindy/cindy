@@ -9,7 +9,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
+import { isDeviceLinkPermissionDeniedError } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -91,6 +97,12 @@ export function resolveMobileDownloadUrl(websiteUrl: string): string | null {
   return website ? new URL('/download/', website).href : null;
 }
 
+async function renderDownloadQr(downloadUrl: string): Promise<string> {
+  const canvas = document.createElement('canvas');
+  canvas.getContext('2d', { willReadFrequently: true });
+  return QRCode.toDataURL(canvas, downloadUrl, { margin: 2, width: 234 });
+}
+
 function getQrDataUrl(downloadUrl: string): Promise<string> {
   const cached = qrDataUrlCache.get(downloadUrl);
   if (cached) return Promise.resolve(cached);
@@ -98,10 +110,7 @@ function getQrDataUrl(downloadUrl: string): Promise<string> {
   const pending = qrDataUrlPromises.get(downloadUrl);
   if (pending) return pending;
 
-  const promise = QRCode.toDataURL(downloadUrl, {
-    margin: 2,
-    width: 234,
-  })
+  const promise = renderDownloadQr(downloadUrl)
     .then((dataUrl) => {
       qrDataUrlCache.set(downloadUrl, dataUrl);
       qrDataUrlPromises.delete(downloadUrl);
@@ -151,6 +160,8 @@ export function MobileDownloadDialog({
   const remoteActionRef = useRef<HTMLButtonElement>(null);
   const closeActionRef = useRef<HTMLButtonElement>(null);
   const refreshRemoteRef = useRef<(() => void) | null>(null);
+  const permissionDeniedRef = useRef(false);
+  const statusRevisionRef = useRef(0);
   const skipNextOpenRefreshRef = useRef(false);
   const openHandledRef = useRef(false);
   const websiteUrl = window.electronAPI.clientEndpoints.websiteUrl;
@@ -219,6 +230,8 @@ export function MobileDownloadDialog({
 
   useEffect(() => {
     if (!remoteAvailable) {
+      permissionDeniedRef.current = false;
+      statusRevisionRef.current += 1;
       setRemoteSnapshot(null);
       setRemoteStatusError(false);
       return;
@@ -226,24 +239,56 @@ export function MobileDownloadDialog({
 
     let active = true;
     let refreshGeneration = 0;
+    permissionDeniedRef.current = false;
+    statusRevisionRef.current += 1;
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      statusRevisionRef.current += 1;
+      permissionDeniedRef.current = false;
+    });
     const refreshRemoteSnapshot = async () => {
       refreshGeneration += 1;
       const generation = refreshGeneration;
+      const statusRevAtStart = statusRevisionRef.current;
+      const ownerAtStart = getDataOwnerGeneration();
+      const isCurrentRefresh = () =>
+        active &&
+        generation === refreshGeneration &&
+        statusRevAtStart === statusRevisionRef.current &&
+        isDataOwnerGenerationCurrent(ownerAtStart);
       try {
         const state = await window.electronAPI.deviceLink.getState();
-        let devices: DeviceLinkDeviceView[] | null = null;
-        try {
-          devices = (await window.electronAPI.deviceLink.listDevices()).devices;
-        } catch {
+        if (!isCurrentRefresh()) return;
+        if (state.linkStatus === 'stopped') {
+          setRemoteSnapshot({
+            enabled: state.remoteControlEnabled,
+            devices: null,
+          });
+          setRemoteStatusError(false);
+          return;
         }
-        if (!active || generation !== refreshGeneration) return;
+        let devices: DeviceLinkDeviceView[] | null = null;
+        let permissionDeniedThisRead = false;
+        if (!permissionDeniedRef.current) {
+          try {
+            devices = (await window.electronAPI.deviceLink.listDevices()).devices;
+          } catch (err) {
+            if (!isCurrentRefresh()) return;
+            if (isDeviceLinkPermissionDeniedError(err)) {
+              permissionDeniedRef.current = true;
+              permissionDeniedThisRead = true;
+            }
+          }
+        }
+        if (!isCurrentRefresh()) return;
         setRemoteSnapshot((previous) => ({
           enabled: state.remoteControlEnabled,
-          devices: devices ?? previous?.devices ?? null,
+          devices: permissionDeniedThisRead || permissionDeniedRef.current
+            ? null
+            : (devices ?? previous?.devices ?? null),
         }));
         setRemoteStatusError(false);
       } catch {
-        if (!active || generation !== refreshGeneration) return;
+        if (!isCurrentRefresh()) return;
         setRemoteStatusError(true);
       }
     };
@@ -257,6 +302,7 @@ export function MobileDownloadDialog({
     return () => {
       active = false;
       refreshGeneration += 1;
+      offOwner();
       refreshRemoteRef.current = null;
     };
   }, [remoteAvailable]);
@@ -266,7 +312,11 @@ export function MobileDownloadDialog({
 
     const refresh = () => refreshRemoteRef.current?.();
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged(refresh);
-    const offStatus = window.electronAPI.deviceLink.onStatusChanged(refresh);
+    const offStatus = window.electronAPI.deviceLink.onStatusChanged((p?: { status?: string }) => {
+      statusRevisionRef.current += 1;
+      if (p?.status !== 'stopped') permissionDeniedRef.current = false;
+      refresh();
+    });
     const offConnectionIssue = window.electronAPI.deviceLink.onConnectionIssue(refresh);
     return () => {
       offPresence();
@@ -290,6 +340,8 @@ export function MobileDownloadDialog({
       skipNextOpenRefreshRef.current = false;
       return;
     }
+    statusRevisionRef.current += 1;
+    permissionDeniedRef.current = false;
     refreshRemoteRef.current?.();
   }, [open, remoteAvailable, qrError, downloadUrl]);
 

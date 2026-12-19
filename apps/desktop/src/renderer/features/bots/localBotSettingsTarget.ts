@@ -61,7 +61,8 @@ async function loadSharedCatalog(
   const maker = window.electronAPI.maker;
   const mcpResult = await maker.listCustomMcpServers({
     agentKind: session.runtimePending?.profile.agentKind ?? session.runtimeEffective?.agentKind ?? dbToMakerEngineKind(session.agentKind),
-    botSessionId, modelChain,
+    botSessionId,
+    ...(modelChain.length ? { modelChain } : {}),
   });
   const agentKind = mcpResult.agentKind;
   if (!isCurrent() || !agentKind) return {};
@@ -106,9 +107,9 @@ async function loadSharedCatalog(
   return next;
 }
 
-function useDefaultModelChain() {
+function useModelDefaults() {
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
-  return getEffectiveBotModelChain();
+  return { modelChain: getEffectiveBotModelChain() };
 }
 
 function useHiddenVendors(): MakerVendor[] {
@@ -131,7 +132,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
     retryInvitation: (...args) => retryBotInvitation(...args),
   },
   lifecycle: { run: (request) => runBotLifecycleAction(request) },
-  useDefaultModelChain,
+  useModelDefaults,
   useHiddenVendors,
   useRoster: () => useBotProfiles(),
   memory: {

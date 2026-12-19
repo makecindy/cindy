@@ -29,6 +29,22 @@ it.each([2, 3])('preserves preferred navigation icons and ignores malformed hint
   }
 });
 
+it('ignores invalid navigation paths without changing installation permissions in either reader', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.92', id: 'nav-icon', name: 'Navigation', version: '1.0.0', entry: 'main.js' };
+  const view = { html: 'view.html', icon: 'globe' };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    for (const navIcon of ['../a.svg', 'CON.svg', 'icon.png', 17, null]) {
+      const result = validate({ ...base, mainView: { ...view, navIcon } });
+      expect(result).toMatchObject({ ok: true, manifest: { mainView: view } });
+      if (result.ok) expect(result.manifest.mainView).not.toHaveProperty('navIcon');
+    }
+  }
+  const before = validateGhostManifest({ ...base, mainView: view });
+  const after = validateGhostManifest({ ...base, mainView: { ...view, navIcon: 'assets/nav.svg' } });
+  if (!before.ok || !after.ok) throw new Error('invalid navigation fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('validates and projects each host tool group independently in both manifest readers', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'host-tools', name: 'Host tools', version: '1.0.0', entry: 'main.js' };
   const agent = { hostTools: ['history', 'scheduler', 'terminal', 'future-group'] };
@@ -86,6 +102,25 @@ it('keeps the Desktop and protocol network secret budgets in sync', () => {
   expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
 });
 
+it('accepts optional IM platform metadata without changing existing install approval', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'im-display', name: 'IM plugin', version: '1.0.0',
+    entry: 'main.js', imEntrance: true, agent: { tasks: true, targets: true } };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate({ ...base, imEntranceMetadata: { name: ' Test Network ' } }))
+      .toMatchObject({ ok: true, manifest: { imEntranceMetadata: { name: 'Test Network' } } });
+    for (const metadata of [null, 'Test Network', {}, { name: '' }, { name: 'a\nb' }, { name: 'a'.repeat(81) }, { name: 'Test', icon: 'x' }]) {
+      expect(validate({ ...base, imEntranceMetadata: metadata }).ok).toBe(false);
+    }
+    expect(validate({ ...base, imEntrance: false, imEntranceMetadata: { name: 'Test' } }).ok).toBe(false);
+  }
+  expect(validateStoredGhostManifest({ ...base, imEntranceMetadata: { name: 1 } }))
+    .toMatchObject({ ok: true, manifest: { imEntrance: true } });
+  const before = validateGhostManifest(base);
+  const after = validateGhostManifest({ ...base, imEntranceMetadata: { name: 'Test' } });
+  if (!before.ok || !after.ok) throw new Error('invalid fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const oldNetwork = { hosts: ['*.example.com'] }, newNetwork = { hosts: ['http://api.example.com', 'https://api.example.com:8443'] };
@@ -101,6 +136,33 @@ it('keeps exact-origin network permissions separate from existing HTTPS domain a
     .toEqual(['network:host:http://api.example.com', 'network:host:https://api.example.com:8443']);
   expect(unreviewedGhostPermissionItems(before.manifest, undefined, after.manifest).map(item => item.key))
     .toEqual(['network:host:http://api.example.com', 'network:host:https://api.example.com:8443']);
+});
+
+it('accepts a secret injected into several headers and keeps the reviewed headers as the approval cap', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'multi-header', name: 'Multi header', version: '1.0.0',
+    kind: 'chip', entry: 'main.js', settingsHtml: 'settings.html' };
+  const manifest = (inject: unknown) => ({ ...base, network: { hosts: ['mcp-gw.example.com', 'api.example.com'],
+    secrets: [{ key: 'account', label: 'Account', inject }] } });
+  const mcp = { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp-gw.example.com'] };
+  const user = { header: 'x-user-access-token', format: '{value}', hosts: ['mcp-gw.example.com'] };
+  const api = { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate(manifest([mcp, user, api]))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: [mcp, user, api] }] } } });
+    expect(validate(manifest(mcp))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: mcp }] } } });
+    expect(validate(manifest([mcp, { ...user, header: 'AUTHORIZATION' }])).ok).toBe(false);
+    expect(validate(manifest([])).ok).toBe(false);
+  }
+  const parsed = (inject: unknown) => {
+    const result = validateGhostManifest(manifest(inject));
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const unscoped = { header: mcp.header, format: mcp.format };
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed([mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user, api]), parsed([api, mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, user, api]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, { ...user, hosts: ['api.example.com'] }]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed(unscoped))).toBe(false);
 });
 
 import {

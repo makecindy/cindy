@@ -1115,6 +1115,7 @@ function PluginDirectory() {
       params: {
         deviceId: selected.row.host.deviceId,
         deviceName: selected.row.host.deviceName,
+        deviceExplicit: "1",
         draft: t("plugins.taskDraft", {
           name: text(selected.row.item.display.title),
         }),
@@ -1172,6 +1173,7 @@ function PluginDirectory() {
   const detailView =
     selected && model ? (
       <PluginDetailView
+        screenFocused={focused}
         row={selected.row}
         enabled={enabled}
         busy={busy || detailLoading || !!holder || managementPending}

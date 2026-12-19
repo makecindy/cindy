@@ -9,8 +9,8 @@
   "link": {
     "title": "Berbagi penyedia",
     "heading": "Buka tautan ini di komputer",
-    "body": "Berbagi penyedia hanya bisa diminta dan dipakai di {{appName}} pada komputer. Kirim tautan ke komputermu lalu buka di sana, atau tempel di “Pengaturan → Penyedia model → Penyedia yang dibagikan kepadaku”.",
-    "note": "Tautan berbagi berlaku 5 menit setelah dibuat dan hanya bisa dipakai sekali.",
+    "body": "Berbagi penyedia hanya dapat diterima dan digunakan di {{appName}} pada komputer. Kirim tautan ke komputer Anda lalu buka di sana, atau tempel di Pengaturan → Penyedia → Penyedia yang Dibagikan kepada Saya.",
+    "note": "Tautan berbagi kedaluwarsa 24 jam setelah dibuat dan hanya berlaku sekali.",
     "copy": "Salin tautan berbagi",
     "copied": "Tautan berbagi disalin",
     "copyFailed": "Gagal menyalin tautan berbagi. Coba lagi nanti."
@@ -29,11 +29,13 @@
       "pendingCount_other": "{{count}} permintaan berbagi menunggu",
       "shareOther": "Bagikan penyedia lain",
       "emptyTitle": "Tidak ada komputer untuk dikelola",
-      "emptyCopy": "Biarkan Cindy tetap online di komputer yang mengizinkan kontrol jarak jauh, lalu kamu bisa memeriksa kuota, membuat tautan berbagi, dan menangani permintaan di sini.",
+      "emptyCopy": "Pastikan Cindy tetap online di komputer yang mengizinkan kendali jarak jauh agar Anda dapat memeriksa kuota, membuat tautan berbagi, dan mengelola anggota di sini.",
       "unreachable": "Offline atau kontrol jarak jauh tidak diizinkan: {{devices}}. Komputer akan muncul di sini setelah bisa dijangkau.",
       "needsUpdate": "Perbarui Cindy di {{devices}} untuk mengelola berbagi dari ponsel.",
       "failed": "Detail berbagi dari {{devices}} tidak bisa dimuat. Tarik ke bawah untuk mencoba lagi.",
-      "note": "Berbagi disimpan di komputer penyedia, jadi komputer itu harus online saat kamu mengelolanya."
+      "note": "Berbagi disimpan di komputer penyedia, jadi komputer itu harus online saat kamu mengelolanya.",
+      "unusedLinksCount_one": "{{count}} tautan belum dipakai",
+      "unusedLinksCount_other": "{{count}} tautan belum dipakai"
     },
     "pick": {
       "title": "Pilih penyedia untuk dibagikan",
@@ -54,11 +56,17 @@
       "expired": "Kedaluwarsa",
       "waiting": "Menunggu permintaan mereka…",
       "checking": "Memeriksa penyedia ini…",
-      "footer": "Tautan hanya bisa dipakai sekali dan kedaluwarsa 5 menit setelah dibuat. Setelah mengirimnya, tetap di halaman ini: saat permintaan mereka masuk, cocokkan kode pemasangan di atas sebelum menyetujui.",
+      "footer": "Tautan hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Setelah mengirimnya, Anda dapat meninggalkan halaman ini—mereka bisa langsung bergabung saat membukanya.",
       "gateInvocation": "“Izinkan pemakaian jarak jauh” belum aktif untuk penyedia ini, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
       "gateMissing": "Penyedia ini tidak ditemukan di komputer itu. Mungkin sudah dihapus.",
       "failed": "Tautan berbagi tidak bisa dibuat. Coba lagi sebentar lagi.",
-      "needsUpdate": "Untuk membuat tautan dari ponsel, Cindy di komputer penyedia atau layanan berbagi perlu diperbarui."
+      "needsUpdate": "Untuk membuat tautan dari ponsel, Cindy di komputer penyedia atau layanan berbagi perlu diperbarui.",
+      "expiresInHours": "Kedaluwarsa dalam {{hours}} jam",
+      "expiresInHoursMinutes": "Kedaluwarsa dalam {{hours}} jam {{minutes}} mnt",
+      "unusedTitle": "Tautan Berbagi Belum Dipakai",
+      "createdAt": "Dibuat {{time}}",
+      "revoke": "Cabut",
+      "revoked": "Tautan berbagi dicabut dan tidak berlaku lagi"
     },
     "pending": {
       "title": "Menunggu",
@@ -67,8 +75,8 @@
       "pairingLabel": "Kode pemasangan",
       "pairingAria": "Kode pemasangan {{digits}}",
       "pairingHint": "Sebelum menyetujui, kamu bisa bertanya lewat kanal yang kamu pakai untuk mengirim tautan: “Kode pemasangan apa yang kamu lihat?” Setujui jika sama.",
-      "callout": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di sesinya sendiri. Agent berjalan di komputer tempat penyedia ini berada, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
-      "calloutGroup": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di sesinya sendiri. Grup penyedia memilih komputer yang menjalankan Agent, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
+      "callout": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Agent berjalan di komputer tempat penyedia ini berada, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
+      "calloutGroup": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Grup penyedia memilih komputer yang menjalankan Agent, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
       "calloutClaudeEmail": "Saat {{name}} memakainya, Agent bisa melihat alamat email yang kamu pakai untuk masuk ke Claude.",
       "calloutUnknown": "Jika tidak mengenal orang ini, tolak; setelah ditolak tautan ini tidak berlaku lagi.",
       "approve": "Setujui berbagi",
@@ -121,8 +129,17 @@
       "statusRunning_one": "Normal · {{count}} tugas berjalan",
       "statusRunning_other": "Normal · {{count}} tugas berjalan",
       "statusPaused": "Dijeda",
-      "empty": "Kamu belum berbagi dengan siapa pun. Buat tautan berbagi dan kirimkan; setelah mereka meminta akses dan kamu setujui, mereka akan muncul di sini.",
-      "footer": "Untuk menjeda atau menghapus berbagi, atau mengubah grup penyedia, gunakan Pengaturan → Penyedia model di komputer."
+      "empty": "Belum dibagikan kepada siapa pun. Buat tautan berbagi lalu kirimkan; begitu mereka membukanya, mereka akan muncul di sini dan Anda dapat menjeda atau menghapus akses kapan saja.",
+      "footer": "Anda dapat menjeda, melanjutkan, atau menghapus anggota di sini kapan saja. Untuk mengatur grup penyedia atau batas pemakaian, gunakan Pengaturan → Penyedia di komputer.",
+      "pause": "Jeda",
+      "resume": "Lanjutkan",
+      "remove": "Hapus",
+      "paused": "Berbagi dengan {{name}} dijeda",
+      "resumed": "Berbagi dengan {{name}} dilanjutkan",
+      "removed": "Berbagi dengan {{name}} dihapus",
+      "removeConfirmTitle": "Hapus Berbagi dengan {{name}}?",
+      "removeConfirmBody": "{{name}} akan langsung kehilangan akses ke {{provider}}, dan tugas yang sedang berjalan akan berhenti. Untuk berbagi lagi, buat tautan baru.",
+      "removeConfirm": "Hapus"
     }
   }
 }

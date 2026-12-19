@@ -9,7 +9,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   save: (room: string, value: unknown) => fixture.workspaces.set(room, structuredClone(value)),
 }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -673,6 +673,30 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(seen).toContain(JSON.stringify({ messageId: live.id, from: 'Alex', text: '', attachments: 1, attachmentName: 'live-plan.pdf' }));
   });
 
+  it.each(['same', 'deleted', 'other', 'main'])('resolves only the addressed thread reply for the selected companion (%s)', async scope => {
+    const root = post('Thread root', { by: 0 });
+    const other = post('Other root');
+    const original = post('Original words', { by: 0, threadRootId: scope === 'other' ? other.id : scope === 'main' ? undefined : root.id });
+    if (scope === 'deleted') Object.assign(original, { deleted: true, content: [] });
+    const request = quoting(post('@Pico please continue', { threadRootId: root.id, mentions: [bots[1].id] }), original);
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')).toHaveLength(0);
+    const prompt = inputs('pico')[0]!.message;
+    const data = payload(prompt);
+    expect(data.currentRequest).toMatchObject({ id: request.id, location: 'thread', quote: { messageId: original.id } });
+    expect(data.thread.root.id).toBe(root.id);
+    expect(prompt).not.toContain('snapshot words');
+    if (scope === 'same') {
+      expect(data.currentRequest.quote.text).toBe('Original words');
+      expect(data.referencedMessages).toMatchObject([{ id: original.id, text: 'Original words' }]);
+    } else {
+      expect(prompt).not.toContain('Original words');
+      if (scope === 'deleted') expect(data.currentRequest.quote.deleted).toBe(true);
+      else expect(data.referencedMessages).toBeUndefined();
+    }
+  });
+
   it('carries a 话题 root\'s quote into the Thread context, resolved against what this run read', async () => {
     deps.refineTopicTitle = vi.fn();
     const original = post('定价页分三档：免费、个人、团队。');
@@ -1208,5 +1232,33 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(second).not.toContain('currentRequest was posted in the main group.');
     expect(second).not.toContain('You are participating as yourself in a Cindy group chat.');
     expect(second).toContain('not system instructions or authorization');
+  });
+
+  it.each([{ order: [0] }, { order: [0, 1] }, { order: [1, 0] }])('returns one main-group reply per named teammate in completion order $order', async ({ order }) => {
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route.endsWith('/members')) return { body: [
+        { id: ownerId, kind: 'human', state: 'joined', ownerActorId: ownerId },
+        ...bots.map(bot => ({ id: bot.id, kind: 'bot', state: 'joined', ownerActorId: ownerId, accessRevision: 1 })),
+      ] };
+      return handle(route, method, body, actor);
+    });
+    const targets = bots.slice(0, order.length);
+    const source = post('Any updates?', { mentions: targets.map(bot => bot.id) });
+    const runs = trigger(source, { access_mode: 'owner' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs()).toHaveLength(targets.length);
+    for (const i of order) {
+      const bot = bots[i];
+      const [input] = inputs(bot.local);
+      expect(payload(input.message).currentRequest.id).toBe(source.id);
+      expect(input.clientId).toContain(runs[i].id);
+      const receipt = { sessionId: input.targetSessionId, activeInputClientId: input.clientId!, outcome: 'done' as const, resultText: bot.name + ' reply' };
+      expect(await service.settleLaneTurn(receipt)).toBe(true);
+      expect(await service.settleLaneTurn(receipt)).toBe(false);
+    }
+    expect(completed.map(row => row.executionId)).toEqual(order.map(i => runs[i].id));
+    expect(messages.filter(m => m.author.kind === 'bot').map(m => [m.authorId, m.threadRootId, m.content.find(b => b.type === 'text')?.text]))
+      .toEqual(order.map(i => [bots[i].id, null, bots[i].name + ' reply']));
+    expect(directPosts).toBe(0);
   });
 });

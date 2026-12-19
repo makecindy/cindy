@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["local-db:bots:create-canonical-session", "local-db:bots:history", "local-db:bots:owns-project", "local-db:bots:project-repository", "local-db:bots:search-history"]
+  "replyChannels": ["local-db:bots:create", "local-db:bots:create-canonical-session", "local-db:bots:history", "local-db:bots:owns-project", "local-db:bots:project-repository", "local-db:bots:retry-invitation", "local-db:bots:search-history"]
 }

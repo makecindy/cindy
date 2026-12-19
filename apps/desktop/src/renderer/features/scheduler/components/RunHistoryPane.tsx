@@ -145,8 +145,13 @@ export function RunHistoryPane({
     reason?: string;
     state: string;
   } | null>(null);
-  const [confirmingGroup, setConfirmingGroup] = useState(false);
+  const [groupDeliveryBusy, setGroupDeliveryBusy] = useState(false);
+  const groupPreviewGeneration = useRef(0);
   const groupDeliveryApi = window.electronAPI?.maker?.schedule?.groupDelivery;
+  const pendingGroupRun = isCurrent && !error
+    ? runs.find(run => run.scheduleId === s.id && run.groupNeedsConfirmation)?.id : undefined;
+  const [previewAttempt, retryGroupPreview] = useState(0);
+  const localGroupPreview = !isRemote && cindyGroup?.id === s.id ? cindyGroup : null;
   useEffect(() => {
     if (isRemote || !s.targetSessionId || !deliveryApi) { setFeishu(null); return; }
     let generation = 0;
@@ -164,17 +169,19 @@ export function RunHistoryPane({
     return () => { generation++; off?.(); };
   }, [isRemote, s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
   useEffect(() => {
-    if (isRemote || (!s.targetSessionId && !s.groupDelivery) || !groupDeliveryApi) { setCindyGroup(null); return; }
-    let generation = 0;
-    const refresh = () => {
-      const request = ++generation;
-      void groupDeliveryApi(s.id)
-        .then(view => { if (request === generation) setCindyGroup(view && { ...view, id: s.id }); })
-        .catch(() => { if (request === generation) setCindyGroup(null); });
-    };
-    refresh();
-    return () => { generation++; };
-  }, [isRemote, s.id, s.targetSessionId, s.groupDelivery, s.updatedAt, groupDeliveryApi]);
+    if (isRemote || (!s.targetSessionId && !s.groupDelivery && !pendingGroupRun) || !groupDeliveryApi) { setCindyGroup(null); return; }
+    const generation = ++groupPreviewGeneration.current;
+    setGroupDeliveryBusy(true);
+    setCindyGroup(previous => previous?.id === s.id ? previous : null);
+    void groupDeliveryApi(s.id).then(view => {
+      if (generation === groupPreviewGeneration.current) setCindyGroup(view ? { ...view, id: s.id } : { id: s.id, state: 'no-preview' });
+    }).catch(() => {
+      if (generation === groupPreviewGeneration.current) setCindyGroup({ id: s.id, state: 'no-preview' });
+    }).finally(() => {
+      if (generation === groupPreviewGeneration.current) setGroupDeliveryBusy(false);
+    });
+    return () => { groupPreviewGeneration.current++; };
+  }, [isRemote, s.id, s.targetSessionId, s.groupDelivery, s.updatedAt, groupDeliveryApi, pendingGroupRun, previewAttempt]);
   const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
     <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
       setConfirming(true);
@@ -187,29 +194,33 @@ export function RunHistoryPane({
   ) : null;
   const groupGrantButton =
     typeof groupDeliveryApi === 'function' &&
-    cindyGroup?.id === s.id &&
-    cindyGroup.state === 'confirm' &&
-    cindyGroup.name &&
-    cindyGroup.token ? (
+    localGroupPreview?.state === 'confirm' &&
+    localGroupPreview.name &&
+    localGroupPreview.token ? (
       <Button
         type="button"
         variant="secondary"
         size="sm"
         className="h-auto max-w-full whitespace-normal py-1.5 text-left leading-snug"
-        disabled={confirmingGroup}
+        disabled={groupDeliveryBusy}
         onClick={async () => {
-          setConfirmingGroup(true);
+          const generation = groupPreviewGeneration.current;
+          setGroupDeliveryBusy(true);
           try {
-            const updated = await groupDeliveryApi(s.id, cindyGroup.token);
-            setCindyGroup(updated && { ...updated, id: s.id });
+            const updated = await groupDeliveryApi(s.id, localGroupPreview.token);
+            if (generation !== groupPreviewGeneration.current) return;
+            setCindyGroup(updated ? { ...updated, id: s.id } : { id: s.id, state: 'no-preview' });
           } catch {
+            if (generation !== groupPreviewGeneration.current) return;
+            retryGroupPreview(attempt => attempt + 1);
             toast.error(t('scheduler.groupConfirmChanged'));
           } finally {
-            setConfirmingGroup(false);
+            if (generation === groupPreviewGeneration.current) setGroupDeliveryBusy(false);
           }
         }}
       >
-        {t('scheduler.groupConfirm', { name: cindyGroup.name })}
+        {t('scheduler.groupConfirm', { name: localGroupPreview.name })}
+        {localGroupPreview.senderName && <span className="ml-1">· {localGroupPreview.senderName}</span>}
       </Button>
     ) : null;
   const { confirm } = useConfirmDialog();
@@ -527,11 +538,11 @@ export function RunHistoryPane({
                 </span>
               )}
             </div>
-            {cindyGroup?.id === s.id && cindyGroup.state === 'authorized' && cindyGroup.name && (
+            {localGroupPreview?.state === 'authorized' && localGroupPreview.name && (
               <p className="truncate text-xs text-[var(--text-secondary)]">
                 {t('scheduler.groupDeliveryBadge', {
-                  name: cindyGroup.name,
-                  sender: cindyGroup.senderName || 'Cindy',
+                  name: localGroupPreview.name,
+                  sender: localGroupPreview.senderName || 'Cindy',
                 })}
               </p>
             )}
@@ -781,9 +792,17 @@ export function RunHistoryPane({
             {grantButton ?? t('scheduler.feishuUnavailable')}
           </div>
         )}
-        {cindyGroup?.id === s.id && cindyGroup.state !== 'authorized' && (
-          <div className="text-sm text-[var(--text-secondary)]">
-            {groupGrantButton ?? t('scheduler.groupUnavailable')}
+        {localGroupPreview?.state !== 'authorized' && (pendingGroupRun || s.groupDelivery || localGroupPreview?.state === 'confirm' || localGroupPreview?.state === 'unavailable') && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
+            {pendingGroupRun && <span>{t('scheduler.groupRunHistory')}</span>}
+            {isRemote
+              ? <span>{t('scheduler.groupConfirmOnDevice', { device: deviceName || deviceId })}</span>
+              : groupGrantButton ?? ((localGroupPreview || typeof groupDeliveryApi !== 'function') && <>
+                <span>{localGroupPreview?.reason && t(`scheduler.groupDelivery.${localGroupPreview.reason}`)} {t('scheduler.groupUnavailable')}</span>
+                {typeof groupDeliveryApi === 'function' && <Button type="button" variant="secondary" size="sm" disabled={groupDeliveryBusy} onClick={() => retryGroupPreview(attempt => attempt + 1)}>
+                  {t('scheduler.devicePicker.retry')}
+                </Button>}
+              </>)}
           </div>
         )}
       </header>

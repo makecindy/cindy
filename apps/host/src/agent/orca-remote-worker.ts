@@ -52,6 +52,12 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     request.onWriteStarted();
   };
   const openWorker = createOrcaRemoteWorkerSessionOpener({
+    readLocalDraftDefault: () => undefined,
+    async readVisibleLocalModels(agent) {
+      const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
+      return catalog[agent === 'claude-code' ? 'claude_code' : agent] ?? [];
+    },
+    discoverVisibleLocalModels: null,
     openSession: (options, commit) => openSession({
       ...options,
       async admitRuntime(id, selection) {
@@ -137,11 +143,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       }
       return openWorker(input, lead);
     },
-    async closeRuntime(id) {
+    async closeRuntime(id, origin) {
       assertWrite();
-      await ports.input.stop(id);
-      assertWrite();
-      await ports.input.closeRuntime(id);
+      await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
     async writeRemoteLead(sessionId, lead) {
       assertWrite();

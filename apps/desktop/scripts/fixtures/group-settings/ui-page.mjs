@@ -9,7 +9,7 @@ export default {
   entry: './group-settings-fixture.tsx',
   viewport: { width: 1040, height: 860 },
   real: 'BotGroupSettingsDrawer, ChatGroupSettings (群设置 | 成员, 群管理, 编辑群资料, 本群资料, 伙伴在本群), ChatGroupMembersTab, ChatGroupInviteMenu, ChatBotAccessField, ProfileEditDialog',
-  notCovered: 'Server writes (every chatServer.manage call is forbidden), the invite link dialog, AI 代答 (see group-mask), full chat host/entry, real accounts and mobile rendering',
+  notCovered: 'Server writes (settings updates are simulated), the invite link dialog, AI 代答 (see group-mask), full chat host/entry, real accounts and mobile rendering',
   stubs: {
     'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
     'src/renderer/features/bots/BotRosterView': 'export const BotRosterView = () => null;',
@@ -18,13 +18,16 @@ export default {
     'unregistered-folder': { about: 'Group management shows how to add an unregistered folder', data: { role: 'owner', unregisteredFolder: true } },
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
-    default: { about: 'Owner: 群管理 with 解散, member menus, invite menu with both items', data: { role: 'owner' } },
+    'bot-replies': { about: 'Admin moves group Cindy and companion replies into threads and restores the default', data: { role: 'admin', assistant: 'on', botReplyPosition: true } },
+    'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
+    'topic-mode-slowmode': { about: 'Owner configures standard message slowmode and dual topic-mode slowmode intervals', data: { role: 'owner', topicMode: true, slowmode: true } },
+    default: { about: 'Owner: streamlined danger card with transfer+leave and dissolve, member menus, invite menu', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
     admin: { about: 'Admin: 群管理 without 解散, cannot manage the owner', data: { role: 'admin' } },
     member: { about: 'Member: no 群管理, read-only 群介绍, 邀请朋友 locked', data: { role: 'member' } },
     'member-active': { about: 'Ordinary member withdrawing own companion with active group requests', data: { role: 'member', activeRemoval: true } },
     'member-no-about': { about: 'Member of a group without 群介绍: the section is hidden', data: { role: 'member', noAbout: true } },
-    alone: { about: 'Only the owner is left: notice, no 退出群聊', data: { role: 'owner', alone: true } },
+    alone: { about: 'Only the owner is left: direct 退出并解散群聊 on main settings', data: { role: 'owner', alone: true } },
     archived: { about: 'Archived group seen by its owner', data: { role: 'owner', archived: true } },
     dissolved: { about: 'Dissolved group: no invite, no personal sections', data: { role: 'member', dissolved: true } },
     'many-teammates': { about: '邀请伙伴 with 30 spare teammates: search and scrolling', data: { role: 'owner', spare: 30 } },
@@ -88,6 +91,62 @@ export default {
       await ui.capture('member-invites');
       return;
     }
+    if (ui.case === 'bot-replies') {
+      await manage.click();
+      const toggle = dialog.getByRole('switch', { name: await t('botReplyInThread') });
+      await toggle.scrollIntoViewIfNeeded();
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+      await ui.capture('bot-replies-default');
+      for (const checked of ['true', 'false']) {
+        await toggle.click();
+        await dialog.getByRole('switch', { name: await t('botReplyInThread'), checked: checked === 'true', disabled: false }).waitFor();
+        if (checked === 'true') await ui.capture('bot-replies-enabled');
+      }
+      return;
+    }
+    if (ui.case === 'topic-mode') {
+      await manage.click();
+      const topicSwitch = dialog.getByRole('switch', { name: await t('topicMode') });
+      await topicSwitch.waitFor();
+      assert.equal(await topicSwitch.getAttribute('aria-checked'), 'false');
+      await topicSwitch.click();
+      const confirmTitle = page.getByText(await t('topicModeSwitchTitle'));
+      await confirmTitle.waitFor();
+      await ui.capture('topic-mode-confirm');
+      await page.getByRole('button', { name: await t('topicModeSwitchConfirm') }).click();
+      await page.waitForFunction(
+        label => {
+          const el = [...document.querySelectorAll('[role="switch"]')].find(node => node.getAttribute('aria-label') === label);
+          return el?.getAttribute('aria-checked') === 'true';
+        },
+        await t('topicMode'),
+      );
+      const postPerm = dialog.getByText(await t('topicPostPermission'));
+      await postPerm.waitFor();
+      await ui.capture('topic-mode-enabled');
+      return;
+    }
+    if (ui.case === 'topic-mode-slowmode') {
+      await manage.click();
+      const standardSelect = dialog.getByRole('combobox', { name: await t('messageSlowmode'), exact: true });
+      await standardSelect.waitFor();
+      await standardSelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeSeconds'), { count: 30 }), exact: true }).click();
+      await ui.capture('standard-slowmode');
+      const topicSwitch = dialog.getByRole('switch', { name: await t('topicMode'), exact: true });
+      await topicSwitch.click();
+      await page.getByRole('button', { name: await t('topicModeSwitchConfirm') }).click();
+      const postSelect = dialog.getByRole('combobox', { name: await t('topicPostSlowmode'), exact: true });
+      await postSelect.waitFor();
+      await postSelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeMinutes'), { count: 5 }), exact: true }).click();
+      const replySelect = dialog.getByRole('combobox', { name: await t('topicReplySlowmode'), exact: true });
+      await replySelect.scrollIntoViewIfNeeded();
+      await replySelect.click();
+      await page.getByRole('option', { name: await ui.t(key('slowmodeMinutes'), { count: 1 }), exact: true }).click();
+      await ui.capture('topic-mode-slowmode');
+      return;
+    }
     if (ui.case === 'dismissal') {
       const scrimPoint = { x: 80, y: 340 };
       const clickScrim = () => page.mouse.click(scrimPoint.x, scrimPoint.y);
@@ -116,9 +175,10 @@ export default {
       assert.equal(await dialog.count(), 1, 'dismissing the portaled menu must keep settings open');
 
       await manage.click();
-      await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).click();
+      await (await row(page, await t('archive'))).click();
       const confirmation = page.getByRole('alertdialog');
       await confirmation.waitFor();
+      await settleLayers();
       await clickScrim();
       assert.equal(await confirmation.count(), 1, 'confirmation scrim must not dismiss either layer');
       assert.equal(await page.getByRole('dialog', { includeHidden: true }).count(), 1);
@@ -167,8 +227,9 @@ export default {
       return;
     }
     if (ui.case === 'alone') {
-      await dialog.getByText(await t('soleOwnerHint')).waitFor();
-      assert.equal(await (await row(page, await ui.t('bots.groupChat.lifecycle.leave'))).count(), 0, 'nobody to hand the group to');
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.leaveAndDissolve'))).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('bots.groupChat.lifecycle.leave'), exact: true }).count(), 0);
+      await ui.capture('alone-main');
       return;
     }
     if (ui.case === 'archived') {
@@ -260,11 +321,20 @@ export default {
     await dialog.getByRole('tab', { name: await t('tabSettings') }).click();
 
     const back = dialog.getByRole('button', { name: await t('back'), exact: true });
+    if (role === 'owner') {
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).waitFor();
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.leave'))).click();
+      await page.getByTestId('chat-group-transfer-leave-dialog').waitFor();
+      await page.mouse.click(4, 4);
+      assert.equal(await page.getByTestId('chat-group-transfer-leave-dialog').isVisible(), true);
+      await ui.capture('transfer-leave-dialog');
+      await page.getByTestId('chat-group-transfer-leave-dialog').getByRole('button', { name: await ui.t('bots.cancel'), exact: true }).click();
+      await page.getByTestId('chat-group-transfer-leave-dialog').waitFor({ state: 'detached' });
+    }
     if (role !== 'member') {
       await manage.click();
       await back.waitFor();
-      const dissolve = await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'));
-      assert.equal(await dissolve.count(), role === 'owner' ? 1 : 0, 'only the owner dissolves');
+      assert.equal(await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).count(), 0, 'dissolve lives on main settings');
       if (role === 'owner') {
         await dialog.getByRole('switch', { name: await ui.t('bots.groupChat.settings.allowMentionAllBots'), exact: true }).waitFor();
         await dialog.getByText(await ui.t('bots.groupChat.settings.allowMentionAllBotsHint'), { exact: true }).waitFor();

@@ -23,6 +23,11 @@ function taskListConversationKind(href: Href): 'session' | 'group' | 'cloud' | '
   }
 }
 
+export function isPaneDetailRoute(segments: string[]) {
+  if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
+  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
+}
+
 export function isTaskListConversation(href: Href): boolean {
   return taskListConversationKind(href) !== null;
 }
@@ -47,7 +52,7 @@ export function drawerConversationTarget(href: Href): SessionDrawerRouteTarget |
   if (!params || typeof params.sessionId !== 'string' || !params.sessionId
     || typeof params.deviceId !== 'string' || !params.deviceId) return null;
   const keys = ['sessionId', 'deviceId', 'deviceName', 'focusClientId', 'resourceCollectionId',
-    'resourceKind', 'resourceId', 'resourceHistorySessionId', 'companionSettings', 'taskListEntry'];
+    'resourceKind', 'resourceId', 'resourceHistorySessionId', 'companionSettings', 'offlineWatchGeneration', 'taskListEntry'];
   if (Object.keys(params).some(key => !keys.includes(key))) return null;
   if (Object.values(params).some(value => value !== undefined && typeof value !== 'string')) return null;
   if (params.taskListEntry !== undefined && params.taskListEntry !== 'sidebar') return null;

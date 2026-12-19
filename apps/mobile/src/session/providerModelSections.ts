@@ -21,6 +21,7 @@ import {
 import type { AgentKind } from '@cindy/model-providers/types';
 
 import type { MobileModelMemoryAccessors } from './draftModelMemory';
+import { isPluginEngineProviderId } from './pluginEngines';
 
 export interface ProviderModelRow {
   provider: ProviderView;
@@ -107,11 +108,69 @@ export function isSelectedSourceDisconnected(args: {
   agentKind: AgentKind;
   loading: boolean;
   error: string | null;
+  ready?: boolean;
 }): boolean {
-  if (!args.providerId || args.loading || args.error !== null) return false;
+  if (
+    !args.providerId
+    || isPluginEngineProviderId(args.providerId)
+    || args.loading
+    || args.error !== null
+    || args.ready === false
+  ) {
+    return false;
+  }
   return !chatEligibleSourcesForModel([...args.providers], args.modelId, args.agentKind, {
     includeDisabled: true,
   }).some((provider) => provider.id === args.providerId);
+}
+
+export interface SessionComposerSourceCatalog {
+  providers: readonly ProviderView[];
+  loading: boolean;
+  error: string | null;
+  ready?: boolean;
+  unsupported?: boolean;
+}
+
+export function isSessionComposerSourceDisconnected(args: {
+  session: {
+    providerId?: string | null;
+    model: string;
+    remoteHostId?: string | null;
+  } | null | undefined;
+  agentKind: AgentKind;
+  catalog: SessionComposerSourceCatalog;
+  pluginEngineActive: boolean;
+  pendingModelGroupSwitch?: boolean;
+  agentSwitchPending?: boolean;
+}): boolean {
+  const {
+    session,
+    agentKind,
+    catalog,
+    pluginEngineActive,
+    pendingModelGroupSwitch = false,
+    agentSwitchPending = false,
+  } = args;
+  if (!session || pluginEngineActive || pendingModelGroupSwitch || catalog.unsupported) {
+    return false;
+  }
+  const preserveSshCodexRoute = Boolean(
+    session.remoteHostId
+    && !agentSwitchPending
+    && agentKind === 'codex'
+    && (!session.providerId || session.providerId === 'openai'),
+  );
+  if (preserveSshCodexRoute) return false;
+  return isSelectedSourceDisconnected({
+    providers: catalog.providers,
+    providerId: session.providerId,
+    modelId: session.model,
+    agentKind,
+    loading: catalog.loading,
+    error: catalog.error,
+    ready: catalog.ready,
+  });
 }
 
 export function reconcileEffortForModel(

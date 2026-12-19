@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -813,7 +813,7 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     fireEvent.click(mergedTab!);
     expect(mergedTab!.textContent?.trim()).toBe('OpenAI');
     expect(mergedTab!.getAttribute('aria-label')).toBe('OpenAI · 路由（4 个来源）');
-    const row = within(list()).getByText('GPT-6.2-Astra').closest('[data-unified-anchor]') as HTMLElement;
+    const row = within(list()).getByText('GPT-6.2 Astra').closest('[data-unified-anchor]') as HTMLElement;
     await act(async () => {
       fireEvent.click(row);
     });

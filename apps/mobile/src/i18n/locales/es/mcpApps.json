@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "Tareas normales",
   "sessionSource_plugins": "Tareas de complementos",
   "sessionOffline": "El ordenador que proporciona esta página está desconectado.",
-  "sharedTaskReadOnly": "Sólo el propietario de la sesión puede interactuar con esta tarjeta.",
+  "sharedTaskReadOnly": "Sólo el propietario de la tarea puede interactuar con esta tarjeta.",
   "retry": "Recargar",
   "viewLimit": "Hay demasiadas páginas abiertas. Desplaza otra página fuera de la vista o ciérrala para que esta se abra automáticamente.",
   "pluginRevoked": "El complemento se desactivó o cambió. Esta página ya no está disponible.",
@@ -19,6 +19,7 @@
   "serverId": "ID del servidor MCP: {{id}}",
   "exitFullscreen": "Salir de pantalla completa",
   "mobileUpdateRequired": "Actualiza Cindy en este teléfono para abrir esta tarjeta.",
+  "webViewUpdateRequired": "Actualiza Android System WebView en tu tienda de aplicaciones para abrir esta página.",
   "openOnPluginComputer": "Abre esta página en la computadora donde se ejecuta este complemento.",
   "filesOnExecutionComputer": "Ver el contenido del archivo en la computadora de ejecución",
   "source": {

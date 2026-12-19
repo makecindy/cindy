@@ -10,12 +10,13 @@ import {
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
 const RETRY_BASE_MS = 500;
 const RETRY_MAX_MS = 5_000;
+const WAKE_RECONNECT_GRACE_MS = 15_000;
 const MAX_INFLIGHT_POLLS = 2;
 const FRESH_RUN_EXTRA_POLLS = 1;
 const FRESH_RUN_WAIT_MS = 1_000;
@@ -38,11 +39,26 @@ export interface PolledRun {
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
+  onReadInterrupted?(cursor: number): boolean;
+  onReadRestored?(): void;
+}
+
+interface RemoteReadSleepGate {
+  now(): number;
+  shareRefusalNow?(): number;
+  hold(): boolean;
+  subscribeAwake(listener: () => void): () => void;
+}
+
+interface OutageTime {
+  transport: number;
+  shareRefusal: number;
 }
 
 interface Entry {
   run: PolledRun;
   cursor: number;
+  interruptedAt?: number;
 }
 
 export function isRetryableLinkError(error: unknown): boolean {
@@ -98,13 +114,14 @@ function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
 }
 
 const MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE = 2;
+export const MAX_REMOTE_READ_RECOVERY_MS = 24 * 60 * 60_000;
 
 export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
   private inflight = 0;
   private needFresh = false;
-  private unreachableSince: number | null = null;
-  private congestedSince: number | null = null;
+  private unreachableSince: OutageTime | null = null;
+  private congestedSince: OutageTime | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
@@ -114,6 +131,8 @@ export class RemoteAgentPoller {
   private pollBytes = REMOTE_AGENT_POLL_MAX_BYTES;
   private readonly inflightCoverage = new Set<ReadonlySet<string>>();
   private unsubscribeRecovery: (() => void) | null = null;
+  private wakeReconnectUntil = 0;
+  private unsubscribeAwake: (() => void) | null = null;
 
   constructor(
     readonly invoke: RemoteAgentInvoke,
@@ -124,6 +143,7 @@ export class RemoteAgentPoller {
     private readonly onPeerRecovered?: (listener: () => void) => () => void,
     private readonly onPollSucceeded?: () => void,
     private readonly onAuthoritativeShareRevoked?: () => void,
+    private readonly sleepGate?: RemoteReadSleepGate,
   ) {}
 
   register(run: PolledRun): void {
@@ -132,6 +152,12 @@ export class RemoteAgentPoller {
     this.entries.set(run.runId, { run, cursor: 0 });
     if (wasEmpty && this.onPeerRecovered && !this.unsubscribeRecovery) {
       this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
+    }
+    if (wasEmpty && this.sleepGate) {
+      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => {
+        this.wakeReconnectUntil = this.now() + WAKE_RECONNECT_GRACE_MS;
+        this.wake();
+      });
     }
     this.needFresh = true;
     this.ensure();
@@ -151,6 +177,9 @@ export class RemoteAgentPoller {
     this.attempt = 0;
     this.unsubscribeRecovery?.();
     this.unsubscribeRecovery = null;
+    this.unsubscribeAwake?.();
+    this.unsubscribeAwake = null;
+    this.wakeReconnectUntil = 0;
   }
 
   wake(): void {
@@ -249,6 +278,13 @@ export class RemoteAgentPoller {
       }
       this.onPollSucceeded?.();
       const delivered = this.apply(wanted, result);
+      for (const { runId } of wanted) {
+        const entry = this.entries.get(runId);
+        if (entry?.interruptedAt !== undefined) {
+          delete entry.interruptedAt;
+          entry.run.onReadRestored?.();
+        }
+      }
       if (!delivered && this.now() - startedAt < EMPTY_FAST_MS) this.emptyFastStreak += 1;
       else this.emptyFastStreak = 0;
       if (this.emptyFastStreak >= EMPTY_FAST_STREAK) {
@@ -369,19 +405,22 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    const now = this.now();
+    const wallNow = this.now();
+    const transport = this.sleepGate?.now() ?? wallNow;
+    const now: OutageTime = { transport, shareRefusal: this.sleepGate?.shareRefusalNow?.() ?? transport };
     this.congestedSince ??= now;
     if (!shareRefused && this.isPeerDelivering?.() === true) {
       this.unreachableSince = now;
     } else {
       this.unreachableSince ??= now;
     }
+    const clock = shareRefused ? 'shareRefusal' : 'transport';
+    const unreachableMs = now[clock] - this.unreachableSince[clock];
+    const congestedMs = now[clock] - this.congestedSince[clock];
     if (
-      now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
-      || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS
+      (unreachableMs > REMOTE_AGENT_READ_GIVE_UP_MS || congestedMs > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
+      && (shareRefused || (!this.sleepGate?.hold() && wallNow >= this.wakeReconnectUntil))
     ) {
-      const unreachableMs = now - this.unreachableSince;
-      const congestedMs = now - this.congestedSince;
       this.unreachableSince = null;
       this.congestedSince = null;
       this.attempt = 0;
@@ -394,9 +433,18 @@ export class RemoteAgentPoller {
         unreachableMs,
         congestedMs,
       });
+      let waiting = false;
       for (const entry of affected) {
+        if (!shareRefused && (entry.interruptedAt !== undefined
+          ? this.now() - entry.interruptedAt < MAX_REMOTE_READ_RECOVERY_MS
+          : entry.run.onReadInterrupted?.(entry.cursor))) {
+          entry.interruptedAt ??= this.now();
+          waiting = true;
+          continue;
+        }
         this.lose(entry, 'unreachable', info);
       }
+      if (waiting) this.retryLater(RETRY_MAX_MS);
       return;
     }
     if (shareRefused) {

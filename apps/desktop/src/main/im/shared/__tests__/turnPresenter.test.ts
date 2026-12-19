@@ -13,6 +13,7 @@ import {
   PROGRESS_THROTTLE_MS,
   progressDedupeBaseline,
   shouldEmitProgressFrame,
+  type TurnProgressMeta,
 } from '../turnPresenter';
 
 function text(
@@ -690,5 +691,224 @@ describe('createTurnPresenter — cindy-ui rendering capability boundary', () =>
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('createTurnPresenter — task plan progress metadata and multi-turn events', () => {
+  it.each(['deliver', 'retry', 'stop'] as const)(
+    'preserves queued plan removal across asynchronous %s',
+    async (outcome) => {
+      const frames: Array<{ text: string; meta?: TurnProgressMeta }> = [];
+      const settlers: Array<{ resolve: () => void; reject: () => void }> = [];
+      let current: TurnProgressMeta = {
+        textWithoutPlan: '',
+        plan: { title: '检查文件', items: [{ content: '检查文件', status: 'in_progress' }] },
+      };
+      const emitter = createProgressEmitter(
+        (frame, meta) => {
+          frames.push({ text: frame, meta });
+          return new Promise<void>((resolve, reject) => {
+            settlers.push({ resolve, reject: () => reject(new Error('delivery failed')) });
+          });
+        },
+        () => (current.plan ? '检查文件' : ''),
+        DEFAULT_PRESENTER_POLICY,
+        () => current,
+      );
+      try {
+        emitter.flush();
+        current = { textWithoutPlan: '', plan: null };
+        emitter.flush();
+        expect(frames).toHaveLength(1);
+        if (outcome === 'stop') emitter.stop();
+        settlers[0].resolve();
+        await Promise.resolve();
+        if (outcome === 'stop') {
+          expect(frames).toHaveLength(1);
+          return;
+        }
+        expect(frames[1]).toEqual({ text: '', meta: current });
+        if (outcome === 'retry') {
+          settlers[1].reject();
+          await Promise.resolve();
+          emitter.flush();
+          expect(frames[2]).toEqual({ text: '', meta: current });
+          settlers[2].resolve();
+        } else settlers[1].resolve();
+        await Promise.resolve();
+        emitter.flush();
+        expect(frames).toHaveLength(outcome === 'retry' ? 3 : 2);
+      } finally {
+        emitter.stop();
+      }
+    },
+  );
+
+  it.each(['flush', 'schedule', 'ticker'] as const)(
+    'clears a plan-only progress frame through %s without emitting an initial placeholder',
+    (trigger) => {
+      vi.useFakeTimers();
+      try {
+        const frames: Array<{ text: string; meta?: TurnProgressMeta }> = [];
+        const p = createTurnPresenter({
+          mode: 'finalized-segments',
+          onProgress: (frame, meta) => void frames.push({ text: frame, meta }),
+        });
+        const updatePlan = (plan: Array<{ step: string; status: string }>) =>
+          p.applyToolUse({
+            type: 'tool_use',
+            data: { toolName: 'update_plan', input: { plan } },
+          } as unknown as AgentEvent);
+        const publish = () => {
+          if (trigger === 'flush') p.flushProgress();
+          else if (trigger === 'schedule') {
+            p.scheduleProgress();
+            vi.advanceTimersByTime(PROGRESS_THROTTLE_MS);
+          } else {
+            p.ensureProgressTicker();
+            vi.advanceTimersByTime(5000 + PROGRESS_THROTTLE_MS);
+          }
+        };
+
+        updatePlan([]);
+        publish();
+        expect(frames).toEqual([]);
+        updatePlan([{ step: '检查文件', status: 'in_progress' }]);
+        publish();
+        expect(frames).toHaveLength(1);
+        expect(frames[0].meta?.plan?.items).toEqual([
+          { content: '检查文件', status: 'in_progress' },
+        ]);
+
+        updatePlan([]);
+        publish();
+        expect(frames).toHaveLength(2);
+        expect(frames[1]).toEqual({ text: '', meta: { textWithoutPlan: '', plan: null } });
+        publish();
+        expect(frames).toHaveLength(2);
+        p.stopProgress();
+        updatePlan([{ step: '已停止', status: 'pending' }]);
+        publish();
+        expect(frames).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('emits full distinct markdown in text and structured plan + textWithoutPlan in meta', () => {
+    vi.useFakeTimers();
+    try {
+      const frames: Array<{ text: string; meta?: TurnProgressMeta }> = [];
+      const p = createTurnPresenter({
+        mode: 'finalized-segments',
+        startedAt: 0,
+        onProgress: (frame, meta) => void frames.push({ text: frame, meta }),
+      });
+
+      p.applyToolUse({
+        type: 'tool_use',
+        data: {
+          toolUseId: 'plan:turn-1',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: '拉取 PerfLab 套件', status: 'completed' },
+              { step: '运行逐户烘焙核对', status: 'in_progress' },
+            ],
+          },
+        },
+      } as unknown as AgentEvent);
+      p.applyToolUse(toolUse('Read', 'read-1'));
+      p.flushProgress();
+
+      const frame = frames.at(-1);
+      expect(frame?.text).toContain('**1/2 · 运行逐户烘焙核对**');
+      expect(frame?.text).toContain('☑ 拉取 PerfLab 套件');
+      expect(frame?.text).toContain('◉ **运行逐户烘焙核对**');
+      expect(frame?.text).toContain('\n\n---\n⚙️ ');
+      expect(frame?.meta?.plan).toEqual({
+        title: '1/2 · 运行逐户烘焙核对',
+        items: [
+          { content: '拉取 PerfLab 套件', status: 'completed' },
+          { content: '运行逐户烘焙核对', status: 'in_progress' },
+        ],
+      });
+      expect(frame?.meta?.textWithoutPlan).not.toContain('☑ 拉取 PerfLab 套件');
+      expect(frame?.meta?.textWithoutPlan).toContain('⚙️ ');
+
+      p.applyDone({
+        type: 'done',
+        data: {
+          plan: [
+            { step: '拉取 PerfLab 套件', status: 'completed' },
+            { step: '运行逐户烘焙核对', status: 'completed' },
+          ],
+        },
+      } as unknown as AgentEvent);
+      expect(p.planSnapshot()?.title).toBe('2/2 · 运行逐户烘焙核对');
+      p.stopProgress();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks Claude TaskCreate/TaskUpdate via applyToolResultFull and seeded cross-turn history', () => {
+    const p = createTurnPresenter({ mode: 'buffer-replace', startedAt: 0 });
+    p.seedPlanHistory([
+      { role: 'user', clientId: 'u1', content: 'Run check' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: '步骤一' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: 步骤一' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: '步骤二' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: 步骤二' } },
+    ]);
+    expect(p.planSnapshot()).toBeNull();
+
+    p.applyToolUse({
+      type: 'tool_use',
+      data: { toolUseId: 'tu-1', toolName: 'TaskUpdate', input: { taskId: '1', status: 'completed' } },
+    } as unknown as AgentEvent);
+    p.applyToolResultFull({
+      type: 'tool_result_full',
+      data: { toolUseId: 'tu-1', fullText: 'Updated task #1' },
+    } as unknown as AgentEvent);
+
+    expect(p.planSnapshot()).toEqual({
+      title: '1/2 · 步骤二',
+      items: [
+        { content: '步骤一', status: 'completed' },
+        { content: '步骤二', status: 'pending' },
+      ],
+    });
+  });
+
+  it('merges late cross-turn history into a TaskUpdate that already arrived', () => {
+    const p = createTurnPresenter({ mode: 'buffer-replace', startedAt: 0 });
+    p.applyToolUse({
+      type: 'tool_use',
+      data: { toolUseId: 'tu-1', toolName: 'TaskUpdate', input: { taskId: '1', status: 'completed' } },
+    } as unknown as AgentEvent);
+    p.applyToolResultFull({
+      type: 'tool_result_full',
+      data: { toolUseId: 'tu-1', fullText: 'Updated task #1' },
+    } as unknown as AgentEvent);
+    expect(p.planSnapshot()).toBeNull();
+
+    p.seedPlanHistory([
+      { role: 'user', clientId: 'u1', content: 'Run check' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: '步骤一' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: 步骤一' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: '步骤二' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: 步骤二' } },
+    ]);
+
+    expect(p.planSnapshot()).toEqual({
+      title: '1/2 · 步骤二',
+      items: [
+        { content: '步骤一', status: 'completed' },
+        { content: '步骤二', status: 'pending' },
+      ],
+    });
+    p.stopProgress();
   });
 });

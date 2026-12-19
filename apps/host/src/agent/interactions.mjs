@@ -106,6 +106,12 @@ export function createInteractionBroker(deps) {
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
     },
 
+    pendingCount() {
+      let count = 0;
+      for (const entry of pending.values()) if (isCurrent(entry)) count++;
+      return count;
+    },
+
     hasPending(sessionId) {
       for (const { binding } of pending.values()) {
         if (binding.sessionId === sessionId && binding.isCurrent()) return true;
@@ -117,6 +123,11 @@ export function createInteractionBroker(deps) {
       return [...pending.values()].filter(entry => entry.binding.sessionId === sessionId && entry.binding.isCurrent())
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
+    },
+    getPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      return { sessionId: entry.binding.sessionId, request: entry.request };
     },
     takeForChannel(sessionId) {
       const entries = [];
@@ -190,6 +201,26 @@ export function createInteractionBroker(deps) {
         resolve: decision => entry.resolve(finalDecision(entry, decision)) };
     },
 
+    captureSessionBinding(sessionId) {
+      return bindings.get(sessionId);
+    },
+
+    captureDetach(sessionId, reason = 'session_closed') {
+      const binding = bindings.get(sessionId);
+      return () => {
+        if (bindings.get(sessionId) !== binding) return false;
+        detach(sessionId, reason);
+        return true;
+      };
+    },
+
+    settlePendingForBinding(binding, reason) {
+      for (const entry of [...pending.values()]) {
+        if (entry.binding !== binding) continue;
+        if (reason === 'session_aborted' && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
+        settle(entry, defaultDecisionForPending(entry.request.kind, reason), reason);
+      }
+    },
     detach,
     dispose() { for (const id of bindings.keys()) detach(id); },
   };

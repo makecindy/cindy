@@ -10,7 +10,7 @@ import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginDetailSection } from './PluginDetailRecord';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
 import { PLUGIN_CATALOG_REFRESH_MS, readReusedMarketIcon, type MarketIconCache } from './lib/pluginBrowserCache';
-import { marketItemMatchesInstalledGhost, pluginPresentationOrigin, publicPublisherFilter, simulatorMigrationCounterpart } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, marketItemMatchesInstalledGhost, pluginPresentationOrigin, publicPublisherFilter, simulatorMigrationCounterpart } from './lib/pluginMarketPresentation';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
 
 export interface PluginRelatedCatalog {
@@ -294,12 +294,13 @@ function MorePluginCard({ item, onSelect }: { item: PluginMarketItem; onSelect: 
       className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 text-start hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
       <span className="size-10 [&>span]:size-full">
         <GhostPluginIcon iconId={item.ghostId} iconName={item.name} size="sm" iconDataUrl={icon.iconDataUrl}
+          placeholderIconDataUrl={icon.placeholderIconDataUrl}
           iconContainerRef={icon.containerRef} onIconLoad={icon.onIconLoad} onIconLoadError={() => icon.onIconLoadError()} />
       </span>
       <span className="min-w-0">
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <span title={item.name} className="min-w-[1em] max-w-max flex-1 truncate text-14 font-medium leading-[1.429] text-[var(--text-primary)]">{item.name}</span>
-          <PluginPublisherBadge origin={origin} kind={item.publisherKind}
+          <PluginPublisherBadge origin={origin} kind={item.publisherKind} organizationAdopted={isOrganizationAdoptedPlugin(item)}
             sourceLabel={origin === 'public' && publicPublisherFilter(item) === null ? t('mcpApps.source.market') : undefined} />
         </span>
         {item.description ? (

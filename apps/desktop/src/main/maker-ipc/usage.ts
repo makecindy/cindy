@@ -33,6 +33,7 @@ import {
   fetchCodexWebUsageSnapshot,
 } from '../usage/codexWebUsage.js';
 import { app } from 'electron';
+import { onQuit } from '../lifecycle.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { requireAppCapability } from '../appCapabilities.js';
 import { emptyUsageHistoryPayload, readUsageHistory } from '../usage/usageHistory.js';
@@ -100,6 +101,7 @@ import { registerMakerUsageHandlers } from './usageHandlers.js';
 import {
   clearClaudeAccountCapacity,
   clearCodexProviderCapacityQuota,
+  reconcileCodexProviderCapacityAccount,
   flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
   observeCodexProviderCapacityQuota,
@@ -131,7 +133,7 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
     await recordClaudeSubscriptionUsageSnapshot(snapshot);
   },
   clearSnapshot: async () => {
-    clearClaudeAccountCapacity('default');
+    clearClaudeAccountCapacity('default', undefined, 'usage-snapshot-cleared');
     await clearClaudeSubscriptionUsageSnapshot();
   },
   readCachedSnapshot: readClaudeSubscriptionUsageSnapshot,
@@ -257,9 +259,11 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       observeCodexProviderCapacityQuota(providerId, snapshot, snapshot.updatedAt ?? Date.now());
       return recordCodexAccountUsageSnapshot(snapshot, providerId);
     },
-    clearSnapshot: () => {
+    reconcileCapacityAccount: (accountId, cachedAccountId) =>
+      scope === activeOwnerScopeKey() && reconcileCodexProviderCapacityAccount(providerId, accountId, cachedAccountId),
+    clearSnapshot: (options) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();
-      clearCodexProviderCapacityQuota(providerId);
+      if (!options?.preserveCapacity) clearCodexProviderCapacityQuota(providerId);
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
@@ -477,7 +481,13 @@ export function registerMakerUsageIpc(maker: Maker): void {
     checkEnabled();
   };
   const stopResume = onPowerMonitorEvent('resume', onResume);
-  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); stopResume(); flushSubscriptionCapacityStore(); });
+  onQuit('maker-usage', () => {
+    clearInterval(timer);
+    unobserve();
+    unobservePool();
+    stopResume();
+    flushSubscriptionCapacityStore();
+  });
   checkEnabled();
 
   const usageTaskDeltaCache = createUsageTaskDeltaCache();

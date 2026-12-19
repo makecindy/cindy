@@ -33,6 +33,7 @@ export interface PluginMarketItem {
   namespace?: string | null;
   name: string;
   description: string | null;
+  whenToUse?: string | null;
   author: string | null;
   marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
@@ -40,6 +41,7 @@ export interface PluginMarketItem {
   scope: PluginMarketScope;
   organizationId: string | null;
   defaultInstall: boolean;
+  organizationAdopted?: true;
   releaseId: string;
   version: string;
   sizeBytes?: number;

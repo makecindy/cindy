@@ -1,14 +1,34 @@
 import type { DiffRenderRow } from './diffRows';
 import { detectRenderable } from '../../../../../lib/textPreview';
+import type {
+  HighlightBatchRequest,
+  HighlightSingleRequest,
+  HighlightWorkerResponse,
+} from '../../../../../lib/highlight.worker';
 
 export const HIGHLIGHT_MAX_LINE_LENGTH = 1000;
 export const HIGHLIGHT_MAX_DIFF_CHARS = 200_000;
 export const HIGHLIGHT_MAX_DIFF_LINES = 400;
+export const HIGHLIGHT_WORKER_BATCH_SIZE = 500;
 
-type HighlightRequest = { id: string; code: string; lang: string };
-type HighlightResponse =
-  | { id: string; ok: true; html: string }
-  | { id: string; ok: false; error: string };
+export interface HighlightLineEntry {
+  key: string;
+  content: string;
+}
+
+export interface HighlightPlan {
+  lines: HighlightLineEntry[];
+  skip: boolean;
+}
+
+type PendingWorkerCallback =
+  | { kind: 'single'; resolve: (html: string) => void; reject: (err: Error) => void }
+  | {
+      kind: 'batch';
+      expectedLength: number;
+      resolve: (results: string[]) => void;
+      reject: (err: Error) => void;
+    };
 
 export class LruCache<K, V> {
   private readonly map = new Map<K, V>();
@@ -40,7 +60,7 @@ export class LruCache<K, V> {
 
 const highlightCache = new LruCache<string, string>(2000);
 const pending = new Map<string, Promise<string | null>>();
-const callbacks = new Map<string, { resolve: (html: string) => void; reject: (err: Error) => void }>();
+const callbacks = new Map<string, PendingWorkerCallback>();
 let worker: Worker | null = null;
 let nextRequestId = 0;
 
@@ -93,7 +113,7 @@ export function highlightLineKey(hunkIndex: number, lineIndex: number): string {
   return `${hunkIndex}:${lineIndex}`;
 }
 
-export function collectHighlightLines(rows: readonly DiffRenderRow[]): Array<{ key: string; content: string }> {
+export function collectHighlightLines(rows: readonly DiffRenderRow[]): HighlightLineEntry[] {
   const out = new Map<string, string>();
   for (const row of rows) {
     if (row.type === 'line') {
@@ -111,17 +131,43 @@ export function collectHighlightLines(rows: readonly DiffRenderRow[]): Array<{ k
   return Array.from(out, ([key, content]) => ({ key, content }));
 }
 
-export function shouldSkipHighlightDiff(rows: readonly DiffRenderRow[]): boolean {
-  let lineCount = 0;
+export function collectHighlightPlan(rows: readonly DiffRenderRow[]): HighlightPlan {
+  const out = new Map<string, string>();
   let charCount = 0;
-  for (const line of collectHighlightLines(rows)) {
-    lineCount += 1;
-    charCount += line.content.length;
-    if (lineCount > HIGHLIGHT_MAX_DIFF_LINES || charCount > HIGHLIGHT_MAX_DIFF_CHARS) {
-      return true;
+  const record = (key: string, content: string): boolean => {
+    const previous = out.get(key);
+    if (previous !== undefined) {
+      charCount -= previous.length;
+    }
+    out.set(key, content);
+    charCount += content.length;
+    return out.size > HIGHLIGHT_MAX_DIFF_LINES || charCount > HIGHLIGHT_MAX_DIFF_CHARS;
+  };
+  for (const row of rows) {
+    if (row.type === 'line') {
+      if (!shouldSkipHighlightLine(row.line.content)) {
+        if (record(highlightLineKey(row.hunk.index, row.originalLineIndex), row.line.content)) {
+          return { lines: [], skip: true };
+        }
+      }
+    } else if (row.type === 'split-line') {
+      for (const cell of [row.left, row.right]) {
+        if (cell && !shouldSkipHighlightLine(cell.line.content)) {
+          if (record(highlightLineKey(row.hunk.index, cell.originalLineIndex), cell.line.content)) {
+            return { lines: [], skip: true };
+          }
+        }
+      }
     }
   }
-  return false;
+  return {
+    lines: Array.from(out, ([key, content]) => ({ key, content })),
+    skip: false,
+  };
+}
+
+export function shouldSkipHighlightDiff(rows: readonly DiffRenderRow[]): boolean {
+  return collectHighlightPlan(rows).skip;
 }
 
 export function getCachedHighlight(language: string, content: string): string | undefined {
@@ -142,19 +188,106 @@ export async function highlightLine(language: string, content: string): Promise<
       return html;
     })
     .catch(() => null)
-    .finally(() => pending.delete(cacheKey));
+    .finally(() => {
+      if (pending.get(cacheKey) === promise) {
+        pending.delete(cacheKey);
+      }
+    });
   pending.set(cacheKey, promise);
   return promise;
+}
+
+export async function highlightLines(
+  language: string,
+  contents: readonly string[],
+): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  const pendingEntries: Array<{ content: string; promise: Promise<string | null> }> = [];
+  const missing: string[] = [];
+  const seen = new Set<string>();
+
+  for (const content of contents) {
+    if (shouldSkipHighlightLine(content) || seen.has(content)) continue;
+    seen.add(content);
+    const cacheKey = `${language}\0${content}`;
+    const cached = highlightCache.get(cacheKey);
+    if (cached !== undefined) {
+      resolved.set(content, cached);
+      continue;
+    }
+    const existing = pending.get(cacheKey);
+    if (existing) {
+      pendingEntries.push({ content, promise: existing });
+      continue;
+    }
+    missing.push(content);
+  }
+
+  for (let offset = 0; offset < missing.length; offset += HIGHLIGHT_WORKER_BATCH_SIZE) {
+    const chunk = missing.slice(offset, offset + HIGHLIGHT_WORKER_BATCH_SIZE);
+    const batchPromise = requestWorkerHighlightBatch(language, chunk).catch(() => null);
+    for (let index = 0; index < chunk.length; index += 1) {
+      const content = chunk[index];
+      const cacheKey = `${language}\0${content}`;
+      const linePromise = batchPromise
+        .then((results) => {
+          const html = results?.[index];
+          if (typeof html !== 'string') return null;
+          highlightCache.set(cacheKey, html);
+          return html;
+        })
+        .finally(() => {
+          if (pending.get(cacheKey) === linePromise) {
+            pending.delete(cacheKey);
+          }
+        });
+      pending.set(cacheKey, linePromise);
+      pendingEntries.push({ content, promise: linePromise });
+    }
+  }
+
+  if (pendingEntries.length > 0) {
+    const values = await Promise.all(pendingEntries.map((entry) => entry.promise));
+    for (let index = 0; index < pendingEntries.length; index += 1) {
+      const html = values[index];
+      if (html !== null) {
+        resolved.set(pendingEntries[index].content, html);
+      }
+    }
+  }
+
+  return resolved;
 }
 
 function requestWorkerHighlight(language: string, code: string): Promise<string> {
   if (typeof Worker === 'undefined') return Promise.reject(new Error('Worker is not available'));
   const currentWorker = getWorker();
   const id = `diff-highlight-${Date.now()}-${nextRequestId++}`;
-  const message: HighlightRequest = { id, code, lang: language };
+  const message: HighlightSingleRequest = { id, code, lang: language };
   return new Promise((resolve, reject) => {
-    callbacks.set(id, { resolve, reject });
-    currentWorker.postMessage(message);
+    callbacks.set(id, { kind: 'single', resolve, reject });
+    try {
+      currentWorker.postMessage(message);
+    } catch (err) {
+      callbacks.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
+
+function requestWorkerHighlightBatch(language: string, lines: string[]): Promise<string[]> {
+  if (typeof Worker === 'undefined') return Promise.reject(new Error('Worker is not available'));
+  const currentWorker = getWorker();
+  const id = `diff-highlight-batch-${Date.now()}-${nextRequestId++}`;
+  const message: HighlightBatchRequest = { id, lines, lang: language };
+  return new Promise((resolve, reject) => {
+    callbacks.set(id, { kind: 'batch', expectedLength: lines.length, resolve, reject });
+    try {
+      currentWorker.postMessage(message);
+    } catch (err) {
+      callbacks.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
@@ -162,13 +295,29 @@ function getWorker(): Worker {
   if (worker) return worker;
   const currentWorker = new Worker(new URL('../../../../../lib/highlight.worker.ts', import.meta.url), { type: 'module' });
   worker = currentWorker;
-  currentWorker.addEventListener('message', (event: MessageEvent<HighlightResponse>) => {
+  currentWorker.addEventListener('message', (event: MessageEvent<HighlightWorkerResponse>) => {
     const response = event.data;
+    if (!response || typeof response.id !== 'string') return;
     const callback = callbacks.get(response.id);
     if (!callback) return;
     callbacks.delete(response.id);
-    if (response.ok) callback.resolve(response.html);
-    else callback.reject(new Error(response.error));
+    if (!response.ok) {
+      callback.reject(new Error(response.error));
+      return;
+    }
+    if (callback.kind === 'batch') {
+      if ('results' in response && Array.isArray(response.results) && response.results.length === callback.expectedLength) {
+        callback.resolve(response.results);
+      } else {
+        callback.reject(new Error('Invalid batch highlight response'));
+      }
+      return;
+    }
+    if ('html' in response && typeof response.html === 'string') {
+      callback.resolve(response.html);
+    } else {
+      callback.reject(new Error('Invalid highlight response'));
+    }
   });
   currentWorker.addEventListener('error', (event) => {
     const error = new Error(event.message || 'Highlight worker failed');

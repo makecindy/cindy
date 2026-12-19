@@ -258,6 +258,34 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('applies a hot-updated harness in place without opening a restart confirmation', async () => {
+    let codexVersion = '1.0.0';
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      const local = { kind, binaryPath: `/${kind}/${codexVersion}`, version: kind === 'codex' ? codexVersion : '1.0.0', latestCheckFailed: false };
+      if (!options?.checkLatest || kind !== 'codex') return Promise.resolve({ ...local, latestVersion: null, updateAvailable: false });
+      return Promise.resolve({
+        ...local,
+        latestVersion: '1.1.0',
+        updateAvailable: codexVersion !== '1.1.0',
+      });
+    });
+    prepareHarnessUpdate.mockImplementationOnce(async () => {
+      codexVersion = '1.1.0';
+      return { ready: true, applied: true };
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.harnessUpdateAvailable');
+    await openMenu('Codex');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await waitFor(() => expect(screen.getByText('1.1.0')).toBeTruthy());
+    expect(prepareHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0');
+    expect(screen.queryByText('settings.about.harnessUpdateDescription Codex')).toBeNull();
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation and relaunches only for the confirmed harness', async () => {
     mockOnline({ codex: { ...CODEX_UPDATE, latestVersion: 'v1.1.0' } });
     relaunchForHarnessUpdate.mockResolvedValue({ accepted: true });
@@ -323,6 +351,57 @@ describe('AboutSection agent binary versions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.about.harnessUpdateConfirm Codex' }));
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0'));
+  });
+
+  it('preserves a previously known version when a later checkLatest re-probe fails transiently', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: '/claude-code',
+          version: null,
+          error: '/claude-code --version timed out after 20000ms (SIGTERM)',
+          latestVersion: '2.2.0',
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.harnessCheckFailed');
+    expect(screen.getByText('2.1.337')).toBeTruthy();
+    expect(screen.queryByText('settings.about.version.unknown')).toBeNull();
+  });
+
+  it('transitions to notReady when checkLatest reports binary_not_ready', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          error: 'binary_not_ready',
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.version.notReady');
+    expect(screen.queryByText('2.1.337')).toBeNull();
   });
 
   it('does not relaunch when the busy probe fails and the interruption warning is declined', async () => {

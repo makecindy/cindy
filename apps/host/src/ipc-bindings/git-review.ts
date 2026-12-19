@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 import { resolveSessionGitDirLive } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
@@ -74,6 +75,7 @@ import type { GitWorktreeLifecycleReads } from './git-worktree.js';
 export interface GitReviewReadDeps extends GitReadOwnerChecks {
   getWorktree(): Pick<GitWorktreeLifecycleReads, 'getForSession'>;
   getSshPool?(): GitReviewSshPool | null;
+  bindReviewRoot?(dir: string): void;
 }
 
 type Fields = Readonly<Record<string, 'optional' | 'required'>>;
@@ -239,7 +241,14 @@ async function readSessionRow(admission: GitReadAdmission, sessionId: string): P
   return rows[0] ?? null;
 }
 
-export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
+type GitReviewSources = 'local-only' | 'local-and-ssh';
+
+export class LocalGitReviewRequiredError extends Error {
+  readonly code = 'PRECONDITION_FAILED';
+  constructor() { super('[PRECONDITION_FAILED] Review evidence requires a local source'); }
+}
+
+export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: GitReviewSources) {
   const admit = createGitReadAdmission(deps);
 
   async function resolveScope(
@@ -249,6 +258,7 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     admission: GitReadAdmission,
     ctx: HostIpcHandlerContext,
     deadlineAtMs: number,
+    extraRoots?: readonly string[],
   ): Promise<ReviewScope> {
     if (row?.remoteHostId) {
       return resolveReviewScope(sessionId, {
@@ -260,7 +270,12 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     }
     const managed = row ? await deps.getWorktree().getForSession(sessionId, admission.owner, admission.client) : null;
     admission.assertCurrent();
-    const owned = await readOwnerWorktreeScope(admission.client, ctx.signal);
+    if (managed?.path) deps.bindReviewRoot?.(managed.path);
+    const baseOwned = await readOwnerWorktreeScope(admission.client, ctx.signal);
+    const selectedRoots = extraRoots?.filter(root => path.isAbsolute(root)).map(root => path.resolve(root)) ?? [];
+    const owned = selectedRoots.length
+      ? { ...baseOwned, roots: [...new Set([...baseOwned.roots, ...selectedRoots])] }
+      : baseOwned;
     admission.assertCurrent();
     const budget = createReadOnlyGitBudget({ signal: ctx.signal, deadlineAtMs });
     const scope = await resolveReviewScope(sessionId, {
@@ -275,12 +290,19 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
       git: runGit,
     }, supportedVcs);
     admission.assertCurrent();
-    const locate = async (dir: string) => (await runGit(GIT_LOCATION_ARGS, { cwd: dir })).stdout;
+    const locate = async (dir: string) => {
+      const { stdout } = await runGit(GIT_LOCATION_ARGS, { cwd: dir });
+      if (deps.bindReviewRoot) {
+        for (const gitDir of stdout.trimEnd().split(/\r?\n/)) deps.bindReviewRoot(gitDir);
+      }
+      return stdout;
+    };
     if (scope.disabledReason === 'non-git' && scope.vcs !== 'svn') {
       await assertNoForeignRepository(owned, [scope.workdir, scope.worktreePath, scope.workingDir],
         dir => locate(dir).catch(() => null));
     }
     if (scope.disabledReason || !scope.repoRoot) return scope;
+    deps.bindReviewRoot?.(scope.repoRoot);
     if (scope.vcs === 'svn') {
       if (!(await scopeAuthorizesDirectory(owned, scope.repoRoot))) {
         throwIpcError('PERMISSION_DENIED', 'Repository is outside this account projects');
@@ -298,6 +320,7 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     parse: () => P,
     task: (input: P, deps: GitReviewDeps) => Promise<T>,
     remoteRefusal?: string,
+    extraRoots?: readonly string[],
   ): Promise<T> {
     return admit(ctx, async (admission) => {
       const deadlineAtMs = performance.now() + READ_ONLY_GIT_TIMEOUT_MS;
@@ -308,13 +331,15 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
         const reviewDeps: GitReviewDeps = {
           resolveScope: async sessionId => resolveScope(
             sessionId === input.sessionId ? row : await readSessionRow(admission, sessionId),
-            sessionId, supportedVcs, admission, ctx, deadlineAtMs),
+            sessionId, supportedVcs, admission, ctx, deadlineAtMs,
+            sessionId === input.sessionId ? extraRoots : undefined),
           readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
           readDiffs: (scope, status, options) => scope.vcs === 'svn'
             ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
         };
         if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
         if (row?.remoteHostId) {
+          if (sources === 'local-only') throw new LocalGitReviewRequiredError();
           const remote = createHostSshReviewDeps({
             pool: deps.getSshPool?.() ?? null, row, admission, signal: ctx.signal, deadlineAtMs,
           });
@@ -335,6 +360,11 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     });
   }
 
+  return review;
+}
+
+export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReviewSources = 'local-and-ssh'): Record<string, HostIpcBinding> {
+  const review = createGitReviewReadOperation(deps, sources);
   const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
 
   return {

@@ -1,10 +1,13 @@
 import type {
+  MobileUsageWidgetRoute,
+  MobileUsageWidgetRouting,
   MobileUsageWidgetSnapshot,
   MobileUsageWidgetSource,
 } from '@cindy/maker-shared/device-link-contract';
 
-import type { MenubarView } from '../../shared/menubarQuota.js';
-import { familyLogo, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
+import type { MenubarRouteNode, MenubarSourceCell, MenubarView } from '../../shared/menubarQuota.js';
+import { familyLogo, knownLogoForKind, MENUBAR_CINDY_LOGO, MENUBAR_ROUTE_LOGO } from '../menubar/logos.js';
+import { quotaOverview } from '../menubar/routing.js';
 import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
@@ -17,8 +20,10 @@ const UI_KEYS = [
 ];
 const DURATION_KEYS = ['daysHours', 'days', 'hoursMinutes', 'hours', 'minutes'];
 
-function widgetColor(color: string): string {
-  if (color === 'fill2' || color === 'fill3') return 'ink3';
+function widgetColor(color: string, groupedMobileRings = false): string {
+  if (groupedMobileRings && color === 'fill') return 'ink';
+  if (color === 'fill2') return groupedMobileRings ? 'ink2' : 'ink3';
+  if (color === 'fill3') return 'ink3';
   if (color === 'codex2') return 'codex';
   return color;
 }
@@ -38,18 +43,18 @@ export function buildUsageWidgetSnapshot(
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
   const desktopOnly = new Set(sourceInputs.flatMap(source =>
     source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
-  const sources: MobileUsageWidgetSource[] = [];
-  for (const cell of view.sources) {
-    if (cell.kind === 'payg' || cell.fill === null) continue;
-    if (target === 'mobile' && desktopOnly.has(cell.id)) continue;
-    const detail = view.details[cell.id];
+  const excluded = (id: string) => target === 'mobile' && desktopOnly.has(id);
+  const project = (cell: MenubarSourceCell, detailId?: string): MobileUsageWidgetSource | null => {
+    if (cell.kind === 'payg' || cell.fill === null) return null;
+    const detail = detailId ? view.details[detailId] : undefined;
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
       : undefined;
+    const groupedMobileRings = target === 'mobile' && (defaultGroup?.rings.length ?? 0) > 1;
     const widgetPlan = detail
       ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
       : '';
-    sources.push({
+    return {
       id: cell.id,
       kind: cell.kind,
       name: cell.name,
@@ -60,6 +65,7 @@ export function buildUsageWidgetSnapshot(
       label: cell.valueLabel,
       level: cell.level,
       fill: cell.fill,
+      ...(cell.accountCount ? { accountCount: cell.accountCount } : {}),
       ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
@@ -72,16 +78,50 @@ export function buildUsageWidgetSnapshot(
         detail: {
           title: detail.title,
           plan: widgetPlan,
-          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
+          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color, groupedMobileRings) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
           bigColor: detail.bigColor ? widgetColor(detail.bigColor) : null,
           bigCompact: detail.bigCompact,
           bigCaption: detail.bigCaption,
-          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color) })),
+          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color, groupedMobileRings) })),
         },
       } : {}),
+    };
+  };
+  const sources = view.sources.flatMap(cell => excluded(cell.id) ? [] : project(cell, cell.id) ?? []);
+  const menu = view.routing;
+  let routing: MobileUsageWidgetRouting | undefined;
+  if (menu) {
+    const { scopes: layers, selected } = quotaOverview(menu);
+    const google = knownLogoForKind('google');
+    const route = (node: MenubarRouteNode, includeDetail = false): MobileUsageWidgetRoute[] => {
+      if (node.detailId && excluded(node.detailId)) return [];
+      const source = project(node.cell, includeDetail ? node.detailId : undefined);
+      if (!source) return [];
+      const children = target === 'mobile' ? node.childIds.flatMap(id => route(menu.nodes[id]!)) : [];
+      return [{
+        ...source,
+        logo: node.cell.logoSvg === MENUBAR_ROUTE_LOGO ? 'route' : node.cell.logoSvg === google ? 'google' : source.logo,
+        ...(node.detailId ? { sourceId: node.detailId } : {}),
+        ...(node.title !== source.name ? { title: node.title } : {}),
+        ...(children.length ? { children } : {}),
+      }];
+    };
+    const scopes = layers.flatMap(({ id, label, nodes }) => {
+      if (target === 'desktop' && id !== selected?.id) return [];
+      const rows = nodes.flatMap(node => route(node, nodes.length === 1 && !menu.allModels));
+      if (!rows.some(row => row.kind === 'subscription')) return [];
+      if (id === 'routes') rows.push(...sources.filter(source => source.kind === 'balance'));
+      return [{ id, label, sources: rows }];
     });
+    if (scopes.length) {
+      routing = {
+        defaultScope: selected ? (scopes.find(scope => scope.id === selected.id) ?? scopes[0]!).id : 'all',
+        scopes,
+        ...(menu.allModels ? { allModelsLabel: menu.allModels.label } : {}),
+      };
+    }
   }
   const scope = view.settings.scope;
   const data = view.usage.scopes[scope] ?? view.usage.scopes.all;
@@ -117,6 +157,7 @@ export function buildUsageWidgetSnapshot(
     locale: view.locale,
     moneySymbol: view.moneySymbol,
     sources,
+    ...(routing ? { routing } : {}),
     usage: {
       scope,
       days: count > 0 ? view.usage.days.slice(-count) : [],
@@ -126,6 +167,8 @@ export function buildUsageWidgetSnapshot(
         return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
+      ...(target === 'mobile' && seriesDaily && series?.otherModelTokens?.length
+        ? { otherModelTokens: series.otherModelTokens } : {}),
     },
     strings,
   };

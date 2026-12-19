@@ -113,6 +113,9 @@ const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
 const MIC_HEALTHY_RESET_MS = 10_000;
 const FAREWELL_COUNTDOWN_SECONDS = 5;
 const ENTRY_CUE_GREETING_DELAY_MS = 180;
+const LEVEL_UPDATE_INTERVAL_MS = 60;
+const LEVEL_EPSILON = 0.02;
+const LEVEL_SILENCE_FLOOR = 0.01;
 
 const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   phase: 'idle',
@@ -230,6 +233,7 @@ export class MobileVoiceCallController {
   private activePlaybackPlayedMs = 0;
   private pendingThinking = false;
   private lastInputLevelAt = 0;
+  private lastPlaybackLevelAt = 0;
   private lastQuestionPending = false;
 
   private uplinkQueue: Uint8Array[] = [];
@@ -246,6 +250,8 @@ export class MobileVoiceCallController {
   getSnapshot = (): MobileVoiceCallSnapshot => this.snapshot;
 
   private patch(next: Partial<MobileVoiceCallSnapshot>): void {
+    const keys = Object.keys(next) as (keyof MobileVoiceCallSnapshot)[];
+    if (!keys.some((key) => !Object.is(this.snapshot[key], next[key]))) return;
     this.snapshot = { ...this.snapshot, ...next };
     for (const listener of this.listeners) {
       try {
@@ -364,6 +370,8 @@ export class MobileVoiceCallController {
     this.micHealthySince = 0;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
+    this.lastInputLevelAt = 0;
+    this.lastPlaybackLevelAt = 0;
     this.hostPlayInteractionSound = true;
     this.hostOpeningGreeting = false;
     this.openingGreetingBlocked = false;
@@ -485,10 +493,18 @@ export class MobileVoiceCallController {
         if (
           this.snapshot.phase === 'listening' &&
           (this.deps.shouldEmitLevel?.() ?? true) &&
-          now - this.lastInputLevelAt >= 60
+          now - this.lastInputLevelAt >= LEVEL_UPDATE_INTERVAL_MS
         ) {
-          this.lastInputLevelAt = now;
-          this.patch({ level: computePcm16Level(chunk.pcm16) });
+          const rawLevel = computePcm16Level(chunk.pcm16);
+          const nextLevel = rawLevel <= LEVEL_SILENCE_FLOOR ? 0 : rawLevel;
+          if (
+            nextLevel === 0
+              ? this.snapshot.level !== 0
+              : Math.abs(nextLevel - this.snapshot.level) >= LEVEL_EPSILON
+          ) {
+            this.lastInputLevelAt = now;
+            this.patch({ level: nextLevel });
+          }
         }
         if (this.speakerGate) {
           this.speakerGate.push(chunk.pcm16, chunk.trace);
@@ -519,10 +535,23 @@ export class MobileVoiceCallController {
         this.activePlaybackItemId = itemId;
         this.activePlaybackPlayedMs = playedMs;
         const emitLevel = this.deps.shouldEmitLevel?.() ?? true;
+        const nextLevel =
+          emitLevel && Number.isFinite(level) && level > LEVEL_SILENCE_FLOOR
+            ? Math.min(1, level)
+            : 0;
         if (this.snapshot.phase !== 'speaking') {
-          this.patch({ phase: 'speaking', level: emitLevel ? level : 0 });
+          if (emitLevel) this.lastPlaybackLevelAt = Date.now();
+          this.patch({ phase: 'speaking', level: nextLevel });
         } else if (emitLevel) {
-          this.patch({ level });
+          const now = Date.now();
+          const meaningful =
+            nextLevel === 0
+              ? this.snapshot.level !== 0
+              : Math.abs(nextLevel - this.snapshot.level) >= LEVEL_EPSILON;
+          if (meaningful && (nextLevel === 0 || now - this.lastPlaybackLevelAt >= LEVEL_UPDATE_INTERVAL_MS)) {
+            this.lastPlaybackLevelAt = now;
+            this.patch({ level: nextLevel });
+          }
         }
       },
       onPlaybackFinished: ({ itemId }) => {
@@ -1123,6 +1152,8 @@ export class MobileVoiceCallController {
     this.pendingThinking = false;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
+    this.lastInputLevelAt = 0;
+    this.lastPlaybackLevelAt = 0;
     await Promise.all([
       audio?.stop().catch(() => undefined),
       notifyHost && callId ? this.sendEndBestEffort(callId) : undefined,

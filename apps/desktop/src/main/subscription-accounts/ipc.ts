@@ -72,16 +72,20 @@ export function registerSubscriptionAccountsIpc(): void {
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Account quota requires the owner');
     if (!context) assertTrustedAppRendererEvent(event);
     const scheduling = scope && typeof scope === 'object' && !Array.isArray(scope)
-      ? scope as { scheduling?: unknown; ownComputer?: unknown; capability?: unknown } : null;
+      ? scope as { scheduling?: unknown; ownComputer?: unknown; capability?: unknown; reservePercent?: unknown } : null;
     if (scheduling?.scheduling === 1) {
       if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Account scheduling requires the owner');
+      const reservePercent = scheduling.reservePercent;
       if (!isSubscriptionPoolProviderIdShape(providerId) || typeof model !== 'string' || !model.trim() || model.length > 512
         || typeof scheduling.ownComputer !== 'boolean'
-        || (scheduling.capability !== undefined && scheduling.capability !== 'image.generate'))
+        || (scheduling.capability !== undefined && scheduling.capability !== 'image.generate')
+        || (reservePercent !== undefined && (typeof reservePercent !== 'number' || !Number.isInteger(reservePercent)
+          || reservePercent < 1 || reservePercent > 99)))
         throwIpcError('INVALID_PARAMS', 'Invalid subscription scheduling query');
       return { providerId, model, scheduling: await readSubscriptionPoolScheduling(providerId, model, {
         remote: !!context, ownComputer: isOwnComputerContext(context) && scheduling.ownComputer === true,
         ...(scheduling.capability === 'image.generate' ? { capability: scheduling.capability } : {}),
+        ...(typeof reservePercent === 'number' ? { reservePercent } : {}),
       }) };
     }
     if (!isSubscriptionPoolProviderIdShape(providerId))
@@ -201,6 +205,15 @@ export function registerSubscriptionAccountsIpc(): void {
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
           'The account service could not be reached; the sign-in could not be confirmed',
         );
+      if (!context && command.providerId === 'openai'
+        && ['login', 'add', 'create', 'connect'].includes(command.action)) {
+        if (reason === 'Codex CLI unavailable' || reason === 'codex_binary_missing')
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_binary_missing');
+        if (reason === 'Codex account request failed' || reason === 'not_a_subscription')
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_login_unconfirmed');
+        if (reason === 'login_failed')
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_login_failed');
+      }
       if (reason === 'codex_provider_managed_auth')
         throwIpcError(
           'SUBSCRIPTION_CODEX_PROVIDER_AUTH',

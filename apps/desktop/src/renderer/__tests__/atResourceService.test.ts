@@ -331,6 +331,15 @@ describe('scanAtResources context providers', () => {
     });
   });
 
+  it('keeps a rejected directory registration visible alongside other providers', async () => {
+    const error = 'Select and register the physical directory again.';
+    stubApi({ workspace: { success: false, items: [], error }, context: { success: true,
+      browserTabs: [{ tabId: 'visible', title: 'Docs', url: 'https://example.com' }], desktopWindows: [], unavailable: [] } });
+    const result = await scanAtResources('/project', 'pi', 20, undefined, undefined, { includeLocalContext: true });
+    expect(result.error).toBe(error);
+    expect(result.items.map(item => item.type)).toContain('browser-tab');
+  });
+
   it('keeps local context when the workspace provider fails', async () => {
     stubApi({
       workspaceError: new Error('workspace unavailable'),
@@ -419,6 +428,26 @@ describe('scanAtResources context providers', () => {
       ],
     });
     expect(window.electronAPI.localDb.sessions.list).toHaveBeenCalledWith(100, 'active');
+  });
+
+  it('clips historical task search titles without splitting emoji', async () => {
+    const emoji = '\u{1F642}';
+    const splitPrefix = 'a'.repeat(239);
+    const fitPrefix = 'b'.repeat(238);
+    stubApi({
+      taskSearch: {
+        results: [
+          { session: { id: 'split', title: splitPrefix + emoji + ' notes', status: 'active' } },
+          { session: { id: 'fit', title: fitPrefix + emoji + ' notes', status: 'active' } },
+        ],
+      },
+    });
+
+    const result = await scanAtResources('', 'codex', 2000, 'notes', undefined, {
+      includeTaskHistory: true,
+    });
+
+    expect(result.items.map(item => item.name)).toEqual([splitPrefix, fitPrefix + emoji]);
   });
 
   it('lists device-link task history on the controlled device and freezes its device id', async () => {

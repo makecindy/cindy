@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 
 import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
 
@@ -563,6 +564,7 @@ export function ensureCliProxyBridge(
   if (listening) return listening;
 
   const w = new Worker(BRIDGE_WORKER_SOURCE, {
+    name: 'cindy-cliProxy',
     eval: true,
     workerData: {
       upstreamConnectTimeoutMs: options?.upstreamConnectTimeoutMs ?? DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS,
@@ -572,6 +574,7 @@ export function ensureCliProxyBridge(
       epoch: resolverEpoch,
     },
   });
+  trackMemoryWorker('cliProxy', w);
   w.unref();
 
   let settled = false;

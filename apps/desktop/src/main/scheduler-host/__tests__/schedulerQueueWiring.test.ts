@@ -48,7 +48,12 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: mocks.pendingInput,
   findSchedulerUsageLimitWait: mocks.quotaWait,
   getSessionLastUserActionAt: mocks.lastUserActionAt,
-  applyPiImModelSelectionUnderLock: vi.fn(), acquirePendingAgentSwitchForDirectSend: vi.fn(),
+  getSchedulerTargetLiveSession: vi.fn(),
+  applyPiImModelSelectionUnderLock: vi.fn(),
+  applyScheduledModelSelectionUnderLock: vi.fn(),
+  acquirePendingAgentSwitchForDirectSend: vi.fn(),
+  readSessionPermanentModelGroupSelection: vi.fn(async () => null),
+  recoverScheduledBoundModelGroup: vi.fn(async () => false),
   prepareScheduledModelPreferencesUnderLock: vi.fn(), recordDispatchedModel: vi.fn(),
   broadcastSessionCreated: vi.fn(), cancelSchedulerAutoResume: vi.fn(),
   enqueueSchedulerPrompt: vi.fn(), hasQueuedSchedulerPrompt: vi.fn(),
@@ -77,7 +82,11 @@ vi.mock('../script-capability-broker.desktop', () => ({ SchedulerScriptCapabilit
 vi.mock('../notifier.desktop', () => ({ DesktopNotifier: class { notify = mocks.notifierNotify; } }));
 vi.mock('../../im/feishu/notificationOrigin', () => ({ sendFeishuSessionNotification: vi.fn() }));
 vi.mock('../../wecomGroupNotification', () => ({ wecomGroupNotificationService: {} }));
-vi.mock('../../model-groups/sessionStart.desktop.js', () => ({ modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false } }));
+vi.mock('../../model-groups/sessionStart.desktop.js', () => ({
+  modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
+  resolveDesktopBoundScheduleModelGroup: vi.fn(async () => ({ kind: 'missing' as const })),
+  commitDesktopBoundScheduleModelGroupDecision: vi.fn(),
+}));
 
 import { resetScheduler, startScheduler } from '../index.desktop';
 
@@ -167,7 +176,7 @@ describe('scheduler queue wiring', () => {
 
     expect(readPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
     if (ends) {
-      expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
+      expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url), preRunCheckSucceeded: true });
       expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith('follow', { expireAt: expect.any(Number) }, schedule, 'pr-follow-expiry');
       expect(mocks.runnerFire).not.toHaveBeenCalled();
     } else {
@@ -188,8 +197,49 @@ describe('scheduler queue wiring', () => {
     });
     expect(await mocks.schedulerOptions!.runner.fire(schedule as never,
       { runId: 'tick', firedAt: 0, signal: new AbortController().signal, timed: true }))
-      .toEqual({ skipped: true, sessionId: '', resultText: 'PR merged; follow-up ended: ' + schedule.prTrigger.url });
+      .toEqual({ skipped: true, sessionId: '', resultText: 'PR merged; follow-up ended: ' + schedule.prTrigger.url, preRunCheckSucceeded: true });
     expect(mocks.runnerFire).not.toHaveBeenCalled();
+  });
+
+  it('wires resolveBoundModelGroup and commitBoundModelGroupDecision into MakerScheduleRunner', async () => {
+    const sessionStartMod = await import('../../model-groups/sessionStart.desktop.js');
+    const registerMod = await import('../../maker-ipc/register.js');
+    vi.mocked(registerMod.readSessionPermanentModelGroupSelection).mockResolvedValueOnce({ type: 'route', id: 'expert' });
+    vi.mocked(sessionStartMod.resolveDesktopBoundScheduleModelGroup).mockImplementationOnce(async (request, readPermanentBinding) => {
+      const binding = await readPermanentBinding(request.sessionId, {
+        source: request.target.source,
+        agentKind: request.target.agentKind,
+        providerId: request.target.providerId,
+        model: request.target.model,
+        agentDeviceId: request.target.agentDeviceId ?? null,
+      });
+      expect(binding).toEqual({ type: 'route', id: 'expert' });
+      return {
+        kind: 'route',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-worker', agentDeviceId: null },
+        decisionId: 'dec-wired',
+      };
+    });
+
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    });
+
+    const result = await mocks.runnerDeps?.resolveBoundModelGroup?.({
+      sessionId: 'sess-wired',
+      groupId: 'worker',
+      target: { source: 'user', agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+      localOnly: false,
+    });
+    expect(result).toEqual({
+      kind: 'route',
+      route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-worker', agentDeviceId: null },
+      decisionId: 'dec-wired',
+    });
+
+    mocks.runnerDeps?.commitBoundModelGroupDecision?.('dec-wired');
+    expect(sessionStartMod.commitDesktopBoundScheduleModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-wired');
   });
   it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
     const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,
@@ -238,7 +288,7 @@ describe('scheduler queue wiring', () => {
 
     expect(readCachedPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
     expect(readPrMergedAt).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
+    expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url), preRunCheckSucceeded: true });
     expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith(
       'follow-550',
       { expireAt: expect.any(Number) },
@@ -318,5 +368,34 @@ describe('scheduler queue wiring', () => {
     expect(mocks.runnerDeps?.schedulerQueue?.getLastUserActionAt?.('restored-session'))
       .toBe(actionAt);
     expect(mocks.lastUserActionAt).toHaveBeenCalledExactlyOnceWith('restored-session');
+  });
+
+  it('wires applyQueuedModelSelection through applyScheduledModelSelectionUnderLock', async () => {
+    const registerMod = await import('../../maker-ipc/register.js');
+    const selection = {
+      agentKind: 'codex' as const,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-0b90b56c',
+      effort: 'max' as const,
+      fastMode: false,
+    };
+    vi.mocked(registerMod.applyScheduledModelSelectionUnderLock).mockResolvedValueOnce(selection);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'],
+      getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    });
+
+    const controller = new AbortController();
+    const assertCurrent = vi.fn();
+    await expect(
+      mocks.runnerDeps?.applyQueuedModelSelection?.('sess-queued', selection, controller.signal, assertCurrent),
+    ).resolves.toEqual(selection);
+    expect(registerMod.applyScheduledModelSelectionUnderLock).toHaveBeenCalledExactlyOnceWith(
+      'sess-queued',
+      selection,
+      controller.signal,
+      assertCurrent,
+    );
   });
 });

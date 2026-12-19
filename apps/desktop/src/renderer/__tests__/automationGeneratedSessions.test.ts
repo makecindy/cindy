@@ -97,6 +97,8 @@ describe('automation-generated sessions', () => {
       'wechat',
       'dingtalk',
       'wecom',
+      'wecom-hook',
+      'dingtalk-hook',
       'imessage',
       'scheduler',
       'learn',
@@ -581,7 +583,7 @@ describe('automation-generated sessions', () => {
     expect(sessionViewSource).toContain('latestUnreadFailedRunId');
     expect(sessionViewSource).toContain('markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined)');
     expect(sessionViewSource).toContain(
-      'useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined)',
+      'useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId)',
     );
     expect(bannerSource).toContain('scheduleFailureMessageKey(latestFailedRun)');
     expect(zh.chat.unreadFailedScheduleBanner.text).toBe('此前有自动运行失败。');

@@ -27,7 +27,7 @@ import startup from './startup.json';
 import update from './update.json';
 import onboarding from './onboarding.json';
 
-export default {
+export const common = {
   mcpApps,
   plugins,
   taskTags,
@@ -56,3 +56,5 @@ export default {
   update,
   onboarding,
 } as const;
+
+export default common;

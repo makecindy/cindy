@@ -1,4 +1,9 @@
-import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import type { CatalogModel, Provider } from '@cindy/model-providers';
+import * as activeCatalog from '../../maker-host/active-catalog.js';
+import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
+import * as byokCredentials from '../../model-access/byokCredentials.js';
+import { setControllerPlatform } from '../controllerPlatform.js';
+import { MOBILE_BOUND_BYOK_PICKER_CAPABILITY, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
 import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
 import { LatestStatePushStage } from '../latestStatePushStage';
@@ -15,16 +20,20 @@ import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
+  REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -51,11 +60,22 @@ const deviceLinkSettings = vi.hoisted(() => ({
   value: {
     remoteControlEnabled: true,
     revokedControllers: [] as string[],
+    remoteControlRevocationVersion: 0,
   },
 }));
 const diagnosticLog = vi.hoisted(() => ({
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
 }));
+const ownerScopeKey = vi.hoisted(() => ({ value: undefined as string | undefined }));
+const projectOwner = vi.hoisted(() => ({ current: undefined as { dataOwnerId: string; ownerGeneration: number } | undefined }));
+vi.mock('../../appSessionState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState')>();
+  return {
+    ...actual,
+    activeOwnerScopeKey: () => ownerScopeKey.value ?? actual.activeOwnerScopeKey(),
+    getActiveDataOwnerPushStamp: () => projectOwner.current ?? actual.getActiveDataOwnerPushStamp(),
+  };
+});
 vi.mock('../../logger', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../logger')>(),
   createLogger: () => diagnosticLog,
@@ -64,7 +84,7 @@ vi.mock('../../logger', async (importOriginal) => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
-vi.mock('../../remote-desktop', () => ({ remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
+vi.mock('../../remote-desktop', () => ({ cancelPendingRemoteDesktopStart: vi.fn(), remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
 const sharedTask = vi.hoisted(() => ({ refresh: vi.fn(), capture: vi.fn() }));
 vi.mock('../sharedTaskDispatch.js', async (original) => ({
   ...await original<typeof import('../sharedTaskDispatch.js')>(),
@@ -81,6 +101,7 @@ import {
   noteDaemonInboundLinkClosed,
   pushToTopicSubscribers,
   setRemoteDesktopDelegatedCheck,
+  setRemoteAgentHandler,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -98,12 +119,18 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { getDeviceLinkInvokeContext } from '../invoke-context.js';
+import { memberWriter } from '../memberWriteFence.js';
+import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
-import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
+import { MEMBER_LINK_NOT_OPEN_MESSAGE, recoverMemberInboundLink } from '../linkRecovery';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
 
@@ -133,6 +160,13 @@ function mkClient(
 
 const backpressure = () => new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
 const notConnected = () => new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 type LinkedWsHandler = (...args: never[]) => void;
 
@@ -189,9 +223,15 @@ class DispatchTestRelay {
 
   constructor(readonly asyncDelivery = false) {}
 
-  disconnect(deviceId: string): void {
+  disconnect(deviceId: string, code = 1006, reason = 'test relay loss'): void {
     this.offline.add(deviceId);
-    this.sockets.get(deviceId)?.close(1006, 'test relay loss');
+    this.sockets.get(deviceId)?.close(code, reason);
+  }
+
+  publishPresence(deviceId: string, peer: string): void {
+    this.sockets.get(deviceId)?.push({
+      v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: peer, online: true },
+    });
   }
 
   makeWebSocket(deviceId: string): DispatchTestWs {
@@ -290,6 +330,7 @@ beforeEach(() => {
   deviceLinkSettings.value = {
     remoteControlEnabled: true,
     revokedControllers: [],
+    remoteControlRevocationVersion: 0,
   };
   __testing.reset();
 });
@@ -299,7 +340,661 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocation version', 'owner switch'] as const)(
+  'preserves direct project access across a relay restart and fences an in-flight reply after %s', async (transition) => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'direct-project-owner');
+    const relay = new DispatchTestRelay(true);
+    const route = vi.spyOn(relay, 'route');
+    const options = { retainDirectPathsOnRelayLoss: true };
+    const host = makeDispatchTestClient(relay, 'host', options);
+    const controller = makeDispatchTestClient(relay, 'desktop', options);
+    const unwire = wireInboundDispatch(host);
+    const sendResult = vi.spyOn(host, 'sendInvokeResult');
+    const offStatus = host.onStatusChange(status => {
+      if (status !== 'online') deactivateAllControllers('relay-disconnected', 'same-account',
+        peer => host.hasOfflineDirectPath(peer));
+    });
+    const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const invoke = () => controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] });
+    const project = { directory: '/project', exists: true };
+    const assertMemberAccess = () => {
+      const assertAccess = getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
+      if (!assertAccess) throw new Error('Missing member access guard');
+      assertAccess();
+    };
+    const handler = vi.fn(async () => {
+      assertMemberAccess();
+      return project;
+    });
+    invokeRegistry.register('maker:worker:project-context', handler);
+    invokeRegistry.register(ORCA_WORKER_PERMISSION_PREFERENCE, () => {
+      const assertAccess = getDeviceLinkInvokeContext()?.assertWorkerPreferenceAccess;
+      if (!assertAccess) throw new Error('Missing Worker preference access guard');
+      assertAccess();
+      return 'accepted';
+    });
+    const pending = deferred<typeof project>();
+    try {
+      host.start();
+      controller.start();
+      await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+      await controller.openLink('host', open);
+      const hostPath = host.attachDirectPath('desktop', {
+        send: text => queueMicrotask(() => controllerPath.receive(text)),
+        close: () => controllerPath.closed(),
+    });
+      const controllerPath = controller.attachDirectPath('host', {
+        send: text => queueMicrotask(() => hostPath.receive(text)),
+        close: () => hostPath.closed(),
+    });
+      const token = host.getInboundSessionToken('desktop');
+      expect(typeof token).toBe('symbol');
+      const beforeRestart = __testing.captureInboundController('desktop');
+      const openCount = () => route.mock.calls.filter(([src, , env]) => src === 'desktop' && env.kind === 'link-open').length;
+
+      for (let round = 0; round < (transition === 'direct close' ? 3 : 1); round++) {
+        const epoch = host.getConnectionEpoch();
+        relay.disconnect('host', 1012, 'service restart');
+        expect(host.hasOfflineDirectPath('desktop')).toBe(true);
+        expect(__testing.captureInboundController('desktop')()).toBe(true);
+
+        relay.offline.delete('host');
+        host.connectNow('test relay restored', { overrideCongestionCooldown: true });
+        await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+        expect(host.getConnectionEpoch()).toBeGreaterThan(epoch);
+        relay.publishPresence('host', 'desktop');
+        await vi.waitFor(() => expect(host.hasOfflineDirectPath('desktop')).toBe(false));
+        expect(host.getPeerPath('desktop')).toBe('direct');
+        expect(host.getInboundSessionToken('desktop')).toBe(token);
+      }
+      expect(beforeRestart()).toBe(false);
+      expect(openCount()).toBe(1);
+      const afterRestart = __testing.captureInboundController('desktop');
+      expect(afterRestart()).toBe(true);
+      await expect(invoke()).resolves.toEqual({ ok: true, result: project });
+      await expect(controller.invoke('host', { channel: ORCA_WORKER_PERMISSION_PREFERENCE, args: [] }))
+        .resolves.toEqual({ ok: true, result: 'accepted' });
+      expect(route.mock.calls.some(([src, , env]) => src === 'desktop' && env.kind === 'invoke')).toBe(false);
+
+      sendResult.mockClear();
+      handler.mockImplementationOnce(() => {
+        assertMemberAccess();
+        return pending.promise;
+      });
+      const inFlight = invoke();
+      void inFlight.catch(() => {});
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      if (transition === 'direct close') hostPath.closed();
+      if (transition === 'inbound replacement') await controller.openLink('host', open);
+      if (transition === 'revoked') deviceLinkSettings.value.revokedControllers = ['desktop'];
+      if (transition === 'disabled') deviceLinkSettings.value.remoteControlEnabled = false;
+      if (transition === 'revocation version') deviceLinkSettings.value.remoteControlRevocationVersion += 1;
+      if (transition === 'owner switch') ownerScopeKey.value = 'cloud:direct-project-other-owner:1';
+      pending.resolve(project);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('desktop')).toBe(false));
+      expect(sendResult.mock.calls.some(([, , result]) => result.ok)).toBe(false);
+
+      if (transition === 'revoked' || transition === 'disabled') {
+        hostPath.closed();
+        sendResult.mockClear();
+        await __testing.handleInvoke(host, 'desktop', 'new-project-read',
+          { channel: 'maker:worker:project-context', args: ['lead'] });
+        expect(sendResult).toHaveBeenCalledWith('desktop', 'new-project-read', {
+          ok: false, error: {
+            code: transition === 'revoked' ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED',
+            message: expect.any(String),
+          },
+        });
+        expect(handler).toHaveBeenCalledTimes(2);
+      }
+      if (transition === 'owner switch') {
+        expect(afterRestart()).toBe(false);
+        await expect(invoke()).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+        expect(handler).toHaveBeenCalledTimes(2);
+      }
+      if (transition === 'direct close') {
+        expect(afterRestart()).toBe(false);
+        expect(host.getInboundSessionToken('desktop')).toBeUndefined();
+        const memberWrite = vi.fn();
+        invokeRegistry.register('maker:worker:update', memberWrite);
+        const stale = await controller.invoke('host', { channel: 'maker:worker:update', args: ['worker'] });
+        expect(stale).toEqual({ ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } });
+        const reopen = vi.fn(() => controller.openLink('host', open));
+        await expect(recoverMemberInboundLink(stale, {}, () => {}, reopen)).resolves.toEqual(stale);
+        expect(reopen).toHaveBeenCalledOnce();
+        expect(openCount()).toBe(2);
+        expect(memberWrite).not.toHaveBeenCalled();
+        expect(host.getInboundSessionToken('desktop')).not.toBe(token);
+        await expect(invoke()).resolves.toEqual({ ok: true, result: project });
+      }
+    } finally {
+      pending.resolve(project);
+      ownerScopeKey.value = undefined;
+      offStatus();
+      unwire();
+      controller.stop();
+      host.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  },
+);
+
+it('preserves the request identity of a temporary member rejection under backpressure', async () => {
+  const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw backpressure(); });
+  const client = mkClient({ sendInvokeResult });
+  __testing.setActiveClient(client as never);
+  const request = { channel: 'maker:worker:project-context', args: ['first'] };
+  await __testing.handleInvoke(client as never, 'desktop', 'request', request);
+  const queued = __testing.remoteInvokeResultOutboxSnapshot('desktop', 'request');
+  expect(queued).toMatchObject({ fingerprint: JSON.stringify(request), transientAdmission: true });
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+
+  await __testing.handleInvoke(client as never, 'desktop', 'request', { ...request, args: ['other'] });
+  expect(sendInvokeResult).toHaveBeenLastCalledWith('desktop', 'request',
+    { ok: false, error: { code: 'INTERNAL', message: 'request id reused with different payload' } });
+  expect(__testing.remoteInvokeResultOutboxSnapshot('desktop', 'request')).toBe(queued);
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+
+  await __testing.handleInvoke(client as never, 'desktop', 'request', request);
+  expect(sendInvokeResult).toHaveBeenLastCalledWith('desktop', 'request',
+    expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }));
+  expect(__testing.remoteInvokeResultOutboxSnapshot('desktop', 'request')).toBeUndefined();
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+});
+
+it('keeps Worker project access across a reverse Device Link open but invalidates it on inbound replacement and close', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const relay = new DispatchTestRelay();
+  const host = makeDispatchTestClient(relay, 'host');
+  const controller = makeDispatchTestClient(relay, 'desktop');
+  const incoming = new AgentNetSessionLinks({
+    session: () => null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => 'host',
+    log: diagnosticLog,
+  });
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  const offControllerFrames = controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.src === 'host' && env.id) {
+      controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+    }
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    controller.start();
+    await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    routed.closeLink('desktop', 'user', 'outbound');
+    expect(routed.isOutboundExplicitlyClosed('desktop')).toBe(true);
+    expect(current()).toBe(true);
+    const generationBeforeReverse = routed.getPeerLinkGeneration('desktop');
+    await routed.openLink('desktop', open);
+    expect(routed.getPeerLinkGeneration('desktop')).toBeGreaterThan(generationBeforeReverse);
+    expect(current()).toBe(true);
+    routed.closeLink('desktop', 'user');
+    expect(routed.isOutboundExplicitlyClosed('desktop')).toBe(true);
+    expect(current()).toBe(true);
+    await expect(routed.invoke('desktop', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    routed.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    offControllerFrames();
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
+});
+
+it('keeps Worker project access across a reverse Agent-Net open but invalidates it on inbound replacement', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const host = makeDispatchTestClient(new DispatchTestRelay(), 'host');
+  const sessions = new Map<string, SessionPeer>();
+  const createLinks = (self: string) => new AgentNetSessionLinks({
+    session: () => sessions.get(self) ?? null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => self,
+    log: diagnosticLog,
+  });
+  const incoming = createLinks('host');
+  const controller = createLinks('desktop');
+  const receivers = new Map<string, (lane: SessionLane, data: Uint8Array) => void>();
+  for (const [self, peer, links] of [['host', 'desktop', incoming], ['desktop', 'host', controller]] as const) {
+    sessions.set(self, new SessionPeer({
+      wire: {
+        write: (lane, data) => {
+          const copy = data.slice();
+          queueMicrotask(() => receivers.get(peer)?.(lane, copy));
+        },
+        get bufferedAmount() { return 0; },
+        onData: cb => { receivers.set(self, cb); },
+      },
+      laneFor: agentNetSessionLane,
+      ...links.handlers(peer),
+    }));
+  }
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.id) controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    await routed.openLink('desktop', open);
+    expect(current()).toBe(true);
+    vi.spyOn(host, 'sendLinkAccept').mockImplementationOnce(() => { throw backpressure(); });
+    expect(() => routed.sendLinkAccept('desktop', 'fallback', { appVersion: '1', allowlistHash: 'test' }))
+      .toThrow('websocket send buffer is full');
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    routed.closeLink('desktop', 'user');
+    expect(routed.isOutboundExplicitlyClosed('desktop')).toBe(true);
+    expect(current()).toBe(true);
+    await expect(routed.invoke('desktop', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    incoming.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
+});
+
+it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
+  vi.useRealTimers();
+  const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+  await runEmbeddedMemberLoopback();
+}, 30000);
+
+it.each(['owner', 'admission'] as const)('orders embedded member %s transitions', async scenario => {
+  vi.useRealTimers();
+  const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+  await runEmbeddedMemberLoopback(scenario);
+}, 30000);
+
 describe('daemon business dispatch', () => {
+  it('routes legacy daemon member writes with the original controller and arguments', async () => {
+    vi.useRealTimers();
+    const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+    await runEmbeddedMemberLoopback('bridge-ok');
+    deviceLinkSettings.value.revokedControllers = ['phone'];
+    await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  }, 30000);
+
+  it('admits daemon project-context reads without a write fence and enforces read reply guards', async () => {
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'daemon-read-user');
+    attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    let replyAllowed = true;
+    let replyChecked = 0;
+    let revokeMidFlight = false;
+    const seenContexts: Array<{ controllerDeviceId: string; channel: string; hasAccess: boolean; hasPrepare: boolean; hasFence: boolean }> = [];
+    invokeRegistry.register('maker:worker:project-context', async (_event, leadId, directory) => {
+      const context = getDeviceLinkInvokeContext();
+      seenContexts.push({
+        controllerDeviceId: context?.controllerDeviceId ?? '',
+        channel: context?.channel ?? '',
+        hasAccess: typeof context?.assertOrcaMemberAccess === 'function',
+        hasPrepare: typeof context?.prepareMemberReply === 'function',
+        hasFence: memberWriter.getStore() !== undefined,
+      });
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        replyChecked += 1;
+        if (!replyAllowed) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      if (revokeMidFlight) bumpDeviceAccessGeneration('phone');
+      return { directory: directory ?? '/workspace/demo', leadId, exists: true };
+    });
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .resolves.toEqual({ directory: '/workspace/demo', leadId: 'lead-1', exists: true });
+      expect(seenContexts).toEqual([{
+        controllerDeviceId: 'phone',
+        channel: 'maker:worker:project-context',
+        hasAccess: true,
+        hasPrepare: true,
+        hasFence: false,
+      }]);
+      expect(replyChecked).toBeGreaterThanOrEqual(1);
+
+      replyAllowed = false;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('Project registration changed');
+
+      replyAllowed = true;
+      revokeMidFlight = true;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('PERMISSION_DENIED');
+
+      revokeMidFlight = false;
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      const callsBeforeRevoked = seenContexts.length;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1']))
+        .rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(seenContexts.length).toBe(callsBeforeRevoked);
+    } finally {
+      attachDaemonInboundBridge(null);
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  });
+
+  it('rechecks a shared location in an ordinary Worker catalog on first delivery, outbox retry and replay', async () => {
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'catalog-owner');
+    const client = mkClient();
+    const payload = { channel: ORCA_REMOTE_WORKER_MODELS_CHANNEL, args: [{}] };
+    const location = { agentDeviceId: 'share:fixture', name: 'Shared provider' };
+    let epoch = 1;
+    const read = vi.fn(() => {
+      const original = epoch;
+      getDeviceLinkInvokeContext()?.prepareMemberReply?.(async () => () => {
+        if (original !== epoch) throw Error('Share changed');
+      });
+      return { locations: [location], codex: [] };
+    });
+    invokeRegistry.register(payload.channel, read);
+    try {
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'phone', 'open', {
+        controllerName: 'legacy', appVersion: '1', protocolVersion: PROTOCOL_VERSION, capabilities: [],
+      });
+      let authorized: (() => boolean) | undefined;
+      client.sendInvokeResult.mockImplementationOnce((_peer, _id, result, guard) => {
+        expect(result.result.locations).toEqual([location]);
+        authorized = guard?.isAuthorized;
+        throw backpressure();
+      });
+      await __testing.handleInvoke(client as never, 'phone', 'catalog', payload);
+      expect(authorized?.()).toBe(true);
+      epoch++;
+      expect(authorized?.()).toBe(false);
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await __testing.handleInvoke(client as never, 'phone', 'catalog', payload);
+      expect(read).toHaveBeenCalledOnce();
+      const retries = client.sendInvokeResult.mock.calls.slice(1);
+      expect(retries.length).toBeGreaterThanOrEqual(2);
+      for (const [, , reply] of retries) expect(reply).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    } finally {
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  });
+
+  it('transmits ACCESS_REVOKED and retries via outbox when member reply guard fails under backpressure', async () => {
+    vi.useRealTimers();
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'member-reply-user');
+    const relay = new DispatchTestRelay();
+    const host = makeDispatchTestClient(relay, 'host');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const unwire = wireInboundDispatch(host);
+    const sentPayloads: Array<{ dst: string; id: string; payload: unknown }> = [];
+    const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+    let failFirstRevokedSend = false;
+    const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+      sentPayloads.push({ dst, id, payload });
+      if (failFirstRevokedSend) {
+        failFirstRevokedSend = false;
+        throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+      }
+      return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+    });
+    let gate = Promise.withResolvers<void>();
+    let replyGuardAllows = true;
+    invokeRegistry.register('maker:worker:project-context', async () => {
+      const context = getDeviceLinkInvokeContext();
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      await gate.promise;
+      return { directory: '/secret/project', exists: true };
+    });
+    try {
+      host.start();
+      phone.start();
+      await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+      await phone.openLink('host', {
+        controllerName: 'phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+
+      const revokedMidFlight = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      bumpDeviceAccessGeneration('phone');
+      gate.resolve();
+      await expect(revokedMidFlight).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads).toHaveLength(1);
+      expect(sentPayloads[0]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const queuedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      replyGuardAllows = false;
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThanOrEqual(2));
+      expect(sentPayloads[1]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedInvoke).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.some((item, idx) => idx >= 2 && (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED')).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const countBeforeAuthorizedBackpressure = sentPayloads.length;
+      const queuedAuthorized = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThan(countBeforeAuthorizedBackpressure));
+      expect(sentPayloads[countBeforeAuthorizedBackpressure]?.payload).toMatchObject({
+        ok: true,
+        result: { directory: '/secret/project', exists: true },
+      });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      replyGuardAllows = false;
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedAuthorized).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.slice(countBeforeAuthorizedBackpressure + 1).some(
+        item => (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED',
+      )).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+    } finally {
+      sendSpy.mockRestore();
+      unwire();
+      host.stop();
+      phone.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  }, 15000);
+
+  it.each(['authorized', 'revoked-before-backpressure'] as const)(
+    'drops %s queued member replies across link reopen without sending old request ids on the new link',
+    async scenario => {
+      vi.useRealTimers();
+      const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+      setCurrentDbClient(ownerDb, 'member-reopen-user');
+      const relay = new DispatchTestRelay();
+      const host = makeDispatchTestClient(relay, 'host');
+      const phone = makeDispatchTestClient(relay, 'phone');
+      const unwire = wireInboundDispatch(host);
+      const sentCalls: Array<{ dst: string; id: string; payload: unknown; gen: number }> = [];
+      const routedInvokeResults: Array<{ id: string | undefined; gen: number; payload: unknown }> = [];
+      const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+      let failNextSend = false;
+      const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+        sentCalls.push({ dst, id, payload, gen: host.getPeerLinkGeneration(dst) });
+        if (failNextSend) {
+          failNextSend = false;
+          throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+        }
+        return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+      });
+      const originalRoute = relay.route.bind(relay);
+      const routeSpy = vi.spyOn(relay, 'route').mockImplementation((senderId, socket, envelope) => {
+        if (senderId === 'host' && envelope.kind === 'invoke-result') {
+          routedInvokeResults.push({
+            id: envelope.id,
+            gen: host.getPeerLinkGeneration('phone'),
+            payload: envelope.payload,
+          });
+        }
+        return originalRoute(senderId, socket, envelope);
+      });
+      let gate = Promise.withResolvers<void>();
+      let replyGuardAllows = true;
+      invokeRegistry.register('maker:worker:project-context', async () => {
+        const context = getDeviceLinkInvokeContext();
+        context?.assertOrcaMemberAccess?.();
+        context?.prepareMemberReply?.(async () => () => {
+          if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+        });
+        await gate.promise;
+        return { directory: '/secret/project', exists: true };
+      });
+      try {
+        host.start();
+        phone.start();
+        await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(1);
+
+        const abandonedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        abandonedInvoke.catch(() => {});
+        await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+        if (scenario === 'revoked-before-backpressure') replyGuardAllows = false;
+        failNextSend = true;
+        gate.resolve();
+        await vi.waitFor(() => expect(sentCalls).toHaveLength(1));
+        const oldRequestId = sentCalls[0]!.id;
+        expect(sentCalls[0]!.gen).toBe(1);
+        expect(sentCalls[0]!.payload).toMatchObject(
+          scenario === 'revoked-before-backpressure'
+            ? { ok: false, error: { code: 'ACCESS_REVOKED' } }
+            : { ok: true, result: { directory: '/secret/project', exists: true } },
+        );
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        failNextSend = false;
+        replyGuardAllows = true;
+        const sentCountBeforeReopen = sentCalls.length;
+        const routedCountBeforeReopen = routedInvokeResults.length;
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(2);
+        flushRemoteInvokeResultOutboxOnReconnect();
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+        expect(sentCalls.slice(sentCountBeforeReopen).filter(call => call.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.slice(routedCountBeforeReopen).filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        gate = Promise.withResolvers<void>();
+        gate.resolve();
+        const freshInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        await expect(freshInvoke).resolves.toMatchObject({
+          ok: true,
+          result: { directory: '/secret/project', exists: true },
+        });
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+      } finally {
+        routeSpy.mockRestore();
+        sendSpy.mockRestore();
+        unwire();
+        host.stop();
+        phone.stop();
+        invokeRegistry.reset();
+        clearCurrentDbClient(ownerDb);
+      }
+    },
+    15000,
+  );
+
   it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
     const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
     const listing = { collectionId: 'teammates', revision: '1', items: [] };
@@ -433,6 +1128,74 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
+  it('forwards only a path-free project directory invalidation for the current owner', () => {
+    const stamp = { dataOwnerId: 'test-project-owner', ownerGeneration: 1 };
+    projectOwner.current = stamp;
+    try {
+      const client = mkClient();
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'desktop', 'open-desktop', backgroundOpen);
+      subscriptions.subscribe('desktop', ['sessions'], 'Desktop', []);
+      subscriptions.subscribe(guest, ['sessions'], 'Guest', []);
+      const channel = RECENT_WORKDIRS_CHANGED_CHANNEL;
+      tapWindowBroadcast(channel, { path: '/private-project' }, { ...stamp, ownerGeneration: stamp.ownerGeneration - 1 });
+      tapWindowBroadcast(channel, { path: '/private-project' }, stamp);
+      expect(client.sendPush.mock.calls).toEqual([['desktop', channel, {}, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+  it('sends a publish confirmation only to capable same-account viewers of the task', async () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    projectOwner.current = stamp;
+    try {
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' } });
+      sharedTask.refresh.mockResolvedValue(undefined);
+      for (const peer of ['phone', 'legacy', 'elsewhere', guest]) {
+        const capabilities = peer === 'legacy' ? [] : [PLUGIN_PUBLISH_CONFIRM_CAPABILITY];
+        if (peer === guest) capabilities.push(SHARED_TASK_CAPABILITY);
+        __testing.handleLinkOpen(client as never, peer, 'open-' + peer, { ...backgroundOpen, capabilities });
+        await Promise.resolve();
+        subscriptions.subscribe(peer, [peer === 'elsewhere' ? 'session:other' : 'session:task'], peer, capabilities);
+      }
+      client.sendPush.mockClear();
+      const event = { sessionId: 'task', request: { kind: 'plugin_publish_confirm', requestId: 'publish' } };
+      const payload = { ...event, publisherConfirmation: true };
+      expect(tapWindowBroadcast('maker:interaction-request', payload, { ...stamp, ownerGeneration: 3 })).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', { ...payload, sessionId: 'unwatched' }, stamp)).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', payload, stamp)).toBe(true);
+      expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', event, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
+  it.each(['maker:interaction-request', 'maker:interaction-dismissed'])('repairs the publish confirmation after %s hits backpressure', async channel => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    const capabilities = [PLUGIN_PUBLISH_CONFIRM_CAPABILITY, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1];
+    projectOwner.current = stamp;
+    try {
+      __testing.handleLinkOpen(client as never, 'phone', 'open', { ...backgroundOpen, capabilities });
+      subscriptions.subscribe('phone', ['session:task'], 'Phone', capabilities);
+      client.sendPush.mockImplementationOnce(() => { throw backpressure(); });
+      const event = channel === 'maker:interaction-request'
+        ? { request: { kind: 'plugin_publish_confirm', requestId: 'publish' } }
+        : { requestId: 'publish', reason: 'resolved' };
+      tapWindowBroadcast(channel, { ...event, sessionId: 'task', publisherConfirmation: true }, stamp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.sendPush.mock.calls).toContainEqual(['phone', SESSION_SYNC_CHANNEL,
+        expect.objectContaining({ sessionId: 'task', resyncRequired: true }), stamp]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });
@@ -647,6 +1410,36 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     ]);
   });
 
+  it('starts a fresh host catalog read after an invalidation arrives during an in-flight read', async () => {
+    const client = mkClient();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const read = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    invokeRegistry.register('maker:model-catalog:read', read);
+    __testing.setActiveClient(client as never);
+    setBroadcastTapListener(__testing.forwardPush);
+    try {
+      const payload = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+      const firstInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-1', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledOnce();
+
+      tapWindowBroadcast('maker:model-catalog:changed', {});
+      const secondInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-2', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      first.resolve({ version: 1 });
+      second.resolve({ version: 2 });
+      await Promise.all([firstInvoke, secondInvoke]);
+    } finally {
+      setBroadcastTapListener(null);
+      invokeRegistry.reset();
+    }
+  });
+
   it('notifies only the successfully accepted ordinary peer after a failed inbound open', () => {
     const accepted = vi.fn();
     setOrdinaryPeerLinkAcceptedListener(accepted);
@@ -770,7 +1563,7 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     const client2 = mkClient({ sendLinkAccept: sendLinkAccept2 });
     __testing.setActiveClient(client2 as never);
     __testing.handleLinkOpen(client2 as never, 'ctrl-b', 'open-2', undefined);
-    deviceLinkSettings.value = { remoteControlEnabled: false, revokedControllers: [] };
+    deviceLinkSettings.value = { remoteControlEnabled: false, revokedControllers: [], remoteControlRevocationVersion: 0 };
     vi.advanceTimersByTime(500);
     expect(sendLinkAccept2).toHaveBeenCalledTimes(1);
   });
@@ -2618,4 +3411,274 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       healthy.stop();
     }
   });
+});
+
+it('fences a delayed code package reply and never keeps its bytes in the completed cache', () => {
+  const channel = 'maker:mcp-apps:v1';
+  const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+  const sendInvokeResult = vi.fn<DeviceLinkClient['sendInvokeResult']>();
+  const client = { sendInvokeResult, hasReliableSendProgress: () => true, hasPendingInvokeResult: () => false } as unknown as DeviceLinkClient;
+  let active = true;
+  const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
+  const guard = sendInvokeResult.mock.calls[0]?.[3];
+  expect(sendInvokeResult.mock.calls[0]?.[2]).toBe(result);
+  expect(guard?.isAuthorized()).toBe(true);
+  expect(__testing.completedRemoteInvokeResultSnapshot('phone', 'read')).toBeUndefined();
+  active = false;
+  expect(guard?.isAuthorized()).toBe(false);
+  expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+  expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
+  expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+});
+
+it('returns the local-only hint for reads and mount checks on a route that cannot acknowledge blocks', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => false,
+  });
+  const packageOperation = vi.fn();
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, packageOperation);
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    for (const op of ['package-read', 'package-ready']) {
+      const args = ['task', { op, viewId: 'view', ticket: 'ticket', offset: 0 }];
+      frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone', id: op, payload: { channel, args } });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(packageOperation).not.toHaveBeenCalled();
+    const rejected = { ok: false, error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } };
+    expect(client.sendInvokeResult.mock.calls).toEqual([
+      ['phone', 'package-read', rejected],
+      ['phone', 'package-ready', rejected],
+    ]);
+  } finally {
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('holds the next device’s package read until the current reply is acknowledged while serving foreground calls', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let awaitingAck = true;
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: (_peer: string, id: string) => id === 'block-one' && awaitingAck,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, () => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(0);
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'stat',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat']);
+    expect(client.sendInvokeResult.mock.calls[0][2]).toMatchObject({ ok: true, result: { data: 'YWJj' } });
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat', 'block-two']);
+  } finally {
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(['abort', 'send'])('holds the next package block while a remote agent %s is executing', async (method) => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  const pending = Promise.withResolvers<{ acknowledged: true }>();
+  const handle = vi.fn(() => pending.promise);
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const operation = { op: 'call', method };
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'interactive',
+      payload: { channel: REMOTE_AGENT_CHANNEL, args: [operation] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handle).toHaveBeenCalledWith('phone-one', operation);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+    expect(client.sendInvokeResult).not.toHaveBeenCalled();
+
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(client.sendInvokeResult.mock.calls.map(([, id, result]) => [id, result])).toEqual([
+      ['interactive', { ok: true, result: { acknowledged: true } }],
+      ['block', { ok: true, result: { offset: 0, data: 'YWJj' } }],
+    ]);
+  } finally {
+    pending.resolve({ acknowledged: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    setRemoteAgentHandler(null);
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('shares socket pressure across devices but waits only for the target device’s foreground reply', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let firstDeviceBlocked = true;
+  let socketPressured = true;
+  const sendInvokeResult = vi.fn((_peer: string, id: string) => {
+    if (id === 'foreground' && firstDeviceBlocked) throw notConnected();
+  });
+  const client = Object.assign(mkClient({ sendInvokeResult }), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => socketPressured,
+  });
+  const readBlock = vi.fn(() => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, readBlock);
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    await vi.advanceTimersByTimeAsync(500);
+    const frame = client.onFrame.mock.calls[0][0];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'foreground',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(readBlock).not.toHaveBeenCalled();
+
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['foreground', 'block-two']);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    firstDeviceBlocked = false;
+    flushRemoteInvokeResultOutboxOnReconnect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readBlock).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual([
+      'foreground', 'block-two', 'foreground', 'block-one',
+    ]);
+  } finally {
+    firstDeviceBlocked = false;
+    socketPressured = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
+
+
+it('negotiates installed enterprise plugin models only with a current same-account phone and rechecks creation', async () => {
+  const providerId = 'byok-enterprise-fixture';
+  const engineKey = 'demo-plugin:demo-engine';
+  const model: CatalogModel = { id: 'enterprise-instruct', name: 'Enterprise Instruct', contextWindow: 100_000, efforts: ['low', 'high'], defaultEffort: 'high',
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+  const provider = {
+    id: providerId, name: 'Organization Provider', source: 'organization', access: { kind: 'managed' },
+    agents: [], auth: { method: 'apiKey' }, routing: {}, models: {}, byokPluginModels: [model],
+  } satisfies Provider;
+  let bound = true;
+  const catalog = activeCatalog.getActiveCatalog();
+  vi.spyOn(activeCatalog, 'getActiveCatalog').mockImplementation(() => ({
+    ...catalog, providers: [provider],
+  }));
+  vi.spyOn(byokCredentials, 'readReadyByokOrganization').mockReturnValue('test-organization');
+  vi.spyOn(pluginEngines, 'listPluginEngineViews').mockImplementation(() => [{
+    key: engineKey, providerId: `acp-plugin:${engineKey}`, name: 'Demo Engine', ghostId: 'demo-plugin', harnessId: 'demo-engine',
+    availability: { state: 'available' }, models: [], byokModelRelay: true,
+    hostModelRouting: { providers: ['byok'], protocols: ['anthropic-messages'] },
+    boundByokModels: { [providerId]: bound ? [model.id] : [] },
+    permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
+  }]);
+  const capabilities = [MOBILE_BOUND_BYOK_PICKER_CAPABILITY];
+  const client = mkClient();
+  const create = vi.fn((_event: unknown, payload: unknown) => payload);
+  invokeRegistry.register('maker:provider:list', () => ({ providers: [provider] }));
+  invokeRegistry.register('maker:session:create-and-enqueue', create);
+  __testing.setActiveClient(client as never);
+  let seq = 0;
+  const invoke = async (peer: string, channel: string, ...args: unknown[]) => {
+    await __testing.handleInvoke(client as never, peer, `byok-${++seq}`, { channel, args });
+    return client.sendInvokeResult.mock.lastCall?.[2];
+  };
+  const connect = (peer: string, platform: string, supported: string[]) => {
+    setControllerPlatform(peer, platform);
+    __testing.handleLinkOpen(client as never, peer, `open-${peer}`, {
+      controllerName: peer, appVersion: '1', protocolVersion: PROTOCOL_VERSION, capabilities: supported,
+    });
+  };
+  try {
+    connect('new-phone', 'ios', capabilities);
+    connect('old-phone', 'ios', []);
+    connect('desktop', 'darwin', capabilities);
+    const scoped = sharedTaskGuestPeer('task', 'fixture', 'guest-mobile');
+    sharedTask.refresh.mockResolvedValue(undefined);
+    sharedTask.capture.mockReturnValue({ author: { displayName: 'Guest' }, isCurrent: () => true });
+    connect(scoped, 'ios', [SHARED_TASK_CAPABILITY, ...capabilities]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(scoped, `open-${scoped}`, expect.anything());
+    const routeProviderId = `acp-plugin:${engineKey}@${providerId}`;
+    await expect(invoke('new-phone', 'maker:provider:list', { capabilities })).resolves.toMatchObject({
+      ok: true, result: { mobileBoundByok: { version: 1, routes: [{
+        providerId, modelId: model.id, modelName: model.name, routeProviderId, engineName: 'Demo Engine',
+        efforts: ['low', 'high'], defaultEffort: 'high', pluginOwnLogin: true,
+      }] } },
+    });
+    expect((await invoke('old-phone', 'maker:provider:list', { capabilities: [] })).result).not.toHaveProperty('mobileBoundByok');
+    expect((await invoke('desktop', 'maker:provider:list', { capabilities })).result).not.toHaveProperty('mobileBoundByok');
+    expect(await invoke(scoped, 'maker:provider:list', { capabilities })).not.toHaveProperty('result.mobileBoundByok');
+
+    const request = { agentKind: 'acp', model: model.id, providerId: routeProviderId };
+    const createChannel = 'maker:session:create-and-enqueue';
+    await expect(invoke('old-phone', createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke(scoped, createChannel, request)).resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, agentDeviceId: 'other-computer' }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(invoke('new-phone', createChannel, { ...request, effort: 'max' })).resolves.toMatchObject({ ok: false });
+    expect(create).not.toHaveBeenCalled();
+
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: true, result: { providerId: routeProviderId, model: model.id, effort: 'high' },
+    });
+    bound = false;
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },
+    });
+    expect(create).toHaveBeenCalledOnce();
+  } finally {
+    invokeRegistry.reset();
+  }
 });

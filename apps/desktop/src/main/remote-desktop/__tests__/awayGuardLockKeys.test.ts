@@ -275,6 +275,28 @@ describe('away guard lock keys', () => {
   });
 });
 
+describe('acknowledging a failed lock key answer', () => {
+  it('leaves Touch ID taps, including a debounced repeat, unacknowledged so the helper can lock the screen itself', async () => {
+    let finish!: (outcome: string) => void;
+    keys = installAwayGuardLockKeys(
+      () => wanted,
+      (source) => {
+        pressed.push(source);
+        return new Promise<string>((resolve) => { finish = resolve; });
+      },
+      runtime,
+    );
+    await vi.waitFor(() => expect(helpers).toHaveLength(1));
+    helpers[0].say('touch-id');
+    await vi.waitFor(() => expect(pressed).toEqual(['touch-id']));
+    helpers[0].say('touch-id');
+    finish('failed');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(pressed).toEqual(['touch-id']);
+    expect(helpers[0].written).not.toContain('ack');
+  });
+});
+
 describe('answering a lock key', () => {
   const target = (overrides: Partial<LockKeyTarget> = {}) => {
     const calls: string[] = [];
@@ -284,7 +306,7 @@ describe('answering a lock key', () => {
       lockCover: async () => { calls.push('lockCover'); return true; },
       canCover: async () => true,
       cover: async () => { calls.push('cover'); },
-      lockScreen: async () => { calls.push('lockScreen'); },
+      lockScreen: async () => { calls.push('lockScreen'); return true; },
       ...overrides,
     };
     return { calls, value };
@@ -318,6 +340,14 @@ describe('answering a lock key', () => {
     const { calls, value } = target(overrides);
     await expect(answerLockKey(value)).resolves.toBe('locked');
     expect(calls).toContain('lockScreen');
+  });
+
+  it.each([
+    ['the privacy screen is unavailable', {}],
+    ['the cover cannot lock itself', { covered: () => true, lockCover: async () => false }],
+  ])('reports a failed answer when %s and the screen lock fails', async (_label, overrides) => {
+    const { value } = target({ canCover: async () => false, lockScreen: async () => false, ...overrides });
+    await expect(answerLockKey(value)).resolves.toBe('failed');
   });
 
   it('does nothing once the screen is already locked', async () => {

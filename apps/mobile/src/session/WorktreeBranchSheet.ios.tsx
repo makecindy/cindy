@@ -4,6 +4,7 @@ import {
   Button,
   HStack,
   Image,
+  Picker,
   ProgressView,
   Spacer,
   Text,
@@ -25,12 +26,15 @@ import {
   font,
   foregroundStyle,
   frame,
+  labelsHidden,
   lineLimit,
   listRowInsets,
   onSubmit,
   padding,
+  pickerStyle,
   shapes,
   submitLabel,
+  tag,
   textFieldStyle,
   textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
@@ -41,15 +45,12 @@ import { ComposerSheet } from './ComposerSheet';
 import { ComposerNativeRow } from './ComposerNativeRow';
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import { ComposerSectionSettingsHeader } from './composerSectionHeader';
+import { displayWorktreeBranch, worktreeBranchGroups } from './worktreeBranchGroups';
 import { formatMobileCheckoutError } from './useMobileCheckout';
 import type { WorktreeBranchSheetProps } from './WorktreeBranchSheet';
 
 const ROW_INSETS = [listRowInsets({ top: 0, bottom: 0, leading: spacing.lg, trailing: spacing.lg })];
 const MULTILINE_ROW_INSETS = [listRowInsets({ top: spacing.sm, bottom: spacing.sm, leading: spacing.lg, trailing: spacing.lg })];
-
-function displayBranchName(branch: string, remoteDefaultBranch?: string): string {
-  return branch === remoteDefaultBranch ? branch.replace(/^refs\/remotes\//, '') : branch;
-}
 
 function localBranchForOccupiedCheck(branch: string): string {
   return branch.startsWith('refs/remotes/')
@@ -62,9 +63,11 @@ export function WorktreeBranchSheet({
   onClose,
   onClosed,
   worktreeEnabled,
+  creationMode,
   supportsCheckout = true,
   activeBranch,
   remoteDefaultBranch,
+  remoteBranches: fetchedBranches,
   branches,
   loading,
   failed,
@@ -93,25 +96,9 @@ export function WorktreeBranchSheet({
     }
   }, [expandedForSearch, nativeQuery, query, visible]);
 
-  const allBranches = useMemo(
-    () => (remoteDefaultBranch ? [remoteDefaultBranch, ...branches] : [...branches]),
-    [branches, remoteDefaultBranch],
-  );
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleBranches = useMemo(() => {
-    if (!normalizedQuery) return allBranches;
-    return allBranches.filter((b) =>
-      displayBranchName(b, remoteDefaultBranch).toLowerCase().includes(normalizedQuery),
-    );
-  }, [allBranches, normalizedQuery, remoteDefaultBranch]);
-
-  const remoteBranches = useMemo(
-    () => (remoteDefaultBranch ? visibleBranches.filter((b) => b === remoteDefaultBranch) : []),
-    [remoteDefaultBranch, visibleBranches],
-  );
-  const localBranches = useMemo(
-    () => visibleBranches.filter((b) => b !== remoteDefaultBranch),
-    [remoteDefaultBranch, visibleBranches],
+  const { count, hasRemote, remoteBranches, localBranches } = useMemo(
+    () => worktreeBranchGroups(branches, remoteDefaultBranch, fetchedBranches, query),
+    [branches, remoteDefaultBranch, fetchedBranches, query],
   );
 
   const checkoutStatus = !worktreeEnabled ? checkout.status : undefined;
@@ -142,12 +129,14 @@ export function WorktreeBranchSheet({
     onClose();
   };
 
-  const title = worktreeEnabled || !supportsCheckout
-    ? t('session.new.worktreeSourceBranch')
-    : t('session.checkout.switchBranchTitle');
+  const title = creationMode
+    ? t('session.new.branchAndWorkspace')
+    : worktreeEnabled || !supportsCheckout
+      ? t('session.new.worktreeSourceBranch')
+      : t('session.checkout.switchBranchTitle');
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
-  const showSearch = !loading && !failed && (allBranches.length > 6 || query.length > 0);
+  const showSearch = !loading && !failed && (count > 6 || query.length > 0);
   const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
 
   const syncSubtitle = sync.busy
@@ -283,7 +272,7 @@ export function WorktreeBranchSheet({
                     lineLimit(1),
                   ]}
                 >
-                  {displayBranchName(activeBranch, remoteDefaultBranch)}
+                  {displayWorktreeBranch(activeBranch)}
                 </Text>
                 {syncSubtitle ? (
                   <Text
@@ -328,6 +317,24 @@ export function WorktreeBranchSheet({
                 </HStack>
               </Button>
             </HStack>
+          </Section>
+        ) : null}
+
+        {creationMode ? (
+          <Section
+            title={t('session.new.worktreeShortLabel')}
+            footer={<Text>{creationMode.hint}</Text>}
+          >
+            <Picker<'on-demand' | 'immediate'>
+              label={t('session.new.worktreeShortLabel')}
+              selection={creationMode.onDemand ? 'on-demand' : 'immediate'}
+              onSelectionChange={(mode) => creationMode.onChange(mode === 'on-demand')}
+              modifiers={[pickerStyle('segmented'), labelsHidden(), disableModifier(creationMode.disabled)]}
+              testID="newSession.worktreeMode"
+            >
+              <Text modifiers={[tag('on-demand')]}>{t('session.new.isolateOnDemand')}</Text>
+              <Text modifiers={[tag('immediate')]}>{t('session.new.isolateNow')}</Text>
+            </Picker>
           </Section>
         ) : null}
 
@@ -587,7 +594,7 @@ export function WorktreeBranchSheet({
               </Text>
             </HStack>
           </Section>
-        ) : failed || allBranches.length === 0 ? (
+        ) : failed || count === 0 ? (
           <Section>
             <ComposerNativeRow
               modifiers={ROW_INSETS}
@@ -603,7 +610,7 @@ export function WorktreeBranchSheet({
               testID="newSession.worktreeBranchSheet.retry"
             />
           </Section>
-        ) : visibleBranches.length === 0 ? (
+        ) : remoteBranches.length + localBranches.length === 0 ? (
           <Section>
             <Text
               modifiers={[
@@ -620,7 +627,7 @@ export function WorktreeBranchSheet({
             {remoteBranches.length > 0 ? (
               <Section title={t('session.branchSync.remoteGroup')}>
                 {remoteBranches.map((branch) => {
-                  const label = displayBranchName(branch, remoteDefaultBranch);
+                  const label = displayWorktreeBranch(branch);
                   const selected = branch === activeBranch;
                   const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
                   const rowDisabled = Boolean(disabled || checkout.busy || (!selected && (optionBlocked || occupied)));
@@ -650,7 +657,7 @@ export function WorktreeBranchSheet({
             ) : null}
 
             {localBranches.length > 0 ? (
-              <Section title={remoteDefaultBranch ? t('session.branchSync.localGroup') : undefined}>
+              <Section title={hasRemote ? t('session.branchSync.localGroup') : undefined}>
                 {localBranches.map((branch) => {
                   const selected = branch === activeBranch;
                   const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));

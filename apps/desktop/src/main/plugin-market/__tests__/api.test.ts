@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
+import * as pluginProtocol from '@cindy/plugin-protocol';
 import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
@@ -317,14 +318,29 @@ describe('PluginMarketApi', () => {
   });
 
   it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
-    const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
+    const whenToUse = 'Read project schedules and availability';
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), whenToUse }], nextCursor: 'next-page',
       counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
     const result = await new PluginMarketApi(fetcher).catalog({ query: 'alpha', limit: 12 });
     expect(result.plugins).toHaveLength(1);
+    expect(result.plugins[0]).toMatchObject({ whenToUse });
     expect(result.counts).toMatchObject({ all: 200, official: 145, community: 53 });
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+  });
+
+  it('asks every catalog page for the plugins the organization added and reads their separate count', async () => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), organizationAdopted: true }], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0, official: 3, community: 0, organizationAdopted: 1 } },
+    { plugins: [], nextCursor: null, counts: null });
+    const api = new PluginMarketApi(fetcher);
+    const team = await api.catalog({ scope: 'organization', limit: 12 });
+    expect(new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams.get('organizationAdopted')).toBe('include');
+    expect(team.plugins[0]).toMatchObject({ scope: 'public', organizationAdopted: true });
+    expect(team.counts).toMatchObject({ organization: 1, organizationAdopted: 1, all: 4 });
+    await api.catalog({ scope: 'all', counts: false, cursor: 'next' });
+    expect(String(fetcher.mock.calls[1]![0])).toContain('organizationAdopted=include');
   });
 
   it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
@@ -435,6 +451,7 @@ describe('PluginMarketApi', () => {
   });
 
   it('sends the client version on detail and download unchanged', async () => {
+    const whenToUse = 'Read project schedules and availability';
     const fetcher = vi.fn()
       .mockResolvedValueOnce({
         schemaVersion: 2,
@@ -445,6 +462,7 @@ describe('PluginMarketApi', () => {
             manifest: {
               schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
               entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+              whenToUse: ` \u202e${whenToUse}\u200f `,
             },
           },
         },
@@ -456,11 +474,36 @@ describe('PluginMarketApi', () => {
         sizeBytes: 42,
       });
     const api = new PluginMarketApi(fetcher, () => '0.0.0-dev');
-    await api.detail(PLUGIN_A);
+    await expect(api.detail(PLUGIN_A)).resolves.toMatchObject({ whenToUse });
     await api.download(PLUGIN_A, 'release-alpha');
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
+  });
+
+  it.each([
+    { label: 'whitespace only', whenToUse: ' \n\t ' },
+    { label: 'directional controls only', whenToUse: '\u202e\u200f\u0007' },
+    { label: 'over the limit', whenToUse: 'x'.repeat(pluginProtocol.GHOST_MANIFEST_SUMMARY_MAX_CHARS + 1) },
+  ])('omits the manifest fallback from detail when the decoded hint is $label', async ({ whenToUse }) => {
+    const listing = summary(PLUGIN_A, 'alpha');
+    const response = { schemaVersion: 2, plugin: {
+      ...listing,
+      currentRelease: { ...listing.currentRelease, manifest: {
+        schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
+        entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+      } },
+    } };
+    const decoded = pluginProtocol.parseGetPluginResponse(response);
+    decoded.plugin.currentRelease.manifest.whenToUse = whenToUse;
+    const parser = vi.spyOn(pluginProtocol, 'parseGetPluginResponse').mockReturnValueOnce(decoded);
+    try {
+      const detail = await new PluginMarketApi(pagedFetcher(response)).detail(PLUGIN_A);
+      expect(detail).toMatchObject({ id: PLUGIN_A });
+      expect(detail).not.toHaveProperty('whenToUse');
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   it('keeps validated top-level update history on detail requests that opt in', async () => {

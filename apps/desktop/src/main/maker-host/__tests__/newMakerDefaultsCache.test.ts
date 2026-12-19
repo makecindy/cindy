@@ -6,7 +6,7 @@ import {
   getNewTaskDraftSelection,
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
-  GroupCindyRemoteEngineError,
+  getSelectedNewMakerPermissionMode,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -179,6 +179,103 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       });
       expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toBeNull();
     }
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bypassPermissions',
+        effort: 'high',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      permissionMode: 'bypassPermissions',
+      effort: 'high',
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('codex')).toMatchObject({
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bypassPermissions',
+      },
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      permissionMode: 'acceptEdits',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bogus' as 'ask',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').permissionMode).toBe('acceptEdits');
+    expect(getRemoteNewMakerDefaults('codex').permissionMode).toBe('ask');
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      permissionMode: 'acceptEdits',
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bogus' as 'ask',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+
+    const owner = { dataOwnerId: 'P', ownerGeneration: 1 };
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      permissionMode: 'plan',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'plan',
+      },
+      lastByVendor: {
+        cc: { model: 'claude-opus-4-8', permissionMode: 'plan' },
+        codex: { model: 'gpt-5.4', permissionMode: 'acceptEdits' },
+        pi: { model: 'qwen3', permissionMode: 'bogus' },
+      },
+      fastModeByModel: {},
+      effortByModel: {},
+    }, owner, 'P:1', false)).toBe(true);
+    expect(getSelectedNewMakerPermissionMode('P:1')).toBe('plan');
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').permissionMode).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('codex').permissionMode).toBe('ask');
+    expect(getRemoteNewMakerDefaults('pi').permissionMode).toBeUndefined();
   });
 
   it('每个 vendor 槽都带被控端新建任务当前的引擎，控制端据此跟随', () => {
@@ -574,7 +671,7 @@ it('retains a submitted worker route across permission updates and fences old ow
   expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
 });
 
-it('projects active ACP plugin engines via getSelectedAppDefaultRoute without breaking built-in or Group Cindy contracts', () => {
+it('projects a remote ACP selection for Group Cindy and retains the local built-in draft', () => {
   const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
   const builtin = { harness: 'codex' as const, providerId: 'openai', model: 'luna', effort: 'medium', fastMode: false };
   expect(syncNewMakerDraftCache({
@@ -602,7 +699,14 @@ it('projects active ACP plugin engines via getSelectedAppDefaultRoute without br
   });
   expect(getSelectedAppDefaultRoute('other:2')).toBeUndefined();
   expect(getSelectedNewMakerRoute('C:2')).toEqual(builtin);
-  expect(() => getGroupAssistantPluginSelection('C:2')).toThrow(GroupCindyRemoteEngineError);
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: 'auto',
+    agentDeviceId: 'imac-1',
+  });
+  expect(getGroupAssistantPluginSelection('other:2')).toBeUndefined();
 
   expect(syncNewMakerDraftCache({
     ownerStamp: owner,
@@ -630,6 +734,17 @@ it('projects active ACP plugin engines via getSelectedAppDefaultRoute without br
     model: 'gemini-3-pro',
     effort: 'high',
     permissionMode: undefined,
+  });
+});
+
+it('reads a shared ACP app default without a separate plugin draft', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  const route = { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro',
+    effort: 'high', fastMode: false, agentDeviceId: 'share:gemini' };
+  expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedAppDefaultRoute: route, permissionMode: 'plan',
+    lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
   });
 });
 

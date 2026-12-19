@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 
 import { REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPeerRestartNoticeTracker } from '../../device-link/peerRestartNotice.js';
+import { createSleepTimeoutGate, installSleepAware, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
 
 import {
   REMOTE_AGENT_CONGESTED_GIVE_UP_MS,
+  REMOTE_AGENT_READ_GIVE_UP_MS,
   isRetryableLinkError,
   remoteAgentErrorFrom,
   RemoteAgentPoller,
@@ -355,6 +358,253 @@ describe('multiplexed poll', () => {
     }
     expect(offline.lost!.reason).toBe('unreachable');
     expect(attempts).toBeGreaterThan(5);
+  });
+
+  it.each(['live', 'collected'] as const)('keeps the original reader past a three-minute outage when the run is %s', async remoteState => {
+    vi.useFakeTimers();
+    const host = fakeHost();
+    const sink = collector(randomUUID());
+    const log = host.add(sink.run.runId);
+    log.append({ text: 'before' });
+    const onInterrupted = vi.fn(() => true);
+    sink.run.onReadInterrupted = onInterrupted;
+    let online = true;
+    const poller = new RemoteAgentPoller(async args => {
+      if (!online) throw Object.assign(new Error('Offline'), { code: 'DEVICE_OFFLINE' });
+      return host.invoke(args);
+    });
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      const cursor = Buffer.byteLength(sink.text());
+      online = false;
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(onInterrupted).toHaveBeenCalledOnce();
+      expect(onInterrupted).toHaveBeenCalledWith(cursor);
+      expect(sink.lost).toBeNull();
+      if (remoteState === 'collected') host.runs.delete(sink.run.runId);
+      else {
+        log.append({ text: 'after' });
+        log.end();
+      }
+      online = true;
+      poller.wake();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.calls.some(call => call.runs.some(run => run.runId === sink.run.runId && run.cursor === cursor))).toBe(true);
+      if (remoteState === 'collected') expect(sink.lost?.reason).toBe('missing');
+      else expect(sink.text()).toBe('{"text":"before"}\n{"text":"after"}\n');
+    } finally {
+      poller.unregister(sink.run.runId);
+    }
+  });
+
+  it.each([
+    { mode: 'enforce', path: 'reconnects', suspend: true, outcome: 'resume' },
+    { mode: 'enforce', path: 'honors an expired run response after wake', suspend: true, outcome: 'missing' },
+    { mode: 'enforce', path: 'reports a failed reconnect', suspend: true, outcome: 'offline' },
+    { mode: 'enforce', path: 'reports a real outage while awake', suspend: false, outcome: 'offline' },
+    { mode: 'shadow', path: 'only logs during sleep', suspend: true, outcome: 'offline' },
+  ] as const)('$mode $path using the original run and cursor', async ({ mode, suspend, outcome }) => {
+    vi.useFakeTimers();
+    const power = new EventEmitter();
+    const log = vi.fn();
+    const sleep = installSleepAware({
+      platform: 'darwin', mode,
+      subscribe: (event, listener) => { power.on(event, listener); return () => { power.off(event, listener); }; },
+      now: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log,
+    });
+    const host = fakeHost();
+    const sink = collector(randomUUID());
+    const runLog = host.add(sink.run.runId);
+    runLog.append({ n: 1 });
+    let online = true;
+    const requests: Array<{ op: string; runs: Array<{ runId: string; cursor: number }> }> = [];
+    const invoke = remoteAgentInvoker('host', async (_device, _channel, args) => {
+      requests.push(args[0] as typeof requests[number]);
+      if (!online) throw createDeviceUnresponsiveError('host');
+      return { ok: true, result: await host.invoke(args) };
+    });
+    const poller = new RemoteAgentPoller(
+      invoke, undefined, Date.now, undefined, undefined, undefined, undefined, undefined,
+      createSleepTimeoutGate('remote-agent-stream'),
+    );
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sink.text()).toBe('{"n":1}\n');
+      const cursor = Buffer.byteLength(sink.text());
+      if (suspend) power.emit('suspend');
+      online = false;
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_CONGESTED_GIVE_UP_MS + 10_000);
+      if (!suspend || mode === 'shadow') {
+        expect(sink.lost?.reason).toBe('unreachable');
+        expect(log.mock.calls.some(([message]) => message === 'would-hold')).toBe(mode === 'shadow');
+        return;
+      }
+
+      expect(sink.lost).toBeNull();
+      expect(poller.size).toBe(1);
+      power.emit('resume');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sink.lost).toBeNull();
+      const attemptsWhileSleeping = requests.length;
+      if (outcome === 'resume') {
+        runLog.append({ n: 2 });
+        runLog.end();
+      } else if (outcome === 'missing') {
+        host.runs.delete(sink.run.runId);
+      }
+      online = outcome !== 'offline';
+      power.emit('unlock-screen');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests.length).toBeGreaterThan(attemptsWhileSleeping);
+      expect(requests.slice(attemptsWhileSleeping).every(request =>
+        request.op === 'poll' && request.runs[0].runId === sink.run.runId && request.runs[0].cursor === cursor)).toBe(true);
+      if (outcome === 'resume') {
+        expect(sink.text()).toBe('{"n":1}\n{"n":2}\n');
+        expect(sink.done).toBe(true);
+        expect(sink.lost).toBeNull();
+        expect(poller.size).toBe(0);
+      } else if (outcome === 'missing') {
+        expect(sink.lost).toMatchObject({ reason: 'missing', error: { code: 'REMOTE_AGENT_EXPIRED' } });
+        expect(poller.size).toBe(0);
+      } else {
+        expect(sink.lost).toBeNull();
+        await vi.advanceTimersByTimeAsync(REMOTE_AGENT_READ_GIVE_UP_MS + 10_000);
+        expect(sink.lost?.reason).toBe('unreachable');
+      }
+    } finally {
+      poller.unregister(sink.run.runId);
+      sleep();
+    }
+  });
+
+  it.each(['live', 'missing', 'offline'] as const)('keeps the original cursor through shadow sleep and a slow reconnect (%s)', async outcome => {
+    vi.useFakeTimers();
+    const power = new EventEmitter();
+    const stop = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => { power.on(event, listener); return () => { power.off(event, listener); }; },
+      now: Date.now, monotonicNow: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log: vi.fn(),
+    });
+    const sink = collector(randomUUID());
+    const host = fakeHost();
+    const runLog = host.add(sink.run.runId);
+    runLog.append({ n: 1 });
+    let online = true;
+    const poller = new RemoteAgentPoller(
+      async args => {
+        if (!online) throw createDeviceUnresponsiveError('host');
+        return host.invoke(args);
+      }, undefined, Date.now, undefined, undefined, undefined, undefined, undefined,
+      { now: remoteWakeNow, hold: REMOTE_AGENT_WAKE_GATE.isHeld, subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake },
+    );
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sink.text()).toBe('{"n":1}\n');
+      const cursor = Buffer.byteLength(sink.text());
+      online = false;
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_READ_GIVE_UP_MS - 5_000);
+      power.emit('suspend');
+      await vi.advanceTimersByTimeAsync(320_000);
+      power.emit('resume');
+      await vi.advanceTimersByTimeAsync(5_400);
+      expect(sink.lost).toBeNull();
+      power.emit('suspend');
+      await vi.advanceTimersByTimeAsync(620_000);
+      power.emit('resume');
+      power.emit('unlock-screen');
+      await vi.advanceTimersByTimeAsync(7_700);
+      expect(sink.lost).toBeNull();
+      if (outcome === 'live') {
+        runLog.append({ n: 2 });
+        runLog.end();
+      } else if (outcome === 'missing') {
+        host.runs.delete(sink.run.runId);
+      }
+      online = outcome !== 'offline';
+      await vi.advanceTimersByTimeAsync(20_000);
+      if (outcome === 'live') {
+        expect(host.calls.at(-1)?.runs[0]).toEqual({ runId: sink.run.runId, cursor });
+        expect(sink.text()).toBe('{"n":1}\n{"n":2}\n');
+        expect(sink.done).toBe(true);
+      } else {
+        expect(sink.lost?.reason).toBe(outcome === 'missing' ? 'missing' : 'unreachable');
+      }
+    } finally {
+      poller.unregister(sink.run.runId);
+      stop();
+    }
+  });
+
+  it('keeps the full reconnect budget after a locked shadow user-input false wake during sleep', async () => {
+    vi.useFakeTimers();
+    const power = new EventEmitter();
+    let sample: (() => void) | undefined;
+    let idleSeconds = Number.POSITIVE_INFINITY;
+    const stop = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => { power.on(event, listener); return () => { power.off(event, listener); }; },
+      now: Date.now,
+      monotonicNow: Date.now,
+      getSystemIdleTime: () => idleSeconds,
+      startSampling: (listener) => { sample = listener; return () => { sample = undefined; }; },
+      log: vi.fn(),
+    });
+    const sink = collector(randomUUID());
+    const host = fakeHost();
+    const runLog = host.add(sink.run.runId);
+    runLog.append({ n: 1 });
+    let online = true;
+    const poller = new RemoteAgentPoller(
+      async args => {
+        if (!online) throw createDeviceUnresponsiveError('host');
+        return host.invoke(args);
+      }, undefined, Date.now, undefined, undefined, undefined, undefined, undefined,
+      { now: remoteWakeNow, hold: REMOTE_AGENT_WAKE_GATE.isHeld, subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake },
+    );
+    const tickSample = async (ms: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        sample?.();
+      }
+    };
+    const jump = async (ms: number) => {
+      vi.setSystemTime(Date.now() + ms);
+      sample?.();
+      await Promise.resolve();
+    };
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      const cursor = Buffer.byteLength(sink.text());
+      power.emit('lock-screen');
+      power.emit('suspend');
+      online = false;
+      await jump(143_000);
+      idleSeconds = 8;
+      await tickSample(10_000);
+      idleSeconds = Number.POSITIVE_INFINITY;
+      await jump(55_000);
+      await jump(300_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sink.lost).toBeNull();
+      power.emit('resume');
+      await tickSample(2_500);
+      power.emit('unlock-screen');
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(sink.lost).toBeNull();
+      runLog.append({ n: 2 });
+      runLog.end();
+      online = true;
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(host.calls.at(-1)?.runs[0]).toEqual({ runId: sink.run.runId, cursor });
+      expect(sink.done).toBe(true);
+    } finally {
+      poller.unregister(sink.run.runId);
+      stop();
+    }
   });
 
   it.each(['DEVICE_UNRESPONSIVE', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'serialized-share-unavailable'])('keeps the cursor through a %s outage while another controller keeps polling', async code => {

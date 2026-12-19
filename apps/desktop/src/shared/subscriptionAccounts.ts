@@ -23,6 +23,7 @@ export interface SubscriptionPoolScheduling {
   urgency: number | null;
   fiveHourTight: boolean;
   headroom?: number | null;
+  minWindowLeft?: number | null;
 }
 
 export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolScheduling | null {
@@ -36,8 +37,14 @@ export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolS
     || (value.accounts > 0 && value.full)) return null;
   const headroom = typeof value.headroom === 'number' && Number.isFinite(value.headroom)
     ? Math.min(100, Math.max(0, value.headroom)) : null;
+  const minWindowLeft = typeof value.minWindowLeft === 'number' && Number.isFinite(value.minWindowLeft)
+    ? Math.min(100, Math.max(0, value.minWindowLeft)) : undefined;
   return { version: 1, accounts: value.accounts, running: value.running, totalRunning: value.totalRunning,
-    full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom };
+    full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom,
+    ...(minWindowLeft !== undefined ? { minWindowLeft } : {}) };
+}
+export function isSwitchableAccountIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(value);
 }
 export const CODEX_POOL_RESET_PREFIX = 'openai-account:';
 export function codexResetScope(accountId: string): string {
@@ -138,6 +145,7 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  usageRefreshTimedOut?: true;
   capacity?: SubscriptionCapacityEstimate[];
   coolingScopes?: Record<string, number>;
 }
@@ -172,6 +180,7 @@ export type SubscriptionAccountCommand =
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   | { action: 'merge'; providerId: string; target: string }
   | { action: 'remove-provider'; providerId: string }
+  | { action: 'accept-sign-in'; providerId: string; accountId: string; previousIdentity: string; signedInIdentity: string }
   | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }

@@ -1,4 +1,6 @@
+import { sameLibraryFilesystemEntry } from '../cindy-brain/libraryFilesystemIdentity.js';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inspectSettingsJson, isSettingsRecord, type SettingsJsonInspection } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
@@ -28,6 +30,8 @@ export interface SlackHookConfigState {
   xEnabled: boolean;
   feishuEnabled: boolean;
   discordEnabled: boolean;
+  wecomEnabled: boolean;
+  dingtalkEnabled: boolean;
   xCompanionBotId?: string | null;
   companionBotIds?: Partial<Record<OfficialCompanionProvider, string | null>>;
   urlOverride: string | null;
@@ -41,16 +45,21 @@ export interface SlackHookConfigState {
   feishuBindingCache: ProviderBindingCacheEntry | null;
   feishuBindingsCache?: ProviderBindingCacheEntry[];
   discordBindingCache: ProviderBindingCacheEntry | null;
+  wecomBindingCache: ProviderBindingCacheEntry | null;
+  dingtalkBindingCache: ProviderBindingCacheEntry | null;
   xDefaultWorkspace: string | null;
   telegramDefaultWorkspace: string | null;
   feishuDefaultWorkspace: string | null;
   discordDefaultWorkspace: string | null;
+  wecomDefaultWorkspace: string | null;
+  dingtalkDefaultWorkspace: string | null;
 }
 
 export const DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT = false;
 
 export interface SlackHookStoreDeps {
   filePath: string;
+  assertWritable?: () => void;
   legacyFilePath?: string;
   cleanupLegacySecrets?: (legacyIds: string[]) => void;
   defaultUrl: () => string;
@@ -128,13 +137,16 @@ export function inspectOfficialHookSettings(filePath: string, fingerprint: strin
   return createSlackHookStore({ filePath, legacyFilePath, defaultUrl: () => '', log: { info() {}, warn() {} } }).inspect(fingerprint);
 }
 
+type ProjectPublication = (settle: (committed: boolean) => void) => void;
+
 export interface SlackHookStore {
+  withWriteAdmission?<T>(admit: () => void, action: () => T, onProjectPublication?: ProjectPublication): T;
   commitPreferences?(patch: Partial<Pick<SlackHookConfigState, 'lifecycleAnnouncementOverride' | 'telegramDefaultWorkspace' | 'xDefaultWorkspace'>>): SlackHookConfigState;
   get(): SlackHookConfigState;
   effectiveUrl(): string;
   setEnabled(enabled: boolean): SlackHookConfigState;
   setProviderEnabled(
-    provider: 'slack' | 'telegram' | 'x' | 'feishu' | 'discord',
+    provider: 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
     enabled: boolean,
   ): SlackHookConfigState;
   anyProviderEnabled(): boolean;
@@ -149,21 +161,24 @@ export interface SlackHookStore {
   setLifecycleAnnouncementOverride(enabled: boolean | null): SlackHookConfigState;
   setFeishuBindingsCache(entries: ProviderBindingCacheEntry[]): SlackHookConfigState;
   setProviderBindingCache(
-    provider: 'telegram' | 'x' | 'feishu' | 'discord',
+    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
     entry: ProviderBindingCacheEntry | null,
   ): SlackHookConfigState;
   setProviderDefaultWorkspace(
-    provider: 'telegram' | 'x' | 'feishu' | 'discord',
+    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
     alias: string | null,
   ): SlackHookConfigState;
   setXCompanionBotId(botId: string | null): SlackHookConfigState;
   setCompanionBotId(provider: OfficialCompanionProvider, botId: string | null): SlackHookConfigState;
 }
 
-export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x'] as const;
+export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk'] as const;
 export type OfficialCompanionProvider = (typeof OFFICIAL_COMPANION_PROVIDERS)[number];
 
-export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & { inspect(fingerprint: string | null): OfficialHookInspection } {
+export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & {
+  inspect(fingerprint: string | null): OfficialHookInspection;
+  readInbox(fingerprint: string): SlackHookConfigState | null;
+} {
   const { filePath, legacyFilePath, cleanupLegacySecrets, log } = deps;
 
   interface AccountState {
@@ -199,6 +214,18 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       bindingCache: ProviderBindingCacheEntry | null;
       defaultWorkspace: string | null;
     };
+    wecom: {
+      enabled: boolean;
+      companionBotId?: string | null;
+      bindingCache: ProviderBindingCacheEntry | null;
+      defaultWorkspace: string | null;
+    };
+    dingtalk: {
+      enabled: boolean;
+      companionBotId?: string | null;
+      bindingCache: ProviderBindingCacheEntry | null;
+      defaultWorkspace: string | null;
+    };
   }
 
   interface StoredDocument {
@@ -214,11 +241,46 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
   const EMPTY_ACCOUNTS = (): Record<string, AccountState> =>
     Object.create(null) as Record<string, AccountState>;
 
+  let requestAdmission: (() => void) | undefined;
+  let onProjectPublication: ProjectPublication | undefined;
   function writeDocument(state: StoredDocument): void {
+    if (onProjectPublication) state.projectCatalogMigrated = true;
+    requestAdmission?.();
+    deps.assertWritable?.();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
-    fs.renameSync(tmp, filePath);
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    const fd = fs.openSync(tmp, 'wx', requestAdmission ? 0o600 : 0o666);
+    let backup: string | undefined;
+    try {
+      try { fs.writeFileSync(fd, JSON.stringify(state, null, 2), 'utf8'); } finally { fs.closeSync(fd); }
+      const publication = onProjectPublication;
+      const staged = publication ? fs.lstatSync(tmp, { bigint: true }) : undefined;
+      if (publication) {
+        deps.assertWritable?.();
+        requestAdmission?.();
+        try {
+          fs.linkSync(filePath, tmp + '.previous');
+          backup = tmp + '.previous';
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      deps.assertWritable?.();
+      requestAdmission?.();
+      fs.renameSync(tmp, filePath);
+      if (publication && staged) publication(committed => {
+        if (!committed) {
+          const current = fs.lstatSync(filePath, { bigint: true });
+          if (!sameLibraryFilesystemEntry(current, staged) || current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('Official settings changed during settlement');
+          if (backup) fs.renameSync(backup, filePath);
+          else fs.unlinkSync(filePath);
+        } else if (backup) {
+          try { fs.unlinkSync(backup); } catch { deps.log.warn('Could not remove previous Hook settings after commit'); }
+        }
+      });
+    } catch (error) {
+      if (backup) fs.rmSync(backup, { force: true });
+      fs.rmSync(tmp, { force: true });
+      throw error;
+    }
   }
 
   function migrateLegacy(): SlackHookConfigState | null {
@@ -237,6 +299,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         xEnabled: false,
         feishuEnabled: false,
         discordEnabled: false,
+        wecomEnabled: false,
+        dingtalkEnabled: false,
         urlOverride: null,
         workspaces,
         bindingsCache: [],
@@ -245,10 +309,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         xBindingCache: null,
         feishuBindingCache: null,
         discordBindingCache: null,
+        wecomBindingCache: null,
+        dingtalkBindingCache: null,
         xDefaultWorkspace: null,
         telegramDefaultWorkspace: null,
         feishuDefaultWorkspace: null,
         discordDefaultWorkspace: null,
+        wecomDefaultWorkspace: null,
+        dingtalkDefaultWorkspace: null,
       };
       const legacyIds = rows.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean);
       try {
@@ -279,6 +347,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     x: { enabled: false, bindingCache: null, defaultWorkspace: null },
     feishu: { enabled: false, bindingCache: null, defaultWorkspace: null },
     discord: { enabled: false, bindingCache: null, defaultWorkspace: null },
+    wecom: { enabled: false, bindingCache: null, defaultWorkspace: null },
+    dingtalk: { enabled: false, bindingCache: null, defaultWorkspace: null },
   });
 
   function parseBindingsCache(raw: unknown): HookBindingCacheEntry[] {
@@ -346,6 +416,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       row.discord && typeof row.discord === 'object' && !Array.isArray(row.discord)
         ? (row.discord as Record<string, unknown>)
         : {};
+    const wecom =
+      row.wecom && typeof row.wecom === 'object' && !Array.isArray(row.wecom)
+        ? (row.wecom as Record<string, unknown>)
+        : {};
+    const dingtalk =
+      row.dingtalk && typeof row.dingtalk === 'object' && !Array.isArray(row.dingtalk)
+        ? (row.dingtalk as Record<string, unknown>)
+        : {};
     return {
       slack: {
         enabled: slack.enabled === true,
@@ -387,6 +465,20 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         defaultWorkspace:
           typeof discord.defaultWorkspace === 'string' ? discord.defaultWorkspace : null,
       },
+      wecom: {
+        enabled: wecom.enabled === true,
+        companionBotId: typeof wecom.companionBotId === 'string' && wecom.companionBotId.length <= 200 ? wecom.companionBotId : null,
+        bindingCache: parseProviderBindingCache(wecom.bindingCache),
+        defaultWorkspace:
+          typeof wecom.defaultWorkspace === 'string' ? wecom.defaultWorkspace : null,
+      },
+      dingtalk: {
+        enabled: dingtalk.enabled === true,
+        companionBotId: typeof dingtalk.companionBotId === 'string' && dingtalk.companionBotId.length <= 200 ? dingtalk.companionBotId : null,
+        bindingCache: parseProviderBindingCache(dingtalk.bindingCache),
+        defaultWorkspace:
+          typeof dingtalk.defaultWorkspace === 'string' ? dingtalk.defaultWorkspace : null,
+      },
     };
   }
 
@@ -419,14 +511,22 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         x: { enabled: false, bindingCache: null, defaultWorkspace: null },
         feishu: { enabled: false, bindingCache: null, defaultWorkspace: null },
         discord: { enabled: false, bindingCache: null, defaultWorkspace: null },
+        wecom: { enabled: false, bindingCache: null, defaultWorkspace: null },
+        dingtalk: { enabled: false, bindingCache: null, defaultWorkspace: null },
       },
     };
   }
 
   function readDocument(): StoredDocument {
     try {
-      if (!fs.existsSync(filePath)) {
-        const migrated = migrateLegacy();
+      const missing = requestAdmission
+        ? fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false }) === undefined
+        : !fs.existsSync(filePath);
+      if (missing) {
+        if (requestAdmission && legacyFilePath && fs.lstatSync(legacyFilePath, { bigint: true, throwIfNoEntry: false })) {
+          throw new Error('Official settings migration required');
+        }
+        const migrated = requestAdmission ? null : migrateLegacy();
         if (migrated) {
           const document = fromLegacyState(migrated);
           writeDocument(document);
@@ -435,6 +535,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
       }
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+      if (requestAdmission && (!isSettingsRecord(raw) || raw.version !== 2 || !isSettingsRecord(raw.accounts)
+        || raw.legacyAccount !== undefined)) throw new Error('Invalid or unmigrated official settings');
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
       }
@@ -473,6 +575,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         xEnabled: false,
         feishuEnabled: false,
         discordEnabled: false,
+        wecomEnabled: false,
+        dingtalkEnabled: false,
         urlOverride,
         workspaces,
         bindingsCache: parseBindingsCache(row.bindingsCache),
@@ -481,12 +585,17 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         xBindingCache: null,
         feishuBindingCache: null,
         discordBindingCache: null,
+        wecomBindingCache: null,
+        dingtalkBindingCache: null,
         xDefaultWorkspace: null,
         telegramDefaultWorkspace: null,
         feishuDefaultWorkspace: null,
         discordDefaultWorkspace: null,
+        wecomDefaultWorkspace: null,
+        dingtalkDefaultWorkspace: null,
       });
     } catch (err) {
+      if (requestAdmission) throw new Error('Unable to read official settings', { cause: err });
       log.warn(
         `read slack-hook config failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -522,7 +631,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     const accounts = [...Object.values(document.accounts), document.legacyAccount];
     for (const account of accounts) {
       if (account === undefined) continue;
-      for (const provider of ['telegram', 'x', 'feishu', 'discord'] as const) {
+      for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
         const alias = account[provider].defaultWorkspace;
         if (alias === null || alias === undefined) continue;
         if (isSelectableWorkspace(document, alias)) continue;
@@ -548,7 +657,9 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       selectableDefaultWorkspace(document, account.feishu.defaultWorkspace) ??
       selectableDefaultWorkspace(document, account.telegram.defaultWorkspace) ??
       selectableDefaultWorkspace(document, account.x.defaultWorkspace) ??
-      selectableDefaultWorkspace(document, account.discord.defaultWorkspace);
+      selectableDefaultWorkspace(document, account.discord.defaultWorkspace) ??
+      selectableDefaultWorkspace(document, account.wecom.defaultWorkspace) ??
+      selectableDefaultWorkspace(document, account.dingtalk.defaultWorkspace);
     return {
       enabled: account.slack.enabled,
       telegramEnabled: account.telegram.enabled,
@@ -556,6 +667,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       feishuEnabled: account.feishu.enabled,
       ...(account.feishu.cardGeneration ? { feishuCardGeneration: account.feishu.cardGeneration } : {}),
       discordEnabled: account.discord.enabled,
+      wecomEnabled: account.wecom.enabled,
+      dingtalkEnabled: account.dingtalk.enabled,
       xCompanionBotId: account.x.companionBotId ?? null,
       companionBotIds: {
         slack: account.slack.companionBotId ?? null,
@@ -563,6 +676,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         feishu: account.feishu.companionBotId ?? null,
         discord: account.discord.companionBotId ?? null,
         x: account.x.companionBotId ?? null,
+        wecom: account.wecom.companionBotId ?? null,
+        dingtalk: account.dingtalk.companionBotId ?? null,
       },
       urlOverride: document.urlOverride,
       workspaces: { ...document.workspaces },
@@ -579,10 +694,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         : null,
       ...(account.feishu.bindingsCache === undefined ? {} : { feishuBindingsCache: account.feishu.bindingsCache.map((row) => ({ ...row })) }),
       discordBindingCache: account.discord.bindingCache ? { ...account.discord.bindingCache } : null,
+      wecomBindingCache: account.wecom.bindingCache ? { ...account.wecom.bindingCache } : null,
+      dingtalkBindingCache: account.dingtalk.bindingCache ? { ...account.dingtalk.bindingCache } : null,
       xDefaultWorkspace: defaultWorkspace,
       telegramDefaultWorkspace: defaultWorkspace,
       feishuDefaultWorkspace: defaultWorkspace,
       discordDefaultWorkspace: defaultWorkspace,
+      wecomDefaultWorkspace: defaultWorkspace,
+      dingtalkDefaultWorkspace: defaultWorkspace,
     };
   }
 
@@ -616,6 +735,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
 
 
   return {
+    withWriteAdmission(admit, action, publication) {
+      const priorPublication = onProjectPublication;
+      onProjectPublication = publication;
+      const previous = requestAdmission;
+      requestAdmission = admit;
+      try { return action(); } finally { requestAdmission = previous; onProjectPublication = priorPublication; }
+    },
     commitPreferences(patch) {
       const current = read();
       const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.());
@@ -634,6 +760,17 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       if (patch.xDefaultWorkspace !== undefined) ((account.x ??= {}) as Record<string, unknown>).defaultWorkspace = patch.xDefaultWorkspace;
       writeDocument(document as unknown as StoredDocument);
       return { ...current, ...patch };
+    },
+    readInbox(fingerprint) {
+      if (!parseAccountFingerprint(fingerprint)) return null;
+      const inspection = inspectSettingsJson(filePath, raw => raw);
+      if (inspection.status !== 'ready' || inspection.missing) return null;
+      const raw = inspection.raw;
+      if (raw.version !== 2 || !isSettingsRecord(raw.accounts) || !isSettingsRecord(raw.accounts[fingerprint])) return null;
+      return viewOf({
+        version: 2, urlOverride: null, workspaces: parseWorkspaces(raw.workspaces),
+        accounts: { [fingerprint]: parseAccount(raw.accounts[fingerprint]) },
+      }, fingerprint);
     },
     inspect(fingerprint) {
       if (!parseAccountFingerprint(fingerprint)) return { status: 'unavailable' };
@@ -686,7 +823,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     anyProviderEnabled() {
       const state = read();
       return (
-        state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled
+        state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
+        state.wecomEnabled || state.dingtalkEnabled
       );
     },
     setWorkspaces(workspaces) {
@@ -702,7 +840,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       const renamed = new Map(plan.renames.map((rename) => [rename.from, rename.to] as const));
       for (const account of [...Object.values(current.document.accounts), current.document.legacyAccount]) {
         if (account === undefined) continue;
-        for (const provider of ['telegram', 'x', 'feishu', 'discord'] as const) {
+        for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
           const alias = account[provider].defaultWorkspace;
           const next = alias === null || alias === undefined ? undefined : renamed.get(alias);
           if (next !== undefined && Object.hasOwn(workspaces, next)) {
@@ -764,6 +902,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         account.telegram.defaultWorkspace = normalized;
         account.x.defaultWorkspace = normalized;
         account.discord.defaultWorkspace = normalized;
+        account.wecom.defaultWorkspace = normalized;
+        account.dingtalk.defaultWorkspace = normalized;
       });
     },
     setXCompanionBotId(botId) {

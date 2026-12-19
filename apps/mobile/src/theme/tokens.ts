@@ -65,6 +65,8 @@ export interface ThemeColors {
   borderStrong: string;
   textPrimary: string;
   groupMentionText: string;
+  groupMentionSelfBackground: string;
+  groupMentionSelfForeground: string;
   textSecondary: string;
   textTertiary: string;
   textPlaceholder: string;
@@ -79,6 +81,9 @@ export interface ThemeColors {
   taskDone: string;
   toolError: string;
   statusRecording: string;
+  voiceOverlayShadow: string;
+  voiceRecordingChip: string;
+  voiceRecordingChipBorder: string;
   statusAccent: string;
   warningFg: string;
   quotaBarWarn: string;
@@ -316,6 +321,8 @@ export const lightColors: ThemeColors = {
   borderStrong: '#858581',
   textPrimary: '#0F0F0F',
   groupMentionText: '#1D4ED8',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#4D4D4A',
   textTertiary: '#686864',
   textPlaceholder: '#858581',
@@ -330,6 +337,9 @@ export const lightColors: ThemeColors = {
   taskDone: '#0F0F0F',
   toolError: '#0F0F0F',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.08)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.09)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.30)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
@@ -427,6 +437,8 @@ export const darkColors: ThemeColors = {
   borderStrong: '#8A8A8A',
   textPrimary: '#EDEDED',
   groupMentionText: '#93C5FD',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#BDBDBD',
   textTertiary: '#999999',
   textPlaceholder: '#757575',
@@ -441,6 +453,9 @@ export const darkColors: ThemeColors = {
   taskDone: '#EDEDED',
   toolError: '#EDEDED',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.35)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.16)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.42)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
@@ -730,6 +745,7 @@ export const textStyles = {
 } as const;
 
 export const iconSize = {
+  xxs: 10,
   xs: 12,
   sm: 14,
   md: 16,

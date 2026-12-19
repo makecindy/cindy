@@ -114,6 +114,7 @@ export function buildSessionNotifyPayload(opts: {
   detail?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
+  linkToTeammate?: boolean;
   permission?: PermissionAlert;
   question?: QuestionAlert;
   reply?: boolean;
@@ -127,7 +128,7 @@ export function buildSessionNotifyPayload(opts: {
     category: CATEGORY_BY_KIND[opts.kind],
     title: safeTitle,
     body: permission?.body ?? question?.body ?? (detail || truncateNotificationText(opts.fallbackBody, NOTIFY_BODY_MAX_LENGTH)),
-    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId, opts.teammateBotId),
+    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId, opts.linkToTeammate === false ? undefined : opts.teammateBotId),
     ...(permission ? { action: { kind: 'permission' as const, requestId: permission.requestId } }
       : question ? { action: {
         kind: 'question' as const,
@@ -155,14 +156,24 @@ export function buildBotGroupNotifyPayload(opts: {
   title: string;
   body: string;
   selfDeviceId: string;
+  eventId: string;
+  teammateBotId?: string;
+  teammateAvatar?: NotifySender['avatar'];
 }): NotifyPayload {
   const title = truncateNotificationText(opts.title.trim() || opts.groupId.slice(0, 8), NOTIFY_TITLE_MAX_LENGTH);
   return {
     category: 'session-needs-reply',
+    notificationId: mobileNotificationIdentity(opts.selfDeviceId, `bot-group:${opts.groupId}`, 'needs-reply', opts.eventId),
     title,
     body: notificationPreview(opts.body, NOTIFY_BODY_MAX_LENGTH),
     deepLink: `/companions/groups/${encodeURIComponent(opts.groupId)}?deviceId=${encodeURIComponent(opts.selfDeviceId)}`
       .slice(0, NOTIFY_DEEP_LINK_MAX_LENGTH),
+    ...(opts.teammateBotId ? {
+      sender: {
+        id: createHash('sha256').update(`${opts.selfDeviceId}:bot:${opts.teammateBotId}`).digest('hex'),
+        ...(opts.teammateAvatar ? { avatar: opts.teammateAvatar } : {}),
+      },
+    } : {}),
     collapseId: createHash('sha256')
       .update(`${opts.selfDeviceId}:bot-group:${opts.groupId}`)
       .digest('hex')
@@ -178,11 +189,22 @@ function sessionDeepLink(sessionId: string, deviceId: string, teammateBotId?: st
 }
 
 export class MobileNotifyDeduper {
+  private static readonly MAX_TRACKED_KEYS = 2048;
   private readonly lastEvent = new Map<string, string>();
   private readonly lastSentAt = new Map<string, number>();
   private readonly lastAnonymousSentAt = new Map<string, number>();
 
   constructor(private readonly windowMs = 5_000) {}
+
+  private remember<V>(map: Map<string, V>, key: string, value: V): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MobileNotifyDeduper.MAX_TRACKED_KEYS) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   shouldSend(sessionId: string, kind: MobileSessionEventKind, now = Date.now(), eventId?: string): boolean {
     const key = `${sessionId}:${kind}`;
@@ -192,7 +214,7 @@ export class MobileNotifyDeduper {
       if (anonymousAt !== undefined) {
         const endedAt = /^turn:\d+:(\d+)(?::signal-\d+)?$/.exec(eventId)?.[1];
         if (endedAt ? Number(endedAt) <= anonymousAt : now - anonymousAt < this.windowMs) {
-          this.lastEvent.set(key, eventId);
+          this.remember(this.lastEvent, key, eventId);
           return false;
         }
       }
@@ -204,11 +226,11 @@ export class MobileNotifyDeduper {
 
   recordSent(sessionId: string, kind: MobileSessionEventKind, now = Date.now(), eventId?: string): void {
     const key = `${sessionId}:${kind}`;
-    this.lastSentAt.set(key, now);
+    this.remember(this.lastSentAt, key, now);
     if (eventId) {
-      this.lastEvent.set(key, eventId);
+      this.remember(this.lastEvent, key, eventId);
     } else {
-      this.lastAnonymousSentAt.set(key, now);
+      this.remember(this.lastAnonymousSentAt, key, now);
     }
     this.sweep(now);
   }

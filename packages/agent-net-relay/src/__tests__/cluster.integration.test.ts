@@ -461,6 +461,49 @@ describe('replicated official relay', () => {
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 
+  it('answers a guest account membership lookup on every replica right after approval, even on one that missed the network change', async () => {
+    const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
+      'Bearer accepting-computer': { accountId: 'guest-account', deviceId: 'accepting-computer' } };
+    const set = await replicaSet({ sharing: {
+      async authenticate(req) { const actor = actors[req.headers.authorization as keyof typeof actors];
+        if (!actor) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected'); return { ...actor, networkId: NETWORK }; },
+      async authenticateAccount(req) {
+        if (req.headers.authorization !== 'AgentNetAccount second-computer') throw new AppError('AUTH_REQUIRED', 401, 'Unit account auth rejected');
+        return { accountId: 'guest-account', deviceId: 'second-computer' };
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const a = await set.start('replica-a'), b = await set.start('replica-b');
+    const laggingId = Array.from({ length: 64 }, (_, i) => 'lagging-' + i)
+      .find(id => clusterOwner(NETWORK, [...set.backend.members(), { id, url: 'http://127.0.0.1:1' }])!.id !== id)!;
+    const subscribe = set.backend.onChange;
+    const hidden = vi.spyOn(set.backend, 'onChange').mockImplementation(listener => subscribe(entries => {
+      const visible = entries.filter(item => !item.key.startsWith('network:'));
+      if (visible.length) listener(visible);
+    }));
+    const lagging = await set.start(laggingId);
+    hidden.mockRestore();
+    await set.enroll(a, 'owner');
+    const home = clusterOwner(NETWORK, set.backend.members())!.id === 'replica-a' ? a : b, entry = home === a ? b : a;
+    const host = set.client(home, 'owner');
+    const call = async (relay: RelayHandle, target: string, method: string, input: unknown, authorization: string, proof = false) => {
+      const resource = API + '/sharing' + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(relay.url + resource, { method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(proof ? { 'x-agent-net-authorization': host.header(method, resource, body) } : {}) }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const link = await call(home, '/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider', deviceName: 'Host',
+      identityCard: 'unit-verified-card' }, 'Bearer unit-owner', true);
+    const asked = await call(entry, '/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' }, 'Bearer accepting-computer');
+    expect((await call(home, '/provider-shares/requests/' + asked.body.requestId + '/approve', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    for (const relay of [lagging, entry, home])
+      expect((await call(relay, '/provider-shares/memberships', 'GET', undefined, 'AgentNetAccount second-computer')).body)
+        .toEqual({ memberships: [{ shareId: link.body.shareId, networkId: NETWORK, rootPublicKey: set.rootPublicKey }] });
+  });
+
   it('closes live guest sessions when a linked Device Link share is unlinked or moved to another host on another replica', async () => {
     let clock = Date.now();
     const actors = {

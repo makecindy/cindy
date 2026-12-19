@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import {
+  forgetRemoteDraftDevicePresence,
   markRemoteDraftDeviceReconnected,
+  observeRemoteDraftDevicePresence,
   onRemoteNewSessionDraftCleared,
   setComposerDraftRemoteSessionResolver,
 } from '@/lib/composerDraftStore';
@@ -47,7 +49,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
   firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
   files: AttachedFile[] | undefined;
   collabOptions?: Record<string, unknown>;
-}): Promise<boolean> {
+}): Promise<boolean | 'retry-persistence'> {
   const { deviceId, sessionId, workingDir, createArgs, firstMessage, files, collabOptions } = input;
   const ownerAtDispatch = getDataOwnerGeneration();
   let deferredUiAssignment: DeferredUiAssignment | undefined;
@@ -80,7 +82,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
       if (!isDataOwnerGenerationCurrent(ownerAtDispatch)) return false;
       if (remoteCollab.ok) {
         deferredUiAssignment = remoteCollab.deferredUiAssignment;
-        void sessionsStore.forceRefresh('active').catch(() => undefined);
+        sessionsStore.refreshInBackground('active', 'resumed-remote-outbox-collab');
       }
     }
   }
@@ -90,6 +92,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
     planModeEnabled: createArgs.planMode ?? false,
     sessionProviderId: createArgs.providerId ?? null,
   });
+  let persistenceFailed = false;
   const accepted = await makerChatStore.sendMessage(
     sessionId,
     firstMessage.content,
@@ -123,6 +126,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
         clientId: firstMessage.clientId,
         createdAt: firstMessage.createdAt,
       },
+      onRemoteOutboxPersistenceFailed: () => { persistenceFailed = true; },
       onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
         sessionId,
         firstMessage.content,
@@ -135,6 +139,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
     },
   );
   if (!isDataOwnerGenerationCurrent(ownerAtDispatch)) return accepted;
+  if (persistenceFailed) return 'retry-persistence';
   if (accepted && (deferredUiAssignment || collabOptions)) {
     void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch(() => {
       toast.error(i18n.t('newChat.collaboration.assignmentFailed'));
@@ -186,24 +191,27 @@ export function useComposerDraftHost(): void {
     });
     const deviceLink = window.electronAPI?.deviceLink;
     const offPresence = deviceLink?.onPresenceChanged?.((snap) => {
-      if (snap.online && snap.deviceId) {
-        markRemoteDraftDeviceReconnected(snap.deviceId);
+      if (!snap.deviceId) return;
+      observeRemoteDraftDevicePresence({ ...snap, online: snap.online && snap.remoteControlEnabled !== false });
+      if (snap.online) {
         notifyRemoteOutboxReconnect(snap.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();
       }
     });
     const offReopened = deviceLink?.onPeerLinkReopened?.((payload) => {
       if (payload.deviceId) {
-        markRemoteDraftDeviceReconnected(payload.deviceId);
+        void markRemoteDraftDeviceReconnected(payload.deviceId);
         notifyRemoteOutboxReconnect(payload.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();
       }
     });
     const offStatus = deviceLink?.onStatusChanged?.((payload) => {
-      if (payload.status === 'online') {
-        notifyRemoteOutboxReconnect();
-        makerChatStore.resumeRemoteOptimisticSends();
+      if (payload.status !== 'online') {
+        forgetRemoteDraftDevicePresence();
+        return;
       }
+      notifyRemoteOutboxReconnect();
+      makerChatStore.resumeRemoteOptimisticSends();
     });
     const onBrowserOnline = () => {
       notifyRemoteOutboxReconnect();

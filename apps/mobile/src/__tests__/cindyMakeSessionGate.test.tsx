@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { Profiler, act, createElement, useEffect, type ReactNode } from 'react';
+import { Profiler, act, createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CindyMakeSessionGate, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
+import { CindyMakeSessionGate, CompanionHomeEntryResolver, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
+import { clearRememberedCompanionSessions } from '@/session/companionHomeResolution';
 import type { NewSessionCreationTask } from '@/session/newSessionCreation';
 import type { MainWindowAction } from '@/components/MobilePrimitives';
+import { createDurableOutbox, isPendingHostDialogueCreation, type DurableOutboxRecord, type DurableOutboxStore } from '@/session/durableOutbox';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { useConfirmedCreationCancellation } from '@/session/useConfirmedCreationCancellation';
+import { usePendingOutboxActions } from '@/session/usePendingSendActions';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
+import { deferred } from './fixtures/newSession';
 
 const state = vi.hoisted(() => ({
   cachedCompanion: false,
@@ -14,6 +22,10 @@ const state = vi.hoisted(() => ({
   sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; canonicalDeviceId?: string }>,
   listeners: new Set<() => void>(),
   maker: { getSession: vi.fn() },
+  invoke: vi.fn(),
+  getRemoteResource: vi.fn(),
+  refreshCloudHome: vi.fn(),
+  cloudHomeEnabled: [] as boolean[],
   openLink: vi.fn(),
   unsubscribe: vi.fn(),
   connectionEpoch: 0,
@@ -25,6 +37,9 @@ const state = vi.hoisted(() => ({
   accountGeneration: 1,
   task: null as NewSessionCreationTask | null,
   pendingDialogueCreation: false,
+  pendingRecords: [] as DurableOutboxRecord[],
+  outbox: null as DurableOutboxStore | null,
+  confirm: null as (() => void) | null,
   router: { canGoBack: vi.fn(() => true), back: vi.fn(), replace: vi.fn() },
   screenOptions: [] as Array<Record<string, unknown>>,
 }));
@@ -33,15 +48,45 @@ vi.mock('@/session/useCachedSessionHistory', () => ({
   useCachedSessionHistory: (_deviceId: string, _sessionId: string, enabled = true) => enabled && state.cachedHistory,
   forgetCachedSessionHistory: (...args: unknown[]) => state.forgetCachedSessionHistory(...args),
 }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ forgetRemoteResource: vi.fn() }));
+vi.mock('@/device-link/remoteResourceCache', () => ({
+  forgetRemoteResource: vi.fn(),
+  peekCachedCloudHome: () => null,
+  peekRemoteResourceSnapshot: () => undefined,
+}));
+vi.mock('@/device-link/remoteResources', () => ({
+  getRemoteResource: (...args: unknown[]) => state.getRemoteResource(...args),
+}));
+vi.mock('@/chat/useCloudCompanion', () => ({
+  useCloudCompanionHome: (enabled: boolean) => {
+    state.cloudHomeEnabled.push(enabled);
+    return { refresh: state.refreshCloudHome };
+  },
+}));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
-  usePendingHostDialogueCreation: () => state.pendingDialogueCreation,
+  usePendingHostDialogueCreation: (sessionId: string, deviceId: string) => useSyncExternalStore(state.outbox!.subscribe,
+    () => state.pendingDialogueCreation || [...state.pendingRecords, ...state.outbox!.getSnapshot()].some(record =>
+      record.accountId === getMobileAuthOwner().accountKey && record.deviceId === deviceId
+      && record.item.sessionId === sessionId && isPendingHostDialogueCreation(record))),
+}));
+vi.mock('@/session/mobileDurableOutbox', () => ({
+  mobileDurableOutbox: {
+    getSnapshot: () => state.outbox!.getSnapshot(),
+    subscribe: (callback: () => void) => state.outbox!.subscribe(callback),
+    update: (...args: Parameters<DurableOutboxStore['update']>) => state.outbox!.update(...args),
+  },
+  getCurrentMobileOutboxRecords: () => state.outbox!.getSnapshot().filter(record =>
+    record.accountId === getMobileAuthOwner().accountKey && !record.cleanupOutcome),
+  isDurableOutboxCreationHeld: () => false,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' } }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (error: Error) => error.message }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('react-native', () => ({
+  Alert: { alert: (_title: string, _body: string, buttons: Array<{ onPress?: () => void }>) => {
+    state.confirm = buttons[1]?.onPress ?? null;
+  } },
   View: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
   ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
   AppState: {
@@ -72,9 +117,11 @@ vi.mock('@/session/remoteSessionStore', () => ({
   useRemoteSessionDetail: (deviceId: string, sessionId: string) =>
     state.sessions.find(session => session.id === sessionId && session.deviceLinkDeviceId === deviceId),
 }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration }) }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration,
+  user: { id: getMobileAuthOwner().accountId } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,
+  invoke: state.invoke,
   unsubscribe: state.unsubscribe,
   connectionEpoch: state.connectionEpoch,
   status: state.status,
@@ -97,15 +144,20 @@ let root: Root;
 let container: HTMLDivElement;
 const reactActEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let originalActEnvironment: boolean | undefined;
-beforeEach(() => {
+beforeEach(async () => {
   originalActEnvironment = reactActEnvironment.IS_REACT_ACT_ENVIRONMENT;
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
   state.sessions = []; state.cachedCompanion = false; state.cachedHistory = false;
   state.screenOptions = [];
   state.forgetCachedSessionHistory.mockReset();
   state.maker.getSession.mockReset().mockResolvedValue(null);
+  state.invoke.mockReset().mockResolvedValue(null);
+  state.getRemoteResource.mockReset().mockResolvedValue(null);
+  state.refreshCloudHome.mockReset().mockResolvedValue(undefined);
+  state.cloudHomeEnabled = [];
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
+  clearRememberedCompanionSessions();
   state.connectionEpoch = 0;
   state.status = 'online';
   state.presence = null;
@@ -115,6 +167,15 @@ beforeEach(() => {
   state.accountGeneration = 1;
   state.task = null;
   state.pendingDialogueCreation = false;
+  state.pendingRecords = [];
+  state.confirm = null;
+  setMobileAuthOwner('alice', 'global');
+  const data = new Map<string, string>();
+  state.outbox = createDurableOutbox({
+    getAllKeys: async () => [...data.keys()], getItem: async key => data.get(key) ?? null,
+    setItem: async (key, value) => { data.set(key, value); }, removeItem: async key => { data.delete(key); },
+  });
+  await state.outbox.activate(getMobileAuthOwner().accountKey);
   state.router.canGoBack.mockReset().mockReturnValue(true);
   state.router.back.mockReset();
   state.router.replace.mockReset();
@@ -145,6 +206,91 @@ describe('mobile Cindy Make links', () => {
     firstMessageClientId: 'first-message', attachments: [],
     draft: { agentKind: 'codex', workspaceKind: 'dialogue', model: 'model', effort: 'medium',
       permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Keep my draft' },
+  });
+
+  const cancellationRecord = (): DurableOutboxRecord => ({
+    version: 1, accountId: getMobileAuthOwner().accountKey, deviceId: 'device-a', createdAt: 1, state: 'failed', uploads: [],
+    item: buildOutboxItem({ clientId: 'first-message', sessionId: 'new-task', text: 'Keep my draft',
+      permissionModeAtSend: 'auto', readyAttachments: [], claimedUploads: [] }),
+    creation: { deviceName: 'PC', draft: failedCreation().draft, needsHostCreation: true,
+      planModeArm: false, restorePermissionMode: null, hostCreateStarted: true },
+  });
+  function CancellationContent({ entry }: { entry: 'detail' | 'failure-card' }) {
+    const alive = useRef<string | null>('new-task');
+    const actions = usePendingOutboxActions({ deviceId: 'device-a', deviceName: 'PC', sessionId: 'new-task',
+      router: { push: vi.fn() }, outboxSessionAliveRef: alive, setError: vi.fn(),
+      setQueueSelectedClientId: vi.fn(), t: ((key: string) => key) as never });
+    return <button data-testid="cancelCreation" onClick={() => entry === 'detail'
+      ? actions.deleteConfirmedSession('first-message', vi.fn()) : actions.removeOutboxItem('first-message')}>Cancel creation</button>;
+  }
+  function CancellationRoute({ entry, sessionId = 'new-task', deviceId = 'device-a', leave }: {
+    entry: 'detail' | 'failure-card'; sessionId?: string; deviceId?: string; leave(): void;
+  }) {
+    useConfirmedCreationCancellation(sessionId, deviceId, () => state.focused, leave);
+    return <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId} ownsSessionSubscription>
+      <CancellationContent entry={entry} />
+    </CindyMakeSessionGate>;
+  }
+
+  it.each(['detail', 'failure-card'] as const)('preserves %s content until host confirmation and consumes confirmation after the gate closes', async entry => {
+    await state.outbox!.add(cancellationRecord());
+    const leave = vi.fn();
+    const mount = () => act(async () => root.render(<CancellationRoute entry={entry} leave={leave} />));
+    await mount();
+    await click('cancelCreation');
+    if (entry === 'failure-card') {
+      expect(state.confirm).not.toBeNull();
+      await act(async () => state.confirm!());
+    }
+    expect(state.outbox!.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+    expect(state.outbox!.getSnapshot()[0].creation?.needsHostCreation).toBeUndefined();
+    expect(container.textContent).toContain('Cancel creation');
+    expect(leave).not.toHaveBeenCalled();
+    const ack = deferred<boolean>();
+    const requested = deferred<void>();
+    const delivery = createDurableOutboxDelivery({
+      store: state.outbox!, isCurrent: () => true, canRun: () => true,
+      cancelUncreatedSession: async () => { requested.resolve(); return ack.promise; },
+      session: vi.fn(), prepare: vi.fn(), upload: vi.fn(), enqueue: vi.fn(), projection: vi.fn(),
+      cancel: vi.fn(), history: vi.fn(), bindProjection: vi.fn(), cleanup: vi.fn(), discardUploads: vi.fn(),
+      retryable: () => false, describe: String, confirmationMessage: '', clearedMessage: '',
+    });
+    let sending!: Promise<void>;
+    await act(async () => { sending = delivery.run(); await requested.promise; });
+    expect(container.textContent).toContain('Cancel creation');
+    expect(leave).not.toHaveBeenCalled();
+    await act(async () => { ack.resolve(true); await sending; });
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(state.outbox!.getSnapshot()).toEqual([]);
+    expect(container.textContent).not.toContain('Cancel creation');
+    await mount();
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['session', 'device', 'account', 'blur', 'unmount'] as const)('does not navigate on late confirmation after %s changes', async change => {
+    const record = { ...cancellationRecord(), state: 'confirming' as const, cancelRequested: true };
+    await state.outbox!.add(record);
+    const leave = vi.fn();
+    await act(async () => root.render(<CancellationRoute entry="detail" leave={leave} />));
+    await act(async () => {
+      if (change === 'account') setMobileAuthOwner('bob', 'global');
+      if (change === 'blur') state.focused = false;
+      root.render(change === 'unmount' ? null : <CancellationRoute entry="detail" leave={leave}
+        sessionId={change === 'session' ? 'another-task' : 'new-task'} deviceId={change === 'device' ? 'another-device' : 'device-a'} />);
+    });
+    await act(async () => { await state.outbox!.update(state.outbox!.getSnapshot()[0], { cleanupOutcome: 'cancelled' }); });
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it.each(['confirming', 'failed'] as const)('keeps cancellation content mounted while host cleanup is %s', async status => {
+    const record = cancellationRecord();
+    state.pendingRecords = [{
+      ...record, state: status, cancelRequested: true,
+      creation: { ...record.creation!, needsHostCreation: undefined },
+    }];
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
   });
 
   it.each(['missing', 'ACCESS_REVOKED'])('mounts a saved companion chat during startup, then removes it on %s', async rejection => {
@@ -479,6 +625,33 @@ describe('mobile Cindy Make links', () => {
     expect(input.value).toBe('draft edited before reconnect');
   });
 
+  it.each(['confirmed', 'cached'])('keeps a %s companion mounted during alias verification but honors revocation', async mode => {
+    const render = (deviceId: string) => act(async () => root.render(
+      <CindyMakeSessionGate sessionId="new-task" deviceId={deviceId} ownsSessionSubscription
+        preserveMountedCompanion={deviceId === 'current'}>
+        <input defaultValue="draft" />
+      </CindyMakeSessionGate>,
+    ));
+    state.status = 'stopped';
+    if (mode === 'cached') state.cachedCompanion = true;
+    else state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'retired', source: 'bot' }];
+    await render('retired');
+    const input = container.querySelector('input')!;
+    input.value = 'unsent';
+    state.sessions = [];
+    state.cachedCompanion = false;
+    state.status = 'online';
+    let reject!: (reason: Error) => void;
+    state.maker.getSession.mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    await render('current');
+    expect(state.openLink).toHaveBeenCalledWith('current');
+    expect(container.querySelector('input')).toBe(input);
+    expect(input.value).toBe('unsent');
+    await act(async () => reject(new Error('[ACCESS_REVOKED]')));
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(container.querySelector('input')).toBeNull();
+  });
+
   it.each(['account', 'device', 'task'])('does not reuse a mirror confirmation after switching %s', async changed => {
     state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: 'desktop' }];
     await renderGate();
@@ -739,4 +912,96 @@ it('ignores unrelated task updates while still enforcing own source changes', ()
   });
   expect(container.textContent).toBe('redirect:/');
   expect(commit).toHaveBeenCalled();
+});
+
+it('fetches the companion canonical session id before querying the gate when cache only knows the new home device', async () => {
+  const resourceDeferred = deferred<{
+    links: Array<{ rel: string; target: { kind: string; sessionId: string } }>;
+    blocks: Array<{ id: string; primitive: string; data?: Record<string, unknown> }>;
+  }>();
+  state.getRemoteResource.mockReturnValueOnce(resourceDeferred.promise);
+  state.maker.getSession.mockResolvedValue({ id: 'new-main', source: 'bot' });
+
+  function EntryFlow() {
+    const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(null);
+    if (!resolvedSessionId) {
+      return createElement(CompanionHomeEntryResolver, {
+        deviceId: 'new-mini',
+        deviceName: 'New Mini',
+        botId: 'bot-1',
+        onResolved: setResolvedSessionId,
+      });
+    }
+    return (
+      <CindyMakeSessionGate sessionId={resolvedSessionId} deviceId="new-mini" ownsSessionSubscription>
+        <span>{`Mounted:${resolvedSessionId}`}</span>
+      </CindyMakeSessionGate>
+    );
+  }
+
+  await act(async () => root.render(createElement(EntryFlow)));
+  expect(state.openLink).toHaveBeenCalledWith('new-mini');
+  expect(state.getRemoteResource).toHaveBeenCalledWith(
+    state.invoke,
+    { deviceId: 'new-mini', deviceName: 'New Mini' },
+    { collectionId: 'teammates', id: 'bot-1', kind: 'bot' },
+    undefined,
+  );
+  expect(state.maker.getSession).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('session.entry.loading');
+
+  await act(async () => resourceDeferred.resolve({
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-main' } }],
+    blocks: [],
+  }));
+  expect(state.maker.getSession).toHaveBeenCalledTimes(1);
+  expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
+  expect(container.textContent).toBe('Mounted:new-main');
+});
+
+it('keeps an unverified old session id out of the gate on CHANNEL_NOT_ALLOWED and resolves after retry', async () => {
+  state.getRemoteResource
+    .mockRejectedValueOnce(new Error('temporary disconnect'))
+    .mockRejectedValueOnce(Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }))
+    .mockResolvedValueOnce({
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-main' } }],
+      blocks: [],
+    });
+  state.maker.getSession.mockResolvedValue({ id: 'new-main', source: 'bot' });
+
+  function EntryFlow() {
+    const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(null);
+    if (!resolvedSessionId) {
+      return createElement(CompanionHomeEntryResolver, {
+        deviceId: 'new-mini',
+        deviceName: 'New Mini',
+        botId: 'bot-1',
+        onResolved: setResolvedSessionId,
+      });
+    }
+    return (
+      <CindyMakeSessionGate sessionId={resolvedSessionId} deviceId="new-mini" ownsSessionSubscription>
+        <span>{`Mounted:${resolvedSessionId}`}</span>
+      </CindyMakeSessionGate>
+    );
+  }
+
+  await act(async () => root.render(createElement(EntryFlow)));
+  expect(state.cloudHomeEnabled).toContain(true);
+  expect(container.textContent).toContain('session.entry.failed');
+  expect(state.maker.getSession).not.toHaveBeenCalled();
+
+  const firstRetry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+  expect(firstRetry).not.toBeNull();
+  await act(async () => firstRetry!.click());
+  expect(state.refreshCloudHome).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain('session.entry.missing');
+  expect(state.maker.getSession).not.toHaveBeenCalled();
+
+  const secondRetry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+  expect(secondRetry).not.toBeNull();
+  await act(async () => secondRetry!.click());
+  expect(state.maker.getSession).toHaveBeenCalledTimes(1);
+  expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
+  expect(container.textContent).toBe('Mounted:new-main');
 });

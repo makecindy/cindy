@@ -1,11 +1,15 @@
+import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { checkoutAdvice } from './checkoutAdviceCore.js';
+import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
 import { readOriginDefaultBranch } from './branchSync';
 import { createBranchSyncHandlers } from './branchSyncHandlers';
 import originalFs from 'original-fs';
-import { readWorkspaceClutterSummary } from './workspaceClutter';
-import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard } from './idleWorktreeCleanup';
+import { readRegisteredWorkspaceClutter } from './workspaceClutter';
+import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from './worktreeProbeDemand.js';
+import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard, legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from './idleWorktreeCleanup';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import './autoCleanupPolicyStore.desktop.js';
 import {
@@ -17,16 +21,17 @@ import {
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
-import {
-  WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
-  WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
-} from '../../shared/worktreeWorkspaceClutter';
+import { openMultiboxUi } from './multibox';
+import { parseWorktreeCleanup, parseWorktreePolicy, retryWorktreeProvisioning } from './worktreeMaintenanceInputCore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
 import { isHostClientMode } from '../host-client-mode';
+import { readMobileWorktreeBranches } from '../device-link/mobileWorktreeBranches';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
+import { getUserDataDir } from '../userDataPath';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 import { ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
 import './WorktreeManagerPorts.desktop.js';
@@ -35,7 +40,7 @@ configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
-import { generateModelWorktreeName } from './modelName';
+import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
@@ -75,11 +80,13 @@ export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
 export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
+  ensureAttachedWorktreeReadyForSession,
   getWorktreeRestoreStatus,
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
   setWorktreeFreshStartListener,
+  type AttachedWorktreeReadiness,
   type WorktreeRestoreStatus,
   type WorktreeRestoreResult,
 } from './restore';
@@ -123,17 +130,68 @@ export function registerWorktreeIpc(
   });
   ipcMain.handle('worktree:branch-sync-status', branchSync.status);
   ipcMain.handle('worktree:sync-branch', branchSync.sync);
-  ipcMain.handle('worktree:workspace-clutter-summary', (event, input: unknown) => {
+  const readClutterSummary = async (event: Electron.IpcMainInvokeEvent, input: unknown, includeSizeTimestamp: boolean) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     const body = requireObject(input);
     const baseRepo = requireString(body.baseRepo, 'baseRepo');
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return readWorkspaceClutterSummary(baseRepo);
+    const owner = getCurrentDbClientSnapshot();
+    const refs = await owner?.client.query<{ id: string; status: string; projectDir: string | null; worktreePath: string | null }>(
+      'SELECT id, status, project_dir AS projectDir, worktree_path AS worktreePath FROM sessions WHERE remote_host_id IS NULL',
+    ).catch(() => []);
+    const summary = readRegisteredWorkspaceClutter(
+      baseRepo, worktreeStore.readWorktreesForRead(getUserDataDir())
+        .filter(entry => !entry.ownerStamp || entry.ownerStamp.dataOwnerId === owner?.userId),
+      owner === getCurrentDbClientSnapshot() ? refs ?? [] : [],
+    );
+    if (includeSizeTimestamp) return summary;
+    const { countsPartial: _partial, measuredCount: _count, sizeMeasuredAt: _time, ...legacy } = summary;
+    return { ...legacy, tier: 'healthy' as const };
+  };
+  ipcMain.handle('worktree:workspace-clutter-summary', (event, input) => readClutterSummary(event, input, false));
+  ipcMain.handle('worktree:workspace-clutter-summary:v2', (event, input) => readClutterSummary(event, input, false));
+  ipcMain.handle('worktree:workspace-clutter-summary:v3', (event, input) => readClutterSummary(event, input, true));
+
+  ipcMain.handle('worktree:open-multibox-ui', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:open-multibox-ui is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return openMultiboxUi(baseRepo);
   });
 
-  ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
+  const readRunningSessionPaths = async (): Promise<readonly string[] | null> => {
+    try {
+      const activities = await listActivity();
+      return activities
+        .filter((activity) => activity.running && !activity.remoteHostId && Boolean(activity.workDir))
+        .map((activity) => activity.workDir as string);
+    } catch {
+      return null;
+    }
+  };
+
+  const storageOwner = (event: Electron.IpcMainInvokeEvent) => String(event.sender.id);
+  const storageViewId = (input: unknown) => typeof input === 'string' && /^[\w-]{1,64}$/.test(input) ? input : undefined;
+
+  const storagePage = (raw: unknown) => {
+    const input = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {};
+    const currentPath = input.currentPath;
+    return {
+      cursor: storageViewId(input.cursor),
+      currentPath: typeof currentPath === 'string' && currentPath.length <= 32768 && path.isAbsolute(currentPath) && !currentPath.includes('\0') ? currentPath : undefined,
+      forceRefresh: input.forceRefresh === true,
+    };
+  };
+
+  const cleanupCandidates = (event: Electron.IpcMainInvokeEvent, input: unknown, includeSizeTimestamp: boolean) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
     const body = requireObject(input);
@@ -141,31 +199,51 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo);
+    const viewId = includeSizeTimestamp ? storageViewId(body.viewId) : undefined;
+    if (includeSizeTimestamp && body.cacheOnly === true) {
+      if (viewId) cancelWorktreeProbeDemand(storageOwner(event), viewId);
+      return readWorktreeDiskSnapshot(baseRepo, !viewId);
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(event), viewId) : boundedWorktreeProbeSignal();
+    return withWorktreeProbeEntry('candidates', () => listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, {
+      includeSizeTimestamp, demand, page: { ...storagePage(body), forceRefresh: body.forceRefresh === true || (!viewId && body.refreshSizes === true) },
+      sizeMode: 'background',
+    }));
+  };
+  ipcMain.handle('worktree:cleanup-candidates', async (event, input) => legacyWorktreeCandidates(await cleanupCandidates(event, input, false)));
+  ipcMain.handle('worktree:cleanup-candidates:v2', async (event, input) => legacyWorktreeCandidates(await cleanupCandidates(event, input, true)));
+  ipcMain.handle('worktree:cleanup-candidates:v3', (event, input) => cleanupCandidates(event, input, true));
+
+  ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
+    assertTrustedAppRendererEvent(event);
+    const query = requireObject(input);
+    const sessionId = requireString(query.sessionId, 'sessionId');
+    const viewId = storageViewId(query.viewId);
+    if (!viewId || sessionId.length > 512 || (query.cancel !== undefined && typeof query.cancel !== 'boolean')
+      || Object.keys(query).some(key => key !== 'sessionId' && key !== 'viewId' && key !== 'cancel')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid worktree size request');
+    }
+    if (query.cancel === true) {
+      cancelWorktreeProbeDemand(storageOwner(event), viewId);
+      return null;
+    }
+    const signal = beginWorktreeProbeDemand(storageOwner(event), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS);
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    return withWorktreeProbeEntry('current-size', () => readSessionWorktreeSize(owner, sessionId, signal,
+      () => worktreeStore.readWorktreesForRead(getUserDataDir()),
+      () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
+        && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-idle is local only');
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(input);
-    const baseRepo = requireString(body.baseRepo, 'baseRepo');
-    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
-      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
-    }
-    const rawPaths = body.paths;
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > WORKTREE_DIRECT_CLEANUP_MAX_PATHS) {
-      throwIpcError('INVALID_PARAMS', 'paths must be a non-empty array');
-    }
-    const paths: string[] = [];
-    for (const p of rawPaths) {
-      if (typeof p !== 'string' || !path.isAbsolute(p) || p.length > 32768 || p.includes('\0')) {
-        throwIpcError('INVALID_PARAMS', 'Invalid worktree path');
-      }
-      paths.push(p);
-    }
-    const allowUnpushed = body.allowUnpushed === true;
-    const deleteMergedBranches = body.deleteMergedBranches !== false;
-    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, deleteMergedBranches });
+    return cleanupIdleWorktrees(
+      parseWorktreeCleanup(input),
+      { readRunningSessionPaths },
+    );
   });
 
   ipcMain.handle('worktree:get-auto-cleanup-policy', (event) => {
@@ -177,59 +255,42 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:set-auto-cleanup-policy', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:set-auto-cleanup-policy is local only');
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(input);
-    const patch: import('../../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch = {};
-    if (body.enabled !== undefined) {
-      if (typeof body.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-      patch.enabled = body.enabled;
-    }
-    if (body.idleDays !== undefined) {
-      if (
-        typeof body.idleDays !== 'number' ||
-        !(WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS as readonly number[]).includes(body.idleDays)
-      ) {
-        throwIpcError('INVALID_PARAMS', 'idleDays must be 7, 14, or 30');
-      }
-      patch.idleDays = body.idleDays as import('../../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupDays;
-    }
-    if (body.deleteMergedBranches !== undefined) {
-      if (typeof body.deleteMergedBranches !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'deleteMergedBranches must be boolean');
-      }
-      patch.deleteMergedBranches = body.deleteMergedBranches;
-    }
-    const updated = setWorktreeAutoCleanupPolicy(patch);
+    const updated = setWorktreeAutoCleanupPolicy(parseWorktreePolicy(input));
     scheduleIdleWorktreeAutoCleanupAfterPolicyChange();
     return updated;
   });
 
-  ipcMain.handle('worktree:storage-overview', (event) => {
+  const readStorageOverview = (event: Electron.IpcMainInvokeEvent, input: unknown, includeSizeTimestamp: boolean, cacheOnly = false, rawViewId?: unknown, rawRepo?: unknown, rawPage?: unknown, scoped = false) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:storage-overview is local only');
     assertTrustedAppRendererEvent(event);
-    return listWorktreeStorageOverview();
-  });
+    const viewId = includeSizeTimestamp ? storageViewId(rawViewId) : undefined;
+    if (cacheOnly) {
+      if (viewId) cancelWorktreeProbeDemand(storageOwner(event), viewId);
+      return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(event), viewId) : boundedWorktreeProbeSignal();
+    const requestedRepo = typeof rawRepo === 'string' && rawRepo.length <= 32768 && path.isAbsolute(rawRepo) && !rawRepo.includes('\0') ? rawRepo : undefined;
+    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    return listWorktreeStorageOverview(undefined, undefined, { includeSizeTimestamp, demand, requestedRepo,
+      page: rawPage ? storagePage(rawPage) : { forceRefresh: !viewId && input === true },
+      sizeMode: 'background',
+    });
+  };
+  ipcMain.handle('worktree:storage-overview', async (event, input) => legacyWorktreeOverview(await readStorageOverview(event, input, false)));
+  ipcMain.handle('worktree:storage-overview:v2', async (event, input, cacheOnly) => legacyWorktreeOverview(await readStorageOverview(event, input, true, cacheOnly === true)));
+  ipcMain.handle('worktree:storage-overview:v3', (event, input, cacheOnly, viewId, baseRepo, page) => readStorageOverview(event, input, true, cacheOnly === true, viewId, baseRepo, page, true));
 
   ipcMain.handle('worktree:create', (event, req: CreateWorktreeReq) => {
     const context = getDeviceLinkInvokeContext();
-    let lastEmitAt = 0;
-    let lastPhase: string | undefined;
-    let lastPercent: number | undefined;
     const onProgress =
       !isDeviceLinkInvoke() && req?.sessionId
-        ? (progress: import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress) => {
+        ? createWorktreeCreateProgressEmitter((progress) => {
             if (event.sender.isDestroyed()) return;
-            const now = Date.now();
-            const phaseChanged = progress.phase !== lastPhase;
-            const completed = progress.percent === 100 && lastPercent !== 100;
-            if (!phaseChanged && !completed && now - lastEmitAt < 500) return;
-            lastEmitAt = now;
-            lastPhase = progress.phase;
-            lastPercent = progress.percent;
             event.sender.send(WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
               sessionId: req.sessionId,
               progress,
             });
-          }
+          })
         : undefined;
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
@@ -239,7 +300,7 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return await WorktreeManager.detectCwd(req.cwd);
+      return checkoutAdvice(await WorktreeManager.detectCwd(req.cwd));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
@@ -292,23 +353,28 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:generate-name', async (event, req: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:generate-name is local only');
-    assertTrustedAppRendererEvent(event);
-    const taskText = (req as { taskText?: unknown } | null)?.taskText;
-    if (typeof taskText !== 'string') return { name: null };
-    const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
-    const name = await generateModelWorktreeName(taskText, (args) => requestAuxiliaryText({
-      ...args,
-      agentKind: 'claude-code',
-      sessionAgentFallback: false,
-    }));
-    if (!name) log.info('model worktree name unavailable; keeping the generated name');
-    return { name };
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    return generateDocumentWorktreeName(document, req, async () => {
+      const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
+      return args => requestAuxiliaryText({ ...args, agentKind: 'claude-code', sessionAgentFallback: false });
+    });
   });
 
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {
     const branches = await WorktreeManager.listBranches(req.baseRepo);
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
-    return { ...branches, remoteDefaultBranch };
+    const remote = await readMobileWorktreeBranches(req.baseRepo);
+    return { ...branches, remoteDefaultBranch, ...remote };
+  });
+
+  ipcMain.handle('worktree:list-sparse-profiles', async (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
@@ -351,14 +417,9 @@ export function registerWorktreeIpc(
       throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:retry is local only');
     }
     assertTrustedAppRendererEvent(event);
-    if (typeof sessionId !== 'string' || !sessionId.trim()) {
-      throwIpcError('INVALID_PARAMS', 'sessionId required');
-    }
-    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
-    const service = getHandoffProvisioningService();
-    if (!service) {
-      throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
-    }
-    return service.retryProvisioning(sessionId.trim());
+    return retryWorktreeProvisioning(sessionId, async () => {
+      const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+      return getHandoffProvisioningService();
+    });
   });
 }

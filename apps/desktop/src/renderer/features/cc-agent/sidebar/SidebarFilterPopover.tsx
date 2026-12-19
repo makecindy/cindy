@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -94,10 +95,11 @@ import type {
 } from '../hooks/useSidebarFilter';
 import {
   BUILTIN_HARNESS_KEYS,
+  canHideEmptyProjects,
   DEFAULT_TASK_INFO_FIELDS,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
@@ -521,7 +523,7 @@ export function SidebarFilterPopover({
   const { t } = useTranslation();
   const { mode: taskListMode, switchMode, showIntro: showInboxIntro, intro: inboxIntro } = useTaskListModeSwitch();
   const inboxMode = taskListMode === 'inbox';
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
@@ -554,6 +556,7 @@ export function SidebarFilterPopover({
     hideAutomations,
     hideIm = false,
     hideTaskCreated,
+    hideEmptyProjects = false,
     setStatus,
     toggleProject,
     setProjectsAll,
@@ -571,6 +574,7 @@ export function SidebarFilterPopover({
     setHideAutomations,
     setHideIm,
     setHideTaskCreated,
+    setHideEmptyProjects,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
 
@@ -738,6 +742,12 @@ export function SidebarFilterPopover({
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
     },
+    ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
+      ? [{
+          key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
+          onToggle: () => setHideEmptyProjects(!hideEmptyProjects),
+        }]
+      : []),
   ];
   const activeHides = hideChoices.filter((choice) => choice.checked);
   const hideValue =
@@ -745,8 +755,7 @@ export function SidebarFilterPopover({
       .map((choice) => t(`ccAgent.sidebar.hideOptions.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
 
-  const activeFilterCount = sidebarContentFilterCount(filter);
-  const narrowFilterCount = activeFilterCount - activeHides.length;
+  const narrowFilterCount = sidebarNarrowFilterCount(filter);
   const filterSummary =
     narrowFilterCount > 0
       ? t('ccAgent.sidebar.filterSummaryActive', { count: narrowFilterCount })
@@ -818,7 +827,7 @@ export function SidebarFilterPopover({
             <button
               type="button"
               aria-label={ariaLabel}
-              aria-pressed={inboxMode ? activeFilterCount > 0 : isFilterActive}
+              aria-pressed={inboxMode ? narrowFilterCount + activeHides.length > 0 : isFilterActive}
               className={cn(
                 'relative flex h-7 w-7 items-center justify-center rounded-lg',
                 'text-[var(--sidebar-list-muted)]',
@@ -1003,7 +1012,7 @@ export function SidebarFilterPopover({
                       const selected =
                         projects === 'all' ||
                         (projectsAsSet != null &&
-                          projectFilterIncludes(projectsAsSet, project.projectKey, localPlatform));
+                          projectFilterIncludes(projectsAsSet, project.projectKey, projectKeyScope));
                       const remoteIdentity = getRemoteProjectMachineIdentity(project);
                       return (
                         <div key={project.projectKey} className="flex items-center">

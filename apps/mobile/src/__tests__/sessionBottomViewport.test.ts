@@ -68,9 +68,11 @@ it('keeps the newest row above the measured phone composer, including expanded i
   }
   visit(source);
   if (!inset) throw new Error('Missing production content bottom inset');
-  const contentInset = new Function('bottomOverlayHeight', `
-    const companionInlineInteraction = false, shareSelectionActive = false,
-      nativeComposerFrameAvailable = true, sessionOperationLayout = { composerSlot: 'editable' },
+  const contentInset = new Function('bottomOverlayHeight', 'options = {}', `
+    const { companionInlineInteraction = false, activePendingCollapsed = false, os = 'ios',
+      activePendingKind = 'ask_user_question', composerSlot = 'editable' } = options;
+    const shareSelectionActive = false, inlineFeedbackInteraction = false, nativeComposerFrameAvailable = true,
+      sessionOperationLayout = { composerSlot }, Platform = { OS: os }, spacing = { md: 12 },
       MOBILE_MESSAGE_LIST_BOTTOM_PADDING = 132;
     return (${inset!.getText(source)});
   `);
@@ -84,4 +86,12 @@ it('keeps the newest row above the measured phone composer, including expanded i
     expect(padding).toBe(composer);
   }
   expect(contentInset(0)).toBe(132);
+  const foldedQuestion = { companionInlineInteraction: true, activePendingCollapsed: true };
+  expect(contentInset(0, foldedQuestion)).toBe(144);
+  expect(contentInset(96, foldedQuestion)).toBe(108);
+  expect(contentInset(280, foldedQuestion)).toBe(292);
+  expect(contentInset(96, { ...foldedQuestion, activePendingCollapsed: false })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, activePendingKind: 'permission' })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, os: 'android' })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, composerSlot: 'pending-interaction' })).toBe(12);
 });

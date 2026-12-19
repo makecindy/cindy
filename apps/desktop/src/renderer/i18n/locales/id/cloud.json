@@ -13,8 +13,8 @@
       "switchAccount": "Gunakan akun lain"
     },
     "errors": {
-      "LOGIN_OWNERSHIP_MISMATCH": "Use the account that owns this cloud instance. For an organization account, choose SSO.",
-      "LOGIN_AUTH_UPGRADE_REQUIRED": "The cloud sign-in service needs an update. Try again later.",
+      "LOGIN_OWNERSHIP_MISMATCH": "Gunakan akun yang memiliki instans cloud ini. Untuk akun organisasi, pilih SSO.",
+      "LOGIN_AUTH_UPGRADE_REQUIRED": "Layanan masuk cloud perlu diperbarui. Coba lagi nanti.",
       "CLOUD_SETTINGS_ACCESS_DENIED": "$t(cloudSettings.refusal.CLOUD_SETTINGS_ACCESS_DENIED)",
       "CLOUD_SETTINGS_MEMBER_SUSPENDED": "$t(cloudSettings.refusal.CLOUD_SETTINGS_MEMBER_SUSPENDED)",
       "CLOUD_SETTINGS_ADMISSION_CLOSED": "$t(cloudSettings.refusal.CLOUD_SETTINGS_ADMISSION_CLOSED)",

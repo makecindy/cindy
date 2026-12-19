@@ -22,6 +22,8 @@ import {
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   topicForPush,
 } from '../topics.js';
@@ -58,8 +60,17 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:review:start')).toBe(true);
   });
 
+  it('allows remote model auto-refresh while keeping manual provider refresh local', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:provider:models-auto-refresh')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:provider:models-refresh')).toBe(false);
+  });
+
   it('allows the read-only OpenCode Go quota query', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:opencode-go')).toBe(true);
+  });
+
+  it('allows the read-only session nav-index query for message navigation rail', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:nav-index')).toBe(true);
   });
 
   it('allows the read-only task context-window bounds query but no generic session write', () => {
@@ -119,6 +130,13 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
   });
 
+  it('allows PR status and PR refs change pushes on the sessions topic', () => {
+    expect(PUSH_FORWARD_ALLOWLIST.has(PR_STATUS_CHANGED_CHANNEL)).toBe(true);
+    expect(PUSH_FORWARD_ALLOWLIST.has(PR_REFS_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(PR_STATUS_CHANGED_CHANNEL, { ok: true, owner: 'o', repo: 'r', prNumber: 1 })).toBe('sessions');
+    expect(topicForPush(PR_REFS_CHANGED_CHANNEL, { sessionId: 's1' })).toBe('sessions');
+  });
+
   it('放行核心会话链路', () => {
     for (const ch of [
       'maker:create-session',
@@ -147,6 +165,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     for (const ch of [
       'git-context:get-for-session',
       'git-context:pr-refs:list',
+      'git-context:pr-refs:list-all',
       'git-context:pr-refs:manage',
       'git-context:pr-status',
     ]) {
@@ -165,6 +184,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
 
   it('放行会话未读已读回执(控制端看完会话,清被控端灵动岛 / 角标 / 侧栏未读)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:clear-session-attention')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('notification:mark-session-unread')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('agent-island:completion-action')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:mark-session-attention')).toBe(false);
   });
@@ -340,6 +360,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     for (const ch of [
       'worktree:detect-cwd',
       'worktree:list-branches',
+      'worktree:list-sparse-profiles',
       'worktree:branch-sync-status',
       'worktree:sync-branch',
       'worktree:suggest-name',

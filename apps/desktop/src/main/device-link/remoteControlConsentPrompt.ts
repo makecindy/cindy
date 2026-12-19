@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
 import {
   DEVICE_LINK_INVOKE,
@@ -72,10 +73,10 @@ export async function promptRemoteControlConsent(
     tracked.add(contents);
     const cancel = () => bridge.cancelRequester(contents.id);
     parent.on('close', cancel);
-    contents.once('destroyed', cancel);
-    contents.on('render-process-gone', cancel);
-    contents.on('did-start-navigation', (_event, _url, _sameDocument, mainFrame) => {
-      if (mainFrame) cancel();
+    onceWebContentsEvent(contents, 'destroyed', cancel);
+    onWebContentsEvent(contents, 'render-process-gone', cancel);
+    onWebContentsEvent(contents, 'did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+      if (mainFrame && !sameDocument) cancel();
     });
   }
   const fields: Record<string, string> = {

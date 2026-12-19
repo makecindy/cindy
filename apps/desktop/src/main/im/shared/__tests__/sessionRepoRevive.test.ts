@@ -180,38 +180,16 @@ describe('sessionRepo.findActiveSession 软删行复活(#748)', () => {
   });
 
   it.each(['archived', 'deleted'] as const)(
-    '%s 残留行复活为 active 并返回,保留 sdkSessionId 上下文',
+    '%s 残留行不复活，返回 null 且不写库',
     async (status) => {
       mocks.selectLimit.mockResolvedValue([dbRow(status)]);
       const row = await makeRepo().findActiveSession('bot', 'user');
 
-      expect(row).not.toBeNull();
-      expect(row!.id).toBe('feishu_bot_user');
-      expect(row!.sdkSessionId).toBe('sdk-ctx-1');
-      expect(mocks.updateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ status: 'active', userSendAt: expect.any(Number) }),
-      );
-      const setArg = mocks.updateSet.mock.calls[0][0] as Record<string, unknown>;
-      expect(setArg).not.toHaveProperty('sdkSessionId');
-      expect(setArg).not.toHaveProperty('model');
-      expect(setArg).not.toHaveProperty('permissionMode');
-      expect(mocks.updateWhere).toHaveBeenCalledTimes(1);
-      expect(mocks.updateWhere).toHaveBeenCalledWith({
-        col: 'sessions.id',
-        val: 'feishu_bot_user',
-      });
-      expect(mocks.webContentsSend).toHaveBeenCalledWith('local-db:sessions:created', {
-        sessionId: 'feishu_bot_user',
-      });
-      expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:created', {
-        sessionId: 'feishu_bot_user',
-      });
+      expect(row).toBeNull();
+      expect(mocks.updateSet).not.toHaveBeenCalled();
+      expect(mocks.webContentsSend).not.toHaveBeenCalled();
+      expect(mocks.tapWindowBroadcast).not.toHaveBeenCalled();
       expect(routeLock).toHaveBeenCalledWith('feishu_bot_user', expect.any(Function));
-      if (status === 'deleted') {
-        expect(mocks.retireDeletedPiSubagentState).toHaveBeenCalledWith('feishu_bot_user');
-      } else {
-        expect(mocks.retireDeletedPiSubagentState).not.toHaveBeenCalled();
-      }
     },
   );
 
@@ -266,10 +244,18 @@ describe('sessionRepo.createSession upsert 兜竞态(#748)', () => {
     mocks.retireDeletedPiSubagentState.mockClear();
   });
 
-  it('冲突撞到 deleted 残留行时先撤回墓碑再 upsert', async () => {
-    mocks.selectLimit.mockResolvedValue([dbRow('deleted')]);
-    await makeRepo().createSession('bot', 'user', undefined, preparedDefaults);
-    expect(mocks.retireDeletedPiSubagentState).toHaveBeenCalledWith('feishu_bot_user');
+  it.each(['archived', 'deleted'] as const)('撞到 %s 残留行时分配新 UUID 而非覆盖旧行', async (status) => {
+    mocks.selectLimit
+      .mockResolvedValueOnce([dbRow(status)])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const result = await makeRepo().createSession('bot', 'user', undefined, preparedDefaults);
+    expect(result.id).not.toBe('feishu_bot_user');
+    const inserted = mocks.insertValues.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(inserted.id).toBe(result.id);
+    expect(inserted.status).toBe('active');
   });
 
   it('INSERT 带 onConflictDoUpdate:冲突时只翻 status/渠道列,不碰上下文列', async () => {
@@ -361,18 +347,12 @@ describe('sessionRepo workspaceKind(渠道声明 dialogue 归组时)', () => {
     expect(conflictArg.set.workspaceKind).toBe('dialogue');
   });
 
-  it('软删行复活时按同一判据校正 workspaceKind', async () => {
+  it('archived 行不被 findActiveSession 复活或写库', async () => {
     mocks.selectLimit.mockResolvedValue([dbRow('archived')]);
-    await makeDialogueRepo().findActiveSession('bot', 'user');
+    const row = await makeDialogueRepo().findActiveSession('bot', 'user');
 
-    expect(mocks.updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'active',
-        workspaceKind: expect.objectContaining({
-          sqlText: expect.stringContaining('case when'),
-        }),
-      }),
-    );
+    expect(row).toBeNull();
+    expect(mocks.updateSet).not.toHaveBeenCalled();
   });
 
   it('渠道未声明 workspaceKind 时不写该列(保持默认 project 语义)', async () => {

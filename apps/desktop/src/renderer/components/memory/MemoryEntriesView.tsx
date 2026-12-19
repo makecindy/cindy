@@ -90,6 +90,91 @@ function useDateLabels() {
   }, [i18n?.language, t]);
 }
 
+export function MemoryEntryDetailPane({
+  source,
+  texts,
+  filename,
+  initialDetail = null,
+  flushRef,
+  onSaved,
+  onDeleted,
+  onMissing,
+}: {
+  source: MemoryEntriesSource;
+  texts: MemoryEntriesTexts;
+  filename: string;
+  initialDetail?: BotMemoryDetail | null;
+  flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
+  onSaved?: (detail: BotMemoryDetail) => void;
+  onDeleted?: () => void;
+  onMissing?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  const [detail, setDetail] = useState<BotMemoryDetail | null>(initialDetail);
+  const editorRef = useRef<{ flush: () => Promise<boolean> } | null>(null);
+  const deletedRef = useRef(onDeleted);
+  deletedRef.current = onDeleted;
+  const missingRef = useRef(onMissing);
+  missingRef.current = onMissing;
+  const savedRef = useRef(onSaved);
+  savedRef.current = onSaved;
+
+  useEffect(() => {
+    setEditing(false);
+    setDetail(initialDetail);
+  }, [source.key, filename, initialDetail]);
+
+  useEffect(() => {
+    flushRef.current = async () => (await editorRef.current?.flush()) ?? true;
+    return () => {
+      flushRef.current = null;
+    };
+  }, [flushRef, editing]);
+
+  const handleSaved = useCallback((next: BotMemoryDetail) => {
+    setDetail(next);
+    savedRef.current?.(next);
+  }, []);
+
+  const handleLoaded = useCallback((next: BotMemoryDetail) => {
+    setDetail(next);
+  }, []);
+
+  const handleMissing = useCallback(() => {
+    missingRef.current?.();
+  }, []);
+
+  if (editing && detail?.filename === filename) {
+    return (
+      <MemoryEditor
+        source={source}
+        texts={texts}
+        initial={detail}
+        editorRef={editorRef}
+        onSaved={handleSaved}
+        onDone={() => setEditing(false)}
+      />
+    );
+  }
+  return (
+    <MemoryDetail
+      source={source}
+      texts={texts}
+      filename={filename}
+      initialDetail={detail?.filename === filename ? detail : null}
+      onLoaded={handleLoaded}
+      onEdit={() => setEditing(true)}
+      onDeleted={() => {
+        setDetail(null);
+        toast.success(t('bots.memory.deleted'));
+        deletedRef.current?.();
+      }}
+      onMissing={handleMissing}
+    />
+  );
+}
+
 export function MemoryEntriesView({
   source,
   texts,
@@ -330,6 +415,7 @@ function MemoryDetail({
   source,
   texts,
   filename,
+  initialDetail = null,
   onLoaded,
   onEdit,
   onDeleted,
@@ -338,6 +424,7 @@ function MemoryDetail({
   source: MemoryEntriesSource;
   texts: MemoryEntriesTexts;
   filename: string;
+  initialDetail?: BotMemoryDetail | null;
   onLoaded: (detail: BotMemoryDetail) => void;
   onEdit: () => void;
   onDeleted: () => void;
@@ -347,13 +434,20 @@ function MemoryDetail({
   const sourceRef = useSourceRef(source);
   const { stamp } = useDateLabels();
   const { confirm } = useConfirmDialog();
-  const [detail, setDetail] = useState<BotMemoryDetail | null>(null);
+  const [detail, setDetail] = useState<BotMemoryDetail | null>(initialDetail);
   const [failed, setFailed] = useState(false);
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const preloadedRef = useRef<BotMemoryDetail | null>(initialDetail);
+  preloadedRef.current = initialDetail;
 
   useEffect(() => {
+    if (reload === 0 && preloadedRef.current && preloadedRef.current.filename === filename) {
+      setDetail(preloadedRef.current);
+      setFailed(false);
+      return;
+    }
     let cancelled = false;
     sourceRef.current
       .read(filename)

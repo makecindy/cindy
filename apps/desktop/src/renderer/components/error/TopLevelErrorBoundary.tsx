@@ -91,6 +91,7 @@ export class TopLevelErrorBoundary extends Component<
           variant="fullscreen"
           message={this.state.error.message}
           stack={this.state.error.stack}
+          diagnosticCode="REACT_TOP_LEVEL_CRASH"
         />
       );
     }

@@ -221,4 +221,27 @@ describe('get_task_digest', () => {
     expect(squeezed.json.current_route).not.toHaveProperty('provider_device_name');
     expect(tight.current_route?.provider_device_name).toBe('Mac Studio');
   });
+
+  it('preserves bounded current_action_summary and sheds it cleanly under extreme budget pressure', async () => {
+    const withAction: TaskDigestWire = {
+      ...digest,
+      title: '跑测试',
+      current_action_summary: '正在运行工具'.repeat(40),
+      last_user_ask: '跑全量单测',
+      last_assistant_line: '正在执行',
+      pending_question: null,
+      error: null,
+      pr_status: null,
+    };
+    const normal = boundTaskDigest(withAction);
+    expect(normal.current_action_summary).toBeDefined();
+    expect(Array.from(String(normal.current_action_summary)).length).toBeLessThanOrEqual(120);
+
+    const squeezed = boundTaskDigest({
+      ...withAction,
+      current_route: { ...withAction.current_route!, model: 'm'.repeat(1450) },
+    });
+    expect(new TextEncoder().encode(JSON.stringify({ ok: true, ...squeezed })).length).toBeLessThanOrEqual(TASK_DIGEST_MAX_BYTES);
+    expect(squeezed).not.toHaveProperty('current_action_summary');
+  });
 });

@@ -1,4 +1,6 @@
+import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { randomUUID } from 'node:crypto';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import {
   SETUP_SNAPSHOT_VERSION,
@@ -35,6 +37,26 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import type { SetupTransferApplyDeps } from './transferApply.js';
+
+function stringList(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 600)
+    .slice(0, max);
+}
+
+function parseApplyRequest(raw: unknown): SetupMigrationApplyRequest {
+  if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  const value = raw as Record<string, unknown>;
+  if (typeof value.planId !== 'string' || value.planId.length === 0 || value.planId.length > 64) {
+    throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  }
+  return {
+    planId: value.planId,
+    keys: stringList(value.keys, 2000),
+    approvedPluginKeys: stringList(value.approvedPluginKeys, 400),
+  };
+}
 
 const PLAN_TTL_MS = 30 * 60_000;
 const MAX_PLANS = 4;
@@ -83,6 +105,7 @@ export interface SetupMigrationServiceDeps {
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
+  updateState?(edit: (current: PersistedSetupMigrationState) => PersistedSetupMigrationState | null, check: () => void): Promise<unknown>;
   writeState(next: PersistedSetupMigrationState): Promise<void>;
   checklistItemDone(item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null>;
   createChecklistDoneChecker?(): (item: SetupMigrationChecklistItem) => boolean | null | Promise<boolean | null>;
@@ -98,6 +121,8 @@ interface StoredPlan {
   senderId: number;
   expiresAt: number;
   applying: boolean;
+  authorize?: (planId: string) => Promise<void>;
+  scope?: SetupActionScope;
 }
 
 export function isSetupMigrationSourceCandidate(device: SetupDeviceFact): boolean {
@@ -157,8 +182,13 @@ function setupError(code: Parameters<typeof createIpcError>[0], message: string)
   throw createIpcError(code, message);
 }
 
-export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
-  const plans = new Map<string, StoredPlan>();
+type Reader = Pick<SetupMigrationServiceDeps, 'now' | 'ownerKey' | 'listDevices' | 'invokeRemote'
+  | 'readState' | 'legacyMigrated' | 'looksNew'> & (
+    Pick<SetupMigrationServiceDeps, 'updateState' | 'writeState'> |
+    Required<Pick<SetupMigrationServiceDeps, 'updateState'>>
+  );
+
+export function createSetupMigrationReader(deps: Reader) {
   const snapshotCache = new Map<string, { owner: string; snapshot: SetupSnapshot; expiresAt: number }>();
 
   const requireOwner = (): string => {
@@ -166,6 +196,19 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     if (!owner) setupError('PRECONDITION_FAILED', 'Sign in before setting up this computer');
     return owner;
   };
+
+  function requireCurrent(owner: string, check?: () => void) {
+    check?.();
+    if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
+  }
+  async function updateState(edit: (state: PersistedSetupMigrationState) => PersistedSetupMigrationState | null, check: () => void) {
+    check();
+    if (deps.updateState) await deps.updateState(edit, check);
+    else {
+      const next = edit(deps.readState());
+      if (next && 'writeState' in deps) await deps.writeState(next);
+    }
+  }
 
   const cacheSnapshot = (deviceId: string, owner: string, snapshot: SetupSnapshot) => {
     const now = deps.now();
@@ -187,19 +230,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return entry.snapshot;
   };
 
-  const prune = () => {
-    const now = deps.now();
-    for (const [id, stored] of plans) {
-      if (stored.expiresAt <= now && !stored.applying) plans.delete(id);
-    }
-    while (plans.size > MAX_PLANS) {
-      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying);
-      if (!oldest) break;
-      plans.delete(oldest[0]);
-    }
-  };
-
-  async function readSnapshot(deviceId: string): Promise<SetupSnapshot> {
+  async function readSnapshot(deviceId: string, check?: () => void): Promise<SetupSnapshot> {
+    check?.();
     let caps: unknown;
     try {
       caps = await deps.invokeRemote(deviceId, { action: 'caps' });
@@ -210,6 +242,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       }
       setupError('SETUP_SOURCE_UNAVAILABLE', 'The other computer did not answer');
     }
+    check?.();
     if (setupSnapshotCapsVersion(caps) < SETUP_SNAPSHOT_VERSION) {
       setupError('SETUP_SOURCE_OUTDATED', 'Update Cindy on the other computer');
     }
@@ -226,9 +259,11 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     }
   }
 
-  async function sources(): Promise<SetupMigrationSource[]> {
-    requireOwner();
+  async function sources(check?: () => void): Promise<SetupMigrationSource[]> {
+    const owner = requireOwner();
+    check?.();
     const devices = await deps.listDevices();
+    requireCurrent(owner, check);
     return devices
       .filter(isSetupMigrationSourceCandidate)
       .map(toSource)
@@ -238,22 +273,209 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       });
   }
 
-  async function preview(
-    deviceId: string,
-    senderId: number,
-    options?: { forceRefresh?: boolean },
-  ): Promise<SetupMigrationPlan> {
+  async function readPreview(deviceId: string, options?: { forceRefresh?: boolean }, scope?: SetupActionScope) {
     const owner = requireOwner();
     const device = (await deps.listDevices()).find(
       (candidate) => candidate.deviceId === deviceId && isSetupMigrationSourceCandidate(candidate),
     );
+    const check = () => requireCurrent(owner, scope?.assertCurrent);
+    check();
     if (!device) setupError('NOT_FOUND', 'This computer is no longer on your account');
     if (toSource(device).unavailable) {
       setupError('SETUP_SOURCE_UNAVAILABLE', 'This computer is not available for migration');
     }
     if (options?.forceRefresh) snapshotCache.delete(deviceId);
     const cached = options?.forceRefresh ? null : consumeCachedSnapshot(deviceId, owner);
-    const snapshot = cached ?? (await readSnapshot(deviceId));
+    const snapshot = cached ?? (await readSnapshot(deviceId, check));
+    check();
+    return { device, snapshot, owner };
+  }
+
+  async function probeOtherComputers(owner: string, check?: () => void): Promise<{
+    allSources: SetupMigrationSource[];
+    unreachableSources: SetupMigrationSource[];
+    recommended: SetupMigrationPreviewSummary | null;
+  }> {
+    let allSources: SetupMigrationSource[] = [];
+    const unreachableSources: SetupMigrationSource[] = [];
+    try {
+      allSources = await sources(check);
+      const readableAll = allSources.filter((source) => !source.unavailable);
+      const readableToProbe = readableAll.slice(0, MAX_FIRST_SIGN_IN_SOURCES);
+      for (const source of allSources) {
+        if (source.unavailable) unreachableSources.push(source);
+      }
+      for (const extra of readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES)) {
+        unreachableSources.push({ ...extra, unavailable: 'offline' });
+      }
+      for (const source of readableToProbe) {
+        let snapshot: SetupSnapshot;
+        try {
+          snapshot = await readSnapshot(source.deviceId, check);
+          check?.();
+        } catch {
+          unreachableSources.push({ ...source, unavailable: 'offline' });
+          continue;
+        }
+        if (deps.ownerKey() !== owner) return { allSources: [], unreachableSources: [], recommended: null };
+        cacheSnapshot(source.deviceId, owner, snapshot);
+        if (isSetupSnapshotWorthMigrating(snapshot)) {
+          return { allSources, unreachableSources, recommended: summarizeSnapshot(source, snapshot) };
+        }
+      }
+    } catch {
+    }
+    return { allSources, unreachableSources, recommended: null };
+  }
+
+  async function decideFirstRunGuide(options?: SetupMigrationFirstRunGuideOptions, scope?: SetupActionScope, committed?: () => void): Promise<SetupMigrationFirstRunGuide> {
+    const hidden: SetupMigrationFirstRunGuide = { show: false, migration: false, legacyMigrated: false };
+    const owner = deps.ownerKey();
+    if (!owner) return hidden;
+    const persisted = deps.readState();
+    const revision = dismissRevision;
+    const check = () => {
+      requireCurrent(owner, scope?.assertCurrent);
+      if (revision !== dismissRevision) setupError('SETUP_PLAN_EXPIRED', 'Migration guide dismissed');
+    };
+    const record = async (patch: Partial<PersistedSetupMigrationState>) => {
+      let written = false;
+      await updateState(current => {
+        if (JSON.stringify(current) !== JSON.stringify(persisted)) setupError('SETUP_PLAN_EXPIRED', 'Migration guide changed');
+        written = true;
+        return { ...current, ...patch };
+      }, check);
+      if (written) committed?.();
+    };
+
+    if (options?.recheck) {
+      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+      check();
+      if (deps.ownerKey() !== owner) return hidden;
+      const migration = recommended !== null;
+      const hasUnreachable = unreachableSources.length > 0;
+      const hasOtherDesktops = migration || hasUnreachable;
+      const reportedDesktops = migration ? allSources : unreachableSources;
+      return {
+        show: true,
+        migration,
+        legacyMigrated: deps.legacyMigrated(),
+        hasOtherDesktops,
+        ...(reportedDesktops.length > 0 ? { otherDesktops: reportedDesktops } : {}),
+        recommendedSource: recommended,
+      };
+    }
+
+    if (options?.pendingOnly) {
+      if (!persisted.pendingMigrationOffer || persisted.lastRun) return hidden;
+      if (!(await deps.looksNew())) {
+        if (deps.ownerKey() === owner) {
+          await record({ pendingMigrationOffer: false });
+        }
+        return hidden;
+      }
+      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+      check();
+      if (deps.ownerKey() !== owner) return hidden;
+      if (!recommended) {
+        if (allSources.length > 0 && unreachableSources.length === 0) {
+          await record({ pendingMigrationOffer: false });
+        }
+        return hidden;
+      }
+      return {
+        show: true,
+        migration: true,
+        legacyMigrated: false,
+        hasOtherDesktops: true,
+        recommendedSource: recommended,
+        otherDesktops: allSources,
+      };
+    }
+
+    if (persisted.lastRun || persisted.suggestionDismissed) return hidden;
+    const legacyMigrated = deps.legacyMigrated();
+    if (!legacyMigrated && !(await deps.looksNew())) return hidden;
+    const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+      check();
+    if (deps.ownerKey() !== owner) return hidden;
+    const migration = recommended !== null;
+    const hasUnreachable = unreachableSources.length > 0;
+    const hasOtherDesktops = migration || hasUnreachable;
+    const reportedDesktops = migration ? allSources : unreachableSources;
+    await record({
+      suggestionDismissed: true,
+      pendingMigrationOffer: !migration && hasUnreachable,
+    });
+    return {
+      show: true,
+      migration,
+      legacyMigrated,
+      ...(hasOtherDesktops ? { hasOtherDesktops: true, otherDesktops: reportedDesktops } : {}),
+      ...(recommended ? { recommendedSource: recommended } : {}),
+    };
+  }
+
+  let dismissRevision = 0;
+  const standalone = {};
+  const firstRuns = new WeakMap<object, {
+    key: string; committed: boolean; answer: Promise<SetupMigrationFirstRunGuide>;
+  }>();
+
+  function firstRunGuide(options?: SetupMigrationFirstRunGuideOptions, scope?: SetupActionScope, committed?: () => void): Promise<SetupMigrationFirstRunGuide> {
+    const hidden = () => ({ show: false, migration: false, legacyMigrated: false });
+    if (options?.recheck || options?.pendingOnly) return decideFirstRunGuide(options, scope, committed).catch(hidden);
+    const document = scope?.document ?? standalone;
+    const key = JSON.stringify([deps.ownerKey(), scope?.generation, dismissRevision]);
+    let flight = firstRuns.get(document);
+    if (!flight || flight.key !== key) {
+      const fresh = { key, committed: false, answer: Promise.resolve<SetupMigrationFirstRunGuide>(hidden()) };
+      fresh.answer = decideFirstRunGuide(undefined, scope, () => { fresh.committed = true; }).catch(hidden).finally(() => {
+        if (firstRuns.get(document) === fresh) firstRuns.delete(document);
+      });
+      firstRuns.set(document, fresh);
+      flight = fresh;
+    }
+    const selected = flight;
+    return selected.answer.then(answer => { if (selected.committed) committed?.(); return answer; });
+  }
+
+  return { firstRunGuide, sources, readPreview, requireOwner, requireCurrent, updateState,
+    invalidateGuide() { dismissRevision++; } };
+}
+
+export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
+  const { firstRunGuide, sources, readPreview, requireOwner, requireCurrent, updateState, invalidateGuide } =
+    createSetupMigrationReader(deps);
+  const plans = new Map<string, StoredPlan>();
+
+  const prune = () => {
+    const now = deps.now();
+    for (const [id, stored] of plans) {
+      if (stored.expiresAt <= now && !stored.applying) plans.delete(id);
+    }
+    while (plans.size > MAX_PLANS) {
+      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying);
+      if (!oldest) break;
+      plans.delete(oldest[0]);
+    }
+  };
+
+  async function preview(
+    deviceId: string,
+    senderId: number,
+    options?: { forceRefresh?: boolean },
+    scope?: SetupActionScope,
+  ): Promise<SetupMigrationPlan> {
+    const { device, snapshot, owner } = await readPreview(deviceId, options, scope);
+    return buildPreview(device, snapshot, owner, senderId, scope);
+  }
+
+  async function buildPreview(device: Pick<SetupDeviceFact, 'deviceId' | 'name'>, snapshot: SetupSnapshot,
+    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
+    const check = () => requireCurrent(owner, scope?.assertCurrent);
+    check();
+    const { deviceId } = device;
     const installable = snapshot.plugins.filter((plugin) => plugin.pluginId !== null);
     const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
       deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
@@ -267,6 +489,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         : Promise.resolve(new Set<string>()),
       deps.connectedBuiltinOAuthIds?.().catch(() => new Set<string>()) ?? Promise.resolve(new Set<string>()),
     ]);
+    check();
     let builtinKeys: ReadonlySet<string>;
     try {
       builtinKeys = deps.builtinKeys();
@@ -311,7 +534,9 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       connectedBuiltinOAuthIds,
     });
     prune();
+    check();
     plans.set(planId, {
+      scope, authorize,
       plan,
       snapshot,
       owner,
@@ -339,6 +564,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     ) {
       setupError('SETUP_PLAN_EXPIRED', 'Read the other computer again before applying');
     }
+    stored.scope?.assertCurrent();
     if (stored.applying) setupError('PRECONDITION_FAILED', 'This setup is already being applied');
     const known = new Set(planKeys(stored.plan));
     const keys = new Set(request.keys.filter((key) => known.has(key)));
@@ -348,8 +574,16 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const approvedPluginKeys = new Set(request.approvedPluginKeys.filter((key) => consentKeys.has(key)));
     stored.applying = true;
     try {
+      if (stored.authorize) {
+        await stored.authorize(request.planId);
+        requireCurrent(owner, stored.scope?.assertCurrent);
+        if (stored.expiresAt <= deps.now()) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+      }
       const result = await applySetupPlan(
-        { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit },
+        { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit: progress => {
+          if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
+          emit(progress);
+        } },
         {
           ...deps.apply,
           transfer: deps.transfer(stored.plan.source.deviceId),
@@ -357,6 +591,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
             ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
           assertCurrent: () => {
+            stored.scope?.assertCurrent();
             if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
           },
         },
@@ -385,8 +620,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       }
       const checklist = await evaluateChecklist(mergedInput);
       if (deps.ownerKey() === owner && current) {
-        await deps.writeState({
-          ...current,
+        const save = (prior: PersistedSetupMigrationState) => ({
+          ...prior,
           pendingMigrationOffer: false,
           lastRun: {
             sourceDeviceId: stored.plan.source.deviceId,
@@ -395,7 +630,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
             checklist,
           },
         });
+        if (stored.authorize) await updateState(save, () => requireCurrent(owner, stored.scope?.assertCurrent));
+        else await deps.writeState(save(current));
       }
+      if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
       return { ...result, checklist };
     } finally {
       stored.applying = false;
@@ -421,7 +659,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   async function state(): Promise<SetupMigrationState> {
-    if (!deps.ownerKey()) return { lastRun: null };
+    const owner = deps.ownerKey();
+    if (!owner) return { lastRun: null };
     const persisted = deps.readState();
     const lastRun = persisted.lastRun
       ? {
@@ -430,161 +669,29 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;
+    requireCurrent(owner);
     return {
       lastRun,
       ...(persisted.pendingMigrationOffer === true && !lastRun ? { pendingMigrationOffer: true } : {}),
     };
   }
 
-  async function probeOtherComputers(owner: string): Promise<{
-    allSources: SetupMigrationSource[];
-    unreachableSources: SetupMigrationSource[];
-    recommended: SetupMigrationPreviewSummary | null;
-  }> {
-    let allSources: SetupMigrationSource[] = [];
-    const unreachableSources: SetupMigrationSource[] = [];
-    try {
-      allSources = await sources();
-      const readableAll = allSources.filter((source) => !source.unavailable);
-      const readableToProbe = readableAll.slice(0, MAX_FIRST_SIGN_IN_SOURCES);
-      for (const source of allSources) {
-        if (source.unavailable) unreachableSources.push(source);
-      }
-      for (const extra of readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES)) {
-        unreachableSources.push({ ...extra, unavailable: 'offline' });
-      }
-      for (const source of readableToProbe) {
-        let snapshot: SetupSnapshot;
-        try {
-          snapshot = await readSnapshot(source.deviceId);
-        } catch {
-          unreachableSources.push({ ...source, unavailable: 'offline' });
-          continue;
-        }
-        if (deps.ownerKey() !== owner) return { allSources: [], unreachableSources: [], recommended: null };
-        cacheSnapshot(source.deviceId, owner, snapshot);
-        if (isSetupSnapshotWorthMigrating(snapshot)) {
-          return { allSources, unreachableSources, recommended: summarizeSnapshot(source, snapshot) };
-        }
-      }
-    } catch {
-    }
-    return { allSources, unreachableSources, recommended: null };
-  }
-
-  async function decideFirstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
-    const hidden: SetupMigrationFirstRunGuide = { show: false, migration: false, legacyMigrated: false };
-    const owner = deps.ownerKey();
-    if (!owner) return hidden;
-    const persisted = deps.readState();
-
-    if (options?.recheck) {
-      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
-      if (deps.ownerKey() !== owner) return hidden;
-      const migration = recommended !== null;
-      const hasUnreachable = unreachableSources.length > 0;
-      const hasOtherDesktops = migration || hasUnreachable;
-      const reportedDesktops = migration ? allSources : unreachableSources;
-      return {
-        show: true,
-        migration,
-        legacyMigrated: deps.legacyMigrated(),
-        hasOtherDesktops,
-        ...(reportedDesktops.length > 0 ? { otherDesktops: reportedDesktops } : {}),
-        recommendedSource: recommended,
-      };
-    }
-
-    if (options?.pendingOnly) {
-      if (!persisted.pendingMigrationOffer || persisted.lastRun) return hidden;
-      if (!(await deps.looksNew())) {
-        if (deps.ownerKey() === owner) {
-          await deps.writeState({ ...deps.readState(), pendingMigrationOffer: false });
-        }
-        return hidden;
-      }
-      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
-      if (deps.ownerKey() !== owner) return hidden;
-      if (!recommended) {
-        if (allSources.length > 0 && unreachableSources.length === 0) {
-          await deps.writeState({ ...deps.readState(), pendingMigrationOffer: false });
-        }
-        return hidden;
-      }
-      return {
-        show: true,
-        migration: true,
-        legacyMigrated: false,
-        hasOtherDesktops: true,
-        recommendedSource: recommended,
-        otherDesktops: allSources,
-      };
-    }
-
-    if (persisted.lastRun || persisted.suggestionDismissed) return hidden;
-    const legacyMigrated = deps.legacyMigrated();
-    if (!legacyMigrated && !(await deps.looksNew())) return hidden;
-    const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
-    if (deps.ownerKey() !== owner) return hidden;
-    const migration = recommended !== null;
-    const hasUnreachable = unreachableSources.length > 0;
-    const hasOtherDesktops = migration || hasUnreachable;
-    const reportedDesktops = migration ? allSources : unreachableSources;
-    await deps.writeState({
-      ...deps.readState(),
-      suggestionDismissed: true,
-      pendingMigrationOffer: !migration && hasUnreachable,
-    });
-    return {
-      show: true,
-      migration,
-      legacyMigrated,
-      ...(hasOtherDesktops ? { hasOtherDesktops: true, otherDesktops: reportedDesktops } : {}),
-      ...(recommended ? { recommendedSource: recommended } : {}),
-    };
-  }
-
-  let firstRunGuideInFlight: { owner: string | null; answer: Promise<SetupMigrationFirstRunGuide> } | null = null;
-
-  function firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
-    if (options?.recheck || options?.pendingOnly) {
-      return decideFirstRunGuide(options).catch(
-        (): SetupMigrationFirstRunGuide => ({ show: false, migration: false, legacyMigrated: false }),
-      );
-    }
-    const owner = deps.ownerKey();
-    if (firstRunGuideInFlight?.owner === owner) return firstRunGuideInFlight.answer;
-    const flight = {
-      owner,
-      answer: decideFirstRunGuide()
-        .catch((): SetupMigrationFirstRunGuide => ({ show: false, migration: false, legacyMigrated: false }))
-        .finally(() => {
-          if (firstRunGuideInFlight === flight) firstRunGuideInFlight = null;
-        }),
-    };
-    firstRunGuideInFlight = flight;
-    return flight.answer;
-  }
-
-  async function dismiss(request: SetupMigrationDismissRequest): Promise<SetupMigrationState> {
-    requireOwner();
-    const current = deps.readState();
-    if (request.kind === 'pending-offer') {
-      await deps.writeState({ ...current, pendingMigrationOffer: false });
-    } else if (request.kind === 'checklist') {
-      await deps.writeState({ ...current, lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false });
-    } else if (current.lastRun) {
-      await deps.writeState({
-        ...current,
-        lastRun: {
-          ...current.lastRun,
-          checklist: current.lastRun.checklist.map((item) =>
-            item.id === request.id ? { ...item, done: true } : item,
-          ),
-        },
-      });
-    }
-    return state();
+  async function dismiss(request: SetupMigrationDismissRequest, scope?: SetupActionScope): Promise<SetupMigrationState> {
+    const owner = requireOwner();
+    const check = () => requireCurrent(owner, scope?.assertCurrent);
+    check();
+    invalidateGuide();
+    await updateState(current => {
+      if (request.kind === 'pending-offer') return { ...current, pendingMigrationOffer: false };
+      if (request.kind === 'checklist') return { ...current, lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false };
+      if (!current.lastRun) return null;
+      return { ...current, lastRun: { ...current.lastRun, checklist: current.lastRun.checklist.map(item =>
+        item.id === request.id ? { ...item, done: true } : item) } };
+    }, check);
+    requireCurrent(owner, scope?.assertDelivery);
+    const result = await state();
+    requireCurrent(owner, scope?.assertDelivery);
+    return result;
   }
 
   async function handleRemote(raw: unknown): Promise<SetupSnapshotCaps | SetupSnapshot> {
@@ -594,7 +701,12 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return collectSetupSnapshot(deps.source);
   }
 
-  return { sources, preview, apply, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+  function applyWindowRequest(raw: unknown, senderId: number, prompt: GhostInstallConsentPrompt, emit: (progress: SetupMigrationProgress) => void) {
+    return apply(parseApplyRequest(raw), senderId, prompt, emit);
+  }
+
+  return { buildPreview, legacyMigrated: deps.legacyMigrated, looksNew: deps.looksNew,
+    sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;

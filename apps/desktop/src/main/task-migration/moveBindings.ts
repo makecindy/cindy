@@ -1,3 +1,4 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { createHash } from 'node:crypto';
 import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
 import {
@@ -13,6 +14,15 @@ import {
   type RestoredBindings,
   type TaskMoveBindingsBundle,
 } from './moveBindingsBundle';
+import {
+  goalDigest,
+  movedGoalMatches,
+  movedScheduleSettle,
+  readTaskMoveBindingBasis,
+  scheduleDigest,
+  type TaskMoveBindingBasis,
+  type TaskMoveScheduleBasis,
+} from './moveBindingsBasisCore';
 import { getDbClient } from '../localDb/client/current';
 import { scheduleHostAccess, pauseScheduleClearingUnread } from '../maker-ipc/schedule';
 import { getGoalController } from '../goal-host';
@@ -27,6 +37,7 @@ import { createLogger } from '../logger';
 
 const log = createLogger('task-migration');
 const movedGoalPauseReason = 'paused: task moved to this computer';
+const movedAwayGoalPauseReason = 'paused: task moved to another computer';
 type ScheduleStayReason = Exclude<TaskMoveBindingReason, 'failed'> | 'group-delivery';
 
 function stayReason(
@@ -65,7 +76,7 @@ interface Found {
   pause?: () => Promise<unknown>;
 }
 
-async function find(sessionIds: string[]): Promise<Found[]> {
+async function find(sessionIds: string[], assertCurrent?: () => void): Promise<Found[]> {
   const found: Found[] = [];
   for (const schedule of await boundSchedules(sessionIds)) {
     const reason = stayReason(schedule);
@@ -92,10 +103,7 @@ async function find(sessionIds: string[]): Promise<Found[]> {
         pause: () =>
           goal.status === 'paused'
             ? Promise.resolve()
-            : (getGoalController()?.pauseGoal(
-                sessionId,
-                'paused: task moved to another computer',
-              ) ?? Promise.resolve()),
+            : (getGoalController()?.pauseGoal(sessionId, movedAwayGoalPauseReason) ?? Promise.resolve()),
       });
     const shared = await db.query<{ id: string }>(
       'SELECT shared_task_id AS id FROM shared_task_events WHERE session_id = ? GROUP BY shared_task_id HAVING max(terminal) = 0',
@@ -111,7 +119,10 @@ async function find(sessionIds: string[]): Promise<Found[]> {
       found.push({
         binding: { kind: 'im' },
         pause: async () => {
-          const { wasAttached } = await executeDetach(identity, 'desktop-revoke');
+          const { wasAttached } = assertCurrent
+            ? await executeDetach(identity, 'desktop-revoke', assertCurrent)
+            : await executeDetach(identity, 'desktop-revoke');
+          assertCurrent?.();
           const notice = wasAttached ? taskMoveImNotice(sessionId) : null;
           const im = notice ? getImOrchestrator(identity.channel)?.adapter.im : undefined;
           if (notice && im)
@@ -185,11 +196,22 @@ function portableInput(schedule: Schedule): MovedSchedule['input'] {
 export async function packTaskMoveBindings(
   sessionIds: string[],
   goalStatusForExport?: (goal: GoalStatusPayload) => MovedGoal['status'],
-): Promise<TaskMoveBindingsBundle> {
+): Promise<{ bundle: TaskMoveBindingsBundle; basis: TaskMoveBindingBasis }> {
   const schedules: MovedSchedule[] = [];
+  const basis: TaskMoveBindingBasis = { schedules: [], goals: [] };
   for (const schedule of await boundSchedules(sessionIds)) {
-    if (stayReason(schedule)) continue;
-    if (schedules.length >= MAX_MOVED_SCHEDULES) break;
+    const reason = stayReason(schedule);
+    const status = schedule.status as TaskMoveScheduleBasis['status'];
+    const name = schedule.name ? { name: schedule.name } : {};
+    if (reason) {
+      if (reason !== 'teammate' && status === 'active')
+        basis.schedules.push({ id: schedule.id, digest: scheduleDigest(schedule), status,
+          binding: { kind: 'schedule', ...name, ...(reason !== 'group-delivery' ? { reason } : {}) } });
+      continue;
+    }
+    basis.schedules.push({ id: schedule.id, digest: scheduleDigest(schedule), status,
+      binding: { kind: 'schedule', ...name, moves: true } });
+    if (schedules.length >= MAX_MOVED_SCHEDULES) continue;
     schedules.push({
       id: schedule.id,
       sessionId: schedule.targetSessionId!,
@@ -204,6 +226,7 @@ export async function packTaskMoveBindings(
   for (const sessionId of sessionIds) {
     const goal = await liveGoal(sessionId);
     if (!goal) continue;
+    basis.goals.push({ sessionId, digest: goalDigest({ ...goal, sessionId }) });
     goals.push({
       sessionId,
       objective: goal.objective,
@@ -216,7 +239,7 @@ export async function packTaskMoveBindings(
       startedAt: goal.startedAt,
     });
   }
-  return { schedules, goals };
+  return { bundle: { schedules, goals }, basis };
 }
 
 export interface MovedFolders {
@@ -274,6 +297,7 @@ export async function restoreTaskMoveBindings(
   bundle: TaskMoveBindingsBundle,
   members: ReadonlyMap<string, MovedBindingTarget>,
 ): Promise<RestoredBindings> {
+  const check = currentDeviceOperation();
   const restored: RestoredBindings = { schedules: [], goals: [] };
   const self = (() => {
     try {
@@ -289,6 +313,7 @@ export async function restoreTaskMoveBindings(
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
+      check?.();
       await scheduleHostAccess.restoreMoved(input, {
         id: 'task-move-' + digest,
         paused: moved.paused,
@@ -296,6 +321,7 @@ export async function restoreTaskMoveBindings(
       });
       restored.schedules.push(moved.id);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up an automation here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -307,6 +333,8 @@ export async function restoreTaskMoveBindings(
     if (!sessionId || !goals) continue;
     try {
       const now = Date.now();
+      const agentKind = await engineKindOf(sessionId);
+      check?.();
       const imported = await goals.importMovedGoal({
         sessionId,
         objective: moved.objective,
@@ -321,7 +349,7 @@ export async function restoreTaskMoveBindings(
         networkFirstFailedAt: null,
         networkOnlineAttempts: 0,
         lastReason: movedGoalPauseReason,
-        agentKind: await engineKindOf(sessionId),
+        agentKind,
         startedAt: moved.startedAt,
         updatedAt: now,
       });
@@ -331,6 +359,7 @@ export async function restoreTaskMoveBindings(
         existing.startedAt === moved.startedAt && existing.objective === moved.objective
       )) restored.goals.push(moved.sessionId);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up its goal here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -340,15 +369,18 @@ export async function restoreTaskMoveBindings(
 }
 
 export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
+  const check = currentDeviceOperation();
   const goals = getGoalController();
   if (!goals) return;
   for (const sessionId of sessionIds) {
     try {
       const goal = await goals.getStatus(sessionId);
       if (goal?.status === 'paused' && goal.lastReason === movedGoalPauseReason) {
+        check?.();
         await goals.resumeGoal(sessionId, { auto: true });
       }
     } catch (error) {
+      check?.();
       log.warn('moved task could not resume its goal', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -359,38 +391,91 @@ export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
 export async function settleTaskMoveBindings(
   sessionIds: string[],
   restored: RestoredBindings | undefined,
+  recorded: TaskMoveBindingBasis | undefined,
 ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }> {
+  const check = currentDeviceOperation();
   const moved: TaskMoveBinding[] = [];
   const paused: TaskMoveBinding[] = [];
   const schedulesThere = new Set(restored?.schedules ?? []);
   const goalsThere = new Set(restored?.goals ?? []);
+  const basis = readTaskMoveBindingBasis(recorded);
+  const members = new Set(sessionIds);
   const warn = (kind: string, error: unknown) =>
     log.warn('task move could not settle a binding', {
       kind,
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
-  for (const entry of await find(sessionIds)) {
-    const { binding } = entry;
-    const there =
-      binding.moves &&
-      (entry.scheduleId ? schedulesThere.has(entry.scheduleId) : goalsThere.has(entry.goalSessionId!));
-    if (there) {
+  if (!basis && (recorded !== undefined || restored?.schedules.length || restored?.goals.length))
+    log.warn('task move left automations and goals on this computer without a basis to check them');
+  for (const item of basis?.schedules ?? []) {
+    check?.();
+    const there = !!item.binding.moves && schedulesThere.has(item.id);
+    const settle = (fallback: boolean) => {
+      let view: ReturnType<typeof movedScheduleSettle>['view'] = null;
+      return scheduleHostAccess
+        .settleMoved(item.id, (current) => {
+          check?.();
+          const verdict = movedScheduleSettle(current, item, there);
+          view = verdict.view;
+          if (!fallback || verdict.action !== 'delete') return verdict.action;
+          return current?.status === 'active' ? 'pause' : 'keep';
+        })
+        .then(() => view);
+    };
+    let view: ReturnType<typeof movedScheduleSettle>['view'];
+    try {
+      view = await settle(false);
+    } catch (error) {
+      check?.();
+      warn('schedule', error);
+      if (!there) continue;
       try {
-        if (entry.scheduleId) await scheduleHostAccess.delete(entry.scheduleId);
-        else await entry.pause?.();
-      } catch (error) {
-        warn(binding.kind, error);
-        await Promise.resolve(entry.pause?.()).catch(() => undefined);
+        view = await settle(true);
+      } catch (fallbackError) {
+        check?.();
+        warn('schedule', fallbackError);
+        continue;
       }
-      moved.push(binding);
+    }
+    check?.();
+    const { moves: _moves, ...stays } = item.binding;
+    if (view === 'moved') moved.push(item.binding);
+    else if (view === 'paused') paused.push(item.binding.moves ? { ...stays, reason: 'failed' } : stays);
+  }
+  const goals = getGoalController();
+  for (const item of basis?.goals ?? []) {
+    check?.();
+    if (!members.has(item.sessionId) || !goals) continue;
+    let matched = false;
+    try {
+      await goals.settleMovedGoal(
+        item.sessionId,
+        (state) => {
+          check?.();
+          matched = movedGoalMatches(state, item);
+          return matched && state?.status !== 'paused' ? 'pause' : 'keep';
+        },
+        movedAwayGoalPauseReason,
+      );
+    } catch (error) {
+      check?.();
+      warn('goal', error);
       continue;
     }
-    if (binding.reason === 'teammate') continue;
+    check?.();
+    if (!matched) continue;
+    if (goalsThere.has(item.sessionId)) moved.push({ kind: 'goal', moves: true });
+    else paused.push({ kind: 'goal', reason: 'failed' });
+  }
+  for (const entry of await find(sessionIds, check)) {
+    check?.();
+    const { binding } = entry;
+    if (binding.kind === 'schedule' || binding.kind === 'goal') continue;
     try {
       await entry.pause?.();
-      const { moves: _moves, ...stays } = binding;
-      paused.push(binding.moves ? { ...stays, reason: 'failed' } : stays);
+      paused.push(binding);
     } catch (error) {
+      check?.();
       warn(binding.kind, error);
     }
   }

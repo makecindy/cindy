@@ -50,8 +50,13 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
-  assert.ok(full.length);
+  const groups = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  assert.ok(groups.every(files => files.length > 0));
+  for (const files of groups) {
+    const heavyReviews = files.filter(file => /\/private-review-(cards|run|settlement)\.test\.ts$/.test(file));
+    assert.ok(heavyReviews.length <= 1, heavyReviews.join(', '));
+  }
+  const shards = groups.flat();
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
 });
@@ -61,17 +66,42 @@ test('Host shards use measured weights and assign new files deterministically', 
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\nsrc/c.test.ts\t9000\n');
-  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts']) {
+  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+  for (const [shard, files] of [['1/6', ['src/c.test.ts']], ['2/6', ['src/b.test.mjs']], ['3/6', ['src/a.test.mjs', 'src/g.test.ts']], ['4/6', ['src/d.test.ts']], ['5/6', ['src/e.test.ts']], ['6/6', ['src/f.test.mjs']]]) {
     const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);
   }
 });
+test('Windows isolates both live termination suites and preserves failures from every batch', t => {
+  const cwd = fixture(t);
+  const windows = join(cwd, 'windows.mjs');
+  writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
+  mkdirSync(join(cwd, 'src/assembly'));
+  const suites = ['ordinary', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  for (const name of suites) {
+    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+      console.log('BATCH', '${name}', process.ppid);
+      if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
+    `);
+  }
+  for (const failure of ['', ...suites]) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+      runner, '--test-shard', '1/1', '--test-reporter=tap'], {
+      cwd, encoding: 'utf8', env: { ...env, FAIL_BATCH: failure },
+    });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    const batches = [...result.stdout.matchAll(/^# BATCH (\S+) (\d+)$/gm)];
+    assert.equal(batches[0]?.[1], 'ordinary');
+    assert.deepEqual(batches.map(match => match[1]).sort(), [...suites].sort());
+    assert.equal(new Set(batches.map(match => match[2])).size, suites.length);
+  }
+});
+
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
   skip: process.platform === 'win32', timeout: 10_000,
 }, async t => {

@@ -1,3 +1,4 @@
+import { releaseImPortsWhenUnowned } from '../accountBoundary.js';
 import type { Maker } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type * as sessionControl from '../../maker-ipc/register.js';
@@ -19,7 +20,14 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  prepareDirectTurn?(sessionId: string): Promise<(() => Promise<void>) | void>;
+  personalTransport?(channel: string): import('@cindy/im').TextChannelIM | undefined;
+  runInbound?<T>(channel: string, operation: (check?: () => void) => T, source?: 'personal' | 'teammate'): T | undefined;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
+  persistQueuedClaim?(sessionId: string, clientId: string): (startedAt?: number) => void;
+  rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;
+  claimQueuedInput?(): (() => boolean) | undefined;
+  captureNewInput?: () => (() => void) | undefined;
+  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void, failOnWriterLock?: boolean): Promise<((dispatched?: boolean) => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
   readDefaults(channel?: ImDefaultSettingsChannel): ImDefaultSettings;
@@ -45,7 +53,9 @@ export interface ImRuntimePorts {
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
+  persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void>;
   persistUserMessage: typeof persistence.persistUserMessage;
+  recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;
@@ -70,9 +80,18 @@ export interface ImRuntimePorts {
 
 let current: ImRuntimePorts | null = null;
 
-export function bindImRuntimePorts(ports: ImRuntimePorts): () => void {
+export function bindImRuntimePorts(ports: ImRuntimePorts, account?: { key: string; onUnbind(): void }): () => void {
   current = ports;
-  return () => { if (current === ports) current = null; };
+  const release = () => {
+    if (current !== ports) return;
+    current = null;
+    account?.onUnbind();
+  };
+  return () => {
+    if (current !== ports) return;
+    if (account) releaseImPortsWhenUnowned(account.key, release);
+    else release();
+  };
 }
 
 export function readImRuntimePorts(): ImRuntimePorts {

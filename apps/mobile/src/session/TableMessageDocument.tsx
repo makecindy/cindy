@@ -21,20 +21,21 @@ import { registerMobileMessageWebView } from './mobileMessageWebViewMetrics';
 import { SelectionQuoteContext, commitSelectionMenuAction, selectionQuoteMenuLabel } from './selectionQuote';
 import { interceptHtmlNavigation } from './htmlNavigationPolicy';
 import type { MessageContentLayout } from './messageContentLayout';
-import { MessageListVisibility, useMessageListItemVisible } from './messageListVisibility';
+import { useMessageHistoryActive } from './messageHistoryActivity';
+import { MessageListItemInViewportContext, MessageListVisibility, useRowVisibilitySnapshot } from './messageListVisibility';
 import type { MobileMarkdownBlock } from './messageMarkdown';
 import { TABLE_MESSAGE_SHELL, buildTableMessageContent, parseTableMessageObservation, tableMessageCss, tableMessageUpdateScript,
   type TableMessageLink, type TableMessageLinkState, type TableMessageDocument as Document } from './tableMessageHtml';
 
 export interface TableDocumentListScope {
-  visibility: MessageListVisibility;
+  visibility: MessageListVisibility | null;
   pin: (key: string, active: boolean, owner: string) => void;
 }
 export const TableDocumentListContext = createContext<TableDocumentListScope | null>(null);
 export const TableDocumentRowContext = createContext<{ key: string; visible: boolean; pin: TableDocumentListScope['pin'] } | null>(null);
 
-export function useTableDocumentList(scope: unknown) {
-  const visibility = useMemo(() => new MessageListVisibility(), [scope]);
+export function useTableDocumentList(scope: unknown, trackViewport = true) {
+  const visibility = useMemo(() => trackViewport ? new MessageListVisibility() : null, [scope, trackViewport]);
   const [selected, setSelected] = useState<{ scope: unknown; key: string; owner: string } | null>(null);
   const pin = useCallback((key: string, active: boolean, owner: string) => setSelected(previous => {
     if (active) return previous && previous.scope === scope && previous.key === key && previous.owner === owner
@@ -42,19 +43,36 @@ export function useTableDocumentList(scope: unknown) {
     return previous && previous.scope === scope && previous.key === key && previous.owner === owner ? null : previous;
   }), [scope]);
   const context = useMemo(() => ({ visibility, pin }), [visibility, pin]);
-  const viewability = useMemo(() => [{
+  const viewability = useMemo(() => visibility ? [{
     viewabilityConfig: { id: 'table-body-viewport', viewAreaCoveragePercentThreshold: 0.1 },
     onViewableItemsChanged: ({ viewableItems }: { viewableItems: { key: string; isViewable: boolean }[] }) => visibility.update(viewableItems),
-  }], [visibility]);
+  }] : undefined, [visibility]);
   const alwaysRender = useMemo(() => selected && selected.scope === scope ? { keys: [selected.key] } : undefined, [scope, selected]);
   return { context, viewability, alwaysRender };
 }
 
+const TABLE_DOCUMENT_WEBVIEW_SLOT = { pool: 'table-body', limit: 2 } as const;
+
+function tableDocumentTextDigest(value: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ ((code + index) & 0xffff), 0x85ebca6b);
+  }
+  return `${value.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
 export function TableDocumentRow({ rowKey, children }: { rowKey: string; children: ReactNode }) {
   const list = useContext(TableDocumentListContext);
-  const visible = useMessageListItemVisible(rowKey, list?.visibility);
+  const historyActive = useMessageHistoryActive();
+  const inViewport = useRowVisibilitySnapshot(list?.visibility ?? null, rowKey);
+  const visible = inViewport === true && historyActive;
   const value = useMemo(() => list ? { key: rowKey, visible, pin: list.pin } : null, [list, rowKey, visible]);
-  return <TableDocumentRowContext.Provider value={value}>{children}</TableDocumentRowContext.Provider>;
+  return <MessageListItemInViewportContext.Provider value={list?.visibility ? historyActive && inViewport !== false : null}>
+    <TableDocumentRowContext.Provider value={value}>{children}</TableDocumentRowContext.Provider>
+  </MessageListItemInViewportContext.Provider>;
 }
 let nextDocument = 0;
 type Slot = { id: string; top: number; height: number };
@@ -76,6 +94,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   );
   const { t } = useTranslation();
   const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER) * useReadingMultiplier();
+  const historyActive = useMessageHistoryActive();
   const runtime = useContext(RichContentContext);
   const row = useContext(TableDocumentRowContext);
   const quote = useContext(SelectionQuoteContext);
@@ -100,21 +119,29 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   if (linkActions.current.contentId !== contentId) {
     linkActions.current = { contentId, values: new Map() };
   }
+  const textDigest = useMemo(() => tableDocumentTextDigest(text), [text]);
   const content = useMemo(() => buildTableMessageContent(blocks, { width, layout, copyEnabled: codeCopyEnabled, streaming }),
     [blocks, width, layout, codeCopyEnabled, streaming]);
-  const displayStates = Object.fromEntries(content.links.map(link => [link.id,
+  const displayStates = useMemo(() => Object.fromEntries(content.links.map(link => [link.id,
     (linkState?.contentId === contentId ? linkState.values[link.id] : undefined)
-      ?? { text: link.text, lit: false, code: link.code }]));
-  const heightKey = JSON.stringify(['table-body-height', documentKey, text, width, scale, layout, codeCopyEnabled,
-    content.copies.length, Object.values(displayStates).map(state => [state.text, state.code])]);
-  const mounted = useDeferredRichContent(width > 0 && ((row?.visible ?? true) || selectionActive), contentId);
+      ?? { text: link.text, lit: false, code: link.code }])), [content.links, linkState, contentId]);
+  const heightKey = useMemo(() => JSON.stringify(['table-body-height', documentKey, textDigest, width, scale, layout, codeCopyEnabled,
+    content.copies.length, Object.values(displayStates).map(state => [state.text, state.code])]),
+  [documentKey, textDigest, width, scale, layout, codeCopyEnabled, content.copies.length, displayStates]);
+  const mounted = useDeferredRichContent(
+    historyActive && width > 0 && ((row?.visible ?? true) || selectionActive),
+    contentId,
+    true,
+    TABLE_DOCUMENT_WEBVIEW_SLOT,
+  );
   const generation = useRef({ mounted: false, value: 0 });
   if (generation.current.mounted !== mounted) {
     generation.current = { mounted, value: generation.current.value + 1 };
     loaded.current = false; settled.current = false;
   }
-  const layoutSignature = JSON.stringify([width, scale, layout, colors, tableSurface, codeCopyEnabled,
-    selectable, streaming, Object.values(displayStates)]);
+  const layoutSignature = useMemo(() => JSON.stringify([width, scale, layout, colors, tableSurface, codeCopyEnabled,
+    selectable, streaming, Object.values(displayStates)]),
+  [width, scale, layout, colors, tableSurface, codeCopyEnabled, selectable, streaming, displayStates]);
   const layoutVersion = useRef({ signature: '', version: 0 });
   if (layoutVersion.current.signature !== layoutSignature) {
     layoutVersion.current = { signature: layoutSignature, version: layoutVersion.current.version + 1 };
@@ -124,8 +151,12 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   const current = useRef({ mounted, revision, contentId, heightKey, width });
   current.current = { mounted, revision, contentId, heightKey, width };
   const isCurrentMount = () => generation.current.mounted && generation.current.value === mountGeneration;
+  const documentCss = useMemo(
+    () => tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
+    [colors, scale, layout, tableSurface, content.tableStyles],
+  );
   const payload: Document = { revision, html: content.html,
-    css: tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
+    css: documentCss,
     selectable: selectable === true && !streaming, links: displayStates };
   const latestPayload = useRef(payload); latestPayload.current = payload;
   const sessionLinkTitles = useMarkdownSessionLinkTitles(text);
@@ -143,6 +174,11 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     setSelectionActive(false);
     row?.pin(row.key, false, contentId);
   }, [contentId]);
+  useLayoutEffect(() => {
+    if (historyActive) return;
+    setSelectionActive(false);
+    row?.pin(row.key, false, contentId);
+  }, [historyActive, row?.key, row?.pin, contentId]);
   useLayoutEffect(() => { onReadyChange?.(false); }, [mounted, contentId, onReadyChange]);
   useEffect(() => () => { row?.pin(row.key, false, contentId); }, [row?.key, row?.pin, contentId]);
   useEffect(() => {

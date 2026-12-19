@@ -13,6 +13,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { GhostInstallConsentContent } from '@/cindy-brain/GhostInstallConsentHost';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { createCustomProvider } from '@/lib/customProviders';
 import { cn } from '@/lib/utils';
@@ -224,13 +228,22 @@ function SetupMigrationDialogBody({
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSourcesFailed(true);
       });
-    void window.electronAPI.deviceLink
-      .listDevices()
-      .then(({ devices }) => {
+    void isDeviceLinkDirectoryStopped()
+      .then((stopped) => {
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
-        setDirectory(devices);
+        if (stopped) {
+          setDirectory([]);
+          return;
+        }
+        return window.electronAPI.deviceLink.listDevices().then(({ devices }) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq) return;
+          setDirectory(devices);
+        });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (isDeviceLinkPermissionDeniedError(error)) setDirectory([]);
+      });
   }, [api]);
 
   const read = useCallback(

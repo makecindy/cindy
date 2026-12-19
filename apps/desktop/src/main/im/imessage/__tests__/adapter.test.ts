@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import * as storage from '../../ownerScopedStorage';
+import * as storage from '../../../appSessionState.js';
 import { directDeliveryFile, prepareDirectDelivery } from '../directDelivery';
 import { expect, it, vi } from 'vitest';
 import { BlueBubblesIM, type IMMessageEvent } from '@cindy/im';
@@ -89,10 +89,15 @@ it('routes plan review to the verified owner and dismisses it when the owner cha
   }) as unknown as ImChannelAdapter;
   const plan = { kind: 'plan_review', requestId: 'plan', plan: 'Example plan' } as const;
   try {
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    const recordPlanSource = vi.fn();
+    const answered = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(answered).toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    expect(recordPlanSource).toHaveBeenCalledWith(answered, 'user');
     expect(reply).toHaveBeenCalledWith('owner', expect.any(String), expect.any(Function), undefined, undefined, expect.any(String), 'owner');
     owner.mockReturnValue(null);
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    const unavailable = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(unavailable).toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    expect(recordPlanSource).toHaveBeenCalledWith(unavailable, 'system');
     expect(reply).toHaveBeenCalledTimes(1);
   } finally { await im.dispose(); }
 });
@@ -133,7 +138,7 @@ it.each(['abort', 'release'])('clears the matching question waiter on host %s', 
 
 it('recovers the saved direct document verbatim only for its recipient and date', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-addressed-document-'));
-  const privatePath = vi.spyOn(storage, 'ownerScopedImUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
+  const privatePath = vi.spyOn(storage, 'ownerScopedUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
   const send = vi.fn(async (_chat: string, _text: string, _requestId: string) => ({ messageId: 'accepted' }));
   const origin = 'http://127.0.0.1:1234', connectionId = '123456abcdef';
   const target = 'any;-;one@example.test';

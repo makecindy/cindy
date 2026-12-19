@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { useWallpaper } from '@/theme/wallpaper';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -133,12 +134,14 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const handledIm = inboxMode && isHandledImTask(session);
+  const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
   const pinnedAt = session.pinnedAt;
   const { selected: wallpaper } = useWallpaper();
+  const [actionsReady, setActionsReady] = useState(false);
   const [swipingRow, setSwipingRow] = useState<string | null>(null);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -212,7 +215,7 @@ function SwipeableSessionRowInner({
     methodsRef.current?.close();
   }, [releaseDisclosureHold, resetFullSwipeLock]);
 
-  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
 
   const gestureInputs = useRef({
     registry,
@@ -264,6 +267,7 @@ function SwipeableSessionRowInner({
   const handleOpenStartDrag = useCallback(
     () => {
       if (!methodsRef.current) return;
+      setActionsReady(true);
       dragActiveRef.current = true;
       const { registry, rowKey, session } = gestureInputs.current;
       if (wallpaper !== 'none') setSwipingRow(rowKey);
@@ -372,6 +376,7 @@ function SwipeableSessionRowInner({
   const renderLeftActions = useCallback(
     (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       translationRef.current = translation;
+      if (!actionsReady) return <View style={styles.pinShell} />;
       return (
         <LeftActionsPanel
           pinLabel={pinLabel}
@@ -388,6 +393,7 @@ function SwipeableSessionRowInner({
       );
     },
     [
+      actionsReady,
       pinLabel,
       pinned,
       handlePinPress,
@@ -400,14 +406,15 @@ function SwipeableSessionRowInner({
     ],
   );
 
-  const { action: statusAction, label: statusLabel } = statusToggleAction(session.status);
+  const { action: statusAction, label: statusLabel } = statusToggleAction(handledIm ? 'archived' : session.status);
 
   const renderRightActions = useCallback(
     (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       translationRef.current = translation;
+      if (!actionsReady) return <View style={styles.rightShell} />;
       return (
         <RightActionsPanel
-          archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusLabel}
+          archiveLabel={handledIm ? t('devices.list.menu.inbox.wake') : completeAction ? t('devices.list.menu.inbox.complete') : statusLabel}
           complete={completeAction}
           archived={statusAction === "restore"}
           fullSwipeCommitted={leftFullSwipeCommitted}
@@ -418,7 +425,7 @@ function SwipeableSessionRowInner({
           rowWidth={rowWidth}
           secondaryLabel={secondaryLabel}
           snoozeAction={snoozeAction}
-          showSecondary={!inboxMode || session.status !== 'archived'}
+          showSecondary={!inboxMode || (!handledIm && session.status !== 'archived')}
           styles={styles}
           testID={testID}
           translation={translation}
@@ -426,6 +433,7 @@ function SwipeableSessionRowInner({
       );
     },
     [
+      actionsReady,
       statusAction,
       statusLabel,
       leftFullSwipeCommitted,
@@ -434,7 +442,7 @@ function SwipeableSessionRowInner({
       acquireDisclosureHold,
       handleOptionsPress,
       rowWidth,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, handledIm, t,
       styles,
       testID,
     ],

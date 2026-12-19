@@ -54,7 +54,7 @@ export interface IMHost {
 
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     fileName: string;
   }): Promise<{ absPath: string; discard: () => Promise<void> }>;
@@ -136,6 +136,7 @@ export interface IMMessageEvent {
   text: string;
   invoked?: boolean;
   speaker?: { id: string; name: string; username?: string; isOwner: boolean };
+  verifiedOwnerRespondentId?: string;
   ambient?: boolean;
   protectedContent?: boolean;
   attachments: IMAttachment[];
@@ -159,6 +160,7 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  actorIsOwner?: boolean;
   actorId?: string;
   channelName: string;
   senderId: string;
@@ -198,19 +200,41 @@ export interface InteractiveCardSpec {
   buttonLayout?: 'row' | 'list';
 }
 
+export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface StreamingPlanItem {
+  content: string;
+  status: StreamingPlanItemStatus;
+}
+
+export interface StreamingPlanSnapshot {
+  title: string;
+  items: readonly StreamingPlanItem[];
+  omittedBefore?: number;
+  omittedAfter?: number;
+  omittedBeforeLabel?: string;
+  omittedAfterLabel?: string;
+}
+
 export interface StreamingProcessRecord {
   title: string;
   lines: readonly string[];
+  plan?: StreamingPlanSnapshot;
+}
+
+export interface StreamingReplaceOptions {
+  plan?: StreamingPlanSnapshot | null;
 }
 
 export interface StreamingFinalizeOptions {
   process?: StreamingProcessRecord;
+  plan?: StreamingPlanSnapshot;
 }
 
 export interface StreamingTextHandle {
   readonly messageId: string;
   append(delta: string): void;
-  replace(fullText: string): void;
+  replace(fullText: string, options?: StreamingReplaceOptions): void;
   finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void>;
   close(): void;
   addExtraImageAbsPath?(absPath: string): void;

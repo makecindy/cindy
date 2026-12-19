@@ -322,11 +322,12 @@ describe('plugin engine turn tracking', () => {
 
     const transport = await endpoints!.connect('grok-acp:grok', {
       hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+      sessionId: 'local-session',
     });
     expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
       providerId: 'xai',
       model: 'grok-4.6',
-    });
+    }, 'local-session');
     expect(spawnHarness).toHaveBeenCalledWith(
       'grok-acp:grok',
       expect.objectContaining({
@@ -526,5 +527,69 @@ describe('plugin engine turn tracking', () => {
     capturedDeps[0].observeResumeSupport?.('_root__engine-plugin:agy', false);
     expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(false);
     resetPluginHarnessModelCacheForTests();
+  });
+
+  it('skips standalone account activity tracking for host-routed hybrid plugin harness sessions', async () => {
+    const onActivity = vi.fn();
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      onActivity,
+    });
+
+    const hostRouted = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy@google-gemini-api',
+    });
+    await hostRouted.send({ type: 'user', content: 'hi' });
+    await hostRouted.close();
+    expect(onActivity).not.toHaveBeenCalled();
+
+    const standalone = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    await standalone.send({ type: 'user', content: 'hi' });
+    await standalone.close();
+    expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
+  });
+
+  it('forwards workingDir to spawnHarness only for local tasks', async () => {
+    const child = {
+      pid: 4242,
+      stdout: { on: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), off: vi.fn() },
+      send: vi.fn(),
+      once: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      kill: vi.fn(() => true),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+    });
+    const endpoints = capturedDeps[0]!.endpoints;
+
+    await endpoints.connect('agy-plugin:agy', { workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { workingDir: '/local/project' });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true });
   });
 });

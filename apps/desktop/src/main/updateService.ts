@@ -1,7 +1,8 @@
+import { holdSleepDecision, isSleepWorkHeld } from './sleepAware.js';
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { isCindyPersonalRuntime } from './cindy-make/versionRuntimeIdentity.js';
 import os from 'node:os';
 
@@ -26,6 +27,8 @@ import {
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import type { Manifest } from './manifestService';
 import { download, DownloadError } from './downloader/index';
+import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
+import { sameBetaBuild } from './betaBuildState';
 import { ProgressNormalizer } from './updateProgressNormalizer';
 import { createDownloadProgressReporter } from './downloader/progressReporter';
 import type { DownloadProgress } from '../shared/downloadProgress';
@@ -33,7 +36,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { prefetch as prefetchAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -44,8 +47,9 @@ import {
 import { createLogger, maskPath } from './logger';
 import {
   readAutoUpdateSettings,
+  isIdleAutoUpdateCustomized,
   readAutoUpdateSettingsState,
-  resetAutoUpdateSettings,
+  resetIdleAutoUpdateSettings,
   writeAutoRelaunchOnIdle,
   writeAutoUpdateSettings,
 } from './auto-update-settings-store';
@@ -65,10 +69,21 @@ import {
   getAutoRelaunchBlockReason,
   type AutoRelaunchBlockReason,
 } from './updateAutoRelaunchPolicy';
+import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../shared/scheduledRelaunch';
+import {
+  getScheduledRelaunchBlockReason,
+  SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+  scheduledRelaunchSettingKey,
+  stepScheduledRelaunch,
+  sleptDuringScheduledRelaunchCountdown,
+  type ScheduledRelaunchArm,
+} from './updateScheduledRelaunch';
+import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
-import { buildMacOSUpdateScript } from './updateScriptMacOS';
+import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
   checkDebianManagedInstallation,
@@ -163,16 +178,20 @@ const STARTUP_MANIFEST_TIMEOUT_MS = 8_000;
 
 let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
+let interruptedMacUpdate: { version: string; channelEpoch: number; applyAttempts: number } | undefined;
 let downloadingVersion: string | undefined;
 let readyFilePath: string | undefined;
 let readyChannelEpoch: number | undefined;
 let readyTargetArch: string | undefined;
 let updateChannelEpoch = 0;
 let observedEnableBeta = false;
+let startedWithBeta = false;
 let firstCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoRelaunchPollTimer: ReturnType<typeof setInterval> | null = null;
 let isRelaunching = false;
+let betaReleaseInProgress = false;
+let preparedBetaRelease: PreparedBetaRelease | undefined;
 let lastErrorCode: string | undefined;
 let autoRelaunchInProgress = false;
 let autoRelaunchDecisionDepth = 0;
@@ -185,6 +204,11 @@ let lastResumeAtMs: number | null = null;
 let startupUpdateCheckInProgress = false;
 let resolvedRelaunchTheme: 'light' | 'dark' = 'dark';
 let busyProbe: () => boolean | Promise<boolean> = () => false;
+let scheduledRelaunchArm: ScheduledRelaunchArm | null = null;
+let scheduledRelaunchPrompt: AbortController | null = null;
+let scheduledRelaunchPromptKey: string | null = null;
+let lastSuspendAtMs: number | null = null;
+let getScheduledRelaunchPromptWindow: () => BrowserWindow | null = () => null;
 
 function getUpdatesDir(): string {
   const dir = path.join(app.getPath('userData'), 'updates');
@@ -267,15 +291,10 @@ function blockWindowsUpdaterForMissingRuntime(missingFiles: readonly string[]): 
   return false;
 }
 
-function ensureWindowsUpdaterPrerequisites(options?: {
-  allowBundledRuntime?: boolean;
-}): boolean {
+function ensureWindowsUpdaterPrerequisites(): boolean {
   if (process.platform !== 'win32') return true;
 
-  const resourcesPath = options?.allowBundledRuntime === false
-    ? ''
-    : process.resourcesPath;
-  const result = checkWindowsUpdaterPrerequisites(undefined, resourcesPath);
+  const result = checkWindowsUpdaterPrerequisites(undefined, process.resourcesPath);
   if (!result.satisfied) {
     return blockWindowsUpdaterForMissingRuntime(result.missingFiles);
   }
@@ -313,8 +332,22 @@ function canApplyUnattendedAppUpdateNow(): boolean {
   return systemDebSupportsUnattendedUpdate(exePath);
 }
 
+function getInterruptedMacApplyAttempts(version: string | undefined, channelEpoch: number | undefined): number | undefined {
+  const interrupted = interruptedMacUpdate;
+  return interrupted && interrupted.version === version && interrupted.channelEpoch === channelEpoch
+    ? interrupted.applyAttempts
+    : undefined;
+}
+
+function rememberInterruptedMacUpdate(version: string, channelEpoch: number, applyAttempts: number | undefined): void {
+  const knownAttempts = getInterruptedMacApplyAttempts(version, channelEpoch) ?? 1;
+  const recordedAttempts = applyAttempts !== undefined && Number.isSafeInteger(applyAttempts) ? applyAttempts : 1;
+  interruptedMacUpdate = { version, channelEpoch, applyAttempts: Math.max(knownAttempts, recordedAttempts) };
+}
+
 function hasUserActionInstallBlocker(): boolean {
-  return lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
+  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined
+    || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
 
@@ -333,9 +366,10 @@ function autoUpdateSettingsWire() {
   return {
     autoRelaunchOnIdle: state.value.autoRelaunchOnIdle,
     autoUpdateWindow: state.value.autoUpdateWindow,
-    isCustomized: state.isCustomized,
+    isCustomized: isIdleAutoUpdateCustomized(state),
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
     defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
+    scheduledRelaunch: parseScheduledRelaunch(state.value.scheduledRelaunch),
     unattendedInstallSupported: supportsUnattendedAppUpdate(),
     ...(timeZone ? { timeZone } : {}),
   };
@@ -369,6 +403,7 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   const initialSettings = readAutoUpdateSettings();
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
@@ -382,6 +417,7 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     return 'outside-update-window';
   }
   const hasBusyTasksNow = await hasBusyTasks();
+  if (isSleepWorkHeld()) return 'busy';
 
   const currentSettings = readAutoUpdateSettings();
   const enabled = currentSettings.autoRelaunchOnIdle;
@@ -410,7 +446,23 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   });
 }
 
+function readScheduledRelaunch(): ScheduledRelaunchSetting | null {
+  return parseScheduledRelaunch(readAutoUpdateSettings().scheduledRelaunch);
+}
+
+function getScheduledRelaunchBlockReasonForCurrentState(): AutoRelaunchBlockReason | null {
+  return getScheduledRelaunchBlockReason({
+    enabled: readScheduledRelaunch() !== null,
+    isDev: isDev(),
+    status: currentStatus,
+    hasUserActionInstallBlocker: hasUserActionInstallBlocker(),
+    isRelaunching: isRelaunching || autoRelaunchInProgress,
+    requiresInteractiveAuth: !canApplyUnattendedAppUpdateNow(),
+  });
+}
+
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
   if (hasUserActionInstallBlocker()) return 'not-ready';
@@ -445,16 +497,34 @@ interface AutoRelaunchRequestResult {
   blockReason?: AutoRelaunchBlockReason;
 }
 
+type AutoRelaunchPolicy = 'idle' | 'startup' | 'scheduled';
+
+function holdScheduledRelaunchForSleep(stage: 'due' | 'request' | 'apply'): boolean {
+  return holdSleepDecision('would-hold', { source: 'scheduled-relaunch', stage });
+}
+
+async function readAutoRelaunchBlockReason(policy: AutoRelaunchPolicy): Promise<AutoRelaunchBlockReason | null> {
+  if (policy === 'startup') return getStartupRelaunchBlockReason();
+  if (policy === 'scheduled') {
+    if (holdScheduledRelaunchForSleep('request')) return 'busy';
+    return getScheduledRelaunchBlockReasonForCurrentState();
+  }
+  return getAutoRelaunchBlockReasonForCurrentState();
+}
+
 async function requestAutoRelaunch(
   reason: string,
   theme: 'light' | 'dark',
-  useStartupPolicy = false,
+  policy: AutoRelaunchPolicy = 'idle',
 ): Promise<AutoRelaunchRequestResult> {
+  if (betaReleaseInProgress) return { accepted: false, blockReason: 'busy' };
   autoRelaunchDecisionDepth += 1;
   try {
-    const blockReason = useStartupPolicy
-      ? await getStartupRelaunchBlockReason()
-      : await getAutoRelaunchBlockReasonForCurrentState();
+    const blockReason = await readAutoRelaunchBlockReason(policy);
+    if (blockReason && policy === 'scheduled') {
+      log.info('scheduled relaunch blocked (%s)', blockReason);
+      return { accepted: false, blockReason };
+    }
     if (blockReason) {
       if (blockReason !== lastAutoRelaunchBlockReason) {
         lastAutoRelaunchBlockReason = blockReason;
@@ -481,14 +551,11 @@ async function requestAutoRelaunch(
       return { accepted: false, blockReason: 'not-ready' };
     }
 
+    if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    if (useStartupPolicy) {
-      void executeRelaunch(theme);
-    } else {
-      void executeRelaunch(theme, { deferIfSubagentActive: true });
-    }
+    void executeRelaunch(theme, { autoPolicy: policy });
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -515,10 +582,93 @@ function handlePowerMonitorActivity(): void {
   void evaluateAutoRelaunch('power-activity');
 }
 
+function cancelScheduledRelaunchPrompt(): void {
+  scheduledRelaunchPrompt?.abort();
+  scheduledRelaunchPrompt = null;
+  scheduledRelaunchPromptKey = null;
+}
+
+function currentScheduledRelaunchKey(): string | null {
+  const setting = readScheduledRelaunch();
+  return setting ? scheduledRelaunchSettingKey(setting) : null;
+}
+
+function handlePowerMonitorSuspend(): void {
+  lastSuspendAtMs = Date.now();
+  if (scheduledRelaunchPrompt) log.info('scheduled relaunch countdown cancelled because the computer is going to sleep');
+  cancelScheduledRelaunchPrompt();
+}
+
+async function runScheduledRelaunch(): Promise<void> {
+  if (scheduledRelaunchPrompt) return;
+  const blockReason = getScheduledRelaunchBlockReasonForCurrentState();
+  if (blockReason) {
+    log.info('scheduled relaunch skipped for today (%s)', blockReason);
+    return;
+  }
+  const controller = new AbortController();
+  const startedKey = currentScheduledRelaunchKey();
+  scheduledRelaunchPrompt = controller;
+  scheduledRelaunchPromptKey = startedKey;
+  try {
+    log.info('scheduled relaunch countdown started for update v%s', readyVersion ?? '<unknown>');
+    const countdownStartedAtMs = Date.now();
+    const outcome = await promptScheduledRelaunch({
+      window: getScheduledRelaunchPromptWindow(),
+      countdownMs: SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+      signal: controller.signal,
+    });
+    if (outcome === 'skip-today' || outcome === 'aborted') {
+      log.info('scheduled relaunch not applied today (%s)', outcome);
+      return;
+    }
+    if (outcome === 'countdown-elapsed' && sleptDuringScheduledRelaunchCountdown(countdownStartedAtMs, Date.now())) {
+      log.info('scheduled relaunch not applied today — the computer slept during the countdown');
+      return;
+    }
+    if (currentScheduledRelaunchKey() !== startedKey) {
+      log.info('scheduled relaunch not applied — the schedule changed during the countdown');
+      return;
+    }
+    await requestAutoRelaunch(`scheduled-${outcome}`, resolvedRelaunchTheme, 'scheduled');
+  } catch (err) {
+    log.warn('scheduled relaunch failed', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    if (scheduledRelaunchPrompt === controller) {
+      scheduledRelaunchPrompt = null;
+      scheduledRelaunchPromptKey = null;
+    }
+  }
+}
+
+function evaluateScheduledRelaunch(nowMs = Date.now()): void {
+  const previousArm = scheduledRelaunchArm;
+  const step = stepScheduledRelaunch(previousArm, readScheduledRelaunch(), nowMs, { suspendedAtMs: lastSuspendAtMs });
+  scheduledRelaunchArm = step.arm;
+  if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
+    log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
+  }
+  if (step.decision === 'missed' || (step.decision === 'fire' && holdScheduledRelaunchForSleep('due'))) {
+    log.info('scheduled relaunch time passed while the computer was asleep or Cindy was not checking; waiting for the next selected day');
+  } else if (step.decision === 'fire') {
+    void runScheduledRelaunch();
+  }
+}
+
+function syncScheduledRelaunchSetting(): void {
+  if (scheduledRelaunchPrompt && currentScheduledRelaunchKey() !== scheduledRelaunchPromptKey) {
+    log.info('scheduled relaunch countdown cancelled because the schedule changed');
+    cancelScheduledRelaunchPrompt();
+  }
+  if (autoRelaunchPollTimer) evaluateScheduledRelaunch();
+}
+
 function startAutoRelaunchPoller(): void {
   if (autoRelaunchPollTimer || isDev()) return;
+  evaluateScheduledRelaunch();
   autoRelaunchPollTimer = setInterval(() => {
     void evaluateAutoRelaunch('poll');
+    evaluateScheduledRelaunch();
   }, AUTO_RELAUNCH_POLL_INTERVAL_MS);
 }
 
@@ -558,12 +708,7 @@ export function getUpdateStatus(): UpdateStatus {
 }
 
 export function isUpdateRelaunchImminent(): boolean {
-  if (isRelaunching || autoRelaunchInProgress) return true;
-  if (currentStatus !== 'downloading' && currentStatus !== 'ready') return false;
-  if (isDev()) return false;
-  if (hasUserActionInstallBlocker()) return false;
-  if (!canApplyUnattendedAppUpdateNow()) return false;
-  return readAutoUpdateSettings().autoRelaunchOnIdle;
+  return isRelaunching || autoRelaunchInProgress;
 }
 
 export function setUpdateAutoRelaunchBusyProbe(
@@ -603,6 +748,35 @@ export function clearReloginFlag(): void {
   }
 }
 
+function readPatchInfo(updatesDir: string): PatchInfo | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(updatesDir, PATCH_INFO_FILE), 'utf-8');
+    const patchInfo = JSON.parse(raw) as PatchInfo | null;
+    if (
+      typeof patchInfo?.version !== 'string' ||
+      !patchInfo.version ||
+      typeof patchInfo.fileName !== 'string' ||
+      !patchInfo.fileName
+    ) {
+      return undefined;
+    }
+    return patchInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+function restoreInterruptedMacUpdate(): void {
+  const patchInfo = readPatchInfo(path.join(app.getPath('userData'), 'updates'));
+  const applyAttempts = patchInfo?.applyAttempts;
+  if (!patchInfo || patchInfo.enableBeta !== observedEnableBeta
+    || typeof applyAttempts !== 'number' || !Number.isSafeInteger(applyAttempts) || applyAttempts <= 0
+    || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return;
+
+  rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, applyAttempts);
+  log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
+}
+
 function checkExistingPatch(): {
   action: 'relaunch' | 'check' | 'none';
   version?: string;
@@ -610,23 +784,8 @@ function checkExistingPatch(): {
 } {
   if (isCindyPersonalRuntime()) return { action: 'none' };
   const updatesDir = getUpdatesDir();
-  const infoPath = path.join(updatesDir, PATCH_INFO_FILE);
-
-  let patchInfo: PatchInfo;
-  try {
-    const raw = fs.readFileSync(infoPath, 'utf-8');
-    patchInfo = JSON.parse(raw) as PatchInfo;
-    if (
-      typeof patchInfo.version !== 'string' ||
-      !patchInfo.version ||
-      typeof patchInfo.fileName !== 'string' ||
-      !patchInfo.fileName
-    ) {
-      throw new Error('invalid patch-info');
-    }
-  } catch {
-    return { action: 'check' };
-  }
+  const patchInfo = readPatchInfo(updatesDir);
+  if (!patchInfo) return { action: 'check' };
 
   const patchFilePath = path.join(updatesDir, patchInfo.fileName);
   if (!fs.existsSync(patchFilePath)) {
@@ -664,7 +823,10 @@ function checkExistingPatch(): {
   }
 
   const attempts = patchInfo.applyAttempts ?? 0;
-  if (attempts >= 3) {
+  if (process.platform === 'darwin' && attempts > 0) {
+    rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, attempts);
+    log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
+  } else if (attempts >= 3) {
     log.error(
       'Patch v%s failed to apply %d times — giving up, clearing patch',
       patchInfo.version, attempts,
@@ -882,17 +1044,20 @@ function clearStagedPatch(): void {
   discardStagedPatchFiles();
 }
 
-function incrementApplyAttempts(): void {
+function incrementApplyAttempts(): number | undefined {
   const infoPath = path.join(getUpdatesDir(), PATCH_INFO_FILE);
+  let applyAttempts: number | undefined;
   try {
     const raw = fs.readFileSync(infoPath, 'utf-8');
     const info = JSON.parse(raw) as PatchInfo;
-    info.applyAttempts = (info.applyAttempts ?? 0) + 1;
+    applyAttempts = (info.applyAttempts ?? 0) + 1;
+    info.applyAttempts = applyAttempts;
     fs.writeFileSync(infoPath, JSON.stringify(info));
-    log.info('applyAttempts incremented to %d for v%s', info.applyAttempts, info.version);
+    log.info('applyAttempts incremented to %d for v%s', applyAttempts, info.version);
   } catch (err) {
     log.error('incrementApplyAttempts failed:', err);
   }
+  return applyAttempts;
 }
 
 function sweepStaleUpdateTempDirs(): void {
@@ -972,6 +1137,7 @@ let inFlightCheck: Promise<CheckForUpdateResult> | null = null;
 export async function checkForUpdate(
   manifestOverride?: Manifest | null,
 ): Promise<CheckForUpdateResult> {
+  if (betaReleaseInProgress) return 'idle';
   if (inFlightCheck) {
     log.info('checkForUpdate() in-flight — reusing existing promise');
     return inFlightCheck;
@@ -1198,12 +1364,14 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
     const requireRelogin = manifest.app.requireRelogin === true
       && compareAppUpdateVersions(latestVersion, currentVersion) === 'newer';
+    const applyAttempts = getInterruptedMacApplyAttempts(latestVersion, channelEpochAtStart);
     writePatchInfo({
       version: latestVersion,
       fileName,
       sha256: asset.sha256.toLowerCase(),
       requireRelogin,
       enableBeta: channelEnableBetaAtStart,
+      ...(applyAttempts === undefined ? {} : { applyAttempts }),
       ...(targetArch ? { targetArch } : {}),
     });
     if (requireRelogin) {
@@ -1267,8 +1435,8 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
 function handleApplyFailure(reason: string): void {
   cancelStartupUpdateMarkers();
-  log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
-  removePatchInfo();
+  log.error('Update apply failed (reason=%s), notifying renderer', reason);
+  if (!reason.startsWith('mac_handoff_')) removePatchInfo();
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
@@ -1281,7 +1449,10 @@ function handleApplyFailure(reason: string): void {
   setStatus('error', { errorCode: 'updater_spawn_failed' });
 }
 
-function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
+type StartUpdater = () => ChildProcess;
+
+function prepareWindowsUpdate(zipPath: string, theme: 'light' | 'dark'):
+  StartUpdater | 'updater_missing' | 'runtime_missing' | 'workdir_setup_failed' {
   const appExePath = app.getPath('exe');
   const appDir = path.dirname(appExePath);
   const exeName = path.basename(appExePath);
@@ -1309,8 +1480,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   const updaterRun = path.join(workDir, `${BRAND_IDENTITY.updaterName}-${ts}.exe`);
   if (!fs.existsSync(updaterSrc) || fs.statSync(updaterSrc).size === 0) {
     log.error('updater binary missing at %s — cannot apply update', maskPath(updaterSrc));
-    handleApplyFailure('updater_missing');
-    return;
+    return 'updater_missing';
   }
   try {
     fs.mkdirSync(workDir, { recursive: true });
@@ -1323,17 +1493,16 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
       log.error(
         'Windows updater app-local Runtime could not be staged or safely removed; keeping patch staged',
       );
-      blockWindowsUpdaterForMissingRuntime(WINDOWS_UPDATER_RUNTIME_FILES);
-      return;
+      return 'runtime_missing';
     }
     if (
       runtimeStageResult === 'fallback-safe'
-      && !ensureWindowsUpdaterPrerequisites({ allowBundledRuntime: false })
+      && !checkWindowsUpdaterPrerequisites(undefined, '').satisfied
     ) {
       log.error(
         'Windows updater Runtime became unavailable while preparing the updater; keeping patch staged',
       );
-      return;
+      return 'runtime_missing';
     }
     log.info(
       'Windows updater runtime source: %s',
@@ -1341,11 +1510,8 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
     );
   } catch (err) {
     log.error('failed to set up updater workdir at %s:', maskPath(workDir), err);
-    handleApplyFailure('workdir_setup_failed');
-    return;
+    return 'workdir_setup_failed';
   }
-
-  incrementApplyAttempts();
 
   const args = [
     '--zip', zipPath,
@@ -1360,13 +1526,23 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   log.info('Spawning updater: %s', maskPath(updaterRun));
   log.info('  args: %s', JSON.stringify(args));
 
-  const child = spawn(updaterRun, args, {
+  return () => spawn(updaterRun, args, {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
     env: { ...process.env, CINDY_VERSION_SYNC_KEY: windowsInstallKey(CURRENT_APP_ID) },
   });
+}
 
+function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
+  const start = prepareWindowsUpdate(zipPath, theme);
+  if (start === 'runtime_missing') {
+    blockWindowsUpdaterForMissingRuntime(WINDOWS_UPDATER_RUNTIME_FILES);
+    return;
+  }
+  if (typeof start !== 'function') return handleApplyFailure(start);
+  incrementApplyAttempts();
+  const child = start();
   const spawnTimeout = setTimeout(() => {
     log.error('updater spawn timed out after 5 s');
     handleApplyFailure('spawn_timeout');
@@ -1388,6 +1564,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
 function forceQuit(): void {
   log.info('forceQuit() — destroying windows and exiting');
   noteExpectedExit('update-relaunch');
+  freezeSessionActiveTurnMarkers();
   disposeAndroidAdb();
   requestStopAllPiSubagentRunsSync(path.join(app.getPath('userData'), 'pi-agent-home'), {
     hostPid: process.pid,
@@ -1399,13 +1576,9 @@ function forceQuit(): void {
   process.exit(0);
 }
 
-function executeUpdateMacOS(zipPath: string): void {
+function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
   const appPath = path.dirname(path.dirname(path.dirname(app.getAppPath())));
   const appName = path.basename(appPath, '.app');
-  const tmpDir = os.tmpdir();
-  const ts = Date.now();
-  const extractDir = path.join(tmpDir, `xdt-maker-update-${ts}`);
-  const scriptPath = path.join(tmpDir, `xdt-maker-update-${ts}.sh`);
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
   fs.mkdirSync(logDir, { recursive: true });
@@ -1424,16 +1597,22 @@ function executeUpdateMacOS(zipPath: string): void {
     log.error('pre-update stat failed:', err);
   }
 
-  const script = buildMacOSUpdateScript({
-    pid, appPath, appName, extractDir, zipPath, lockFilePath, scriptPath, logPath,
-  });
+  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
+}
 
-  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-
-  spawn('/bin/bash', [scriptPath], {
-    detached: true,
-    stdio: 'ignore',
-  }).unref();
+async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
+  const version = readyVersion;
+  const channelEpoch = readyChannelEpoch;
+  try {
+    await prepareMacOSUpdate(zipPath)();
+  } catch (err) {
+    if (version !== undefined && channelEpoch !== undefined) {
+      rememberInterruptedMacUpdate(version, channelEpoch, applyAttempts);
+    }
+    handleApplyFailure(`mac_handoff_${err instanceof MacUpdateHandoffError ? err.stage : 'prepare'}`);
+    return;
+  }
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
   forceQuit();
 }
 
@@ -1524,7 +1703,13 @@ function readStagedLinuxDebSha256(debPath: string): string | null {
   return linuxStagedDebSha256;
 }
 
-function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation | null): void {
+function prepareLinuxUpdate(
+  debPath: string,
+  installation: LinuxUserInstallation | null,
+  version: string | undefined,
+  sha256: string | null,
+  sizeBytes: number | null,
+): StartUpdater | 'linux_deb_missing' | 'linux_deb_unverified' | 'linux_script_build_failed' | 'linux_ownership_unknown' {
   const exePath = app.getPath('exe');
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
@@ -1534,15 +1719,12 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 
   if (!debPath.toLowerCase().endsWith('.deb') || !fs.existsSync(debPath)) {
     log.error('Linux update file is missing or not a .deb: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_missing');
-    return;
+    return 'linux_deb_missing';
   }
 
-  const sha256 = readStagedLinuxDebSha256(debPath);
   if (!sha256) {
     log.error('Linux staged .deb is missing a trusted sha256: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_unverified');
-    return;
+    return 'linux_deb_unverified';
   }
 
   log.info('Linux relaunch: exe=%s, deb=%s, pid=%d', maskPath(exePath), maskPath(debPath), pid);
@@ -1557,11 +1739,9 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     log.error('pre-update stat failed:', err);
   }
 
-  const sizeBytes = linuxStagedDebSize;
   if (sizeBytes === null) {
     log.error('Linux staged .deb is missing a trusted size: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_unverified');
-    return;
+    return 'linux_deb_unverified';
   }
 
   let script: string;
@@ -1570,21 +1750,17 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     const debianCheck = installation ? null : checkDebianManagedInstallation(exePath);
     if (debianCheck?.status === 'error') {
       log.error('Linux Debian ownership recheck failed: %s', formatLinuxProbeError(debianCheck.error, exePath));
-      isRelaunching = false;
-      autoRelaunchInProgress = false;
-      setStatus('ready', { version: readyVersion ?? undefined });
-      return;
+      return 'linux_ownership_unknown';
     }
     if (installation
       ? !now || now.prefix !== installation.prefix || now.current !== installation.current
-        || now.region !== installation.region || !readyVersion
+        || now.region !== installation.region || !version
       : now !== null || debianCheck?.status !== 'managed') {
       throw new Error('Linux installation changed after preflight');
     }
-    incrementApplyAttempts();
     script = buildLinuxUpdateScript({
       pid, debPath, sha256, sizeBytes, exePath, lockFilePath, logPath,
-      userInstallation: installation ? { ...installation, version: readyVersion! } : undefined,
+      userInstallation: installation ? { ...installation, version: version! } : undefined,
       relaunchArgs: [
         ...linuxRelaunchDisplayArgs(process.argv),
         ...linuxPasswordStoreRelaunchArgs(app.commandLine?.getSwitchValue('password-store') ?? ''),
@@ -1592,22 +1768,45 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     });
   } catch (err) {
     log.error('failed to build Linux update script:', err);
-    handleApplyFailure('linux_script_build_failed');
-    return;
+    return 'linux_script_build_failed';
   }
 
+  return () => {
+    fs.writeFileSync(lockFilePath, `updating ${process.pid}\n`, { flag: 'wx' });
+    try {
+      return spawn('/bin/bash', ['-c', script, 'cindy-linux-update'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+    } catch (err) {
+      try { fs.unlinkSync(lockFilePath); } catch { }
+      throw err;
+    }
+  };
+}
+
+function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation | null): void {
+  const start = prepareLinuxUpdate(
+    debPath, installation, readyVersion, readStagedLinuxDebSha256(debPath), linuxStagedDebSize,
+  );
+  if (start === 'linux_ownership_unknown') {
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    setStatus('ready', { version: readyVersion ?? undefined });
+    return;
+  }
+  if (typeof start !== 'function') return handleApplyFailure(start);
+  incrementApplyAttempts();
+  const lockFilePath = getUpdateLockPath();
+
+  let child: ChildProcess;
   try {
-    fs.writeFileSync(lockFilePath, `updating ${process.pid}\n`);
+    child = start();
   } catch (err) {
-    log.error('failed to pre-create Linux update lock:', err);
+    log.error('failed to start Linux updater:', err);
     handleApplyFailure('linux_lock_create_failed');
     return;
   }
-
-  const child = spawn('/bin/bash', ['-c', script, 'cindy-linux-update'], {
-    detached: true,
-    stdio: 'ignore',
-  });
 
   let settled = false;
   const clearPrecreatedLock = (): void => {
@@ -1644,11 +1843,11 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 
 interface RelaunchOptions {
   shouldProceed?: () => boolean;
-  deferIfSubagentActive?: boolean;
+  autoPolicy?: AutoRelaunchPolicy;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
-  if (isCindyPersonalRuntime()) return;
+  if (isCindyPersonalRuntime() || betaReleaseInProgress) return;
   try {
     await executeRelaunchUnguarded(theme, options);
   } catch (err) {
@@ -1760,7 +1959,7 @@ async function executeRelaunchUnguarded(
   }
 
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
-    deferIfActive: options?.deferIfSubagentActive,
+    deferIfActive: options?.autoPolicy === 'idle',
   });
   if (subagentGate === 'deferred') {
     log.info(
@@ -1781,7 +1980,11 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (options?.shouldProceed && !options.shouldProceed()) {
+  const autoPolicy = options?.autoPolicy;
+  const sleepHeld = autoPolicy === 'scheduled'
+    ? holdScheduledRelaunchForSleep('apply')
+    : autoPolicy !== undefined && isSleepWorkHeld();
+  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
     isRelaunching = false;
     autoRelaunchInProgress = false;
@@ -1801,16 +2004,17 @@ async function executeRelaunchUnguarded(
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
-  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
+  if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
       executeUpdateWindows(readyFilePath, theme);
       break;
-    case 'darwin':
-      incrementApplyAttempts();
-      executeUpdateMacOS(readyFilePath);
+    case 'darwin': {
+      const applyAttempts = incrementApplyAttempts();
+      await executeUpdateMacOS(readyFilePath, applyAttempts);
       break;
+    }
     case 'linux':
       executeUpdateLinux(readyFilePath, linuxInstallation);
       break;
@@ -1857,11 +2061,182 @@ function agentUpdateUnsupportedReason(): string | null {
   return agentUpdateApplyBlockReason();
 }
 
-export async function checkAppUpdateForAgent(): Promise<{
+function beginBetaRelease(): void {
+  if (betaReleaseInProgress || isUpdateApplyCommitted() || inFlightCheck || startupUpdateCheckInProgress
+    || autoRelaunchDecisionDepth > 0 || pendingChannelChangeHolds > 0 || isSleepWorkHeld()
+    || fs.existsSync(getUpdateLockPath())) throw new Error('update_busy');
+  if (agentUpdateUnsupportedReason()
+    || (!startedWithBeta && !readObservedEnableBetaFromDisk() && !/-beta(?:\.|$)/i.test(app.getVersion())
+      && !sameBetaBuild(app.getPath('userData'), app.getVersion()))) {
+    throw new Error('release_unsupported');
+  }
+  betaReleaseInProgress = true;
+}
+
+export async function prepareBetaRelease(): Promise<{ version: string; schema: number }> {
+  beginBetaRelease();
+  preparedBetaRelease = undefined;
+  try {
+    const release = await stageBetaRelease(getUpdatesDir());
+    preparedBetaRelease = release;
+    return { version: release.version, schema: release.schema };
+  } finally {
+    betaReleaseInProgress = false;
+  }
+}
+
+function prepareReleaseUpdater(release: PreparedBetaRelease): () => Promise<void> {
+  if (process.platform === 'darwin') return prepareMacOSUpdate(release.file);
+  if (process.platform === 'win32') {
+    const start = prepareWindowsUpdate(release.file, resolvedRelaunchTheme);
+    if (typeof start !== 'function') throw new Error(start);
+    return () => startReleaseUpdater(start);
+  }
+  if (process.platform === 'linux') {
+    const installation = findLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
+    if (installation ? installation.region !== CURRENT_CINDY_REGION || missingLinuxUserInstallTools().length > 0
+      : !hasLinuxPkexec()) throw new Error('release_unsupported');
+    const start = prepareLinuxUpdate(release.file, installation, release.version, release.sha256, release.size);
+    if (typeof start !== 'function') throw new Error(start);
+    return () => startReleaseUpdater(start);
+  }
+  throw new Error('release_unsupported');
+}
+
+function startReleaseUpdater(start: StartUpdater): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = start();
+    let settled = false;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (process.platform === 'linux') {
+        try { fs.unlinkSync(getUpdateLockPath()); } catch { }
+      }
+      reject(new Error('updater_spawn_failed'));
+    };
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      try { child.kill('SIGKILL'); } catch { }
+      fail();
+    }, 5_000);
+    child.on('error', fail);
+    child.on('spawn', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+async function assertReleaseIdle(): Promise<void> {
+  if (await hasBusyTasks() || isSleepWorkHeld() || fs.existsSync(getUpdateLockPath())) {
+    throw new Error('update_busy');
+  }
+}
+
+function discardBetaPatchAfterHandoff(): void {
+  try {
+    const dir = getUpdatesDir();
+    const info = JSON.parse(fs.readFileSync(path.join(dir, PATCH_INFO_FILE), 'utf8')) as PatchInfo;
+    if (info.enableBeta === false) return;
+    if (typeof info.fileName === 'string' && /^[a-z0-9][a-z0-9._+-]*\.(zip|deb)$/i.test(info.fileName)) {
+      discardExistingPatch(info, path.join(dir, info.fileName), true);
+    } else {
+      removePatchInfo();
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') log.warn('beta_patch_cleanup_failed');
+  }
+}
+
+export async function installBetaRelease(
+  version: string,
+  schema: number,
+  beforeInstall: () => Promise<void>,
+): Promise<void> {
+  beginBetaRelease();
+  const release = preparedBetaRelease;
+  try {
+    if (!release || release.version !== version || release.schema !== schema) throw new Error('release_target_changed');
+    await assertReleaseIdle();
+    const assertUnchanged = await verifyBetaRelease(release);
+    const gate = await reclaimSubagentRunnersForRelaunch({ deferIfActive: true });
+    if (gate !== 'reclaimed') throw new Error('update_busy');
+    await assertReleaseIdle();
+    if (agentUpdateUnsupportedReason()) throw new Error('release_unsupported');
+    const start = prepareReleaseUpdater(release);
+    assertUnchanged();
+    await beforeInstall();
+    await assertReleaseIdle();
+    assertUnchanged();
+    isRelaunching = true;
+    if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
+    await start();
+    if (process.platform === 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
+  } catch (err) {
+    isRelaunching = false;
+    await clearSubagentLaunchFence();
+    betaReleaseInProgress = false;
+    throw err;
+  }
+  preparedBetaRelease = undefined;
+  discardBetaPatchAfterHandoff();
+  forceQuit();
+}
+
+type AgentChannelEvaluation =
+  | { kind: 'manifest_failed'; reason: string }
+  | { kind: 'manual_download'; targetVersion: string }
+  | { kind: 'no_installable_update' }
+  | { kind: 'installable'; targetVersion: string; targetArch: string | undefined };
+
+function readStagedPatchForAgent(
+  currentVersion: string,
+): { version: string; targetArch: string | undefined } | null {
+  if (
+    currentStatus !== 'ready'
+    || !readyVersion
+    || shouldAbortStagedPatchApply()
+    || readyChannelEpoch !== updateChannelEpoch
+    || readObservedEnableBetaFromDisk() !== observedEnableBeta
+    || compareAppUpdateVersions(readyVersion, currentVersion) !== 'newer'
+  ) {
+    return null;
+  }
+  return { version: readyVersion, targetArch: readyTargetArch };
+}
+
+function evaluateManifestForAgent(manifest: Manifest | null, currentVersion: string): AgentChannelEvaluation {
+  if (!manifest) {
+    return { kind: 'manifest_failed', reason: '无法读取当前渠道的更新信息。' };
+  }
+  const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
+  if (relation === 'invalid') {
+    return { kind: 'manifest_failed', reason: '当前渠道的更新版本信息无效。' };
+  }
+  if (relation === 'newer') {
+    if (resolveUpdateAsset(manifest)) {
+      return {
+        kind: 'installable',
+        targetVersion: manifest.app.version,
+        targetArch: getAppUpdateTargetArch(manifest),
+      };
+    }
+    return { kind: 'manual_download', targetVersion: manifest.app.version };
+  }
+  return { kind: 'no_installable_update' };
+}
+
+export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean } = {}): Promise<{
   status: string;
   currentVersion: string;
   targetVersion?: string;
   reason?: string;
+  channelChecked?: boolean;
 }> {
   const currentVersion = app.getVersion();
   const unsupported = agentUpdateUnsupportedReason();
@@ -1874,20 +2249,36 @@ export async function checkAppUpdateForAgent(): Promise<{
   ) {
     return { status: 'downloading', currentVersion, targetVersion: downloadingVersion };
   }
-  if (currentStatus === 'ready' && readyVersion && advancesVersion(readyVersion)) {
-    return { status: 'ready', currentVersion, targetVersion: readyVersion };
+  const stagedBeforeFetch = readStagedPatchForAgent(currentVersion);
+  if (stagedBeforeFetch && !options.refreshChannel) {
+    return { status: 'ready', currentVersion, targetVersion: stagedBeforeFetch.version };
   }
-  const manifest = await fetchAppUpdateManifest();
-  if (!manifest) return { status: 'manifest_failed', currentVersion, reason: '无法读取当前渠道的更新信息。' };
-  const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
-  if (relation === 'invalid') return {
-    status: 'manifest_failed', currentVersion, reason: '当前渠道的更新版本信息无效。',
-  };
-  if (relation === 'newer' && resolveUpdateAsset(manifest)) {
-    return { status: 'available', currentVersion, targetVersion: manifest.app.version };
+  const channelEpochAtStart = updateChannelEpoch;
+  const enableBetaAtStart = readObservedEnableBetaFromDisk();
+  const evaluation = evaluateManifestForAgent(await fetchAppUpdateManifest(), currentVersion);
+  if (evaluation.kind === 'manifest_failed') {
+    return { status: 'manifest_failed', currentVersion, reason: evaluation.reason };
+  }
+  if (evaluation.kind === 'installable') {
+    const channelUnchanged = updateChannelEpoch === channelEpochAtStart
+      && readObservedEnableBetaFromDisk() === enableBetaAtStart;
+    const stagedAfterFetch = channelUnchanged ? readStagedPatchForAgent(currentVersion) : null;
+    if (
+      stagedAfterFetch
+      && stagedAfterFetch.version === evaluation.targetVersion
+      && stagedAfterFetch.targetArch === evaluation.targetArch
+    ) {
+      return { status: 'ready', currentVersion, targetVersion: stagedAfterFetch.version, channelChecked: true };
+    }
+    return { status: 'available', currentVersion, targetVersion: evaluation.targetVersion, channelChecked: true };
+  }
+  if (evaluation.kind === 'manual_download' && options.refreshChannel) {
+    return { status: 'manual_download', currentVersion, targetVersion: evaluation.targetVersion };
   }
   return {
-    status: 'no_installable_update', currentVersion,
+    status: 'no_installable_update',
+    currentVersion,
+    channelChecked: evaluation.kind === 'no_installable_update',
     reason: '当前渠道没有适用于这台设备的可安装更新；也可能已是最新版本。',
   };
 }
@@ -1910,19 +2301,28 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   beforeRelaunch: () => Promise<boolean>;
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
+  const currentVersion = app.getVersion();
+  const targetVersionChanged = (
+    actualVersion: string | undefined,
+    expectedVersion: string,
+  ): AgentConfirmedAppUpdateResult => ({
+    status: 'failed',
+    reason: `当前渠道的新版本是 ${actualVersion ?? '未知版本'}，与确认的 ${expectedVersion} 不同，本次没有安装；请重新发起更新。`,
+    errorCode: 'version_changed',
+    ...(actualVersion ? { stagedVersion: actualVersion } : {}),
+  });
   const versionChanged = (): AgentConfirmedAppUpdateResult | null => {
     if (!options.expectedVersion) return null;
-    const current = currentStatus === 'superseding' ? downloadingVersion : readyVersion;
-    if (current === options.expectedVersion && currentStatus !== 'superseding') return null;
-    return {
-      status: 'failed',
-      reason: `当前渠道的新版本是 ${current ?? '未知版本'}，与确认的 ${options.expectedVersion} 不同，本次没有安装；请重新发起更新。`,
-      errorCode: 'version_changed',
-      ...(current ? { stagedVersion: current } : {}),
-    };
+    const isDownloading = currentStatus === 'downloading' || currentStatus === 'superseding';
+    const current = isDownloading ? downloadingVersion : readyVersion;
+    if (current === options.expectedVersion && !isDownloading) return null;
+    return targetVersionChanged(current, options.expectedVersion);
   };
   const relaunchCancelled: AgentConfirmedAppUpdateResult = {
     status: 'failed', reason: '更新已下载，但本次没有重启。', errorCode: 'relaunch_cancelled',
+  };
+  const targetNotReady: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '已下载的更新不再可用，请重新检查更新。', errorCode: 'not_ready',
   };
   const awaitRelaunchOutcome = async (
     targetVersion: string | undefined,
@@ -1946,8 +2346,51 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   };
   const unsupported = agentUpdateUnsupportedReason();
   if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
-  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
-  if (currentStatus !== 'ready') {
+  if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  const channelEpochAtStart = updateChannelEpoch;
+  const enableBetaAtStart = readObservedEnableBetaFromDisk();
+  const evaluation = evaluateManifestForAgent(await fetchAppUpdateManifest(), currentVersion);
+  if (evaluation.kind === 'manifest_failed') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.manifest_failed, errorCode: 'manifest_failed' };
+  }
+  if (evaluation.kind === 'manual_download') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.manual_download, errorCode: 'manual_download' };
+  }
+  if (evaluation.kind === 'no_installable_update') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.idle, errorCode: 'idle' };
+  }
+  const channelUnchanged = updateChannelEpoch === channelEpochAtStart
+    && readObservedEnableBetaFromDisk() === enableBetaAtStart;
+  if (!channelUnchanged || shouldAbortStagedPatchApply()) {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.idle, errorCode: 'idle' };
+  }
+  const confirmedTargetVersion = options.expectedVersion ?? evaluation.targetVersion;
+  if (
+    (currentStatus === 'downloading' || currentStatus === 'superseding')
+    && downloadingVersion
+    && (
+      compareAppUpdateVersions(downloadingVersion, evaluation.targetVersion) === 'newer'
+      || (options.expectedVersion && downloadingVersion !== options.expectedVersion)
+    )
+  ) {
+    return targetVersionChanged(downloadingVersion, confirmedTargetVersion);
+  }
+  const stagedBeforeCheck = readStagedPatchForAgent(currentVersion);
+  if (
+    stagedBeforeCheck
+    && compareAppUpdateVersions(stagedBeforeCheck.version, evaluation.targetVersion) === 'newer'
+  ) {
+    return targetVersionChanged(stagedBeforeCheck.version, confirmedTargetVersion);
+  }
+  const stagedTargetMatches = (): boolean => {
+    const staged = readStagedPatchForAgent(currentVersion);
+    return staged !== null
+      && staged.version === evaluation.targetVersion
+      && staged.targetArch === evaluation.targetArch;
+  };
+  const stagedMatches = stagedTargetMatches()
+    && (!options.expectedVersion || evaluation.targetVersion === options.expectedVersion);
+  if (!stagedMatches) {
     const result = await checkForUpdate();
     if (result !== 'ready') {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };
@@ -1955,18 +2398,32 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   }
   const changedAfterDownload = versionChanged();
   if (changedAfterDownload) return changedAfterDownload;
+  if (!stagedTargetMatches()) {
+    const stagedAfterCheck = readStagedPatchForAgent(currentVersion);
+    if (stagedAfterCheck && stagedAfterCheck.version !== confirmedTargetVersion) {
+      return targetVersionChanged(stagedAfterCheck.version, confirmedTargetVersion);
+    }
+    if (options.expectedVersion && evaluation.targetVersion !== options.expectedVersion) {
+      return targetVersionChanged(evaluation.targetVersion, options.expectedVersion);
+    }
+    if (currentStatus === 'ready' && readyVersion === evaluation.targetVersion && readyTargetArch !== evaluation.targetArch) {
+      return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.download_failed, errorCode: 'download_failed' };
+    }
+    return targetNotReady;
+  }
   if (!await options.beforeRelaunch()) return relaunchCancelled;
-  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
   if (changedBeforeRelaunch) return changedBeforeRelaunch;
-  if (currentStatus !== 'ready' || !readyVersion) {
-    return { status: 'failed', reason: '已下载的更新不再可用，请重新检查更新。', errorCode: 'not_ready' };
+  if (!stagedTargetMatches() || !readyVersion) {
+    return targetNotReady;
   }
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
     shouldProceed: () => {
       cancelledBeforeSpawn = versionChanged()
+        ?? (!stagedTargetMatches() ? targetNotReady : null)
         ?? (options.beforeSpawn?.() === false ? relaunchCancelled : null);
       return cancelledBeforeSpawn === null;
     },
@@ -2018,7 +2475,11 @@ export function writeAutoUpdatePolicyForPeer(patch: {
   void evaluateAutoRelaunch('peer-settings-set');
 }
 
-export function initUpdateService({ hostClientMode = false } = {}): void {
+export function initUpdateService({
+  hostClientMode = false,
+  getMainWindow,
+}: { hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null } = {}): void {
+  if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
     void syncWindowsVersionAfterUpdate({
       platform: process.platform,
@@ -2045,7 +2506,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     async (_event, theme: 'light' | 'dark'): Promise<AutoRelaunchRequestResult> => {
       const resolved = theme === 'light' || theme === 'dark' ? theme : 'dark';
       resolvedRelaunchTheme = resolved;
-      const result = await requestAutoRelaunch('startup-apply-boundary', resolved, true);
+      const result = await requestAutoRelaunch('startup-apply-boundary', resolved, 'startup');
       if (!result.accepted) {
         log.info(
           'startup automatic relaunch deferred at apply boundary (%s)',
@@ -2064,17 +2525,33 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     return autoUpdateSettingsWire();
   });
 
-  ipcMain.handle('update-auto-settings-set', (_event, payload: unknown) => {
+  ipcMain.handle('update-auto-settings-set', (event, payload: unknown) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throwIpcError('INVALID_PARAMS', 'auto update settings payload required');
     }
     const raw = payload as Record<string, unknown>;
     const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
     const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
-    if (!hasAutoRelaunch && !hasWindow) {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle or autoUpdateWindow required');
+    const hasScheduled = Object.prototype.hasOwnProperty.call(raw, 'scheduledRelaunch');
+    if (!hasAutoRelaunch && !hasWindow && !hasScheduled) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle, autoUpdateWindow or scheduledRelaunch required');
     }
-    const patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: AutoUpdateWindow | null } = {};
+    const patch: {
+      autoRelaunchOnIdle?: boolean;
+      autoUpdateWindow?: AutoUpdateWindow | null;
+      scheduledRelaunch?: ScheduledRelaunchSetting | null;
+    } = {};
+    if (hasScheduled) {
+      assertTrustedAppRendererEvent(event);
+      const scheduled = parseScheduledRelaunch(raw.scheduledRelaunch);
+      if (raw.scheduledRelaunch !== null && scheduled === null) {
+        throwIpcError(
+          'INVALID_PARAMS',
+          'scheduledRelaunch must be null or { hour: 0-23, weekdays: non-empty list of 0-6 }',
+        );
+      }
+      patch.scheduledRelaunch = scheduled;
+    }
     if (hasAutoRelaunch) {
       if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
@@ -2094,11 +2571,12 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     }
     writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
+    if (hasScheduled) syncScheduledRelaunchSetting();
     return autoUpdateSettingsWire();
   });
 
   ipcMain.handle('update-auto-settings-reset', () => {
-    resetAutoUpdateSettings();
+    resetIdleAutoUpdateSettings();
     void evaluateAutoRelaunch('settings-reset');
     return autoUpdateSettingsWire();
   });
@@ -2110,6 +2588,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
 
   ipcMain.handle('update-channel-settings-set', async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     if (!supportsBetaUpdateChannel(process.platform, process.arch)) {
       throwIpcError('INVALID_PARAMS', 'This build does not support the beta update channel');
     }
@@ -2143,6 +2622,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
 
   ipcMain.handle('update-channel-settings-reset', async (event) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     const wasBeta = readUpdateChannelSettings().enableBeta;
     if (wasBeta) {
       holdStagedPatchForPendingChannelChange();
@@ -2172,6 +2652,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
 
   ipcMain.handle('update-channel-relaunch', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     log.info('relaunch requested for update channel change');
     discardUnappliedStagedPatchForChannelRelaunch();
     app.relaunch({ args: process.argv.slice(1) });
@@ -2193,15 +2674,20 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     if (!manifest || !asset || asset.version !== expectedVersion) {
       throwIpcError('INTERNAL', 'harness update changed or is unavailable; check again');
     }
-    if (!await prefetchAgentBinary(kind, { manifest, signal })) {
+    const result = await hotUpdateAgentBinary(kind, { manifest, signal });
+    if (result.applied) {
+      return { ready: true, applied: true };
+    }
+    if (!result.ready) {
       throwIpcError('INTERNAL', 'could not prepare harness update; retry later');
     }
     preparedHarnessVersions.set(kind, expectedVersion);
-    return { ready: true };
+    return { ready: true, applied: false };
   });
 
   ipcMain.handle('update-harness-relaunch', (event, kind: unknown, preparedVersion?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
@@ -2249,6 +2735,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
   });
 
   ipcMain.handle('update-check-startup', async () => {
+    if (betaReleaseInProgress) return { hasUpdate: false, action: 'none' as const };
     log.info('update-check-startup called');
     startupUpdateCheckInProgress = true;
     try {
@@ -2379,7 +2866,12 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     return;
   }
 
+  observedEnableBeta = readObservedEnableBetaFromDisk();
+  startedWithBeta ||= observedEnableBeta;
+  if (process.platform === 'darwin' && app.isPackaged) restoreInterruptedMacUpdate();
+
   startAutoRelaunchPoller();
+  powerMonitor.on('suspend', handlePowerMonitorSuspend);
   powerMonitor.on('resume', handlePowerMonitorActivity);
   powerMonitor.on('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.on('user-did-become-active', handlePowerMonitorActivity);
@@ -2399,13 +2891,13 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     }, POLL_INTERVAL_MS);
   }, FIRST_CHECK_DELAY_MS);
 
-  observedEnableBeta = readObservedEnableBetaFromDisk();
   log.info('Initialized — first check in 10s, polling every 30min');
 }
 
 export async function enableUncustomizedBetaChannel(
   shouldWrite: () => boolean = () => true,
 ): Promise<boolean> {
+  if (betaReleaseInProgress) return false;
   if (!supportsBetaUpdateChannel(process.platform, process.arch)) return false;
   const wasBeta = readUpdateChannelSettings().enableBeta;
   if (!wasBeta) {
@@ -2445,6 +2937,10 @@ export function stopUpdateService(): void {
     clearInterval(autoRelaunchPollTimer);
     autoRelaunchPollTimer = null;
   }
+  cancelScheduledRelaunchPrompt();
+  scheduledRelaunchArm = null;
+  lastSuspendAtMs = null;
+  powerMonitor.removeListener('suspend', handlePowerMonitorSuspend);
   powerMonitor.removeListener('resume', handlePowerMonitorActivity);
   powerMonitor.removeListener('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.removeListener('user-did-become-active', handlePowerMonitorActivity);

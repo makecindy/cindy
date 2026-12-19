@@ -4,12 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
+import * as reservation from '../worktree/checkoutReservationCore';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
+
+vi.mock('node:path', async (load) => {
+  const mod = await load<{ default: typeof path }>();
+  return { ...mod, default: { ...mod.default } };
+});
+vi.mock('node:fs/promises', async (load) => {
+  const mod = await load<{ default: typeof fs }>();
+  return { ...mod, default: { ...mod.default } };
+});
 
 const state = vi.hoisted(() => ({
   rows: [] as Array<{ id: string; status: string; source: string; currentDatabase: boolean }>,
   records: [] as WorktreeRecycleRecord[],
+  registered: null as WorktreeRecycleRecord['meta'] | null,
   changed: () => {},
   watchError: vi.fn<(error: unknown) => void>(),
 }));
@@ -24,7 +36,7 @@ vi.mock('../worktree/gitExec', () => ({ gitExec: git }));
 vi.mock('../worktree/runtimeLeases', () => ({ retryPendingWorktreeRuntimeLeaseReleases: vi.fn(async () => 0) }));
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => client }));
 vi.mock('../worktree/managedRecycle', () => ({ recycleManagedWorktree: remove }));
-vi.mock('../worktree/worktreeStore', () => ({ get: () => null, getAll: () => [] }));
+vi.mock('../worktree/worktreeStore', () => ({ get: (id: string) => state.registered?.sessionId === id ? state.registered : null, getAll: () => [] }));
 vi.mock('../worktree/liveSessionRefs', () => ({ loadLiveSessionPathKeys: async () => new Set(), hasLiveSessionReference: () => false, pathKey: (value: string) => value }));
 const presentArchives = vi.hoisted(() => new Set<string>());
 const fullJournal = vi.hoisted(() => vi.fn(async () => [...state.records]));
@@ -61,6 +73,7 @@ import {
   releaseObsoleteRecoverySnapshots, startWorktreeRecycleMaintenance,
   stopWorktreeRecycleMaintenance, WORKTREE_RECYCLE_STARTUP_DELAY_MS, WorktreeRecycleMaintenance,
 } from '../worktree/recycleMaintenance';
+import { WorktreeRecycleMaintenance as MaintenanceCore } from '../worktree/recycleMaintenanceCore';
 import { isLowPriorityGitScope } from '../worktree/gitPriority';
 import { notifyWorktreeRecycleOpportunity, notifyWorktreeRecycleRecordChanged } from '../worktree/recycleEvents';
 import { worktreeResourceId } from '../worktree/resourceLock';
@@ -328,6 +341,7 @@ describe('durable worktree maintenance', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-08T00:00:00Z'));
     ready = true;
+    state.registered = null;
     state.records = [record()];
     state.rows = [{ id: 'owner', status: 'archived', source: 'desktop', currentDatabase: true }];
     closeAndRecycle.mockReset().mockResolvedValue(undefined);
@@ -646,6 +660,159 @@ describe('durable worktree maintenance', () => {
     }
   });
 
+  it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
+    const onWorktreeChanged = vi.fn();
+    maintenance.options.onWorktreeChanged = onWorktreeChanged;
+    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const outsideDir = path.join(tmp, 'outside-repo');
+      const lockedPath = path.join(repoDir, '.cindy-worktrees', 'locked-wt');
+      const unlockedPath = path.join(repoDir, '.cindy-worktrees', 'unlocked-wt');
+      const spoofedPath = path.join(repoDir, '.cindy-worktrees', 'spoofed-wt');
+      const siblingSpoofPath = path.join(repoDir, '.cindy-worktrees', 'sibling-spoof-wt');
+      const freshLockedPath = path.join(repoDir, '.cindy-worktrees', 'fresh-locked-wt');
+      const outsideGitDir = path.join(outsideDir, '.git', 'worktrees', 'spoofed-wt');
+      await Promise.all([
+        fs.mkdir(lockedPath, { recursive: true }),
+        fs.mkdir(unlockedPath, { recursive: true }),
+        fs.mkdir(spoofedPath, { recursive: true }),
+        fs.mkdir(siblingSpoofPath, { recursive: true }),
+        fs.mkdir(freshLockedPath, { recursive: true }),
+        fs.mkdir(outsideGitDir, { recursive: true }),
+      ]);
+      const lockedSentinel = await createLinkedWorktreeMetadata(lockedPath);
+      const lockedGitDir = path.dirname(lockedSentinel);
+      await fs.writeFile(path.join(lockedGitDir, 'index.lock'), '');
+      await createLinkedWorktreeMetadata(unlockedPath);
+      const freshSentinel = await createLinkedWorktreeMetadata(freshLockedPath);
+      await fs.writeFile(path.join(path.dirname(freshSentinel), 'index.lock'), '');
+      await fs.writeFile(path.join(spoofedPath, '.git'), `gitdir: ${outsideGitDir}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'commondir'), '../..\n');
+      await fs.writeFile(path.join(outsideGitDir, 'gitdir'), `${path.join(spoofedPath, '.git')}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'index.lock'), '');
+      await fs.writeFile(path.join(siblingSpoofPath, '.git'), `gitdir: ${lockedGitDir}\n`);
+
+      const makePaused = async (
+        id: string,
+        wtPath: string,
+        reason: string,
+        withLegacyFlags: boolean,
+      ): Promise<WorktreeRecycleRecord> => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason,
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+        directoryIdentity: formatDirectoryIdentity(await fs.lstat(wtPath, { bigint: true })),
+        ...(withLegacyFlags ? { legacyArchiveRetry: true, largeListingRetry: true, emptiedTreeRetry: true } : {}),
+      });
+
+      state.records = [
+        await makePaused('locked-wt', lockedPath, 'recycle-failed', legacyFlagsUsed),
+        await makePaused('unlocked-wt', unlockedPath, 'recycle-failed', true),
+        await makePaused('spoofed-wt', spoofedPath, 'recycle-failed', true),
+        await makePaused('sibling-spoof-wt', siblingSpoofPath, 'recycle-failed', true),
+        await makePaused('fresh-locked-wt', freshLockedPath, 'git-locked', false),
+      ];
+      state.rows = ['locked-wt', 'unlocked-wt', 'spoofed-wt', 'sibling-spoof-wt', 'fresh-locked-wt'].map((id) => ({
+        id, status: 'archived', source: 'desktop', currentDatabase: true,
+      }));
+
+      await git.withImplementation(async (args: string[], cwd: string) => ({
+        stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
+      }), () => maintenance.start());
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(onWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
+      expect(state.records[0]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[0].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[0].legacyArchiveRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[0].largeListingRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[1]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[2]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[3]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[4]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[4].legacyArchiveRetry).toBeUndefined();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves untrusted Windows gitdir records paused throughout startup and still recognizes a valid lock', async () => {
+    const win = path.win32;
+    const baseRepo = win.resolve('//server/share/repo');
+    const external = win.resolve('//server/other/repo/.git/worktrees');
+    const ids = ['snap', 'pending', 'locked'];
+    const admin = win.join(baseRepo, '.git', 'worktrees', 'locked');
+    const lock = win.join(admin, 'locked');
+    const files = new Map([[lock, ''], [win.join(admin, 'commondir'), '../..\n']]);
+    const identity = { dev: 1n, ino: 42n, birthtimeNs: 1_700_000_000_000_000_000n };
+    state.records = ids.map((id) => {
+      const item = record(id);
+      const root = win.join(baseRepo, '.cindy-worktrees', id);
+      const link = win.join(root, '.git');
+      files.set(link, `gitdir: ${id === 'locked' ? admin : win.join(external, id)}\n`);
+      if (id === 'locked') files.set(win.join(admin, 'gitdir'), link);
+      return {
+        ...item, id: worktreeResourceId(root), phase: id === 'snap' ? 'snapshotted' : 'pending',
+        meta: { ...item.meta, baseRepo, path: root }, directoryIdentity: formatDirectoryIdentity(identity),
+        reason: 'recycle-failed', attempts: 3, legacyArchiveRetry: true, largeListingRetry: true,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2500 },
+      };
+    });
+    state.rows = ids.map(id => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+    const paused = structuredClone(state.records.slice(0, 2));
+    const accessed: string[] = [];
+    const inspect = (file: string) => {
+      accessed.push(file);
+      if (file.startsWith(external)) throw Object.assign(new Error('Missing'), { code: 'ENOENT' });
+      const isFile = files.has(file);
+      return { ...identity, size: 100n, isDirectory: () => !isFile, isFile: () => isFile, isSymbolicLink: () => false };
+    };
+    const readdir = vi.fn(() => [{ name: '.git', isSymbolicLink: () => false, isDirectory: () => false }]);
+    const realPath = { ...path };
+    const realFs = { ...fs };
+    git.mockReset().mockResolvedValue({ stdout: '' });
+    try {
+      Object.assign(path, win);
+      Object.assign(fs, {
+        lstat: inspect, stat: inspect,
+        readFile: (file: string) => { inspect(file); return files.get(file); },
+        realpath: (file: string) => { inspect(file); return file; },
+        readdir,
+      });
+      maintenance = new MaintenanceCore(maintenance.options, { recycleManagedWorktree: remove, physicalFs: fs });
+      await maintenance.start();
+    } finally {
+      Object.assign(fs, realFs);
+      Object.assign(path, realPath);
+    }
+    for (const item of paused) expect(readdir).toHaveBeenCalledWith(item.meta.path, { withFileTypes: true });
+    expect(accessed.filter(file => file.startsWith(external))).toEqual([]);
+    expect(git.mock.calls.filter(([, cwd]) => paused.some(item => item.meta.path === cwd))).toEqual([]);
+    expect(state.records.slice(0, 2)).toEqual(paused);
+    expect(closeAndRecycle).not.toHaveBeenCalled();
+    expect(accessed).toContain(lock);
+    expect(state.records[2]).toMatchObject({ reason: 'git-locked', attempts: 3, retryPolicy: { state: 'paused', failures: 3 } });
+  });
+
   it('rejects rounded legacy identities for recycling and keeps exact equality without birthtime', async () => {
     const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-directory-identity-'));
     try {
@@ -701,6 +868,55 @@ describe('durable worktree maintenance', () => {
     await vi.advanceTimersByTimeAsync(80_000);
     expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['deleted', 'checked out'] as const)('keeps an archived checkout reservation out of the failure budget until %s', async (transition) => {
+    const request = state.records[0];
+    request.meta.pendingCommit = 'a'.repeat(40);
+    state.registered = { ...request.meta };
+    await maintenance.start();
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(maintenance.isRetrySuspended(request)).toBe(false);
+    expect(closeAndRecycle).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    if (transition === 'deleted') state.rows[0].status = 'deleted';
+    else delete state.registered.pendingCommit;
+    notifyWorktreeRecycleOpportunity(request.meta.path);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', state.rows[0].status);
+  });
+  it('notifies once when a deleted reservation stops retrying and again when it is released', async () => {
+    const request = state.records[0];
+    request.meta.pendingCommit = 'a'.repeat(40);
+    request.meta.generation = request.generation;
+    state.rows[0].status = 'deleted';
+    const released = vi.spyOn(reservation, 'isReservationReleased').mockResolvedValue(false);
+    const completed = vi.fn(async () => {});
+    maintenance.options.onAttemptComplete = completed;
+    try {
+      await maintenance.start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(true);
+      expect(completed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(released).toHaveBeenCalledTimes(3);
+      expect(completed).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+      released.mockResolvedValue(true);
+      notifyWorktreeRecycleOpportunity(request.meta.path);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(state.records[0].phase).toBe('removed');
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).toHaveBeenCalledTimes(2);
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+    } finally {
+      released.mockRestore();
+    }
   });
   it('bounds genuine prerequisite failures without executing the removal core', async () => {
     read.mockRejectedValue(new Error('journal unavailable'));

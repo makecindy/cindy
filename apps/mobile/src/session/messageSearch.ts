@@ -18,29 +18,28 @@ export function findMobileMessageSearchHits(
   if (!query.trim()) return [];
   const hits: MessageSearchHit[] = [];
   for (const item of items) {
-    if (item.type === 'fork_origin' || item.type === 'bot_started_tasks') {
-      continue;
-    }
-    if (item.type === 'pending_send') {
-      continue;
-    }
-    if (item.type === 'subagent_group') {
-      const hit = searchSubagentGroup(item, query);
-      if (hit) hits.push(hit);
-    } else {
-      const [hit] = findMessageSearchHits([item], query);
-      if (hit) hits.push(hit);
-    }
+    const hit = searchMobileItem(item, query);
+    if (hit) hits.push(hit);
   }
   return hits;
+}
+
+function searchMobileItem(item: MobileMessageRenderItem, query: string): MessageSearchHit | null {
+  if (item.type === 'fork_origin' || item.type === 'bot_started_tasks' || item.type === 'pending_send') {
+    return null;
+  }
+  if (item.type === 'subagent_group') return searchSubagentGroup(item, query);
+  return findMessageSearchHits([item], query)[0] ?? null;
 }
 
 function searchSubagentGroup(
   group: MobileSubagentGroupItem,
   query: string,
 ): MessageSearchHit | null {
-  const [childHit] = findMobileMessageSearchHits(group.childItems, query);
-  if (childHit) return { ...childHit, itemKey: group.key };
+  for (const child of group.childItems) {
+    const hit = searchMobileItem(child, query);
+    if (hit) return { ...hit, itemKey: group.key };
+  }
 
   if (group.summary) {
     const summaryHit = findTextSearchHit(

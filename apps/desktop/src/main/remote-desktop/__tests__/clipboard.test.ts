@@ -43,7 +43,7 @@ beforeEach(() => {
   mocks.clipboard.readHTML.mockReturnValue('<p>caption</p>');
   mocks.clipboard.readRTF.mockReturnValue('rtf caption');
 });
-it.each(['CF_HDROP', 'public.file-url', 'text/uri-list'])(
+it.each(['CF_HDROP', 'public.file-url', 'text/uri-list', 'FileNameW', 'FileName', 'Shell IDList Array', 'FileDrop'])(
   'copies inline image without %s metadata or paths',
   async (format) => {
     mocks.clipboard.availableFormats.mockReturnValue([format, 'image/png', 'text/plain']);
@@ -154,7 +154,7 @@ it.each([0, 6001, 0xffffffff])(
         'paste',
         { png: bytes.toString('base64') },
         () => true,
-        vi.fn(),
+        vi.fn().mockResolvedValue(true),
       ),
     ).rejects.toThrow('CLIPBOARD_TOO_LONG');
     expect(mocks.decode).not.toHaveBeenCalled();
@@ -179,7 +179,7 @@ it('also bounds image encoding during post-write synchronization verification', 
 describe('handoff paste', () => {
   let held: string;
   const paste = (transient: boolean) =>
-    transferDesktopClipboard('paste', 'secret', () => true, vi.fn(), { transient });
+    transferDesktopClipboard('paste', 'secret', () => true, vi.fn().mockResolvedValue(true), { transient });
   beforeEach(() => {
     vi.useFakeTimers();
     held = 'earlier copy';
@@ -215,5 +215,129 @@ describe('handoff paste', () => {
     await vi.advanceTimersByTimeAsync(300);
     await done;
     expect(held).toBe('copied later');
+  });
+});
+
+describe('selection fallback on manual copy', () => {
+  it('falls back to reading the computer clipboard when selection reading fails', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'));
+    mocks.clipboard.availableFormats.mockReturnValue(['text/plain']);
+    mocks.clipboard.readImage.mockReturnValue({ isEmpty: () => true });
+    mocks.clipboard.readText.mockReturnValue('https://agent-net.cindy.com.cn/share');
+    mocks.clipboard.readHTML.mockReturnValue('');
+    mocks.clipboard.readRTF.mockReturnValue('');
+    await expect(copy()).resolves.toEqual({ text: 'https://agent-net.cindy.com.cn/share' });
+
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'));
+    await expect(
+      transferDesktopClipboard('copy', undefined, () => true, vi.fn()),
+    ).resolves.toBe('https://agent-net.cindy.com.cn/share');
+  });
+
+  it('refuses manual copy when focus is on a protected password field', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_PROTECTED'));
+    await expect(copy()).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
+    expect(mocks.clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it('propagates CLIPBOARD_TOO_LONG for an oversized selection instead of falling back to system clipboard', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('CLIPBOARD_TOO_LONG'));
+    await expect(copy()).rejects.toThrow('CLIPBOARD_TOO_LONG');
+    expect(mocks.clipboard.readText).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) => {
+  const paste = (current: () => boolean, input: () => void | Promise<boolean>) =>
+    kind === 'text'
+      ? transferDesktopClipboard('paste', 'caption', current, input)
+      : transferDesktopClipboardContent('paste', { text: 'caption' }, current, input);
+
+  it('does not write or paste after a rejected release', async () => {
+    const input = vi.fn(async () => false);
+    await expect(paste(() => true, input)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(input).toHaveBeenCalledOnce();
+    expect(mocks.clipboard.writeText).not.toHaveBeenCalled();
+    expect(mocks.clipboard.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['release', 'paste'])('does not accept paused input without a %s acknowledgement', async (step) => {
+    const input = vi.fn();
+    if (step === 'paste') input.mockResolvedValueOnce(true);
+    await expect(paste(() => true, input)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(input).toHaveBeenCalledTimes(step === 'release' ? 1 : 2);
+    const write = kind === 'text' ? mocks.clipboard.writeText : mocks.clipboard.write;
+    expect(write).toHaveBeenCalledTimes(step === 'release' ? 0 : 1);
+  });
+
+  it('checks the lease after releasing held keys and before writing', async () => {
+    let active = true;
+    let release!: (ok: boolean) => void;
+    const input = vi.fn(() => new Promise<boolean>((resolve) => { release = resolve; }));
+    const done = paste(() => active, input);
+    active = false;
+    release(true);
+    await expect(done).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(input).toHaveBeenCalledOnce();
+    expect(mocks.clipboard.writeText).not.toHaveBeenCalled();
+    expect(mocks.clipboard.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'failure', 'revoked'])('waits for the paste acknowledgement on %s', async (outcome) => {
+    let active = true;
+    let acknowledge!: (ok: boolean) => void;
+    const ack = new Promise<boolean>((resolve) => { acknowledge = resolve; });
+    const input = vi.fn(async () => true).mockReturnValueOnce(Promise.resolve(true)).mockReturnValueOnce(ack);
+    const done = paste(() => active, input);
+    let finished = false;
+    void done.then(() => { finished = true; }, () => { finished = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(input).toHaveBeenCalledTimes(2);
+    expect(finished).toBe(false);
+    active = outcome !== 'revoked';
+    acknowledge(outcome !== 'failure');
+    if (outcome === 'success') await expect(done).resolves.toBeUndefined();
+    else await expect(done).rejects.toThrow(
+      active ? 'DESKTOP_INPUT_UNAVAILABLE' : 'DESKTOP_LEASE_EXPIRED',
+    );
+  });
+});
+
+describe('clipboard write verification', () => {
+  const rich = { text: 'caption', html: '<p>caption</p>', rtf: '{\\rtf1 caption}' };
+  const url = 'https://fixture.invalid/';
+
+  it.each(['html', 'rtf', 'url'])('refuses a sync receipt when %s is lost', async (format) => {
+    if (format === 'html') mocks.clipboard.readHTML.mockReturnValue('');
+    if (format === 'rtf') mocks.clipboard.readRTF.mockReturnValue('');
+    const input = vi.fn();
+    await expect(
+      transferDesktopClipboardContent('paste', format === 'url' ? { url } : rich, () => true, input, {
+        sync: true,
+        version: '1',
+      }),
+    ).rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(mocks.clipboard.write).toHaveBeenCalledOnce();
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it('does not paste a plain text fallback when a requested rich format disappears', async () => {
+    mocks.clipboard.readHTML.mockReturnValue('');
+    const input = vi.fn().mockResolvedValue(true);
+    await expect(
+      transferDesktopClipboardContent('paste', rich, () => true, input),
+    ).rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(input).toHaveBeenCalledExactlyOnceWith([{ kind: 'release' }]);
+  });
+
+  it('accepts platform-normalized rich data and preserves explicit text over URL', async () => {
+    mocks.clipboard.readHTML.mockReturnValue('<html><p>caption</p></html>');
+    mocks.clipboard.readRTF.mockReturnValue('{\\rtf1\\ansi caption}');
+    const input = vi.fn();
+    await expect(
+      transferDesktopClipboardContent('paste', { ...rich, url }, () => true, input, { sync: true }),
+    ).resolves.toEqual({ version: '1' });
+    expect(mocks.clipboard.write).toHaveBeenCalledWith(rich);
+    expect(input).not.toHaveBeenCalled();
   });
 });

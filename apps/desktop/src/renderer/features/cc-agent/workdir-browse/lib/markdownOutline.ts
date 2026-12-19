@@ -74,7 +74,21 @@ function continueContainers(line: string, containers: ContainerPrefix[]): { rest
   return { rest, depth };
 }
 
+function thematicBreakSuffixLength(text: string): number {
+  let p = text.length - 1;
+  while (p >= 0 && isAsciiSpaceOrTab(text[p])) p--;
+  const marker = text[p];
+  if (marker !== '-' && marker !== '*') return 0;
+  let count = 0;
+  for (; p >= 0; p--) {
+    if (text[p] === marker) count++;
+    else if (!isAsciiSpaceOrTab(text[p])) break;
+  }
+  return count >= 3 ? text.length - p - 1 : 0;
+}
+
 function openContainers(rest: string, containers: ContainerPrefix[]): string {
+  const breakSuffixLength = thematicBreakSuffixLength(rest);
   while (true) {
     const quote = BLOCKQUOTE_PREFIX_RE.exec(rest);
     if (quote) {
@@ -83,7 +97,7 @@ function openContainers(rest: string, containers: ContainerPrefix[]): string {
       continue;
     }
     const list = LIST_MARKER_PREFIX_RE.exec(rest);
-    if (!list || /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(rest)) return rest;
+    if (!list || rest.length <= breakSuffixLength) return rest;
     const marker = list[1];
     const whitespace = list[2];
     const padding = whitespace.length > 4 ? 1 : whitespace.length;

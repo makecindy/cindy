@@ -282,4 +282,39 @@ describe('useAskUserDictation', () => {
     await act(async () => { await hook.result.current.cancel(); });
     hook.unmount();
   });
+
+  it('cancels an already-started ASR run immediately when cancel runs while capture is still pending', async () => {
+    let resolveCapture!: (value: { ok: true; drainPendingChunks: () => void }) => void;
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce((options) => {
+      options.setEngine({ drainBufferedAudio: async () => undefined, stop: async () => undefined } as never);
+      return new Promise((resolve) => { resolveCapture = resolve; });
+    });
+    const cancel = vi.fn(async () => ({ ok: true }));
+    window.electronAPI = {
+      platform: 'darwin',
+      voiceInput: {
+        onEvent: () => () => undefined,
+        getDataSnapshot: () => ({ settings: { playInteractionSound: false, muteSystemAudio: false, refinementEnabled: false, dictionaryEntries: [], language: 'auto', refinementInstructions: '' } }),
+        getHistoryForRefinement: () => [],
+        start: async () => ({ ok: true, runId: 'ask-stalled-run' }),
+        cancel,
+        drainAudioQueue: async () => ({ ok: true }),
+        muteSystemAudio: async () => ({ ok: true }),
+        restoreSystemAudio: async () => ({ ok: true }),
+      },
+    } as unknown as typeof window.electronAPI;
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { expect(hook.result.current.start()).toBe(true); });
+    expect(cancel).not.toHaveBeenCalled();
+
+    await act(async () => { await hook.result.current.cancel(); });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-stalled-run' });
+
+    await act(async () => { resolveCapture({ ok: true, drainPendingChunks: () => undefined }); });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
 });

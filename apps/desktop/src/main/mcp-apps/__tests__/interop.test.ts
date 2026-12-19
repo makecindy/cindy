@@ -131,6 +131,7 @@ async function fixture(
     card = record;
   });
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => (enabled ? config : undefined),
     revisionKey: options.revisionKey,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +16,7 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
 import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
+import { useEffortQuickMenuState } from './useEffortScrubGesture';
 
 export interface ModelGroupQuickEffortConfig {
   label: string;
@@ -40,10 +41,18 @@ export interface ModelGroupsPickerProps {
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
   managedMeta?: ModelGroupSessionBindingView | null;
-  onDetach?(): void | boolean;
+  onDetach?(): void | boolean | Promise<boolean>;
   detachDisabled?: boolean;
   memberPinned?: boolean;
   onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
+  onAttachSourceModel?(selection: ModelGroupSelection, model: {
+    providerId: string;
+    modelId: string;
+    effort?: string;
+    favoriteUid?: string | null;
+    effortChosen?: true;
+    resetToRecommended?: true;
+  }): void;
   onPickMerged?(
     selection: ModelGroupSelection,
     context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
@@ -135,6 +144,7 @@ export function ModelGroupsPickerSection({
   picker,
   query,
   onPicked,
+  detachGeneration,
   variant = 'rail',
   deviceId,
   hideSectionTitle = false,
@@ -145,6 +155,7 @@ export function ModelGroupsPickerSection({
   picker: ModelGroupsPickerProps;
   query: string;
   onPicked(): void;
+  detachGeneration?: RefObject<number>;
   variant?: ModelGroupsPickerVariant;
   deviceId?: string;
   hideSectionTitle?: boolean;
@@ -155,7 +166,7 @@ export function ModelGroupsPickerSection({
   const { t } = useTranslation();
   const selectionInFlight = useRef(false);
   const mountedRef = useRef(true);
-  const [quickEffortOpen, setQuickEffortOpen] = useState<{ rowKey: string; anchor: HTMLElement } | null>(null);
+  const quickEffort = useEffortQuickMenuState<string>((a, b) => a === b);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -186,15 +197,32 @@ export function ModelGroupsPickerSection({
     picker.onManage?.();
     onPicked();
   };
+  const applyChoice = async (
+    run: () => void | boolean | Promise<void | boolean>,
+    pickerGeneration?: RefObject<number>,
+  ) => {
+    if (selectionInFlight.current) return;
+    selectionInFlight.current = true;
+    const generation = pickerGeneration?.current;
+    try {
+      const result = run();
+      const applied = result && typeof result === 'object' ? await result : result;
+      const current = pickerGeneration ? pickerGeneration.current === generation : mountedRef.current;
+      if (applied !== false && current) onPicked();
+    } catch {
+      return;
+    } finally {
+      selectionInFlight.current = false;
+    }
+  };
   const detach = () => {
-    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
-    onPicked();
+    if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach, detachGeneration);
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
   const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;
   useEffect(() => {
-    if (!activeEffortCanOpen) setQuickEffortOpen(null);
-  }, [activeEffortCanOpen]);
+    if (!activeEffortCanOpen) quickEffort.close();
+  }, [activeEffortCanOpen, quickEffort.close]);
   if (searchOnly && groups.length === 0 && !showManagedBanner) return null;
   return (
     <>
@@ -238,7 +266,7 @@ export function ModelGroupsPickerSection({
             const rowKey = `${row.selection.deviceId ?? ''}:${row.selection.id}`;
             const selected = isModelGroupSelected(picker.active, row.selection);
             const showRowQuickEffort = selected && !row.parent && activeEffortCanOpen;
-            const rowQuickOpen = showRowQuickEffort && quickEffortOpen?.rowKey === rowKey;
+            const rowQuickOpen = showRowQuickEffort && quickEffort.isOpen(rowKey);
             const rowSubtitle = showRowQuickEffort ? row.hintWithoutEffort : row.hint;
             const favorite = starEnabled && favorites.includes(row.selection.id);
             const starLabel = favorite
@@ -246,23 +274,8 @@ export function ModelGroupsPickerSection({
               : t('newChat.modelSelector.unified.addFavorite');
             const choose = () => {
               if (selectionInFlight.current) return;
-              setQuickEffortOpen(null);
-              const result = picker.onSelect(row.selection);
-              if (result && typeof result === 'object' && 'then' in result) {
-                selectionInFlight.current = true;
-                void Promise.resolve(result)
-                  .then(
-                    (applied) => {
-                      if (applied !== false && mountedRef.current) onPicked();
-                    },
-                    () => {},
-                  )
-                  .finally(() => {
-                    selectionInFlight.current = false;
-                  });
-                return;
-              }
-              if (result !== false) onPicked();
+              quickEffort.close();
+              void applyChoice(() => picker.onSelect(row.selection));
             };
             return (
               <div
@@ -319,15 +332,28 @@ export function ModelGroupsPickerSection({
                         aria-label={`${t('newChat.modelSelector.effortLabel')} · ${activeEffort.title}`}
                         data-model-group-row-effort
                         disabled={activeEffort.disabled}
+                        effortScrub={{
+                          efforts: activeEffort.efforts,
+                          effort: activeEffort.effort,
+                          recommended: activeEffort.recommended,
+                          canCommitCurrent: activeEffort.canCommitCurrent,
+                          onEffortChange: activeEffort.onEffortChange,
+                          onScrubStart: (element, initialPos) => quickEffort.openForScrub(rowKey, element, initialPos),
+                          onScrubMove: quickEffort.updateScrubPos,
+                          onScrubEnd: (outcome) => quickEffort.endScrub(rowKey, outcome),
+                        }}
                         onClick={(event) => {
                           event.stopPropagation();
-                          const target = event.currentTarget;
-                          setQuickEffortOpen((current) =>
-                            current?.rowKey === rowKey ? null : { rowKey, anchor: target },
-                          );
+                          quickEffort.toggle(rowKey, event.currentTarget);
                         }}
                       >
-                        <span className="truncate">{activeEffort.label}</span>
+                        {({ displayEffort }) => (
+                          <span className="truncate">
+                            {displayEffort !== null && displayEffort !== activeEffort.effort
+                              ? activeEffort.labelOf(displayEffort)
+                              : activeEffort.label}
+                          </span>
+                        )}
                       </RowQuickConfigButton>
                     )}
                   </span>
@@ -352,12 +378,16 @@ export function ModelGroupsPickerSection({
         </div>
         );
       })}
-      {quickEffortOpen && activeEffort && activeEffortCanOpen && (
+      {quickEffort.active && activeEffort && activeEffortCanOpen && (
         <EffortQuickMenuPopover
-          anchor={quickEffortOpen.anchor}
+          anchor={quickEffort.active.element}
           label={`${t('newChat.modelSelector.effortLabel')} · ${activeEffort.title}`}
           className={overlayClassName}
-          onClose={() => setQuickEffortOpen(null)}
+          scrubbing={quickEffort.active.scrubbing}
+          scrubbingRef={quickEffort.scrubbingRef}
+          onClose={() => {
+            if (quickEffort.active) quickEffort.closeIf(quickEffort.active.key);
+          }}
         >
           <EffortQuickMenu
             efforts={activeEffort.efforts}
@@ -374,12 +404,13 @@ export function ModelGroupsPickerSection({
             action={activeEffort.action ? {
               label: activeEffort.action.label,
               onClick: () => {
-                setQuickEffortOpen(null);
+                quickEffort.close();
                 onPicked();
                 activeEffort.action?.onClick();
               },
             } : null}
             disabled={activeEffort.disabled}
+            externalDragChannel={quickEffort.dragChannel}
           />
         </EffortQuickMenuPopover>
       )}

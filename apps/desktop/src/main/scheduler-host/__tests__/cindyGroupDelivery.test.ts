@@ -19,6 +19,7 @@ import {
   scheduledCindyGroupTarget,
 } from '../cindyGroupDelivery';
 import { readGroupRunDeliveries, readGroupScheduleGrant } from '../cindyGroupDeliveryStore';
+import { deliverySummary, saveRunDelivery } from '../feishuDeliveryStore';
 import { FeishuScheduleStorage } from '../feishuScheduleStorage';
 import { DrizzleScheduleStorage as SharedScheduleStorage } from '../storage';
 
@@ -144,6 +145,20 @@ afterEach(async () => {
   await fs.rm(dir, { force: true, recursive: true });
 });
 
+it('keeps the Feishu delivery summary and sleep catch-up note as readable run text', async () => {
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  const row = { id: 'late-run', scheduleId: 'plan-1', status: 'success' as const, firedAt: 1,
+    resultText: '原始结果\n\n' + note };
+  const delivery = { text: 'sent' as const };
+  await saveRunDelivery(row.id, delivery, () => {});
+  const read = vi.spyOn(SharedScheduleStorage.prototype, 'listRuns').mockResolvedValue([row]);
+  try {
+    const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+    const [run] = await storage.listRuns(row.scheduleId);
+    expect(run.resultText).toBe(deliverySummary(delivery) + '\n\n原始结果\n\n' + note);
+  } finally { read.mockRestore(); }
+});
+
 describe('parseBotGroupRouteKey', () => {
   it('parses main group, thread, and access lane keys while ignoring plan/talk lanes', () => {
     expect(parseBotGroupRouteKey(`group:${GROUP_ID}`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
@@ -192,7 +207,7 @@ it('offers only groups with an advertised Cindy sender or a locally eligible com
 describe('scheduled Cindy group delivery', () => {
   it('requires confirmation for an existing bound @Cindy group session, then delivers as assistant after confirm', async () => {
     resolveSessionGroupBinding.mockReturnValue({ groupId: GROUP_ID, sender: 'assistant' });
-    const schedule = baseSchedule();
+    const schedule = baseSchedule({ recurring: false });
     const service = mockService();
 
     const preview = await cindyGroupDeliveryPreview(schedule, () => service);
@@ -205,7 +220,7 @@ describe('scheduled Cindy group delivery', () => {
       async () => schedule,
       () => service,
     );
-    expect(await unconfirmed.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    expect(await unconfirmed.finish('@Chris 每日汇总：剩 9 条')).toEqual({ needsConfirmation: true });
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(readGroupRunDeliveries()('run-unconfirmed')).toEqual({ text: 'CONFIRM' });
 
@@ -220,6 +235,7 @@ describe('scheduled Cindy group delivery', () => {
       () => service,
     );
     expect(await authorized.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    await authorized.finish('@Chris 每日汇总：剩 9 条');
     expect(postScheduledGroupMessage).toHaveBeenCalledTimes(1);
     expect(postScheduledGroupMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -338,7 +354,7 @@ describe('scheduled Cindy group delivery', () => {
       },
     );
     expect(owner).toBeDefined();
-    await owner!(schedule);
+    expect(await owner!(schedule)).toBe('authorized');
     expect(readGroupScheduleGrant(schedule.id)).toBeDefined();
 
     const delivery = await beginScheduledCindyGroupDelivery(

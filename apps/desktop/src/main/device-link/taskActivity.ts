@@ -44,12 +44,17 @@ export function projectHostTaskActivity(
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
+  const waitingCount = candidates.filter((row) => row.phase === 'needs-interaction').length;
+  const unreadCount = candidates.filter((row) => row.phase === 'completed' || row.phase === 'error').length;
+  const runningCount = candidates.filter((row) => row.phase === 'running').length;
+  const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
+    ? candidates.find((row) => row.phase === 'running')
+    : undefined;
   return {
     schemaVersion: 1 as const,
-    waitingCount: candidates.filter((row) => row.phase === 'needs-interaction').length,
-    unreadCount: candidates.filter((row) => row.phase === 'completed' || row.phase === 'error')
-      .length,
-    runningCount: candidates.filter((row) => row.phase === 'running').length,
+    waitingCount,
+    unreadCount,
+    runningCount,
     selected: first
       ? {
           sessionId: first.sessionId,
@@ -58,6 +63,15 @@ export function projectHostTaskActivity(
           ...(companion ? { companion } : {}),
         }
       : null,
+    ...(ongoingRow
+      ? {
+          ongoingSelected: {
+            sessionId: ongoingRow.sessionId,
+            title: [...ongoingRow.title].slice(0, 100).join(''),
+            status: 'running' as const,
+          },
+        }
+      : {}),
   };
 }
 
@@ -76,7 +90,12 @@ function hostTaskActivityCompanion(
   };
 }
 
-export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
+const PUSH_UPDATE_SPACING_MS = 2_500;
+
+export function createTaskActivityPublisher(
+  send: (signal: AbortSignal) => Promise<void>,
+  lastUploadAt?: () => number | undefined,
+) {
   let active = false;
   let disposed = false;
   let request: AbortController | undefined;
@@ -104,10 +123,12 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
   const schedule = () => {
     if (!active || disposed) return;
     pending = true;
-    if (!request && !timer)
-      timer = setTimeout(() => {
-        void flush();
-      }, 1_000);
+    if (request || timer) return;
+    const uploaded = lastUploadAt?.();
+    const elapsed = uploaded === undefined ? Infinity : Math.max(0, Date.now() - uploaded);
+    timer = setTimeout(() => {
+      void flush();
+    }, Math.max(1_000, PUSH_UPDATE_SPACING_MS - elapsed));
   };
   const setOnline = (online: boolean) => {
     generation += 1;

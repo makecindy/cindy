@@ -58,6 +58,14 @@ function hasNonZeroSample(pcm: ArrayBuffer): boolean {
   return new Int16Array(pcm).some((sample) => sample !== 0);
 }
 
+function isStartCancelledError(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { name?: unknown }).name === 'VoiceInputStartCancelledError'
+  );
+}
+
 function message(label: string, text: string): string {
   return label ? `${label} ${text}` : text;
 }
@@ -187,8 +195,8 @@ export async function startVoiceInputCaptureSession(
       return { ok: false, cancelled: true, error: options.formatStartError(error) };
     }
     if (!options.isCurrentEngine || options.isCurrentEngine(engine)) options.setEngine(null);
-    if (isPowerReleaseCancellation(error)) {
-      log.debug(message(options.label, 'microphone start cancelled by power release'));
+    if (isPowerReleaseCancellation(error) || isStartCancelledError(error)) {
+      log.debug(message(options.label, 'microphone start cancelled'));
       return {
         ok: false,
         cancelled: true,

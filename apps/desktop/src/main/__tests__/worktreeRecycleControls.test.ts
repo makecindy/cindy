@@ -51,13 +51,15 @@ describe('local worktree recycle controls', () => {
     expect(state.record!.retryPolicy!.state).toBe('paused');
     expect(wake).not.toHaveBeenCalled();
   });
-  it('surfaces unmerged-conflict, submodule-unsupported and missing Git data pauses with dedicated reasons', async () => {
+  it('surfaces unmerged-conflict, submodule-unsupported, missing Git data, and git-locked pauses with dedicated reasons', async () => {
     state.record!.reason = 'unmerged-conflict';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'conflict' }]);
     state.record!.reason = 'submodule-unsupported';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'submodule' }]);
     state.record!.reason = 'git-metadata-missing';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'missing' }]);
+    state.record!.reason = 'git-locked';
+    expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'locked' }]);
   });
   it('does not modify a replacement generation or a completed recovery', async () => {
     state.registeredGeneration = 'g2';

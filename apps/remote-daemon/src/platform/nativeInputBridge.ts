@@ -4,11 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput } from '@cindy/device-link';
+import { WindowsEditableClick as NativeEditableClick, type WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
 
 const MAX_INPUT_QUEUE_BYTES = 32_768;
+const INPUT_START_TIMEOUT_MS = 8_000;
 const INPUT_ACK_TIMEOUT_MS = 10_000;
 const INPUT_HEARTBEAT_MS = 2_000;
 const INPUT_RELEASE_TIMEOUT_MS = 1_500;
@@ -54,12 +56,15 @@ export function resolveNativeInputBinary(
 
 export interface NativeInputBridgeOptions {
   binaryPath?: string;
+  reportEditableFailure?: WindowsEditableFailure;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   serveArgs?: string[];
   resolveServeArgs?: (display: NativeInputDisplayBounds) => string[] | null;
   resolveCheckArgs?: () => string[] | null;
   coordinateMode?: 'screen-points' | 'normalized';
+  startTimeoutMs?: number;
+  ackTimeoutMs?: number;
   mapNormalizedPoint?: (
     display: NativeInputDisplayBounds,
     x: number,
@@ -69,6 +74,7 @@ export interface NativeInputBridgeOptions {
 }
 
 export class NativeInputBridge {
+  readonly editableClick: NativeEditableClick;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
@@ -76,6 +82,8 @@ export class NativeInputBridge {
   private readonly resolveServeArgs?: NativeInputBridgeOptions['resolveServeArgs'];
   private readonly resolveCheckArgs?: NativeInputBridgeOptions['resolveCheckArgs'];
   private readonly coordinateMode: 'screen-points' | 'normalized';
+  private readonly startTimeoutMs: number;
+  private readonly ackTimeoutMs: number;
   private readonly mapNormalizedPoint?: NativeInputBridgeOptions['mapNormalizedPoint'];
   private readonly resolveDisplay: NativeInputBridgeOptions['resolveDisplay'];
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -84,18 +92,31 @@ export class NativeInputBridge {
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
-  private acknowledge: ((err?: Error) => void) | null = null;
+  private acknowledge: ((err?: Error, clickEligible?: boolean) => void) | null = null;
+  private cancelStart: ((err: Error) => void) | null = null;
+  private failActive: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: NativeInputBridgeOptions) {
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.explicitBinaryPath = options.binaryPath;
+    this.editableClick = new NativeEditableClick(
+      async () => this.getBinaryPath(),
+      this.platform === 'darwin' ? async (bin, args) => {
+        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128 });
+        return stdout.trim();
+      } : undefined,
+      undefined,
+      options.reportEditableFailure,
+    );
     this.serveArgs = options.serveArgs ? [...options.serveArgs] : [];
     this.resolveServeArgs = options.resolveServeArgs;
     this.resolveCheckArgs = options.resolveCheckArgs;
     this.coordinateMode =
       options.coordinateMode ?? (this.platform === 'linux' ? 'normalized' : 'screen-points');
+    this.startTimeoutMs = options.startTimeoutMs ?? INPUT_START_TIMEOUT_MS;
+    this.ackTimeoutMs = options.ackTimeoutMs ?? INPUT_ACK_TIMEOUT_MS;
     this.mapNormalizedPoint = options.mapNormalizedPoint;
     this.resolveDisplay = options.resolveDisplay;
   }
@@ -114,7 +135,7 @@ export class NativeInputBridge {
     const checkArgs = this.resolveCheckArgs
       ? this.resolveCheckArgs()
       : this.platform === 'darwin'
-        ? ['--check']
+        ? ['--check', '--post-events']
         : null;
     if (!checkArgs) return false;
     try {
@@ -156,7 +177,10 @@ export class NativeInputBridge {
         signal,
       }));
     } catch (err) {
-      stdout = String((err as { stdout?: unknown }).stdout ?? '');
+      if (this.platform !== 'win32') stdout = String((err as { stdout?: unknown }).stdout ?? '');
+    }
+    if (this.platform === 'win32' && (signal.aborted || !isCurrent())) {
+      throw new Error('DESKTOP_LEASE_EXPIRED');
     }
     if (stdout.trim() !== 'locked') {
       throw new Error('DESKTOP_LOCK_FAILED');
@@ -183,21 +207,46 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    const child = spawn(bin, spawnArgs, {
+    const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
+    const reportDesktop = this.platform === 'win32' && checkClicks;
+    const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
       windowsHide: true,
     });
     this.child = child;
+    let started = false;
     const fail = () => {
       if (this.generation !== generation || this.child !== child) return;
       this.stop();
-      onFailure?.();
+      if (started) onFailure?.();
     };
-    child.stdin.on('error', fail);
-
     let buf = '';
     let seenReady = false;
+    let settleStart: ((err?: Error) => void) | null = null;
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')),
+        this.startTimeoutMs,
+      );
+      timer.unref?.();
+      const finish = (err?: Error) => {
+        if (!settleStart) return;
+        settleStart = null;
+        clearTimeout(timer);
+        if (this.cancelStart === finish) this.cancelStart = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      settleStart = finish;
+      this.cancelStart = finish;
+    });
+    const handleFailure = () => {
+      if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+      else fail();
+    };
+    child.stdin.on('error', handleFailure);
+
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       if (this.generation !== generation || this.child !== child) return;
@@ -206,21 +255,55 @@ export class NativeInputBridge {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (!seenReady && line === 'ready') {
+        if (!seenReady) {
           seenReady = true;
-          continue;
+          if (line === 'ready') {
+            settleStart?.();
+            continue;
+          }
+          const permissionError = new Error(
+            this.platform === 'win32'
+              ? 'DESKTOP_INPUT_UNAVAILABLE'
+              : 'DESKTOP_ACCESSIBILITY_REQUIRED',
+          );
+          if (settleStart) settleStart(permissionError);
+          else fail();
+          return;
         }
         const ack = this.acknowledge;
-        if (!ack) continue;
-        this.acknowledge = null;
-        if (line === 'ok') ack();
-        else ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        const normalDesktop = reportDesktop && line === 'ok normal-desktop';
+        if (line === 'ok' || normalDesktop) {
+          if (ack) {
+            this.acknowledge = null;
+            ack(undefined, normalDesktop || (this.platform === 'darwin' && checkClicks));
+          }
+          continue;
+        }
+        if (ack) {
+          this.acknowledge = null;
+          ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        }
+        fail();
+        return;
       }
     });
     child.stderr.resume();
-    child.on('error', fail);
-    child.on('exit', fail);
+    child.on('error', handleFailure);
+    child.on('exit', handleFailure);
 
+    try {
+      await ready;
+      if (this.generation !== generation || this.child !== child) {
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
+    } catch (error) {
+      if (this.generation !== generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      this.stop();
+      throw error;
+    }
+
+    started = true;
+    this.failActive = fail;
     this.heartbeatTimer = setInterval(() => {
       if (this.generation !== generation || this.child !== child) return;
       if (this.queuedBytes > 0) return;
@@ -260,14 +343,21 @@ export class NativeInputBridge {
             y: Math.round(display.y + clampedY * spanY),
           });
         }
+      } else if (ev.kind === 'text' && this.platform === 'win32') {
+        mapped.push({ ...ev, text: ev.text.toWellFormed() });
       } else {
         mapped.push(ev);
       }
     }
 
+    let eligible = false;
+    if (this.platform === 'win32' || this.platform === 'darwin') {
+      this.editableClick.record(display.id, events, mapped, () => eligible);
+    }
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_INPUT_QUEUE_BYTES) {
+      this.failActive?.();
       return Promise.resolve(false);
     }
     this.queuedBytes += bytes;
@@ -288,10 +378,11 @@ export class NativeInputBridge {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(
             () => finish(new Error('DESKTOP_INPUT_TIMEOUT')),
-            INPUT_ACK_TIMEOUT_MS,
+            this.ackTimeoutMs,
           );
           timer.unref?.();
-          const finish = (err?: Error) => {
+          const finish = (err?: Error, clickEligible = false) => {
+            eligible = !err && clickEligible;
             clearTimeout(timer);
             if (this.acknowledge === finish) this.acknowledge = null;
             if (err) reject(err);
@@ -309,7 +400,10 @@ export class NativeInputBridge {
     };
 
     return run()
-      .catch(() => false)
+      .catch(() => {
+        if (generation === this.generation && this.child === child) this.failActive?.();
+        return false;
+      })
       .finally(() => {
         if (generation === this.generation) {
           this.queuedBytes = Math.max(0, this.queuedBytes - bytes);
@@ -323,14 +417,19 @@ export class NativeInputBridge {
   }
 
   stop(): void {
+    this.editableClick.reset();
     this.generation += 1;
     this.activeDisplay = null;
     this.queuedBytes = 0;
     this.writing = Promise.resolve();
+    this.failActive = null;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    const cancelStart = this.cancelStart;
+    this.cancelStart = null;
+    cancelStart?.(new Error('DESKTOP_LEASE_EXPIRED'));
     const ack = this.acknowledge;
     this.acknowledge = null;
     ack?.(new Error('DESKTOP_LEASE_EXPIRED'));

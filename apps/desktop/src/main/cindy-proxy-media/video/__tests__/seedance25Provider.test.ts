@@ -20,9 +20,18 @@ function makeProvider(fakeFetch: typeof fetch) {
   });
 }
 
+interface SeedanceSubmitBody {
+  model: string;
+  content: Array<Record<string, unknown>>;
+  duration: number;
+  resolution: string;
+  ratio: string;
+  generate_audio?: boolean;
+}
+
 function makeSubmitMock(): {
   fetchMock: typeof fetch;
-  bodyOf: (i?: number) => { model: string; content: Array<Record<string, unknown>>; generate_audio?: boolean };
+  bodyOf: (i?: number) => SeedanceSubmitBody;
 } {
   const calls: RequestInit[] = [];
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -35,10 +44,10 @@ function makeSubmitMock(): {
   };
 }
 
-async function promptTextOf(req: VideoGenerationRequest): Promise<string> {
+async function submitBodyOf(req: VideoGenerationRequest): Promise<SeedanceSubmitBody> {
   const { fetchMock, bodyOf } = makeSubmitMock();
-  await makeProvider(fetchMock).submit(req, 'bytedance/seedance-2.5');
-  return bodyOf().content[0].text as string;
+  await makeProvider(fetchMock).submit(req, ALIAS);
+  return bodyOf();
 }
 
 describe('seedance 2.5 · capabilities', () => {
@@ -103,88 +112,48 @@ describe('seedance 2.5 · submit body shape', () => {
     expect(JSON.parse(calls[0].init.body as string).model).toBe(MODEL);
   });
 
-  it('**不写 --fps**:方舟弱校验后缀白名单里没有 fps 这一项', async () => {
-    const text = await promptTextOf({
-      prompt: '一只猫打哈欠',
-      duration: 6,
-      resolution: '720p',
-      fps: 24,
-    });
-    expect(text).not.toContain('--fps');
-    expect(text).toBe('一只猫打哈欠 --duration 6 --resolution 720p');
-  });
-
-  it('省略 ratio → 回落 adaptive → 不写 --ratio(这是 adaptive 唯一的到达路径)', async () => {
-    const omitted = await promptTextOf({ prompt: 'p', duration: 5, resolution: '720p' });
-    expect(omitted).not.toContain('--ratio');
-    expect(omitted).toBe('p --duration 5 --resolution 720p');
-  });
-
-  it('provider 内部收到 adaptive 也不写 --ratio(defaults 之外没别的来路,兜底同形)', async () => {
-    const explicit = await promptTextOf({
-      prompt: 'p',
+  it.each([{}, { ratio: 'adaptive' }])('显式发送默认时长、分辨率和 adaptive 画幅 %j', async params => {
+    expect(await submitBodyOf({ prompt: '一只猫打哈欠', fps: 24, ...params })).toEqual({
+      model: MODEL,
+      content: [{ type: 'text', text: '一只猫打哈欠' }],
       duration: 5,
       resolution: '720p',
       ratio: 'adaptive',
     });
-    expect(explicit).not.toContain('--ratio');
-    expect(explicit).toBe('p --duration 5 --resolution 720p');
   });
 
-  it('给了具体画幅就原样透传 —— 文生视频', async () => {
-    const text = await promptTextOf({
-      prompt: 'p',
-      duration: 5,
-      resolution: '720p',
-      ratio: '16:9',
-    });
-    expect(text).toBe('p --duration 5 --resolution 720p --ratio 16:9');
+  it('文生视频保留显式画幅、分辨率和时长', async () => {
+    expect(await submitBodyOf({ prompt: 'p', duration: 4, resolution: '1080p', ratio: '16:9' }))
+      .toMatchObject({ duration: 4, resolution: '1080p', ratio: '16:9' });
   });
 
-  it('给了具体画幅就原样透传 —— 首帧/首尾帧场景**照样不拦**(passthrough,由上游裁决)', async () => {
+  it('首帧或首尾帧场景保留显式画幅，由上游校验', async () => {
     for (const images of [
       ['data:image/png;base64,ONE'],
       ['data:image/png;base64,ONE', 'data:image/png;base64,TWO'],
     ]) {
-      const text = await promptTextOf({
-        prompt: 'p',
-        duration: 5,
-        resolution: '720p',
-        ratio: '9:16',
-        images,
-      });
-      expect(text, `images=${images.length}`).toContain('--ratio 9:16');
+      const body = await submitBodyOf({ prompt: 'p', ratio: '9:16', images });
+      expect(body.ratio, `images=${images.length}`).toBe('9:16');
     }
   });
 
-  it('给了具体画幅就原样透传 —— reference_image 模式', async () => {
-    const text = await promptTextOf({
+  it('参考图场景保留显式画幅', async () => {
+    const body = await submitBodyOf({
       prompt: '[图片1] 的猫',
-      duration: 5,
-      resolution: '720p',
       ratio: '4:3',
       refMode: 'reference_image',
       images: ['data:image/png;base64,ONE'],
     });
-    expect(text).toContain('--ratio 4:3');
+    expect(body.ratio).toBe('4:3');
   });
 
-  it('时长 30 秒放行,有参考图时同样放行(ratio 的 adaptive 规则不牵连时长)', async () => {
-    const textOnly = await promptTextOf({ prompt: 'p', duration: 30, resolution: '720p' });
-    expect(textOnly).toContain('--duration 30');
-
-    const withImage = await promptTextOf({
+  it('文生和图生都将 30 秒写入顶层 duration', async () => {
+    expect((await submitBodyOf({ prompt: 'p', duration: 30 })).duration).toBe(30);
+    expect((await submitBodyOf({
       prompt: 'p',
       duration: 30,
-      resolution: '720p',
       images: ['data:image/png;base64,ONE'],
-    });
-    expect(withImage).toContain('--duration 30');
-  });
-
-  it('1080p 原样写进后缀串', async () => {
-    const text = await promptTextOf({ prompt: 'p', duration: 4, resolution: '1080p' });
-    expect(text).toBe('p --duration 4 --resolution 1080p');
+    })).duration).toBe(30);
   });
 
   it('音频开关走顶层 generate_audio,三态(不传就不写这个键)', async () => {
@@ -314,7 +283,7 @@ describe('seedance 2.5 · 经执行器端到端', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('不传画面参数 → adaptive 落进请求(不写 --ratio)、回执报 adaptive', async () => {
+  it('不传画面参数 → 请求和回执均使用默认 adaptive', async () => {
     const bodies: string[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
@@ -342,8 +311,12 @@ describe('seedance 2.5 · 经执行器端到端', () => {
       prompt: '雨中的城市',
     });
 
-    const text = JSON.parse(bodies[0]).content[0].text as string;
-    expect(text).toBe('雨中的城市 --duration 5 --resolution 720p');
+    expect(JSON.parse(bodies[0])).toMatchObject({
+      content: [{ type: 'text', text: '雨中的城市' }],
+      duration: 5,
+      resolution: '720p',
+      ratio: 'adaptive',
+    });
     expect(r.modelUsed).toBe(MODEL);
     expect(r.effectiveParams).toMatchObject({
       duration: 5,

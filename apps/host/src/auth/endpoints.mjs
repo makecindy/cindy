@@ -5,16 +5,21 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, websiteUrl?: string, authDesktopCallbackUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string, dingtalkHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
   const file = path.join(dir, region === 'cn' ? 'endpoint.json' : 'endpoint.global.json');
-  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return parseAuthEndpoints(fs.readFileSync(file, 'utf8'), file);
+}
+
+function parseAuthEndpoints(text, file) {
+  const manifest = JSON.parse(text);
   const base = manifest.authApiBaseUrl;
   if (typeof base !== 'string' || !/^https:\/\//.test(base)) {
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
   }
+  const websiteUrl = trustedServiceUrl(manifest.websiteUrl);
   const callback = manifest.authDesktopCallbackUrl;
   const readHookUrl = value => {
     if (typeof value !== 'string' || !value) return undefined;
@@ -29,11 +34,18 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);
   const feishuHookWsUrl = readHookUrl(manifest.feishuHookWsUrl);
   const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
+  const wecomHookWsUrl = readHookUrl(manifest.wecomHookWsUrl);
+  const dingtalkHookWsUrl = readHookUrl(manifest.dingtalkHookWsUrl);
   return {
     authApiBaseUrl: base,
+    ...(websiteUrl ? { websiteUrl } : {}),
+    ...(typeof manifest.cloudInstanceApiBaseUrl === 'string' && manifest.cloudInstanceApiBaseUrl
+      ? { cloudInstanceApiBaseUrl: manifest.cloudInstanceApiBaseUrl } : {}),
     ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
     ...(discordHookWsUrl ? { discordHookWsUrl } : {}),
+    ...(wecomHookWsUrl ? { wecomHookWsUrl } : {}),
+    ...(dingtalkHookWsUrl ? { dingtalkHookWsUrl } : {}),
     ...(typeof manifest.cindySkillHubApiBaseUrl === 'string' && /^https:\/\//.test(manifest.cindySkillHubApiBaseUrl)
       ? { cindySkillHubApiBaseUrl: manifest.cindySkillHubApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.pluginApiBaseUrl === 'string' && /^https:\/\//.test(manifest.pluginApiBaseUrl)
@@ -58,4 +70,35 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),
   };
+}
+
+export function createModelMarketEndpointReader(region, configDir) {
+  let cached;
+  const identity = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  return () => {
+    try {
+      const dir = process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || configDir;
+      const file = path.join(dir, region() === 'cn' ? 'endpoint.json' : 'endpoint.global.json');
+      const key = identity(fs.statSync(file, { bigint: true }));
+      if (cached?.file === file && cached.key === key) return cached.endpoint;
+      const fd = fs.openSync(file, 'r');
+      try {
+        if (identity(fs.fstatSync(fd, { bigint: true })) !== key) return '';
+        const endpoint = parseAuthEndpoints(fs.readFileSync(fd, 'utf8'), file).pluginApiBaseUrl ?? '';
+        if (identity(fs.fstatSync(fd, { bigint: true })) !== key || identity(fs.statSync(file, { bigint: true })) !== key) return '';
+        cached = { file, key, endpoint };
+        return endpoint;
+      } finally { fs.closeSync(fd); }
+    } catch { return ''; }
+  };
+}
+
+export function trustedServiceUrl(value) {
+  if (typeof value !== 'string' || !value.startsWith('https://')) return undefined;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password && !url.search && !url.hash)
+      return url.href.replace(/\/+$/, '');
+  } catch {}
+  return undefined;
 }

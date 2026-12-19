@@ -116,9 +116,9 @@ void mountPage({
       }),
     },
   }),
-  render: () => (
+  render: (ctx) => (
     <div className="p-4">
-      <ComputerUseSection workingDir="/project" />
+      <ComputerUseSection workingDir={ctx.case === 'local-default' ? undefined : '/project'} />
     </div>
   ),
 });

@@ -32,6 +32,9 @@ const MIC_RECOVERY_DEFAULT_DELAY_MS = 300;
 const MIC_HEALTHY_RESET_MS = 10_000;
 const ENTRY_CUE_ECHO_GUARD_MS = 120;
 const ENTRY_CUE_MAX_WAIT_MS = 1_000;
+const LEVEL_FLUSH_INTERVAL_MS = 50;
+const LEVEL_EPSILON = 0.02;
+const LEVEL_SILENCE_FLOOR = 0.01;
 type ExitReason =
   | 'user'
   | 'idle_timeout'
@@ -68,6 +71,12 @@ export class VoiceConversationController {
     exitCountdown: null,
   };
   private listeners = new Set<() => void>();
+  private levelListeners = new Set<() => void>();
+  private currentLevel = 0;
+  private pendingLevel: { value: number; epoch: number; source: 'mic' | 'player' } | null = null;
+  private levelFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastLevelEmitAt = 0;
+  private levelEpoch = 0;
   private epoch = 0;
   private semanticVersion = 0;
   private speechEpoch = 0;
@@ -164,20 +173,86 @@ export class VoiceConversationController {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  private patch(patch: Partial<VoiceSnapshot>): void {
-    if (patch.phase && patch.phase !== this.state.phase) {
-      log.info('phase changed', {
-        callId: this.callId,
-        from: this.state.phase,
-        to: patch.phase,
-        elapsedMs: Date.now() - this.phaseStartedAt,
-        muted: patch.muted ?? this.state.muted,
-      });
-      this.phaseStartedAt = Date.now();
+  getLevel = (): number => this.currentLevel;
+  subscribeLevel = (listener: () => void): (() => void) => {
+    this.levelListeners.add(listener);
+    return () => this.levelListeners.delete(listener);
+  };
+  private notifyLevel(): void {
+    for (const listener of this.levelListeners) listener();
+  }
+  private resetLevel(): void {
+    clearTimeout(this.levelFlushTimer);
+    this.levelFlushTimer = undefined;
+    this.pendingLevel = null;
+    this.lastLevelEmitAt = 0;
+    ++this.levelEpoch;
+    if (this.currentLevel !== 0) {
+      this.currentLevel = 0;
+      this.notifyLevel();
     }
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-    if (Object.keys(patch).some((key) => key !== 'level' && key !== 'exitCountdown'))
+  }
+  private scheduleLevel(raw: number, source: 'mic' | 'player'): void {
+    const clamped = !Number.isFinite(raw) || raw <= LEVEL_SILENCE_FLOOR ? 0 : Math.min(1, raw);
+    this.pendingLevel = { value: clamped, epoch: this.levelEpoch, source };
+    if (this.levelFlushTimer !== undefined) return;
+    const meaningful =
+      clamped === 0
+        ? this.currentLevel !== 0
+        : Math.abs(clamped - this.currentLevel) >= LEVEL_EPSILON;
+    if (!meaningful) {
+      this.pendingLevel = null;
+      return;
+    }
+    const elapsed = Date.now() - this.lastLevelEmitAt;
+    const delay = elapsed >= LEVEL_FLUSH_INTERVAL_MS ? 0 : LEVEL_FLUSH_INTERVAL_MS - elapsed;
+    this.levelFlushTimer = setTimeout(() => this.flushPendingLevel(), delay);
+  }
+  private flushPendingLevel(): void {
+    this.levelFlushTimer = undefined;
+    const pending = this.pendingLevel;
+    this.pendingLevel = null;
+    if (!pending || pending.epoch !== this.levelEpoch) return;
+    if (!this.enabled || !this.callId || this.blocked || this.suspendedForDictation) return;
+    if (
+      pending.source === 'mic' &&
+      (this.state.muted ||
+        this.state.phase === 'speaking' ||
+        this.entryCueEchoGuard ||
+        !this.microphone)
+    ) {
+      return;
+    }
+    if (pending.source === 'player' && (this.state.phase !== 'speaking' || !this.player)) {
+      return;
+    }
+    const meaningful =
+      pending.value === 0
+        ? this.currentLevel !== 0
+        : Math.abs(pending.value - this.currentLevel) >= LEVEL_EPSILON;
+    if (!meaningful) return;
+    this.currentLevel = pending.value;
+    this.lastLevelEmitAt = Date.now();
+    this.notifyLevel();
+  }
+  private patch(patch: Partial<VoiceSnapshot>): void {
+    const keys = Object.keys(patch) as (keyof VoiceSnapshot)[];
+    const changed = keys.some((key) => !Object.is(this.state[key], patch[key]));
+    if (changed) {
+      if (patch.phase && patch.phase !== this.state.phase) {
+        log.info('phase changed', {
+          callId: this.callId,
+          from: this.state.phase,
+          to: patch.phase,
+          elapsedMs: Date.now() - this.phaseStartedAt,
+          muted: patch.muted ?? this.state.muted,
+        });
+        this.phaseStartedAt = Date.now();
+      }
+      this.state = { ...this.state, ...patch };
+      for (const listener of this.listeners) listener();
+    }
+    if (keys.some((key) => key !== 'level' && key !== 'exitCountdown'))
       this.refreshActivity();
   }
 
@@ -395,6 +470,7 @@ export class VoiceConversationController {
     this.micRecoveryAttempts = 0;
     this.micHealthySince = 0;
     this.realtimeReconnecting = false;
+    this.resetLevel();
     this.patch({
       phase: 'connecting',
       callRecord: undefined,
@@ -407,7 +483,7 @@ export class VoiceConversationController {
     const current = () => this.enabled && epoch === this.epoch && !this.blocked;
     try {
       this.player = this.deps.player((level) => {
-        if (current() && this.state.phase === 'speaking') this.patch({ level });
+        if (current() && this.state.phase === 'speaking') this.scheduleLevel(level, 'player');
       });
       await this.teardown;
       if (!current()) return;
@@ -478,6 +554,7 @@ export class VoiceConversationController {
             this.player?.resume();
             if (showReconnecting && !wasVisibleReconnecting) this.deps.playCue?.('disconnect');
           }
+          this.resetLevel();
           this.patch({
             phase: 'listening',
             reconnecting: showReconnecting
@@ -492,6 +569,7 @@ export class VoiceConversationController {
           this.speechCandidate = false;
           this.realtimeThinking = false;
           this.replyPhase = null;
+          this.resetLevel();
           this.patch({
             phase: 'listening',
             reconnecting: null,
@@ -548,7 +626,8 @@ export class VoiceConversationController {
             if (!this.streamManaged) this.player?.pause();
             this.playback?.pause();
             log.info('reply held for possible speech', { callId, pendingInput: this.pendingInput });
-            this.patch({ phase: 'listening', level: 0 });
+            this.resetLevel();
+            this.patch({ phase: 'listening' });
           }
         } else if (event.type === 'speech-idle') {
           this.capturedQuestion = undefined;
@@ -579,7 +658,8 @@ export class VoiceConversationController {
             (this.deps.remoteDeviceId || (!this.state.unsent && !this.queued.length)) ? matchExitIntent(event.text) : null;
           if (intent === 'command') {
             this.speechCandidate = false;
-            this.patch({ transcript: '', level: 0 });
+            this.resetLevel();
+            this.patch({ transcript: '' });
             this.autoEnd('voice_command');
             return;
           }
@@ -588,7 +668,8 @@ export class VoiceConversationController {
             this.player?.pause();
             this.playback?.pause();
             this.beginCountdown('farewell', FAREWELL_COUNTDOWN_MS);
-            this.patch({ transcript: '', level: 0 });
+            this.resetLevel();
+            this.patch({ transcript: '' });
             return;
           }
           if (question.pending || this.deps.isQuestionPending?.()) {
@@ -606,7 +687,8 @@ export class VoiceConversationController {
               characters: event.text.length,
             });
             this.speechCandidate = false;
-            this.patch({ transcript: '', level: 0 });
+            this.resetLevel();
+            this.patch({ transcript: '' });
             this.setReplyPhase(this.replyPhase);
             return;
           }
@@ -766,7 +848,7 @@ export class VoiceConversationController {
         const rms = Math.sqrt(
           samples.reduce((sum, sample) => sum + sample * sample, 0) / Math.max(1, samples.length),
         );
-        this.patch({ level: Math.min(1, rms / 5000) });
+        this.scheduleLevel(Math.min(1, rms / 5000), 'mic');
       }
     });
     try {
@@ -902,6 +984,7 @@ export class VoiceConversationController {
       !this.state.muted;
     if (!isStillLive()) return;
     this.micRecovering = true;
+    this.resetLevel();
     const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
     if (this.microphone === stalledMic) this.microphone = null;
     ++this.captureVersion;
@@ -954,9 +1037,9 @@ export class VoiceConversationController {
 
   private setReplyPhase(phase: typeof this.replyPhase): void {
     this.replyPhase = phase;
+    this.resetLevel();
     this.patch({
       phase: this.speechCandidate || this.deps.isQuestionPending?.() ? 'listening' : (phase ?? 'listening'),
-      level: 0,
     });
   }
 
@@ -1045,12 +1128,13 @@ export class VoiceConversationController {
         : position ? this.deps.api.interrupt(this.callId, position) : this.deps.api.interrupt(this.callId))
         .catch(() => { if (this.streamManaged && epoch === this.epoch) this.fail('connection'); });
     }
+    this.resetLevel();
     if (
       this.state.phase === 'speaking' ||
       this.state.phase === 'preparing' ||
       this.state.phase === 'thinking'
     )
-      this.patch({ phase: 'listening', level: 0 });
+      this.patch({ phase: 'listening' });
     this.refreshActivity();
   }
 
@@ -1182,6 +1266,7 @@ export class VoiceConversationController {
     } else {
       this.player?.pause();
       this.playback?.pause();
+      this.resetLevel();
       this.beginCountdown('semantic', FAREWELL_COUNTDOWN_MS);
     }
   }
@@ -1476,7 +1561,8 @@ export class VoiceConversationController {
       this.speechCandidate = false;
       this.player?.pause();
       this.playback?.pause();
-      this.patch({ level: 0, transcript: '' });
+      this.resetLevel();
+      this.patch({ transcript: '' });
       log.info('voice call suspended for dictation', {
         callId: this.callId,
         muted: this.state.muted,
@@ -1539,6 +1625,7 @@ export class VoiceConversationController {
     this.patch({ microphonePending: true, microphoneError: false });
     if (!unmuting) {
       this.clearEntryCueGuard();
+      this.resetLevel();
       const questionDraft = this.retainQuestionDraft();
       ++this.captureVersion;
       const unsent = [
@@ -1604,6 +1691,7 @@ export class VoiceConversationController {
         ++this.captureVersion;
         const failedMic = this.microphone;
         this.microphone = null;
+        this.resetLevel();
         this.patch({ muted: true, microphoneError: true });
         await Promise.allSettled([failedMic?.stop(), this.deps.api.setInputMuted(callId, true)]);
         log.warn('microphone resume failed', { callId, stage, elapsedMs: Date.now() - startedAt });
@@ -1669,6 +1757,7 @@ export class VoiceConversationController {
 
   private release(): void {
     this.clearEntryCueGuard();
+    this.resetLevel();
     this.suspendedForDictation = false;
     this.remoteMode = null;
     this.remoteSubmitRetainedText = false;
