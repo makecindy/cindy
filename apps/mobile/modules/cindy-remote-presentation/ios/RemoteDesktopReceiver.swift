@@ -155,7 +155,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          let budget = self.seconds("connectMs", 15_000)
+          let fallback = message["directFallbackReady"] as? Bool == true
+          self.deadline(fallback ? min(budget, self.seconds("autoDirectConnectMs", 6_000)) : budget, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }

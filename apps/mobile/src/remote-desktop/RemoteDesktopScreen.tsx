@@ -121,6 +121,7 @@ import {
   desktopStunServers,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
+  selectDesktopAnswerIce,
   type DesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
@@ -954,19 +955,32 @@ export function RemoteDesktopSession({
     owner: string;
     peer: string;
     config: ReturnType<typeof resolveDesktopVideoIceConfig>;
+    resolved?: DesktopVideoIceConfig;
   } | null>(null);
   const prefetchIce = (lease: string, source: "connect" | "display") => {
     if (connectionRouteRef.current === "direct") return;
     const previous = icePrefetch.current;
     if (previous?.owner === lease && previous.peer === deviceId && Date.now() - previous.at < 30_000)
       return;
-    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config: loadIceConfig(source) };
+    const config = loadIceConfig(source);
+    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config };
+    void config.then((resolved) => {
+      if (icePrefetch.current?.config === config) icePrefetch.current.resolved = resolved;
+    }, () => {});
   };
   const viewerMedia = useMemo(
     () =>
       new RemoteDesktopViewerMedia({
         request,
-        send,
+        send: (message) => {
+          const ready = icePrefetch.current;
+          if ("type" in message && message.type === "answer" &&
+            connectionRouteRef.current === "auto" && videoRoute.current === "direct" &&
+            ready?.resolved && ready.peer === deviceId && ready.owner === active.current?.lease &&
+            Date.now() - ready.at < 30_000 && selectDesktopAnswerIce(ready.resolved).hasTurn) {
+            send({ ...message, directFallbackReady: true });
+          } else send(message);
+        },
         loadIce: (attemptId) => {
           const prefetched = icePrefetch.current;
           icePrefetch.current = null;

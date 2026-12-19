@@ -1720,6 +1720,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   setFilePeerStreamTransport(
     (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
     (peer) => agentNetPeerRoute(peer).path,
+    (peer) => agentNetPeerRoute(peer).rttMs,
   );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));

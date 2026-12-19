@@ -195,6 +195,20 @@ struct ReceiverTests {
     peer.answerCallback?(nil); drain(0.06)
     assert(events.count == count && peer.closes == 1)
 
+    for ready in [true, false] {
+      let direct = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true,
+        net: ["autoDirectConnectMs": 30.0, "connectMs": 15_000.0])
+      var timedOut = false
+      direct.emit = { if $0["reason"] as? String == "connect-timeout" { timedOut = true } }
+      direct.receive(message(direct, "iceConfig"))
+      let connection = RTCPeerConnectionFactory.latest!
+      direct.receive(message(direct, "answer", ["sdp": "answer", "directFallbackReady": ready]))
+      connection.answerCallback?(nil)
+      drain(0.1)
+      assert(timedOut == ready)
+      direct.stop()
+    }
+
     let (ice, icePeer) = start()
     var iceEvents: [[String: Any]] = []
     ice.emit = { iceEvents.append($0) }
