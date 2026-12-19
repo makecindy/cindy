@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useSyncExternalStore, type ReactNode } from 'react';
+import { act, useSyncExternalStore, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GestureResponderEvent } from 'react-native';
@@ -35,6 +35,13 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
 }));
 
+const viewport = vi.hoisted(() => ({
+  os: 'ios',
+  screen: { width: 1200, height: 800 },
+  window: { width: 1000, height: 780 },
+  anchor: { x: 780, y: 708, width: 112, height: 30 },
+  overlay: {} as Record<string, number>,
+}));
 const { handlers, frames, durableThumbs } = vi.hoisted(() => ({
   handlers: new Map<string, Record<string, unknown>>(),
   frames: new Map<number, FrameRequestCallback>(),
@@ -45,14 +52,26 @@ vi.mock('expo-router', async () => {
   return { useFocusEffect: (work: () => void | (() => void)) => useEffect(work, [work]) };
 });
 vi.mock('react-native', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useImperativeHandle } = await import('react');
   const view = (tag: string) => (props: Record<string, unknown> & { children?: ReactNode }) => {
+    useImperativeHandle(props.ref as Ref<unknown> | undefined, () => ({
+      measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => {
+        const { x, y, width, height } = viewport.anchor;
+        callback(x, y, width, height);
+      },
+    }));
     if (props.testID) handlers.set(String(props.testID), props);
-    return createElement(tag, { 'data-testid': props.testID, onClick: props.disabled ? undefined : props.onPress }, props.children);
+    if (props.accessibilityViewIsModal) viewport.overlay = Object.assign({}, ...[props.style].flat(4));
+    const wrapper = viewport.os === 'android' && String(props.testID).startsWith('pendingSend.queueMenu.');
+    return createElement(wrapper ? 'div' : tag, { 'data-testid': props.testID, role: wrapper ? 'button' : undefined,
+      onClick: props.disabled ? undefined : props.onPress }, props.children);
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
   return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), TextInput: view('textarea'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
-    Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
+    Platform: { get OS() { return viewport.os; } }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
+    Dimensions: { get: (kind: string) => kind === 'screen' ? viewport.screen : viewport.window },
+    useWindowDimensions: () => viewport.window,
+    Modal: ({ children, visible }: any) => visible ? children : null,
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },
     Easing: { bezier: () => (value: number) => value },
@@ -65,13 +84,14 @@ vi.mock('@react-native-menu/menu', async () => {
     return createElement('div', { 'data-testid': props.testID }, props.children);
   } };
 });
-vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, left: 0, bottom: 0, right: 0 }) }));
+vi.mock('@/session/nativeModalPresentation', () => ({ useNativeSheetPresentation: () => ({}) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
   RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
-  Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
+  Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null, ChevronLeft: () => null, ChevronRight: () => null, Minus: () => null }));
 vi.mock('@/session/SentInlineAtomBody', async () => {
   const { createElement, Fragment } = await import('react');
   return {
@@ -123,6 +143,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   handlers.clear(); frames.clear();
+  viewport.os = 'ios';
+  viewport.screen = { width: 1200, height: 800 };
+  viewport.window = { width: 1000, height: 780 };
+  viewport.anchor = { x: 780, y: 708, width: 112, height: 30 };
+  viewport.overlay = {};
   durableThumbs.clear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.set(++frameId, cb); return frameId; });
@@ -136,12 +161,14 @@ function show(
   viewerDeviceId: string | null = null,
   busy = false,
   onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
+  screenWidth?: number,
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
     onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
     busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
+    screenWidth={screenWidth}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
     renderText={() => <MessageBodyText testID="link" onPress={openLink}>link</MessageBodyText>} />));
@@ -695,6 +722,45 @@ it('keeps cancellation available when a queued message has a stranded edit lock'
   expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['remove']);
   const choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
   act(() => choose({ nativeEvent: { event: 'remove' } }));
+  expect(remove).toHaveBeenCalledExactlyOnceWith('a');
+  expect(edit).not.toHaveBeenCalled();
+  expect(steer).not.toHaveBeenCalled();
+});
+
+it.each([
+  { mode: 'tablet window', nextWindow: { width: 1000, height: 350 }, nextPane: 670, dismisses: true },
+  { mode: 'tablet detail pane', nextWindow: { width: 1000, height: 780 }, nextPane: 460, dismisses: true },
+  { mode: 'phone', nextWindow: { width: 390, height: 620 }, nextPane: 390, dismisses: false },
+])('keeps a stranded queue cancellation reachable after Android $mode resize', ({ nextWindow, nextPane, dismisses }) => {
+  viewport.os = 'android';
+  if (!dismisses) {
+    viewport.screen = { width: 412, height: 892 };
+    viewport.window = { width: 390, height: 780 };
+    viewport.anchor.x = 250;
+  }
+  const presentation = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2,
+    projection: { ...EMPTY_INPUT_PROJECTION, queueEditLocks: ['a'] },
+  });
+  const render = (width: number) => show({ actions: presentation.actions, hint: presentation.hint }, null, null, false, undefined, width);
+  const button = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const click = (id: string) => act(() => button(id)!.click());
+  render(dismisses ? 670 : 390);
+  click('pendingSend.queueMenu.a');
+  expect(button('pullDownMenu.item.remove')).not.toBeNull();
+  expect(button('pullDownMenu.item.edit')).toBeNull();
+  expect(viewport.overlay.bottom).toBe(76);
+  viewport.window = nextWindow;
+  viewport.anchor = { x: 360, y: 242, width: 112, height: 30 };
+  render(nextPane);
+  if (dismisses) {
+    expect(button('pullDownMenu.item.remove'),
+      `old menu bottom offset: ${viewport.overlay.bottom}dp in a ${nextWindow.height}dp window`).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+    click('pendingSend.queueMenu.a');
+  }
+  expect(button('pullDownMenu.item.remove')).not.toBeNull();
+  click('pullDownMenu.item.remove');
   expect(remove).toHaveBeenCalledExactlyOnceWith('a');
   expect(edit).not.toHaveBeenCalled();
   expect(steer).not.toHaveBeenCalled();

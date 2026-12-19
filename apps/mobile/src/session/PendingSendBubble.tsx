@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { humanizeOutboxFailureError } from '@/device-link/remoteStatus';
-import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { ActivityIndicator, Animated, Dimensions, Easing, Platform, Pressable, StyleSheet, useWindowDimensions, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { AttachmentImageRow } from '@/session/AttachmentImageRow';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -640,7 +640,7 @@ export function PendingSendBubble({
           </CompanionFadeIn>
         ) : item.actions && item.phase === 'queued' && statusShown ? (
           <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
-            <QueuedSendMenu item={item} actions={actions} accessibilityLabel={item.source
+            <QueuedSendMenu item={item} actions={actions} screenWidth={screenWidth} accessibilityLabel={item.source
               ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
               : statusLabel} />
           </CompanionFadeIn>
@@ -678,11 +678,16 @@ export function PendingSendBubble({
   );
 }
 
-function QueuedSendMenu({ item, actions, accessibilityLabel }: {
+function QueuedSendMenu({ item, actions, accessibilityLabel, screenWidth }: {
   item: MobilePendingSendItem;
   actions: PendingSendBubbleActions;
   accessibilityLabel: string;
+  screenWidth?: number;
 }) {
+  const window = useWindowDimensions();
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const viewportKey = screen && Math.min(screen.width, screen.height) >= 600
+    ? `${window.width}:${window.height}:${screenWidth ?? ''}` : undefined;
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -723,7 +728,7 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
   if (disabled) return trigger;
   const Menu = usesNativePullDownMenu() ? NativePullDownMenu : AnchoredPullDownMenu;
   return (
-    <Menu actions={choices} testID={`pendingSend.queueMenu.${item.clientId}`}
+    <Menu key={viewportKey} actions={choices} testID={`pendingSend.queueMenu.${item.clientId}`}
       onAction={(id) => {
         if (item.phase !== 'queued' || !choices.some((choice) => choice.id === id && !choice.disabled)) return;
         if (id === 'steer') actions.onSteer(item.clientId);
