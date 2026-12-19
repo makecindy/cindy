@@ -12,7 +12,9 @@ import {
   BOT_GROUP_MAIN_ROTATION_CANDIDATES_SQL,
   compactBotActiveSessionPrefixes,
   rotateOversizedBotGroupMainLanes,
+  type BotActivePrefixCompactionWatermark,
 } from '../botSessionSlimmingCore.js';
+import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from '../../worker/opHandlers/toolResultCompactionTx.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { loadSqliteVec, supportsBundledSqliteVec } from '../../__tests__/sqliteVecTestUtils.js';
 
@@ -104,7 +106,15 @@ describeWithDb('botSessionSlimmingCore', () => {
           [oldAt, oldAt],
         );
 
-        const bigPayload = JSON.stringify({ output: 'x'.repeat(4096) });
+        const bigPayload = JSON.stringify({ output: 'x'.repeat(9 * 1024) });
+        const smallPayload = JSON.stringify({ output: 'small-kept' });
+        const richCardPayload = JSON.stringify({
+          ok: true,
+          xdt_image_url: 'cindy-media://blobs/abc123',
+          xdt_card_id: 'card-42',
+          verboseLog: 'y'.repeat(12 * 1024),
+        });
+        const richUnshrinkablePayload = `xdt_image_url: cindy-media://blobs/raw ${'z'.repeat(9 * 1024)}`;
         for (let i = 1; i <= 5; i += 1) {
           await client.exec(
             `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
@@ -112,6 +122,14 @@ describeWithDb('botSessionSlimmingCore', () => {
             [`old-tr-${i}`, `c-old-tr-${i}`, bigPayload, oldAt + i * 1000],
           );
         }
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES
+             ('old-tr-small', 'c-old-tr-small', 'sess-with-boundary', 'tool_result', ?, ?),
+             ('old-tr-rich-card', 'c-old-tr-rich-card', 'sess-with-boundary', 'tool_result', ?, ?),
+             ('old-tr-rich-raw', 'c-old-tr-rich-raw', 'sess-with-boundary', 'tool_result', ?, ?)`,
+          [smallPayload, oldAt + 6000, richCardPayload, oldAt + 7000, richUnshrinkablePayload, oldAt + 8000],
+        );
         await client.exec(
           `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
            VALUES
@@ -164,7 +182,7 @@ describeWithDb('botSessionSlimmingCore', () => {
           botId: 'bot-a',
           sessionId: 'sess-with-boundary',
           cutoffAt: boundaryAt,
-          compactedRows: 5,
+          compactedRows: 6,
           deletedSubagentTranscriptRows: 4,
           completed: true,
         });
@@ -183,6 +201,12 @@ describeWithDb('botSessionSlimmingCore', () => {
             compactedAt: now,
           });
         }
+        expect(byId.get('old-tr-small')).toBe(smallPayload);
+        const projectedCard = JSON.parse(byId.get('old-tr-rich-card')!) as Record<string, unknown>;
+        expect(projectedCard.xdt_image_url).toBe('cindy-media://blobs/abc123');
+        expect(projectedCard.xdt_card_id).toBe('card-42');
+        expect(Buffer.byteLength(byId.get('old-tr-rich-card')!, 'utf8')).toBeLessThan(Buffer.byteLength(richCardPayload, 'utf8'));
+        expect(byId.get('old-tr-rich-raw')).toBe(richUnshrinkablePayload);
         expect(byId.get('old-user')).toBe('"keep visible"');
         expect(byId.get('recent-tr')).toBe(bigPayload);
         expect(byId.get('post-tr')).toBe(bigPayload);
@@ -365,13 +389,150 @@ describeWithDb('botSessionSlimmingCore', () => {
           const mainPlan = (checkDb.prepare(`EXPLAIN QUERY PLAN ${BOT_GROUP_MAIN_ROTATION_CANDIDATES_SQL}`).all() as Array<{ detail: string }>).map(r => r.detail).join('\n');
           const idlePlan = (checkDb.prepare(`EXPLAIN QUERY PLAN ${BOT_GROUP_IDLE_SUBLANE_CANDIDATES_SQL}`).all(now - 14 * day, 20) as Array<{ detail: string }>).map(r => r.detail).join('\n');
           const prefixPlan = (checkDb.prepare(`EXPLAIN QUERY PLAN ${BOT_ACTIVE_PREFIX_COMPACTION_CANDIDATES_SQL}`).all() as Array<{ detail: string }>).map(r => r.detail).join('\n');
+          const ctePlan = (checkDb.prepare(`EXPLAIN QUERY PLAN ${BOT_CONTEXT_BOUNDARIES_CTE_SQL} SELECT * FROM bot_boundaries`).all() as Array<{ detail: string }>).map(r => r.detail).join('\n');
           expect(mainPlan).not.toMatch(/\bmessages\b/i);
           expect(idlePlan).not.toMatch(/\bmessages\b/i);
           expect(prefixPlan).toMatch(/idx_messages_session_boundary/i);
+          expect(ctePlan).toMatch(/idx_messages_session_boundary/i);
         } finally {
           checkDb.close();
         }
       });
     },
   );
+
+  it('resumes incomplete active prefix compaction across sweeps instead of restarting at row 1', async () => {
+    await withWorkerDb(false, async ({ client }) => {
+      const day = 24 * 60 * 60 * 1000;
+      const now = 30 * day;
+      const boundaryAt = 18 * day;
+      const oldAt = 5 * day;
+      const bigPayload = JSON.stringify({ output: 'x'.repeat(9 * 1024) });
+
+      await client.exec(
+        `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at)
+         VALUES ('sess-long', 'Long Bot', 'active', 'bot', 'cc', 'sdk-long', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at)
+         VALUES ('bot-long', 'Long Bot', 'active', 1, 'sess-long', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at)
+         VALUES ('bsl-long', 'sess-long', 'bot-long', 'canonical', 1, ?)`,
+        [oldAt],
+      );
+      for (let i = 1; i <= 10; i += 1) {
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES (?, ?, 'sess-long', 'user', '"filler"', ?)`,
+          [`filler-${i}`, `c-filler-${i}`, oldAt + i * 1000],
+        );
+      }
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES
+           ('late-tr', 'c-late-tr', 'sess-long', 'tool_result', ?, ?),
+           ('ctx-long', 'c-ctx-long', 'sess-long', 'context_rebuild', '{}', ?)`,
+        [bigPayload, oldAt + 11_000, boundaryAt],
+      );
+
+      const watermarks = new Map<string, BotActivePrefixCompactionWatermark>();
+      const ports = {
+        client,
+        assertCurrent: () => {},
+        closeSession: async () => {},
+        now: () => now,
+        maxCompactionBatchesPerSession: 2,
+        compactionScanBatchSize: 3,
+        compactionRowsBatchSize: 2,
+      };
+
+      const sweep1 = await compactBotActiveSessionPrefixes(ports, watermarks);
+      expect(sweep1[0]).toMatchObject({ compactedRows: 0, batches: 2, completed: false });
+      expect(typeof watermarks.get('sess-long')).toBe('object');
+
+      const sweep2 = await compactBotActiveSessionPrefixes(ports, watermarks);
+      expect(sweep2[0]).toMatchObject({ compactedRows: 1, completed: true });
+      expect(watermarks.get('sess-long')).toBe(boundaryAt);
+
+      const compacted = await client.queryOne<{ content: string }>("SELECT content FROM messages WHERE id = 'late-tr'");
+      expect(JSON.parse(compacted!.content)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+    });
+  });
+
+  it('preserves process media, file links, standalone media refs, and wake cards in the inline worker', async () => {
+    await withWorkerDb(false, async ({ client }) => {
+      const day = 24 * 60 * 60 * 1000;
+      const now = 30 * day;
+      const boundaryAt = 18 * day;
+      const oldAt = 5 * day;
+      const pad = 'y'.repeat(10 * 1024);
+      const hashA = 'a'.repeat(64);
+      const hashB = 'b'.repeat(64);
+      const processMedia = JSON.stringify({
+        ok: true,
+        cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${hashA}.png` }],
+        log: pad,
+      });
+      const fileLink = JSON.stringify({ ok: true, text: `saved xdt-file:///tmp/out.pdf ${pad}` });
+      const standaloneMedia = JSON.stringify({ ok: true, model: `cindy-media://blobs/${hashB}.glb`, log: pad });
+      const wakeCard = JSON.stringify({ ok: true, target_session_id: 's-target', wake_kind: 'notify', log: pad });
+      const projectableImage = JSON.stringify({
+        ok: true,
+        xdt_image_url: `cindy-media://blobs/${hashA}.png`,
+        log: pad,
+      });
+
+      await client.exec(
+        `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at)
+         VALUES ('sess-rich', 'Rich Bot', 'active', 'bot', 'cc', 'sdk-rich', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at)
+         VALUES ('bot-rich', 'Rich Bot', 'active', 1, 'sess-rich', ?, ?)`,
+        [oldAt, now],
+      );
+      await client.exec(
+        `INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at)
+         VALUES ('bsl-rich', 'sess-rich', 'bot-rich', 'canonical', 1, ?)`,
+        [oldAt],
+      );
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES
+           ('tr-pm', 'c-pm', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-file', 'c-file', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-media', 'c-media', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-wake', 'c-wake', 'sess-rich', 'tool_result', ?, ?),
+           ('tr-img', 'c-img', 'sess-rich', 'tool_result', ?, ?),
+           ('ctx-rich', 'c-ctx', 'sess-rich', 'context_rebuild', '{}', ?)`,
+        [processMedia, oldAt + 1000, fileLink, oldAt + 2000, standaloneMedia, oldAt + 3000, wakeCard, oldAt + 4000, projectableImage, oldAt + 5000, boundaryAt],
+      );
+
+      const results = await compactBotActiveSessionPrefixes({
+        client,
+        assertCurrent: () => {},
+        closeSession: async () => {},
+        now: () => now,
+      });
+      expect(results).toHaveLength(1);
+      expect(results[0]?.compactedRows).toBe(1);
+
+      const rows = await client.query<{ id: string; content: string }>(
+        "SELECT id, content FROM messages WHERE session_id = 'sess-rich' AND role = 'tool_result' ORDER BY created_at ASC",
+      );
+      const byId = new Map(rows.map(row => [row.id, row.content]));
+      expect(byId.get('tr-pm')).toBe(processMedia);
+      expect(byId.get('tr-file')).toBe(fileLink);
+      expect(byId.get('tr-media')).toBe(standaloneMedia);
+      expect(byId.get('tr-wake')).toBe(wakeCard);
+      const projected = JSON.parse(byId.get('tr-img')!);
+      expect(projected.xdt_image_url).toBe(`cindy-media://blobs/${hashA}.png`);
+      expect(projected.truncated).toBe(true);
+    });
+  });
 });

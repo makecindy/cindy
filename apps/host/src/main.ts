@@ -6152,7 +6152,8 @@ function startDeviceLink(): void {
           sessionId: id, status, patch: { status, source } });
       },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
-      insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
+      insertHistory: (id, body, fence, expectedClearBoundaryMs) =>
+        insertSessionMessage(id, body, { expectedClearBoundaryMs, assertCommit: fence.assertCurrent }),
     }),
     coordination: {
       listDevices: async () => await deviceLink?.listCompanionDevices() ?? [],
