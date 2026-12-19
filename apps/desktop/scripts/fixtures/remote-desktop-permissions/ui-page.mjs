@@ -84,6 +84,11 @@ export default {
 async function checkPermissionFlow(page, ui) {
   const inline = ui.case === 'settings';
   const dialog = page.getByRole(inline ? 'main' : 'dialog');
+  if (ui.role === 'before') {
+    await page.getByTestId('permission-listed-app').waitFor();
+    await ui.capture('permissions');
+    return;
+  }
   await dialog.getByText(await ui.t('remoteDesktop.standbyIntro')).waitFor();
   const settings = await ui.t('regionScreenshot.permission.openSettings');
   const first =
