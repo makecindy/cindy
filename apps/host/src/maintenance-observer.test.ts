@@ -161,6 +161,49 @@ test('ordinary launcher arms coverage before the first Host runs and cannot reus
   assert.deepEqual(events, ['armed', 'bound', 'running']);
 });
 
+test('only a cold start retires leftover records, for proven and still-pending exits alike, after its Host launched and logging hashes and exit state only', async t => {
+  const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createMaintenanceEvidenceStore(directory, async () => {});
+  const observation = observe();
+  t.after(() => observation.lost());
+  const proven: MaintenanceTarget = { ...first, receipt: { ...first.receipt, receiptId: '0c0a7a8e-52f4-4a4e-9a55-0f3f1f1d2b10', botId: 'companion-proven' } };
+  await registerObservedReceipt(store, observation, first, machine, token);
+  const provenStamp = await registerObservedReceipt(store, observation, proven, machine, token);
+  await store.seal(provenStamp, 'observed');
+  const ledgerFile = join(directory, 'maintenance-generations.json');
+  const before = await fs.readFile(ledgerFile);
+  const retired: unknown[] = [];
+  let failLaunch = true;
+  const spawn = (coldStart: boolean) => createMaintenanceSpawn({
+    store, ownerRoot: directory, hasExited: async () => true, machine, prior: [], ownerGeneration: () => 1,
+    ...(coldStart ? { coldStart: { retired(receipts) { retired.push(...receipts); } } } : {}),
+    async armAtCreatorGate(_command, _args, _opts, obs) {
+      if (failLaunch) throw new Error('profile is busy');
+      return { child: parkedChild(next.pid, obs.observerId, () => {}), tree: { observerId: obs.observerId, rootMember: 0, host: next } };
+    },
+    onObservedHost() {}, waitForEndpointRevocation: async () => true, onBound() { assert.fail('no prior receipt'); },
+  });
+  const context = { profile: directory, inspect: async () => null, timeoutMs: 3000 };
+  await assert.rejects(spawn(false)('/fixture', [], {}, context), /Outstanding/);
+  await assert.rejects(spawn(true)('/fixture', [], {}, context), /profile is busy/);
+  assert.deepEqual(await fs.readFile(ledgerFile), before);
+  assert.deepEqual(retired, []);
+  failLaunch = false;
+  await spawn(true)('/fixture', [], {}, context);
+  assert.deepEqual(
+    (retired as { receipt: string; exit: string }[]).map(entry => entry.exit).sort(),
+    ['observed', 'pending'],
+  );
+  for (const entry of retired) {
+    assert.deepEqual(Object.keys(entry as object).sort(), ['exit', 'receipt']);
+    assert.match((entry as { receipt: string }).receipt, /^[a-f0-9]{64}$/);
+  }
+  const serialized = JSON.stringify(retired);
+  assert.ok(!serialized.includes(root.executablePath) && !serialized.includes(token) && !serialized.includes(first.receipt.receiptId));
+  assert.deepEqual(await store.listObserverReceipts(observation.observerId), []);
+});
+
 test('gaps, a reused birth identity and premature sealing make an observer unusable', async t => {
   const { store, stamp } = await fixture(t);
   for (const event of [

@@ -1,7 +1,16 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import { withWorkspaceMaintenanceLaunch, type WorkspaceMaintenanceCheck } from '../../desktop/src/main/workspace-migration/service.js';
+import {
+  isWorkspaceRegistrarActive,
+  withWorkspaceMaintenanceLaunch,
+  type WorkspaceMaintenanceCheck,
+} from '../../desktop/src/main/workspace-migration/service.js';
 import type { MaintenanceTarget } from './maintenance-restart.js';
-import type { createMaintenanceEvidenceStore, MaintenanceGeneration, MaintenanceMachine } from './maintenance-exit-proof.js';
+import type {
+  createMaintenanceEvidenceStore,
+  MaintenanceColdStart,
+  MaintenanceGeneration,
+  MaintenanceMachine,
+} from './maintenance-exit-proof.js';
 import { launchObservedGeneration, watchObservedExit, type MaintenanceTreePlatform } from './maintenance-observer.js';
 import { claimManagedLaunch, type LaunchContext, type LaunchIdentity } from './maintenance-launch-claim.js';
 import { confirmMaintenanceGate } from './maintenance-release.js';
@@ -27,6 +36,7 @@ export function createMaintenanceSpawn(options: {
   waitForEndpointRevocation: MaintenanceTreePlatform['verifyEndpointRevoked'];
   onObservedHost: (host: MaintenanceTarget['host'], observation: Observation) => void;
   onBound: (bound: BoundReceipt, observation: Observation, retirement: Promise<boolean>) => void;
+  coldStart?: MaintenanceColdStart;
 }) {
   const { store, prior, machine } = options;
   async function launch(command: string, args: readonly string[], spawnOptions: SpawnOptions,
@@ -54,7 +64,11 @@ export function createMaintenanceSpawn(options: {
     await withWorkspaceMaintenanceLaunch(options.ownerRoot, async receipts => {
       for (const receipt of receipts) {
         const bound = prior.find(p => p.target.receipt.receiptId === receipt.id);
-        if (!bound) throw new Error('Missing maintenance handover for persisted receipt');
+        if (!bound) {
+          if (!options.coldStart || await isWorkspaceRegistrarActive(receipt))
+            throw new Error('Missing maintenance handover for persisted receipt');
+          continue;
+        }
         assertRegistrar(bound, receipt);
         await store.requireRegistrar(bound.stamp, receipt.processToken);
       }
@@ -62,7 +76,7 @@ export function createMaintenanceSpawn(options: {
         await store.launchInitial(() => launchObservedGeneration(platform, async (tree, obs) => {
           await record(tree.host);
           options.onObservedHost(tree.host, obs);
-        }));
+        }), options.coldStart);
       } else {
         await store.launchSuccessors(prior, machine, bind => launchObservedGeneration(platform, async (tree, observation) => {
           await record(tree.host);

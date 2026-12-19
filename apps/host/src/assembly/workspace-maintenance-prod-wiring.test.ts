@@ -1265,7 +1265,7 @@ test('real temporary child processes prove controlled exit, endpoint revocation,
   await waitChildExit(rogue);
   const rogueOutcome = JSON.parse(fs.readFileSync(rogueResultFile, 'utf8')) as { ok: boolean; message?: string };
   assert.equal(rogueOutcome.ok, false);
-  assert.match(rogueOutcome.message ?? '', /Missing writer handover/);
+  assert.match(rogueOutcome.message ?? '', /MIGRATION_REQUIRES_MAINTENANCE_PROOF/);
   assert.equal((await workspaceMoveStatus(ownerRoot, 'bot-child')).phase, 'pending');
 
   registrar.send({ type: 'set-turns', count: 0 });
@@ -1293,6 +1293,45 @@ test('real temporary child processes prove controlled exit, endpoint revocation,
   await publishObservedExit(store, oldTarget, machine, oldStamp, observation, {
     verifyEndpointRevoked: () => verifyPortRefused(armed.port),
   });
+
+  const markerBeforeForgery = fs.readFileSync(path.join(ownerRoot, 'workspace-migrations', workspaceJournalFileName('bot-child')));
+  for (const [label, receipt] of [
+    ['account', { ...oldTarget.receipt, ownerId: 'owner-someone-else' }],
+    ['profile', { ...oldTarget.receipt, profileIdentity: `${oldTarget.receipt.profileIdentity}-other` }],
+  ] as const) {
+    const forgedBoundFile = path.join(root, `forged-${label}-bound.json`);
+    const forgedResultFile = path.join(root, `forged-${label}-result.json`);
+    const forgedTarget: MaintenanceTarget = { ...oldTarget, receipt };
+    fs.writeFileSync(forgedBoundFile, JSON.stringify([{ target: forgedTarget, stamp: oldStamp }]), 'utf8');
+    const forged = fork(
+      childScript,
+      [
+        'successor-open',
+        profileDir,
+        ownerId,
+        evidenceDir,
+        machine.machineId,
+        machine.bootId,
+        'none',
+        'workspace',
+        forgedBoundFile,
+        randomUUID(),
+        forgedResultFile,
+      ],
+      { execArgv: childExecArgv(), stdio: ['ignore', 'ignore', 'inherit', 'ipc'] },
+    );
+    children.push(forged);
+    await waitChildExit(forged);
+    const forgedOutcome = JSON.parse(fs.readFileSync(forgedResultFile, 'utf8')) as { ok: boolean; message?: string };
+    assert.equal(forgedOutcome.ok, false, label);
+    assert.match(forgedOutcome.message ?? '', /Wrong writer handover/, label);
+    assert.deepEqual(
+      fs.readFileSync(path.join(ownerRoot, 'workspace-migrations', workspaceJournalFileName('bot-child'))),
+      markerBeforeForgery,
+      label,
+    );
+    assert.equal(fs.existsSync(targetDir), false, label);
+  }
 
   const successorBoundFile = path.join(root, 'successor-ws-bound.json');
   const successorResultFile = path.join(root, 'successor-ws-result.json');

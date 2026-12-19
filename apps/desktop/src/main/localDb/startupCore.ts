@@ -1,7 +1,7 @@
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceCheck } from '../workspace-migration/service.js';
+import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -41,7 +41,7 @@ export interface OpenOwnerDatabaseOptions {
   ownerId: string;
   isPackaged: boolean;
   drizzleDir: string;
-  checkMaintenance?: WorkspaceMaintenanceCheck;
+  checkMaintenance?: WorkspaceMaintenanceStartupCheck;
   sqliteVecExtPath?: string;
   admission?: AdmissionLease;
 }

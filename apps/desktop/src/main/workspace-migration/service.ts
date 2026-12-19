@@ -36,6 +36,7 @@ const processToken = randomUUID();
 const managedTokenPrefix = 'maintenance-v1:';
 type MaintenanceReceiptIdentity = Pick<Receipt, 'id' | 'botId' | 'pid' | 'processIdentity' | 'processToken'>;
 export type WorkspaceMaintenanceCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void>;
+export type WorkspaceMaintenanceStartupCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void | 'unbound'>;
 
 function maintenanceIdentity(r: Receipt): MaintenanceReceiptIdentity {
   return { id: r.id, botId: r.botId, pid: r.pid, processIdentity: r.processIdentity && { ...r.processIdentity }, processToken: r.processToken };
@@ -231,7 +232,7 @@ function isAlive(pid: number): boolean {
   }
 }
 
-async function requesterIsActive(receipt: Receipt): Promise<boolean> {
+async function requesterIsActive(receipt: MaintenanceReceiptIdentity): Promise<boolean> {
   if (receipt.processToken === processToken || receipt.processToken === managedTokenPrefix + processToken) return true;
   if (!isAlive(receipt.pid)) return false;
   if (!receipt.processIdentity) return true;
@@ -503,6 +504,10 @@ export async function withIdleWorkspaceMoves<T>(ownerRoot: string, run: () => Pr
     await assertWorkspaceMovesIdle(ownerRoot);
     return run();
   });
+}
+
+export function isWorkspaceRegistrarActive(receipt: Readonly<MaintenanceReceiptIdentity>): Promise<boolean> {
+  return requesterIsActive(receipt);
 }
 
 export async function withWorkspaceMaintenanceLaunch<T>(
@@ -817,7 +822,7 @@ export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
   isBotDeleted?: (botId: string) => Promise<boolean>,
-  checkMaintenance?: WorkspaceMaintenanceCheck,
+  checkMaintenance?: WorkspaceMaintenanceStartupCheck,
 ): Promise<void> {
   ownerRoot = workspaceOwnerRoot(ownerRoot);
   const directory = path.join(ownerRoot, 'workspace-migrations');
@@ -850,8 +855,10 @@ export async function recoverWorkspaceMovesAtStartup(
       for (const { journal, receipt } of receipts) {
         if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
           && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
-          if (!checkMaintenance) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
-          await checkMaintenance(maintenanceIdentity(receipt));
+          const proof = checkMaintenance ? await checkMaintenance(maintenanceIdentity(receipt)) : 'unbound';
+          if (proof === 'unbound' && receipt.processToken !== managedTokenPrefix + processToken
+            && await requesterIsActive(receipt))
+            throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
         }
         try {
           if (receipt.phase === 'completed') {

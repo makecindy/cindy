@@ -759,6 +759,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   async function buildMaintenanceSpawnForNextGeneration(
     prior: readonly BoundReceipt[],
     spawnTimeoutMs: number,
+    coldStart: boolean,
   ): Promise<{
     nextGeneration: number;
     ownerRoot: string;
@@ -783,6 +784,13 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       hasExited: async (host) => !processStillAlive(host.pid),
       machine,
       prior,
+      ...(coldStart && nextGeneration === 1 ? {
+        coldStart: {
+          retired(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-retired', receipts });
+          },
+        },
+      } : {}),
       async armAtCreatorGate(cmd, argv, spawnOptions, observation) {
         const expectedInstanceId = randomUUID();
         const childToken = randomBytes(32).toString('hex');
@@ -888,7 +896,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     if (disposed) throw new Error('Maintenance supervisor disposed');
     if (activeChild) throw new Error('Maintenance supervisor already has an active Host');
     const spawnTimeoutMs = override?.timeoutMs ?? timeoutMs;
-    const prepared = await buildMaintenanceSpawnForNextGeneration([], spawnTimeoutMs);
+    const prepared = await buildMaintenanceSpawnForNextGeneration([], spawnTimeoutMs, true);
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     const log = path.join(profileDir, 'host-background.log');
     const output = fs.openSync(log, 'a', 0o600);
@@ -976,9 +984,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
 
   async function launchHostWithPrior(
     prior: readonly BoundReceipt[],
+    coldStart = false,
     readinessTimeoutMs = prior.length > 0 ? maintenanceReadinessTimeoutMs : timeoutMs,
   ) {
-    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs);
+    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs, coldStart);
     const ready = await ensureBackgroundHost(
       {
         profile: profileDir,
@@ -1305,7 +1314,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     evidenceDir: canonicalEvidenceDir,
     machine,
     store,
-    startInitialHost: () => launchHostWithPrior([]),
+    startInitialHost: () => launchHostWithPrior([], true),
     spawnInitialHostProcess,
     confirmInitialHostReady,
     waitForResidentShutdown,

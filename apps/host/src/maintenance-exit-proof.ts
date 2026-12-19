@@ -33,6 +33,15 @@ const recordSchema = z.object({
 
 export type MaintenanceGeneration = Readonly<z.infer<typeof stampSchema>>;
 type ExitRecord = z.infer<typeof recordSchema>;
+export interface RetiredMaintenanceReceipt {
+  readonly receipt: string;
+  readonly exit: ExitRecord['exit'];
+}
+
+export interface MaintenanceColdStart {
+  retired(receipts: readonly RetiredMaintenanceReceipt[]): void;
+}
+
 export interface MaintenanceMachine {
   readonly machineId: string;
   readonly bootId: string;
@@ -208,10 +217,18 @@ export function createMaintenanceEvidenceStore(
         if ((await current(stamp)).exit === 'pending') throw new Error('Old process tree still unverified');
       });
     },
-    async launchInitial<T>(launch: () => Promise<T>) {
+    async launchInitial<T>(launch: () => Promise<T>, coldStart?: MaintenanceColdStart) {
       return transaction(async () => {
-        if (Object.keys(await ledger()).length) throw new Error('Outstanding maintenance receipts require handover');
-        return launch();
+        const leftovers = Object.values(await ledger());
+        if (leftovers.length && !coldStart) throw new Error('Outstanding maintenance receipts require handover');
+        const launched = await launch();
+        if (leftovers.length) {
+          const entries = await ledger();
+          for (const record of leftovers) delete entries[record.stamp.receipt];
+          await writeLedger(entries);
+          coldStart!.retired(leftovers.map(record => ({ receipt: record.stamp.receipt, exit: record.exit })));
+        }
+        return launched;
       });
     },
     async launchSuccessors<T>(

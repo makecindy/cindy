@@ -25,7 +25,7 @@ import {
   setCurrentDbClient,
 } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { openOwnerDatabase, OwnerDatabaseError } from '../../../desktop/src/main/localDb/startupCore.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { workspaceMoveStatus } from '../../../desktop/src/main/workspace-migration/service.js';
@@ -674,18 +674,16 @@ test('workspace migration schedule + controlled restart handover + cold-start op
   await f.sealObservedExit();
   const successors = await f.bindSyntheticSuccessor(priorBounds);
 
-  await assert.rejects(
-    () =>
-      openOwnerDatabase({
-        userDataDir: f.profile,
-        ownerId: f.ownerId,
-        isPackaged: false,
-        drizzleDir: layout.drizzleDir,
-        sqliteVecExtPath: layout.sqliteVecPath,
-        admission: f.lease,
-      }),
-    (error: unknown) => error instanceof OwnerDatabaseError && error.code === 'MIGRATE_FAILED',
-  );
+  const reopenedByRegistrar = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: f.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    admission: f.lease,
+  });
+  reopenedByRegistrar.db.close();
+  assert.equal((await workspaceMoveStatus(f.ownerRoot, f.botId)).phase, 'pending');
   assert.equal(fs.lstatSync(f.sourceWorkspace).isSymbolicLink(), false);
 
   const sameProcessWriterCheck = f.handover.createSuccessorWriterCheck((id) => successors.get(id));

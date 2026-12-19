@@ -18,6 +18,7 @@ import {
   type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { treeObserverTargetSupported } from '../agent/wave4/maintenanceTreeObserverExecutableCore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
   createMaintenanceWindowPickerBridge,
@@ -43,6 +44,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 const layout = hostRuntimeLayout();
 const LOCAL_OWNER = LOCAL_PROFILE_DATA_OWNER_ID;
 
+const needsObserver = !treeObserverTargetSupported({ platform: process.platform, arch: process.arch }) && 'requires native process-tree observation';
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
 const slowFsLoader = fileURLToPath(new URL('../loaders/test-slow-fs.ts', import.meta.url));
 const maintenanceLoader = fileURLToPath(
@@ -702,7 +704,7 @@ async function launchUnsupervisedRealHost(options: {
   return { child, exited, endpoint, getLogs: () => logs };
 }
 
-test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses schedule/restart fail-closed, and blocks unverified cold-start markers', { timeout: 240_000 }, async (context) => {
+test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses schedule/restart fail-closed, blocks a cold-start marker while its registrar lives, and runs it once after the registrar exits', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-unsupervised-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -773,17 +775,43 @@ test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses sc
   const second = await launchUnsupervisedRealHost({ t, profileDir, windowSpki: spki });
   const errored = await waitForRuntimeState(profileDir, second.endpoint.instanceId, ['error']);
   assert.equal(errored.runtime?.state, 'error');
-  assert.match(String(errored.runtime?.detail ?? ''), /Missing writer handover/);
+  assert.match(String(errored.runtime?.detail ?? ''), /MIGRATION_REQUIRES_MAINTENANCE_PROOF/);
   assert.deepEqual(fs.readFileSync(markerPath), markerBytes);
   assert.equal(fs.existsSync(plannedTarget), false);
   assert.equal(fs.readFileSync(path.join(sourceWorkspace, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
 
   await requestHostStop(profileDir);
   await second.exited;
+
+  const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await once(gone, 'exit');
+  fs.writeFileSync(markerPath, JSON.stringify({
+    ...marker,
+    pid: gone.pid,
+    processToken: marker.processToken.replace(/:[^:]+$/, ':exited-registrar'),
+  }));
+  const third = await launchUnsupervisedRealHost({ t, profileDir, windowSpki: spki });
+  const ready3 = await waitForRuntimeState(profileDir, third.endpoint.instanceId, ['ready', 'error']);
+  assert.equal(ready3.runtime?.state, 'ready', JSON.stringify(ready3.runtime));
+  assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'completed');
+  assert.equal(fs.readFileSync(path.join(plannedTarget, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
+  assert.equal(fs.lstatSync(sourceWorkspace).isSymbolicLink(), true);
+  fs.writeFileSync(path.join(plannedTarget, 'after-move.txt'), 'kept', 'utf8');
+  const settled = fs.readFileSync(markerPath);
+  await requestHostStop(profileDir);
+  await third.exited;
+
+  const fourth = await launchUnsupervisedRealHost({ t, profileDir, windowSpki: spki });
+  const ready4 = await waitForRuntimeState(profileDir, fourth.endpoint.instanceId, ['ready', 'error']);
+  assert.equal(ready4.runtime?.state, 'ready', JSON.stringify(ready4.runtime));
+  assert.deepEqual(fs.readFileSync(markerPath), settled);
+  assert.equal(fs.readFileSync(path.join(plannedTarget, 'after-move.txt'), 'utf8'), 'kept');
+  await requestHostStop(profileDir);
+  await fourth.exited;
   assertSlowFsPositiveDelay(t, 'unsupervised-real-host');
 });
 
-test('supervised real apps/host/src/main.ts migrates workspace across real successor restart via live #17391 probes', { timeout: 240_000 }, async (context) => {
+test('supervised real apps/host/src/main.ts migrates workspace across real successor restart via live #17391 probes', { skip: needsObserver, timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-ws-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -914,7 +942,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   assertSlowFsPositiveDelay(t, 'supervised-real-host-workspace');
 });
 
-test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-reschedule with the new receipt only and consumes it exactly once', { timeout: 240_000 }, async (context) => {
+test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-reschedule with the new receipt only and consumes it exactly once', { skip: needsObserver, timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-resched-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1090,7 +1118,7 @@ async function scheduleWorkspaceRestartNow(client: Awaited<ReturnType<typeof con
   return picked.body.result!.preview!.target;
 }
 
-test('continuous tree observation holds successor while early detached descendant is alive, seals after exit, and fails closed on timeout or observation gap', { timeout: 180_000 }, async (context) => {
+test('continuous tree observation holds successor while early detached descendant is alive, seals after exit, and fails closed on timeout or observation gap', { skip: needsObserver, timeout: 180_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-descendant-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1309,7 +1337,7 @@ test('continuous tree observation holds successor while early detached descendan
   assertSlowFsPositiveDelay(t, 'continuous-tree-observation');
 });
 
-test('unreadable workspace journal retains handover receipt, retries same handover after restore, and forgets terminal without re-execution', { timeout: 300_000 }, async (context) => {
+test('unreadable workspace journal retains handover receipt, retries same handover after restore, and forgets terminal without re-execution', { skip: needsObserver, timeout: 300_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-ledger-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1427,4 +1455,208 @@ test('unreadable workspace journal retains handover receipt, retries same handov
     'real-host-workspace-data',
   );
   assertSlowFsPositiveDelay(t, 'ledger-retain-and-retry');
+});
+
+test('supervised cold start runs a registered move that never got a controlled restart, exactly once, after next-start scheduling, a refused restart, or a Host crash', { skip: needsObserver, timeout: 600_000 }, async (context) => {
+  for (const scenario of ['next-start', 'refused-restart', 'host-crash'] as const) {
+    await context.test(scenario, async (sub) => {
+      const t = lifoCleanup(sub);
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-cold-')));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const profileDir = path.join(root, 'profile');
+      const targetParent = path.join(root, 'ws-dest-parent');
+      const activityFile = path.join(root, 'maintenance-activity.json');
+      fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
+      await prepareLocalProfileSession(profileDir);
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+
+      const registrarSupervisor = createHostMaintenanceSupervisor({
+        profileDir,
+        ownerId: LOCAL_OWNER,
+        args: controlledChildArgs(),
+        cwd: hostDir,
+        env: buildIsolatedHostEnv(profileDir, { CINDY_TEST_MAINT_ACTIVITY_FILE: activityFile }),
+        windowPublicKeySpki: spki,
+        timeoutMs: 120_000,
+      });
+      t.after(() => registrarSupervisor.dispose());
+      const host1 = await registrarSupervisor.startInitialHost();
+      await waitForRuntimeState(profileDir, host1.instanceId, ['ready']);
+      const botId = `bot-cold-${scenario}`;
+      const sourceWorkspace = seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
+      const client = await connectRealHostClient({
+        t,
+        profileDir,
+        baseUrl: host1.baseUrl,
+        instanceId: host1.instanceId,
+        privateKey,
+        owner: { dataOwnerId: LOCAL_OWNER, ownerGeneration: 1 },
+        pickDialog: async () => ({ canceled: false, filePaths: [targetParent] }),
+      });
+      const picked = await client.invoke<{ selected: boolean; preview?: { grantId: string; target: string } }>(
+        CH_WS_CHOOSE,
+        [botId, false],
+      );
+      assert.equal(picked.status, 200, JSON.stringify(picked.body));
+      const expectedTarget = picked.body.result!.preview!.target;
+      if (scenario === 'refused-restart') fs.writeFileSync(activityFile, JSON.stringify({ terminal: 'busy' }));
+      const scheduled = await client.invoke<{ status: { phase: string } }>(CH_WS_SCHEDULE, [
+        { botId, grantId: picked.body.result!.preview!.grantId, restartNow: scenario === 'refused-restart' },
+      ]);
+      t.diagnostic(`${scenario} schedule reply ${JSON.stringify({ status: scheduled.status, body: scheduled.body })}`);
+      assert.equal(registrarSupervisor.isRestartInFlight(), false);
+      assert.equal(registrarSupervisor.currentHost()?.instanceId, host1.instanceId);
+      const [markerPath] = workspaceJournalFiles(profileDir);
+      assert.ok(markerPath);
+      const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string; processToken: string };
+      assert.equal(marker.phase, 'pending');
+      assert.match(marker.processToken, /^maintenance-v1:/);
+      await client.close();
+
+      if (scenario === 'host-crash') {
+        const crashedPid = registrarSupervisor.currentHost()!.pid;
+        process.kill(crashedPid, 'SIGKILL');
+        assert.equal(await awaitCondition(() => {
+          try {
+            process.kill(crashedPid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        }), true);
+      }
+      await registrarSupervisor.dispose();
+      fs.rmSync(activityFile, { force: true });
+      assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'pending');
+      assert.equal(fs.existsSync(expectedTarget), false);
+
+      async function coldStart() {
+        const retired: Array<{ receipt: string; exit: string }> = [];
+        const supervisor = createHostMaintenanceSupervisor({
+          profileDir,
+          ownerId: LOCAL_OWNER,
+          args: realMainArgs(),
+          cwd: hostDir,
+          env: buildIsolatedHostEnv(profileDir),
+          windowPublicKeySpki: spki,
+          timeoutMs: 120_000,
+          onEvent(event) {
+            if (event.type === 'leftover-receipts-retired') retired.push(...(event.receipts as typeof retired));
+          },
+        });
+        t.after(() => supervisor.dispose());
+        const host = await supervisor.startInitialHost();
+        const status = await waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error']);
+        return { supervisor, status, retired };
+      }
+
+      const second = await coldStart();
+      assert.equal(second.status.runtime?.state, 'ready', JSON.stringify(second.status.runtime));
+      t.diagnostic(`${scenario} retired ${JSON.stringify(second.retired.map(entry => entry.exit))}`);
+      assert.equal(second.retired.length, 1);
+      assert.deepEqual(Object.keys(second.retired[0]!).sort(), ['exit', 'receipt']);
+      assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'completed');
+      assert.equal(fs.readFileSync(path.join(expectedTarget, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
+      assert.equal(fs.lstatSync(sourceWorkspace).isSymbolicLink(), true);
+      fs.writeFileSync(path.join(expectedTarget, 'after-move.txt'), 'kept', 'utf8');
+      const settled = fs.readFileSync(markerPath);
+      await second.supervisor.dispose();
+
+      const third = await coldStart();
+      assert.equal(third.status.runtime?.state, 'ready', JSON.stringify(third.status.runtime));
+      assert.deepEqual(fs.readFileSync(markerPath), settled);
+      assert.equal(fs.readFileSync(path.join(expectedTarget, 'after-move.txt'), 'utf8'), 'kept');
+      assert.deepEqual(third.retired, []);
+      await third.supervisor.dispose();
+    });
+  }
+});
+
+test('a supervised cold start beside an orphaned Host that still holds the profile lease neither retires its pending record nor becomes a second writer', { skip: needsObserver, timeout: 300_000 }, async (context) => {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-orphan-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profileDir = path.join(root, 'profile');
+  const targetParent = path.join(root, 'ws-dest-parent');
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
+  await prepareLocalProfileSession(profileDir);
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+
+  const orphanSupervisor = createHostMaintenanceSupervisor({
+    profileDir,
+    ownerId: LOCAL_OWNER,
+    args: controlledChildArgs(),
+    cwd: hostDir,
+    env: buildIsolatedHostEnv(profileDir),
+    windowPublicKeySpki: spki,
+    timeoutMs: 120_000,
+  });
+  t.after(() => orphanSupervisor.dispose());
+  const orphan = await orphanSupervisor.startInitialHost();
+  await waitForRuntimeState(profileDir, orphan.instanceId, ['ready']);
+  const botId = 'bot-orphan-lease';
+  const sourceWorkspace = seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
+  const client = await connectRealHostClient({
+    t,
+    profileDir,
+    baseUrl: orphan.baseUrl,
+    instanceId: orphan.instanceId,
+    privateKey,
+    owner: { dataOwnerId: LOCAL_OWNER, ownerGeneration: 1 },
+    pickDialog: async () => ({ canceled: false, filePaths: [targetParent] }),
+  });
+  const picked = await client.invoke<{ selected: boolean; preview?: { grantId: string; target: string } }>(
+    CH_WS_CHOOSE,
+    [botId, false],
+  );
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const expectedTarget = picked.body.result!.preview!.target;
+  const scheduled = await client.invoke(CH_WS_SCHEDULE, [
+    { botId, grantId: picked.body.result!.preview!.grantId, restartNow: false },
+  ]);
+  assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
+  await client.close();
+  const observer = orphanSupervisor.currentHost()!.observerId;
+  const leftover = await orphanSupervisor.store.listObserverReceipts(observer);
+  assert.equal(leftover.length, 1);
+  const [markerPath] = workspaceJournalFiles(profileDir);
+  assert.ok(markerPath);
+  const markerBytes = fs.readFileSync(markerPath);
+  const ledgerPath = path.join(orphanSupervisor.evidenceDir, 'maintenance-generations.json');
+  const ledgerBytes = fs.readFileSync(ledgerPath);
+
+  const retired: unknown[] = [];
+  const coldSupervisor = createHostMaintenanceSupervisor({
+    profileDir,
+    ownerId: LOCAL_OWNER,
+    args: realMainArgs(),
+    cwd: hostDir,
+    env: buildIsolatedHostEnv(profileDir),
+    windowPublicKeySpki: spki,
+    timeoutMs: 60_000,
+    onEvent(event) {
+      if (event.type === 'leftover-receipts-retired') retired.push(event);
+    },
+  });
+  t.after(() => coldSupervisor.dispose());
+  const attempt = await coldSupervisor.startInitialHost().then(
+    host => ({ ok: true as const, host }),
+    (error: unknown) => ({ ok: false as const, error: String(error) }),
+  );
+  t.diagnostic(`cold start beside orphan: ${JSON.stringify(attempt)}`);
+  assert.equal(attempt.ok, false, JSON.stringify(attempt));
+  assert.deepEqual(retired, []);
+  assert.equal(readHostEndpoint(profileDir)?.instanceId, orphan.instanceId);
+  assert.equal(coldSupervisor.currentHost(), null);
+  assert.deepEqual(fs.readFileSync(markerPath), markerBytes);
+  assert.deepEqual(fs.readFileSync(ledgerPath), ledgerBytes);
+  assert.equal(fs.existsSync(expectedTarget), false);
+  assert.equal(fs.lstatSync(sourceWorkspace).isDirectory(), true);
+  assert.equal((JSON.parse(markerBytes.toString('utf8')) as { phase: string }).phase, 'pending');
+  await coldSupervisor.dispose();
+  assert.equal(readHostEndpoint(profileDir)?.instanceId, orphan.instanceId);
 });

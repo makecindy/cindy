@@ -110,7 +110,6 @@ describe('offline workspace relocation', () => {
     saved.value.pid = 2147483000;
     saved.value.processToken = saved.value.processToken.replace(/:[^:]+$/, ':previous-process');
     await fs.writeFile(saved.file, JSON.stringify(saved.value));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
     await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
       throw new Error('stale proof');
     })).rejects.toThrow('stale proof');
@@ -124,8 +123,53 @@ describe('offline workspace relocation', () => {
     expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
     const done = await receipt();
     await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
+      throw new Error('stale proof');
+    })).rejects.toThrow('stale proof');
     expect((await receipt()).value.backupRemaining).toBe(true);
+  });
+
+  it('runs a managed receipt that was never handed over through the ordinary startup path once its registrar has exited', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const unbound = vi.fn(async () => 'unbound' as const);
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, unbound);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('pending');
+    const saved = await receipt();
+    const livePeer = { ...saved.value, pid: process.ppid, processToken: saved.value.processToken.replace(/:[^:]+$/, ':live-peer') };
+    await fs.writeFile(saved.file, JSON.stringify(livePeer));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, unbound)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await recoverWorkspaceMovesAtStartup(owner, false, undefined, unbound);
+    expect((await receipt()).value).toEqual(livePeer);
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.writeFile(saved.file, JSON.stringify({ ...livePeer, pid: 2147483000 }));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, unbound);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    await fs.writeFile(path.join(target, 'after-move.txt'), 'kept');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, unbound);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value.phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'after-move.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('recovers an interrupted managed move without a handover the same way as an ordinary receipt in that phase', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const saved = await receipt();
+    await fs.writeFile(saved.file, JSON.stringify({
+      ...saved.value,
+      pid: 2147483000,
+      processToken: saved.value.processToken.replace(/:[^:]+$/, ':crashed-successor'),
+      phase: 'copying',
+    }));
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    const done = await receipt();
+    await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => 'unbound' as const);
+    expect((await receipt()).value.backupRemaining).toBe(false);
   });
 
   it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {

@@ -6,7 +6,10 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readDesktopProcessIdentity } from '../../../../desktop/src/main/desktopProcessIdentity.js';
 import type { OpenOwnerDatabaseOptions } from '../../../../desktop/src/main/localDb/startupCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
+import type {
+  WorkspaceMaintenanceCheck,
+  WorkspaceMaintenanceStartupCheck,
+} from '../../../../desktop/src/main/workspace-migration/service.js';
 import {
   createFixedMaintenanceControl,
   type MaintenanceControlView,
@@ -716,15 +719,14 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   }
 
   function openDatabasePorts(ownerId: string): Pick<OpenOwnerDatabaseOptions, 'checkMaintenance'> {
-    const checkMaintenance: WorkspaceMaintenanceCheck = async (receipt) => {
-      if (!supervised) {
-        throw new Error('Missing writer handover');
-      }
+    const checkMaintenance: WorkspaceMaintenanceStartupCheck = async (receipt) => {
+      if (!supervised?.boundReceipts.some((item) => item.target.receipt.receiptId === receipt.id)) return 'unbound';
       const verified = await resolveVerifiedBoundReceipt(ownerId, receipt.id);
+      if (!verified) throw new Error('Wrong writer handover');
       const checker = createMaintenanceWriterCheck(
         supervised.store,
         supervised.machine,
-        (id) => (verified && verified.target.receipt.receiptId === id ? verified : undefined),
+        (id) => (verified.target.receipt.receiptId === id ? verified : undefined),
       );
       await checker(receipt);
     };
