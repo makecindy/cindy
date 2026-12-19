@@ -69,6 +69,8 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { BotTaskModelMetadata } from '@/features/right-sidebar/plugins/bot-glance/BotTaskModelMetadata';
+import type { Session } from '@/lib/ccAgent.types';
 import {
   evictAllRemoteCapabilities,
   evictDeviceCapabilities,
@@ -238,6 +240,31 @@ afterEach(() => {
 });
 
 describe('remote task model caching and loading avoidance', () => {
+  it('keeps task metadata through a remote catalog refresh only while that device retains its snapshot', async () => {
+    const provider = makeProvider('source', 'Studio', 'model-a', 'Model A');
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ providers: [provider] })
+      .mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+    installElectronApi({ invoke });
+    await prefetchDeviceProviders('dev-studio');
+    const session = { agentKind: 'cc', model: 'model-a', providerId: 'source' } as Session;
+    const detail = (deviceId: string) => <dl><BotTaskModelMetadata session={session} deviceId={deviceId} /></dl>;
+    const view = render(detail('dev-studio'));
+    expect(screen.getByTitle('Model A · Studio')).toBeTruthy();
+
+    act(() => { evictDeviceProviders('dev-studio', { retainDisplaySnapshot: true }); });
+    expect(screen.getByTitle('Model A · Studio')).toBeTruthy();
+    await act(async () => { await prefetchDeviceProviders('dev-studio'); });
+    expect(screen.getByTitle('Model A · Studio')).toBeTruthy();
+    view.rerender(detail('other-device'));
+    expect(screen.getByTitle('model-a')).toBeTruthy();
+    view.rerender(detail('dev-studio'));
+    expect(screen.getByTitle('Model A · Studio')).toBeTruthy();
+    act(() => { evictDeviceProviders('dev-studio'); });
+    expect(screen.getByTitle('model-a')).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('returns cached providers and capabilities synchronously when switching deviceId without a loading flash', async () => {
     const studioProvider = makeProvider('xd', 'XD', 'claude-opus-4-7', 'Claude Opus 4.7');
     const invoke = vi.fn(async (_deviceId: string, channel: string) => {

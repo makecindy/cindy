@@ -10,6 +10,7 @@ import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveScheduleWarning';
 import type { Session } from '@/lib/ccAgent.types';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
@@ -929,6 +930,61 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: null }));
+  });
+
+  it('shows only the selected task’s effective model and explicit source when stepping between tasks', ({ onTestFinished }) => {
+    const effective = { agentKind: 'pi', model: 'model-a', providerId: 'source-a', effort: null, fastMode: false } as const;
+    const next = { ...effective, model: 'queued', providerId: 'source-b' };
+    const first = makeSession({
+      id: 'a', title: 'Task A', agentKind: 'pi', userSendAt: '2026-12-06T09:40:00Z',
+      model: 'baseline', providerId: 'source-b', runtimeEffective: effective,
+      runtimePending: { generation: 2, source: 'agent', profile: next },
+    });
+    const second = makeSession({
+      id: 'b', title: 'Task B', agentKind: 'cc', userSendAt: '2026-12-06T09:30:00Z',
+      model: 'model-b', providerId: 'source-b',
+    });
+    h.sessions = [first, second];
+    const pane = (selectedTaskId: string) => (
+      <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId }} ctx={ctx} active shellVisible />
+    );
+    const view = render(pane('a'));
+    const metadata = () => within(screen.getByTestId('bot-detail-metadata'));
+    expect(metadata().getByTitle('model-a')).toBeTruthy();
+    const longName = 'Model B'.repeat(20);
+    const provider = { connected: true, source: 'builtin', auth: { method: 'none' }, routing: {} } as const;
+    const model = { contextWindow: 200_000, efforts: [], defaultEffort: null };
+    const refresh = beginProvidersRefresh();
+    onTestFinished(invalidateProvidersSnapshot);
+    act(() => {
+      commitProvidersSnapshot(refresh, {
+        dataOwnerId: refresh.owner.dataOwnerId, ownerGeneration: refresh.owner.generation, providerOrder: [],
+        providers: [
+          { ...provider, id: 'source-a', name: 'Source A', agents: ['pi'],
+            models: { pi: [{ ...model, id: 'model-a', name: 'Model A' }] } },
+          { ...provider, id: 'source-b', name: 'Source B', agents: ['claude-code'],
+            models: { 'claude-code': [{ ...model, id: 'model-b', name: longName }] } },
+        ],
+      });
+    });
+    expect(metadata().getByTitle('Model A · Source A').textContent).toBe('Model A·Source A');
+    fireEvent.click(screen.getByLabelText('bots.workspace.nextTask'));
+    expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 'b' }));
+    view.rerender(pane('b'));
+    expect(screen.getByRole('heading', { name: 'Task B' })).toBeTruthy();
+    expect(metadata().getByTitle(`${longName} · Source B`).textContent).toBe(`${longName}·Source B`);
+    expect(metadata().queryByText('Source A')).toBeNull();
+    expect(h.embeddedProps.at(-1)).toMatchObject({ sessionIdProp: 'b', compactToolbar: true });
+
+    h.sessions = [{ ...first, agentDeviceId: 'other-device' }];
+    view.rerender(pane('a'));
+    expect(metadata().getByTitle('model-a').textContent).toBe('model-a');
+    h.sessions = [{ ...first, runtimeEffective: { ...effective, providerId: null } }];
+    view.rerender(pane('a'));
+    expect(metadata().getByTitle('model-a').textContent).toBe('model-a');
+    h.sessions = [{ ...first, runtimeEffective: { ...effective, model: ' ' } }];
+    view.rerender(pane('a'));
+    expect(metadata().queryByText('usageHistory.tasks.col.model')).toBeNull();
   });
 
   it.each(['text', 'list'] as const)('archives and undoes a task in the right-hand %s overview', async (mode) => {
