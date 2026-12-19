@@ -68,6 +68,27 @@ function s(partial: Partial<Session>): Session {
   };
 }
 
+it('computes each project activity once per grouping, preserving status order and refreshing in-place changes', () => {
+  let reads = 0;
+  const rows = [2, 3, 1, 4].map((day) => {
+    const row = s({ id: String(day), workingDir: '/repo', status: day === 4 ? 'archived' : 'active' });
+    let time = new Date(Date.UTC(2026, 0, day)).toISOString();
+    Object.defineProperty(row, 'lastActivityAt', {
+      get: () => { reads++; return time; },
+      set: (next: string) => { time = next; },
+    });
+    return row;
+  });
+  const first = groupSessions(rows).projects[0];
+  expect(first.sessions.map((row) => row.id)).toEqual(['3', '2', '1', '4']);
+  expect(first.latestActivityAt).toBe('2026-01-04T00:00:00.000Z');
+  expect(reads).toBeLessThanOrEqual(rows.length);
+  rows[0].lastActivityAt = '2030-01-01T00:00:00Z';
+  const next = groupSessions(rows).projects[0];
+  expect(next.sessions[0]).toBe(rows[0]);
+  expect(next.latestActivityAt).toBe('2030-01-01T00:00:00Z');
+});
+
 describe('host project alias display', () => {
   it.each([undefined, 'remote-device'])('keeps execution directories under the selected project (%s)', deviceLinkDeviceId => {
     const sessions = [
