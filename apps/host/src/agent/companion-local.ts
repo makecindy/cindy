@@ -108,6 +108,7 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
 export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
   readProfile?(client: DbClient, botId: string): Promise<T>;
+  readBotCreationDraft?: Parameters<typeof createBotProfileWriter>[0]['readBotCreationDraft'];
   queueBotInvitation?(botId: string): void;
   assertCommittedInvitationWritable?: () => void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
@@ -115,6 +116,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
     readProfile: ports.readProfile ?? (async () => undefined),
+    readBotCreationDraft: ports.readBotCreationDraft,
     queueBotInvitation: ports.queueBotInvitation,
     assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
     readBotInvitationLocale: ports.readBotInvitationLocale,

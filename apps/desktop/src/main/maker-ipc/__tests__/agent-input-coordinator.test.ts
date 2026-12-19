@@ -1201,7 +1201,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
-  it('returns pending for a shared ACP input right after enqueue and drops it after restart', async () => {
+  it('returns pending for a shared ACP input and preserves it after restart', async () => {
     const sid = 'shared-plugin-receipt';
     const sqlite = new Database(':memory:');
     sqlite.exec([
@@ -1244,9 +1244,11 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const restarted = createHarness();
       restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
       await restarted.coordinator.ensureQueueRestored(sid);
-      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([
+        expect.objectContaining({ clientId: item.clientId, createOpts: task, sharedTaskAuthor: author }),
+      ]);
       await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([
-        { clientId: item.clientId, state: 'unknown' },
+        { clientId: item.clientId, state: 'pending' },
       ]);
     } finally {
       clearCurrentDbClient();

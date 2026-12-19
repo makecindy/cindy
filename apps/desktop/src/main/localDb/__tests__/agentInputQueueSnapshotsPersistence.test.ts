@@ -354,7 +354,7 @@ describe('agent input queue snapshot durability boundary', () => {
       expect(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get()).toEqual({ payload });
     } finally { sqlite.close(); }
   });
-  it('reports a queued ACP item as pending and drops it from the snapshot when restoring', async () => {
+  it('reports a queued ACP item as pending and preserves it when restoring', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
@@ -370,10 +370,12 @@ describe('agent input queue snapshot durability boundary', () => {
         { clientId: 'acp-client', state: 'pending' },
         { clientId: 'other', state: 'unknown' },
       ]);
-      await expect(loadAgentInputQueueSnapshot(sid)).resolves.toEqual([]);
+      await expect(loadAgentInputQueueSnapshot(sid)).resolves.toEqual([acp]);
       await awaitAgentInputQueueSnapshotPersistence(sid);
-      expect(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(sid)).toBeUndefined();
-      await expect(readInputDeliveryReceipts(sid, ['acp-client'])).resolves.toEqual([{ clientId: 'acp-client', state: 'unknown' }]);
+      expect(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(sid)).toEqual({
+        payload: JSON.stringify([acp]),
+      });
+      await expect(readInputDeliveryReceipts(sid, ['acp-client'])).resolves.toEqual([{ clientId: 'acp-client', state: 'pending' }]);
     } finally { sqlite.close(); }
   });
   it('reports cleared history as removed while preserving later messages and pending inputs', async () => {

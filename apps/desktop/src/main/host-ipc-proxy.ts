@@ -1,4 +1,5 @@
 import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
+import { invokeVaultWindow, type VaultConnection, type VaultWindow } from './vaultWindowCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, nativeWindowPublicKeySpki, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
@@ -13,6 +14,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -113,6 +115,7 @@ interface RegionalLink {
 
 export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
+  captureVaultConnection?(): VaultConnection | undefined;
   captureTrafficWindow?: HostWindowRoles['captureTrafficWindow'];
   markCaptureTrafficRetiring?(document: CallerDocument): Promise<void>;
   awaitCaptureTrafficDocumentRetired?(documentId: string): Promise<void>;
@@ -120,6 +123,11 @@ export interface HostIpcProxy {
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
+  nativeAuthorization?(document: CallerDocument): Promise<{
+    signal: AbortSignal;
+    check(): void;
+    approve(channel: string, request: string, step: string): Promise<void>;
+  }>;
   openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
@@ -377,20 +385,22 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(lease.wireId, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
-  function requireQuotaLease(lease: DocumentLease | undefined, signal: AbortSignal) {
+  function requireOriginalLease(lease: DocumentLease | undefined, signal: AbortSignal) {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
-      throw createIpcError('PERMISSION_DENIED', 'Original quota window expired');
+      throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, quota = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+    callerSignal.throwIfAborted();
+    const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
-    if (quota && old) {
-      requireQuotaLease(old, signal);
+    if (original && old) {
+      requireOriginalLease(old, callerSignal);
       if (old.isCaptureTraffic || old.instance !== instance || old.stream !== stream || !matchesHostIpcOwnerStamp(old.owner, owner))
-        throw createIpcError('PERMISSION_DENIED', 'Quota window changed');
+        throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
-    if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+    if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -416,7 +426,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (rotateCaptureWire && !isCaptureTraffic) {
       throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
     }
-    if (quota && (!binding || isCaptureTraffic)) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
+    if (original && (!binding || isCaptureTraffic)) throw createIpcError('PERMISSION_DENIED', 'Original window required');
     if (isCaptureTraffic) captureWireOpened.add(signal);
     const opened = control(wireId, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
     const openedTicket = isCaptureTraffic
@@ -697,7 +707,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const scope = documentPolicy.documentScope(entry.channel, args);
+    const draftBotCreate = entry.channel === 'local-db:bots:create' &&
+      args[0] != null && typeof args[0] === 'object' && !Array.isArray(args[0]) &&
+      'creationDraftToken' in args[0] &&
+      args[0].creationDraftToken !== undefined && args[0].creationDraftToken !== null && args[0].creationDraftToken !== '';
+    const scope = documentPolicy.documentScope(draftBotCreate ? 'local-db:bots:create:v2' : entry.channel, args);
     const connected = scope === 'connection';
     let stream = connected ? deps.modelConnection?.() : undefined;
     if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
@@ -729,11 +743,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     });
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
-    if (piPreRunHook || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
-      } else if (piPreRunHook) {
+      } else if (piPreRunHook || draftBotCreate) {
         throw unsupported(extended ?? entry);
       } else if (entry.access === 'write') {
         const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
@@ -781,6 +795,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           throw createIpcError('INVALID_PARAMS', 'Profile avatar bytes are invalid');
         }
         trimmed = [{ ...input, avatar: { ...input.avatar, data: Buffer.from(data).toString('base64') } }, ...trimmed.slice(1)];
+      }
+    }
+    if (entry.channel === 'maker:chat-server:manage') {
+      const input = trimmed[0] as { action?: { type?: unknown; avatar?: { type?: unknown; data?: unknown } } } | null;
+      if ((input?.action?.type === 'avatar' || input?.action?.type === 'groupAvatar') && input.action.avatar?.type === 'set') {
+        const { data } = input.action.avatar;
+        if (!(data instanceof Uint8Array) || data.byteLength > PROFILE_AVATAR_MAX_BYTES) {
+          throw createIpcError('INVALID_PARAMS', 'Group avatar bytes are invalid');
+        }
+        trimmed = [{ ...input, action: { ...input.action, avatar: { ...input.action.avatar, data: Buffer.from(data).toString('base64') } } }, ...trimmed.slice(1)];
       }
     }
     const wireArgs = stripWindowMetadata(trimmed).map((value, index) => {
@@ -894,6 +918,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   return {
     captureWindow: deps.windows?.capture,
+    captureVaultConnection() {
+      const generation = connectionGeneration;
+      const stream = deps.modelConnection?.();
+      const owner = { ...deps.readOwner() };
+      if (!stream || !owner.canEnterApp || !owner.dataOwnerId || !matchesHostIpcOwnerStamp(stream.owner, owner)) return;
+      return { owner, current() {
+        const active = deps.readOwner();
+        return generation === connectionGeneration && !stream.signal.aborted && deps.modelConnection?.() === stream &&
+          !deps.isOwnerBoundaryPending?.() && active.canEnterApp && matchesHostIpcOwnerStamp(active, owner);
+      } };
+    },
     captureTrafficWindow: deps.windows?.captureTrafficWindow,
     async markCaptureTrafficRetiring(document) {
       document.signal.throwIfAborted();
@@ -1021,6 +1056,41 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
     },
+    async nativeAuthorization(document) {
+      const owner = { ...deps.readOwner() };
+      const instance = instanceId ?? await attach();
+      const stream = deps.modelConnection?.();
+      if (!owner.canEnterApp || !owner.dataOwnerId || !instance || !stream || stream.signal.aborted ||
+          stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
+        throw createIpcError('PERMISSION_DENIED', 'Original authorization window required');
+      const { binding, ticket } = await openDocument(document.id, document.signal, instance, owner, stream, true);
+      if (!binding || !('signNativeOAuth' in binding) || !binding.signal)
+        throw createIpcError('PERMISSION_DENIED', 'Signed authorization window required');
+      const { signal } = binding;
+      const check = () => {
+        binding.check();
+        const lease = connectedLeases.get(document.id);
+        requireOriginalLease(lease, document.signal);
+        if (!lease || lease.binding !== binding || lease.ticket !== ticket || Date.now() >= (lease.validUntil ?? 0))
+          throw createIpcError('CONNECTION_CANCELLED', 'Authorization window expired');
+      };
+      check();
+      return {
+        signal,
+        check,
+        async approve(channel, request, step) {
+          check();
+          const entry = findHostIpcEntry(channel);
+          if (!entry) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Unknown authorization action');
+          const signed = binding.signNativeOAuth(ticket, channel, request, step);
+          const reply = await attempt(entry, [signed], owner, document, instance);
+          check();
+          if (!reply || typeof reply !== 'object' || !('request' in reply) || reply.request !== request ||
+              !('accepted' in reply) || reply.accepted !== true || Date.now() >= signed.expires)
+            throw createIpcError('PERMISSION_DENIED', 'Authorization was not accepted');
+        },
+      };
+    },
     async openLocalModeWindow(document) {
       const owner = deps.readOwner();
       if (!owner.dataOwnerId) return null;
@@ -1065,7 +1135,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const { binding } = await openDocument(id, signal, stream.instance, before.owner, stream, true);
         if (!binding?.signal || binding.senderId === undefined) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
         const check = () => {
-          requireQuotaLease(connectedLeases.get(id), signal);
+          requireOriginalLease(connectedLeases.get(id), signal);
           binding.check();
         };
         return invokeQuotaProxy({
@@ -1206,9 +1276,11 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureTrafficWindow' | 'captureShareGrantScope'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureTrafficWindow' | 'captureShareGrantScope' | 'captureVaultConnection'>;
+  readonly vault?: () => VaultWindow | undefined;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly nativeControls?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
@@ -1289,6 +1361,7 @@ export function registerHostIpcProxies(input: {
   const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
+    if (input.nativeControls?.includes(entry)) continue;
     const admit = input.admit[entry.sender];
     if (entry.ipcKind === 'event') {
       input.ipcMain.removeAllListeners?.(entry.channel);
@@ -1346,6 +1419,10 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'safe-storage-store' || entry.channel === 'safe-storage-remove') {
+        return invokeVaultWindow(input.vault?.(), event, document, input.proxy.captureVaultConnection?.(),
+          entry.channel, args, intent => input.proxy.invoke(entry, [intent], document));
+      }
       if (entry.channel === 'cindy-files:open') {
         return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
           ticket => input.proxy.invoke(entry, [{ ticket }], document));
@@ -1363,6 +1440,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'maker:provider:import:file' || entry.channel === 'maker:provider:import:confirm') {
         return invokeProviderImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'ghosts:card:action') {
+        return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
