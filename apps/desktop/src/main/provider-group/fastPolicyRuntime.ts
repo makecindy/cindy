@@ -1,3 +1,4 @@
+import { guardProviderTask, runDesktopProviderWork } from './writeBarrierCore.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps, providerShareGuestPeer } from '@cindy/device-link';
 import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import { supportsSubscriptionFastPolicy } from '@cindy/model-providers';
@@ -118,7 +119,9 @@ async function send(
   return true;
 }
 
-export async function groupFastPolicyForGrant(group: string): Promise<RemoteAgentFastPolicy | undefined> {
+export const groupFastPolicyForGrant = guardProviderTask(groupFastPolicyForGrantWork);
+
+async function groupFastPolicyForGrantWork(group: string): Promise<RemoteAgentFastPolicy | undefined> {
   if (!eligible(group)) return undefined;
   const assertCurrent = captureProviderManagementScope();
   let policy;
@@ -128,7 +131,9 @@ export async function groupFastPolicyForGrant(group: string): Promise<RemoteAgen
   return { group, revision: policy.revision, allowFast: policy.allowFast };
 }
 
-export async function receiveGroupFastPolicy(
+export const receiveGroupFastPolicy = guardProviderTask(receiveGroupFastPolicyWork);
+
+async function receiveGroupFastPolicyWork(
   origin: string,
   command: RemoteAgentFastPolicy,
 ): Promise<unknown> {
@@ -161,7 +166,9 @@ export async function receiveGroupFastPolicy(
   return { revision: result.revision, allowFast: result.allowFast };
 }
 
-export async function bindLocalHostedGroupFastPolicy(
+export const bindLocalHostedGroupFastPolicy = guardProviderTask(bindLocalHostedGroupFastPolicyWork);
+
+async function bindLocalHostedGroupFastPolicyWork(
   group: string,
   hostSessionId: string,
 ): Promise<void> {
@@ -192,7 +199,9 @@ export async function bindLocalHostedGroupFastPolicy(
   }
 }
 
-export async function bindGroupFastPolicy(input: {
+export const bindGroupFastPolicy = guardProviderTask(bindGroupFastPolicyWork);
+
+async function bindGroupFastPolicyWork(input: {
   group: string;
   deviceId?: string | null;
   sessionId: string;
@@ -260,6 +269,10 @@ export function groupFastPolicyPending(group: string): boolean {
 }
 
 export function syncGroupFastPolicy(group: string): Promise<void> {
+  return runDesktopProviderWork(() => syncPolicy(group));
+}
+
+function syncPolicy(group: string): Promise<void> {
   if (!eligible(group) && !groupFastPolicyStore.outgoing()[group]) return Promise.resolve();
   const key = `${activeOwnerScopeKey()}\0${group}`;
   const current = syncing.get(key);

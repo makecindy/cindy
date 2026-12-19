@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
+import { createHostGroupStorage, type HostGroupWriterPolicy } from './provider-group-storage.js';
+
+const profile = mkdtempSync(path.join(os.tmpdir(), 'host-group-writer-'));
+const ownerId = 'group-writer-owner';
+configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
+test.after(() => rmSync(profile, { recursive: true, force: true }));
+
+const local = { members: [{ kind: 'local' }] } as unknown as ProviderGroupConfig;
+const lock = () => ownerScopedUserDataPath('subscription-dispatch.lock');
+
+function policy(events: string[] = []) {
+  let valid = true;
+  const value: HostGroupWriterPolicy & { revoke(): void } = {
+    check() { if (!valid) throw new Error('[PRECONDITION_FAILED] Host writer revoked'); },
+    async withAvailabilityPolicyMutation(providerId, task) {
+      events.push('policy ' + providerId);
+      assert.equal(existsSync(lock()), true);
+      return task();
+    },
+    revoke() { valid = false; },
+  };
+  return value;
+}
+
+test('Host refuses provider group writes exactly as before while no writer policy is installed', async () => {
+  const { groups, bindings } = createHostGroupStorage(() => null);
+  await assert.rejects(groups.writeProviderGroup('openai', local), /\[UNSUPPORTED_CAPABILITY\] Host cannot change provider groups/);
+  await assert.rejects(groups.updateProviderGroup('openai', () => null), /Host cannot change provider groups/);
+  assert.equal(groups.readProviderGroup('openai'), null);
+  assert.equal(bindings.readProviderGroupBinding('session'), null);
+  assert.equal(existsSync(lock()), false);
+});
+
+test('Host writes go through the installed policy under the exclusive subscription writer', async () => {
+  const events: string[] = [];
+  const active = policy(events);
+  const { groups } = createHostGroupStorage(() => active);
+  const written = await groups.writeProviderGroup('openai', local);
+  assert.deepEqual(written?.members.map(member => member.kind), ['local']);
+  assert.equal(existsSync(lock()), false);
+  const [first, second] = await Promise.all([
+    groups.updateProviderGroup('openai', current => current && { ...current, autoSwitch: false }),
+    groups.updateProviderGroup('openai', current => current && { ...current, autoSwitch: true }),
+  ]);
+  assert.equal(first?.autoSwitch, false);
+  assert.equal(second?.autoSwitch, true);
+  assert.deepEqual(events, ['policy openai', 'policy openai', 'policy openai']);
+  await groups.writeProviderGroup('openai', null);
+});
+
+test('Host reports a write whose policy was replaced or revoked mid-flight and releases the writer', async () => {
+  let current: ReturnType<typeof policy> | null = policy();
+  const { groups } = createHostGroupStorage(() => current);
+  const held = current!;
+  await assert.rejects(groups.updateProviderGroup('openai', value => {
+    held.revoke();
+    return value ?? local;
+  }), /Host writer revoked/);
+  current = policy();
+  const swapped = current;
+  await assert.rejects(groups.updateProviderGroup('openai', value => {
+    current = null;
+    return value ?? local;
+  }), /Host cannot change provider groups/);
+  current = swapped;
+  assert.equal(existsSync(lock()), false);
+  await groups.writeProviderGroup('openai', null);
+  assert.equal(groups.readProviderGroup('openai'), null);
+});
+
+test('a Desktop process holding the writer keeps Host out until it releases', { timeout: 60000 }, async t => {
+  const child = fork(fileURLToPath(new URL('../test-support/subscription-writer-holder.ts', import.meta.url)), [profile, ownerId], {
+    execArgv: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const stopped = once(child, 'exit'); child.kill(); await stopped;
+    }
+  });
+  assert.equal((await once(child, 'message'))[0], 'held');
+  const events: string[] = [];
+  const active = policy(events);
+  const { groups } = createHostGroupStorage(() => active);
+  await assert.rejects(groups.writeProviderGroup('openai', local), /Subscription writer unavailable/);
+  assert.deepEqual(events, []);
+  const released = once(child, 'message');
+  child.send('release');
+  assert.equal((await released)[0], 'released');
+  const written = await groups.writeProviderGroup('openai', local);
+  assert.deepEqual(written?.members.map(member => member.kind), ['local']);
+  assert.deepEqual(events, ['policy openai']);
+});

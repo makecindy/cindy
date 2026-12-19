@@ -1521,3 +1521,42 @@ describe('desktop modules the Host loads that read the build region, classified 
     expect(keys.filter(key => !collected.has(key)), 'entries that no longer read the region').toEqual([]);
   }, 60_000);
 });
+
+describe('Desktop provider writers', () => {
+  const source = (file: string) => read(path.resolve(hostSrc, '../../desktop/src/main', file + '.ts'));
+  const group = (name: string) => source('provider-group/' + name);
+
+  it('share the subscription writer for settings, remote decisions, reshare and binding mutations', () => {
+    for (const name of ['ipc', 'reshareRuntime']) assert.match(group(name), /withWriter: withDesktopSubscriptionWriter/);
+    assert.match(group('commandDispatchCore'), /return ports.withWriter\(run\)/);
+    assert.match(group('management'), /'manage-group' \? withDesktopSubscriptionWriter\(execute\)/);
+    assert.equal(group('remoteRegistration').match(/=> withDesktopSubscriptionWriter\(/g)?.length, 2);
+    assert.match(group('store'), /desktopSubscriptionMutation\(view.writeProviderGroup\)/);
+    assert.match(group('bindings.desktop'), /desktopSubscriptionMutation\(bindings.writeProviderGroupBinding\)/);
+    assert.match(source('subscription-accounts/service'), /return withDesktopSubscriptionWriter\(execute\)/);
+    assert.match(source('subscription-accounts/existingLogins'), /attach: .* => withDesktopSubscriptionWriter\(/);
+  });
+
+  it('route every provider file write through the drainable barrier', () => {
+    for (const name of ['sessionPrefs', 'coolingStore']) assert.doesNotMatch(group(name), /await store\.updateAtomic\(|return store\.updateAtomic\(\(/);
+    for (const file of ['subscription-accounts/store', 'subscription-accounts/apiKeyMembers']) {
+      assert.doesNotMatch(source(file), /await store\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(group('ipc'), /runDesktopProviderWork\(\(\) => dispatch\(raw\)\)/);
+    assert.match(group('remoteRegistration'), /handle: \(controller, raw\) => runDesktopProviderWork\(/);
+    assert.match(group('management'), /await runDesktopProviderWork\(/);
+    assert.match(source('subscription-accounts/runtime'), /requireProviderIdle\('subscription'/);
+    assert.match(group('reshareRuntime'), /requireProviderIdle\('reshare'/);
+    const writer = source('subscription-accounts/quotaWriterCore');
+    assert.match(writer, /side === 'desktop' \? holdDesktopProviderWork\(\)/);
+    assert.match(writer, /if \(side === 'desktop'\) assertDesktopProviderOpen\(\)/);
+  });
+
+  it('keep Host provider group writes behind one storage assembly', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
+    assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
+  });
+});

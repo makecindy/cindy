@@ -1,3 +1,5 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
 import type { ProviderGroupManagementCommand, ProviderShareManagementCommand } from '../../shared/providerManagement.js';
@@ -53,7 +55,8 @@ export async function handleProviderManagementRequest(
   const reads = request.action === 'manage-group'
     ? GROUP_READS.has(request.command.action)
     : SHARE_READS.has(request.command.action);
-  const result = reads ? await execute() : await runReportedRemoteChange(execute);
+  const result = await runDesktopProviderWork(() => reads ? execute() : runReportedRemoteChange(() =>
+    request.action === 'manage-group' ? withDesktopSubscriptionWriter(execute) : execute()));
   assertCurrent();
   if (request.action === 'manage-group' && request.command.action !== 'candidates') {
     const view = result as ProviderGroupView;
