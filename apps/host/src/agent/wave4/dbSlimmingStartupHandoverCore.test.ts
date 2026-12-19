@@ -31,6 +31,7 @@ import {
   readDbSlimmingReceipt,
   type DbSlimmingReceiptRecord,
 } from './dbSlimmingReceiptJournalCore.js';
+import { createDbMaintenanceStartup } from './dbMaintenanceStartupCore.js';
 import { createDbSlimmingStartupHandoverGate } from './dbSlimmingStartupHandoverCore.js';
 import {
   DB_SLIMMING_MAINTENANCE_BOT_ID,
@@ -347,4 +348,55 @@ test('a recorded cancel intent survives a crash: the next start discards the req
     terminal: 'cancelled',
     backupRemaining: false,
   });
+});
+
+test('the original window can cancel the startup job before the database is ready only for the same owner generation', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-pre-ready');
+  const { request, record } = schedule(f);
+  const handover = successor(f.ownerId, record);
+  const live = { dataOwnerId: f.ownerId, ownerGeneration: 7 };
+  const outcomes: Array<string | boolean> = [];
+  let cancelling: Promise<void> | undefined;
+  const startup = createDbMaintenanceStartup({
+    handover: () => handover,
+    readOwnerStamp: () => live,
+    runMaintenance: (options) =>
+      runHostDbSlimmingInWorker({
+        ...options,
+        onWorkerProgress: (progress) => {
+          if (cancelling || !progress.cancellable) return;
+          const signal = new AbortController().signal;
+          cancelling = (async () => {
+            const stale = await startup.cancelBeforeReady({ ...live, ownerGeneration: 6 }, signal, () => {})
+              .then(() => 'accepted', (error: { code?: string }) => error.code ?? 'error');
+            outcomes.push(stale);
+            outcomes.push((await startup.cancelBeforeReady(live, signal, () => {})).cancelled);
+          })();
+        },
+      }),
+  });
+  t.after(() => startup.dispose());
+  const opened = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: f.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    ...startup.openDatabasePorts(f.ownerId),
+  });
+  const messages = (opened.db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c;
+  opened.db.close();
+  await cancelling;
+
+  assert.deepEqual({ messages, outcomes }, { messages: 5, outcomes: ['PRECONDITION_FAILED', true] });
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'terminal',
+    terminal: 'cancelled',
+    backupRemaining: false,
+  });
+  assert.equal(startup.current(f.ownerId)?.jobId, null);
+  const idle = await startup.cancelBeforeReady(live, new AbortController().signal, () => {}).catch((error: { code?: string }) => error.code);
+  assert.deepEqual(idle, { cancelled: false });
 });

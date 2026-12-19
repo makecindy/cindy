@@ -117,6 +117,7 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'captureDocument' | 'sendToDocument'
   > | null;
+  readonly databaseMaintenanceSupervision?: import('./database-maintenance.js').DatabaseMaintenanceSupervision;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;

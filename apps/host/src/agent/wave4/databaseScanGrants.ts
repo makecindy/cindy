@@ -10,7 +10,7 @@ import { runHostDatabaseScan } from './databaseScanCore.js';
 import { createDbMaintenanceCommands, type LocalDbMaintenanceIpcDeps } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { DbSlimmingScanInput, DbSlimmingScheduleInput } from '../../../../desktop/src/shared/localDbMaintenance.js';
+import type { DbSlimmingScanInput, DbSlimmingScheduleInput, DbSlimmingScheduleResult } from '../../../../desktop/src/shared/localDbMaintenance.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import { ownerDatabasePath } from '../../profile-path.mjs';
@@ -201,8 +201,19 @@ export function createDatabaseScanGrants(ports: Ports) {
       clearTimeout(timer);
       return operation.run(scope, () => session.commands.schedule(options));
     };
-    const result = await (runtime ? runtime.schedule(scope, options, run) : run());
+    if (!runtime) {
+      const result = await run();
+      deliver();
+      return result;
+    }
+    const owner = runtime;
+    const { acceptance, ...result } = await owner.schedule(scope, options, run) as DbSlimmingScheduleResult & { acceptance?: symbol };
     deliver();
+    if (acceptance) {
+      ctx.onReplyFinished?.((reply?: { readonly delivered?: boolean }) => {
+        if (reply?.delivered !== true) owner.withdraw(acceptance);
+      });
+    }
     return result;
   }
 

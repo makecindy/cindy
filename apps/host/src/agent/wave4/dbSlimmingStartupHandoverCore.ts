@@ -123,7 +123,10 @@ export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHa
     const journal = readDbSlimmingReceipt(profileDir, request.id);
     if (journal.state === 'absent') return UNHANDLED;
     const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
-    if (args.leaseKind !== 'writer') throw new Error('DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE');
+    if (args.leaseKind !== 'writer') {
+      if (fresh) return UNHANDLED;
+      throw new Error('DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE');
+    }
     args.assertAdmission?.();
     if (journal.state !== 'present' || !(await verifyHandover(options, args, request, journal.record, fresh))) {
       if (fresh) return UNHANDLED;

@@ -79,7 +79,7 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
   let releasing: Promise<void> | undefined;
   let busy = false;
   let cancelled = false;
-  let accepted = false;
+  let accepted: symbol | undefined;
   let published: string | undefined;
   let intended: DbSlimmingRequestRecord | undefined;
   let pending: { registration: Scope['registration']; input: DbSlimmingScheduleInput; epoch: number;
@@ -202,9 +202,10 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
           if (!admitted || reply.status !== 'accepted') stale();
         } finally { open = false; }
       } else if (status.status !== 'accepted') stale();
-      accepted = true;
+      const acceptance = Symbol('database-maintenance-acceptance');
+      accepted = acceptance;
       scope.deliver();
-      return { scheduled: true };
+      return { scheduled: true, acceptance };
     } finally { published = intended = undefined; busy = false; }
   }
 
@@ -222,6 +223,9 @@ export function createDatabaseScanOwnerCore(source: () => DatabaseScanExecutor |
   profiles.add(root);
   leases.add(lease);
   return { current, prepare, select, cancel, schedule, beforeSchedule,
+    withdraw(acceptance: symbol) {
+      if (!busy && accepted === acceptance) accepted = undefined;
+    },
     published(id: string) {
       if (!intended || intended.id !== id || published) stale();
       published = markerIdentity(path);

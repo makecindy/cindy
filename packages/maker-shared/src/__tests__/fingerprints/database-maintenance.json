@@ -1,3 +1,5 @@
 {
-  "local-db:maintenance:scan": "898681a727b3776a"
+  "local-db:maintenance:cancel-startup": "0367675e4938a5d0",
+  "local-db:maintenance:scan": "898681a727b3776a",
+  "local-db:maintenance:schedule": "e747a67fc443741c"
 }
