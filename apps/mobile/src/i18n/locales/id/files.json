@@ -143,6 +143,7 @@
     "browserCopyAddress": "Salin alamat",
     "browserCopiedAddress": "Alamat disalin",
     "browserInvalidAddress": "Masukkan alamat http atau https yang valid.",
+    "browserIsolatedUnavailable": "WebView Android ini tidak mendukung profil browser terpisah.",
     "browserWebsiteFailed": "Tidak bisa membuka halaman web. Coba muat ulang."
   },
   "export": {

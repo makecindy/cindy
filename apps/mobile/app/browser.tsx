@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Globe, X } from 'lucide-react-native';
-import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { HtmlWebsiteBrowser, type WebsiteVisit } from '@/session/HtmlWebsiteBrowser';
+import { AndroidStandaloneBrowser } from '@/session/AndroidStandaloneBrowser';
 import { normalizeBrowserAddress } from '@/session/browserAddress';
 import { iconSize, spacing, useTheme } from '@/theme';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -33,13 +34,18 @@ export default function BrowserScreen() {
   };
   const left = safe.left + spacing.sm;
   const right = safe.right + spacing.sm;
+  const websiteInsets = { top: safe.top + browserBarHeight, left: safe.left, right: safe.right, bottom: safe.bottom + browserBarHeight };
+  const websiteChrome = { top: safe.top, left, right, bottom: safe.bottom, onClose: close };
   if (visit) {
+    if (Platform.OS === 'android') {
+      return <AndroidStandaloneBrowser initialUrl={visit.url} insets={websiteInsets} chrome={websiteChrome} />;
+    }
     return (
       <HtmlWebsiteBrowser
         visit={visit}
         returnToFile={false}
-        insets={{ top: safe.top + browserBarHeight, left: safe.left, right: safe.right, bottom: safe.bottom + browserBarHeight }}
-        chrome={{ top: safe.top, left, right, bottom: safe.bottom, onClose: close }}
+        insets={websiteInsets}
+        chrome={websiteChrome}
         onReturn={close}
       />
     );

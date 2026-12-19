@@ -143,6 +143,7 @@
     "browserCopyAddress": "录网址",
     "browserCopiedAddress": "网址已录",
     "browserInvalidAddress": "请书有效之 http 或 https 网址。",
+    "browserIsolatedUnavailable": "当前 Android 网页组件不支持独立浏览器资料，无法在应用内打开。",
     "browserWebsiteFailed": "网页不能打开，请试重载。"
   },
   "export": {
