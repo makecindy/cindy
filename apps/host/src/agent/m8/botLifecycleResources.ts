@@ -54,6 +54,12 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
   return {
     'maker:bot-lifecycle:action': async ([raw], ctx) => {
       const request = capture(ctx, true, false);
+      const hold = ports.profileHoldGeneration();
+      const assertHeld = () => {
+        request.assertRetained();
+        if (ports.profileHoldGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+        ports.assertWritable();
+      };
       const input = requireObject(raw, 'request');
       const botId = requireString(input.botId, 'botId');
       const action = requireString(input.action, 'action');
@@ -80,8 +86,8 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       let deleted = false;
       const sessionCurrent = (session: string | null) =>
         session === original.session || (action === 'delete' && session === null);
-      const companionCurrent = () => {
-        request.assertCurrent();
+      const companionMatches = (assert: Check) => () => {
+        assert();
         const current = identity();
         if (deleted ? current !== undefined : !current || current.createdAt !== original.createdAt
           || current.version !== original.version || !sessionCurrent(current.session))
@@ -95,6 +101,8 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           if (!promotedGone) workspace?.assertCurrent();
         }
       };
+      const companionCurrent = companionMatches(request.assertCurrent);
+      const companionHeld = companionMatches(assertHeld);
       let connections: CompanionConnections | null = null;
       const check = () => {
         companionCurrent();
@@ -140,13 +148,23 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           const captured = connections;
           if (!assignments || !captured || id !== botId) throwIpcError('PRECONDITION_FAILED', 'Companion detach unavailable');
           for (const detach of [
-            () => captured.detach(check, companionCurrent),
-            () => assignments.detach(id, check, companionCurrent),
+            () => captured.detach(check, companionHeld),
+            () => assignments.detach(id, check, companionHeld),
             () => ports.prepareImportDeletion(id, check),
           ]) {
             check();
             rollback.push(await detach());
           }
+        },
+        async onDeleteAborted() {
+          const steps = rollback.splice(0).reverse();
+          const settled = deleted ? 'deleted' : outcome();
+          if (settled === 'present') for (const undo of steps) {
+            try { companionHeld(); await undo(companionHeld); }
+            catch (cause) { ports.log.warn('Companion detach rollback pending', { botId, error: String(cause) }); }
+          }
+          else if (!deleted && steps.length)
+            ports.log.warn('Companion delete outcome unknown; detached resources await settlement', { botId, outcome: settled });
         },
         async deleteProfileAndDetachSessions(id, sessionIds, keepTaskHistory, projectSessionIds = [], options) {
           const ids = [...new Set([...sessionIds, ...projectSessionIds])];
@@ -192,26 +210,15 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         broadcastBotRemoteResourceChanged: id => { request.assertDelivery(); ports.broadcastBotRemoteResourceChanged(id); },
         log: ports.log,
       }, check, request.assertDelivery);
-      try {
-        const result = await core.run({
-          botId, action, keepTaskHistory: input.keepTaskHistory === true,
-          keepLocalProject,
-          confirmName: typeof input.confirmName === 'string' ? input.confirmName : undefined,
-          worktreeDisposition: input.worktreeDisposition === 'retain' || input.worktreeDisposition === 'recycle'
-            ? input.worktreeDisposition : undefined,
-        });
-        request.assertDelivery();
-        return result;
-      } catch (error) {
-        const settled = deleted ? 'deleted' : outcome();
-        if (settled === 'present') for (const undo of rollback.reverse()) {
-          try { companionCurrent(); await undo(companionCurrent); }
-          catch (cause) { ports.log.warn('Companion detach rollback pending', { botId, error: String(cause) }); }
-        }
-        else if (!deleted && rollback.length)
-          ports.log.warn('Companion delete outcome unknown; detached resources await settlement', { botId, outcome: settled });
-        throw error;
-      }
+      const result = await core.run({
+        botId, action, keepTaskHistory: input.keepTaskHistory === true,
+        keepLocalProject,
+        confirmName: typeof input.confirmName === 'string' ? input.confirmName : undefined,
+        worktreeDisposition: input.worktreeDisposition === 'retain' || input.worktreeDisposition === 'recycle'
+          ? input.worktreeDisposition : undefined,
+      });
+      request.assertDelivery();
+      return result;
     },
   };
 }

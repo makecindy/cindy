@@ -14,6 +14,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/sr
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir } from '../../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../../desktop/src/main/workspace-migration/service.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { createSlackHookStore } from '../../../../desktop/src/main/hook-control/store.js';
@@ -91,7 +92,9 @@ async function fixture(t: TestContext, options: {
     state.detached(key);
     return async (admit: () => void) => { admit(); effects.push('undo-' + key); };
   };
-  const im = { generation: 1, captured: 0, choice: 'bot' as string | null, preflight: (_check: () => void): void | Promise<void> => {} };
+  const im = { generation: 1, captured: 0, choice: 'bot' as string | null, preflight: (_check: () => void): void | Promise<void> => {},
+    undo: (): void | Promise<void> => {} };
+  const caller = { abort: new AbortController(), role: 'main' as 'main' | null };
   const controllable: CaptureConnections = (id, check) => {
     assert.equal(id, 'bot');
     im.captured++;
@@ -110,6 +113,7 @@ async function fixture(t: TestContext, options: {
         state.detached('im');
         return async admit => {
           admit();
+          await im.undo();
           undoCheck();
           if (im.choice === null) im.choice = previous;
           effects.push('undo-im');
@@ -147,7 +151,7 @@ async function fixture(t: TestContext, options: {
     migrate: async () => assert.fail('unexpected migration'),
   };
   const bindings = createHostBotLifecycleResources({
-    profileDir: root, admission: () => lease, documentRole: () => 'main', readOwnerStamp: getActiveDataOwnerPushStamp,
+    profileDir: root, admission: () => lease, documentRole: () => caller.role, readOwnerStamp: getActiveDataOwnerPushStamp,
     profileHoldGeneration: () => state.hold, assertWritable: () => lease.assertCurrent(), isOwnerBoundaryPending: () => false,
     stopTask: async id => effects.push('stop-' + id), closeTask: async id => effects.push('close-' + id),
     restartRuntime: async (id, check) => { check(); effects.push('restart-' + id); },
@@ -164,7 +168,7 @@ async function fixture(t: TestContext, options: {
     broadcastBotRemoteResourceChanged: id => effects.push('notify-' + id), log: { warn: message => { warns.push(message); } },
   });
   const run = async (action = 'delete', extra: object = {}) => bindings['maker:bot-lifecycle:action']([{ botId: 'bot', action, confirmName: 'Test', ...extra }], {
-    caller: 'local', callerDocument: 'main', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
+    caller: 'local', callerDocument: 'main', owner: getActiveDataOwnerPushStamp(), signal: caller.abort.signal,
     assertCallerAuthorized() {},
   }) as Promise<{ status: string; warnings?: string[] }>;
   const statuses = () => ['bot_profiles', 'sessions'].map(table => db.prepare('SELECT status FROM ' + table).pluck().get());
@@ -177,7 +181,7 @@ async function fixture(t: TestContext, options: {
     add.run('peer', 'other', 'project', other);
   };
   const schedules = () => db.prepare('SELECT id, working_dir AS dir FROM schedules ORDER BY id').all() as Array<{ id: string; dir: string }>;
-  return { run, db, lease, root, home, workspace, other, host, state, effects, txs, statuses, addSchedules, schedules, im, warns };
+  return { run, db, lease, root, home, workspace, other, host, state, effects, txs, statuses, addSchedules, schedules, im, warns, caller };
 }
 
 for (const cut of ['hold', 'release', 'failure']) {
@@ -586,6 +590,46 @@ test('a SQLite rollback undoes every step in reverse and the connections undo ke
   await assert.rejects(f.run(), /send failed/);
   assert.deepEqual(f.effects.slice(2), ['im', 'assignments', 'import', 'undo-import', 'undo-assignments', 'undo-im']);
   assert.equal(f.im.choice, 'newer');
+});
+
+for (const cut of ['an aborted request', 'a closed window']) {
+  test(cut + ' after detaching still puts every detached step back under the companion writer', async t => {
+    const f = await fixture(t);
+    f.state.detached = key => {
+      if (key !== 'import') return;
+      if (cut === 'an aborted request') f.caller.abort.abort();
+      else f.caller.role = null;
+    };
+    await assert.rejects(f.run());
+    assert.equal(f.state.sends, 0);
+    assert.deepEqual(f.statuses(), ['archived', 'archived']);
+    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'assignments', 'import', 'undo-import', 'undo-assignments', 'undo-im']);
+    assert.equal(f.im.choice, 'bot');
+    assert.deepEqual(f.warns.filter(message => message === 'Companion detach rollback pending'), []);
+  });
+}
+
+test('a delete that fails before its commit puts its steps back while it still holds the companion', async t => {
+  const f = await fixture(t);
+  let reached!: () => void;
+  let release!: () => void;
+  const atUndo = new Promise<void>(resolve => { reached = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.im.undo = () => { reached(); return gate; };
+  f.state.beforeSend = () => { throw new Error('send failed'); };
+  const first = f.run();
+  await atUndo;
+  const next = withBotProfileLocks(['bot'], async () => { f.effects.push('next holder'); });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.effects.slice(5), ['undo-import', 'undo-assignments']);
+  release();
+  await assert.rejects(first, /send failed/);
+  await next;
+  assert.deepEqual(f.effects.slice(5), ['undo-import', 'undo-assignments', 'undo-im', 'next holder']);
+  assert.equal(f.im.choice, 'bot');
+  f.state.beforeSend = () => {};
+  assert.equal((await f.run()).status, 'deleted');
+  assert.equal(f.im.choice, null);
 });
 
 test('a committed delete whose receipt is lost is settled from the row and never compensated', async t => {
