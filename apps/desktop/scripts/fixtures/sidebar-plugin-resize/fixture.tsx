@@ -1,0 +1,40 @@
+import { useEffect } from 'react';
+import { Sidebar } from '../../../src/renderer/components/sidebar/Sidebar';
+import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { mountPage, subscription } from '../../ui-page/harness';
+
+const ghost = { enabled: true, dir: '/fixture', installationSource: { kind: 'local' as const },
+  approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
+    kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
+      ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} }, host: {
+        views: [{ id: 'view', title: 'Weekly plan', resourceUri: 'ui://view', scope: 'global' }],
+        contributions: [{ id: 'summary', title: 'Weekly plan', position: 'sidebar.section', view: 'view' }],
+      },
+    } } };
+const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpApps.host.contributions[0] };
+
+function Specimen() {
+  useEffect(() => {
+    setDataOwnerGeneration('fixture-owner');
+    localStorage.setItem('sidebar.pluginSection.v2:planner:summary.owner.fixture-owner', 'true');
+  }, []);
+  return <FeatureSidebarSlotProvider isCollapsed={false}>
+    <div className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
+      <Sidebar isCollapsed={false} width={360} pluginSessionId={null} pluginSections={[entry]} />
+      <main className="min-w-0 flex-1 p-8">
+        <h1 className="text-16 font-medium">Project workspace</h1>
+        <p className="mt-2 text-13 text-[var(--text-secondary)]">Fixture project content</p>
+      </main>
+    </div>
+  </FeatureSidebarSlotProvider>;
+}
+
+void mountPage({
+  host: {
+    theme: { setSidebarWidth: () => {} },
+    getFullscreenState: async () => false,
+    onFullscreenChange: subscription('fullscreen'),
+  },
+  render: () => <Specimen />,
+});

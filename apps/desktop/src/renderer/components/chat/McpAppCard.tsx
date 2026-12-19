@@ -4,7 +4,7 @@ import { parseMcpAppSource, parseMcpAppCustomMcp, isExceptionalPluginSource } fr
 import { McpAppPermissionPrompt } from './McpAppPermissionPrompt';
 import { isPluginUiElementVisible, subscribePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { observeHostTheme, readHostColorScheme } from '@/cindy-brain/ghostPanelTheme';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -198,6 +198,8 @@ interface McpAppCardProps {
   composerPlacement?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
+  sidebarHeight?: number;
+  sidebarViewportRef?: Ref<HTMLDivElement>;
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
   petSurface?: ComposerPetSurface;
@@ -279,7 +281,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} retentionV2={retentionV2} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', retentionV2 }: McpAppCardProps & { deviceId?: string; retentionV2: boolean }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarViewportRef, retentionV2 }: McpAppCardProps & { deviceId?: string; retentionV2: boolean }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -310,8 +312,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
   const modeRef = useRef(mode); modeRef.current = mode;
+  const manualHeight = sidebarSection && mode === 'inline' ? sidebarHeight : undefined;
   const fixed = sizing === 'fill' || mode === 'fullscreen';
+  const fixedViewport = fixed || manualHeight !== undefined;
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
+  const fixedViewportRef = useRef(fixedViewport); fixedViewportRef.current = fixedViewport;
   const [border, setBorder] = useState(true);
   const [visible, setVisible] = useState(false);
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -473,6 +478,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     let phase: 'open' | 'sandbox' | 'initialize' | 'active' = 'open';
     const heightGuard = new McpAppHeightGuard(() => createLogger('mcp-apps').warn('App height feedback loop bounded'));
     heightGuard.resize(openingWidth);
+    let hadFixedViewport = fixedViewportRef.current;
     let shell: McpAppSandboxShell | undefined;
     let displayRetention: ReturnType<typeof bindMcpAppCardRetention> | undefined;
     let localViewId: string | undefined;
@@ -584,7 +590,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           const value = message.params?.height;
           if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
             measuredWidth = element.clientWidth;
-            const nextHeight = heightGuard.accept(value);
+            const nextHeight = fixedViewportRef.current ? McpAppHeightGuard.clamp(value) : heightGuard.accept(value);
             latestHeight = nextHeight;
             if ((initialized && resultDelivered) || revealedFrame) {
               adoptHeight(nextHeight, !initialized || resultDelivered);
@@ -675,7 +681,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (isPageSession && sessionReady) pageReady.current?.(true);
       setLoading(false);
     };
-    const readContext = () => ({ ...hostContext(localeRef.current, element, fixedRef.current),
+    const readContext = () => ({ ...hostContext(localeRef.current, element, fixedViewportRef.current),
       ...(contextSourceRef.current || petSurface ? { cindy: {
         ...contextSourceRef.current?.read(), ...(petSurface ? { composerPet: true } : {}),
       } } : {}) });
@@ -696,12 +702,15 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       finally { sending = false; }
     };
     const update = () => {
-      if (queued || disposed) return;
-      if (!visibleRef.current) return;
+      if (disposed) return;
+      const hasFixedViewport = fixedViewportRef.current;
+      if (sidebarSection && hadFixedViewport && !hasFixedViewport) heightGuard.reset();
+      hadFixedViewport = hasFixedViewport;
+      if (queued || !visibleRef.current) return;
       queued = true;
       queueMicrotask(() => {
         queued = false;
-        if (disposed || !visibleRef.current || (fixedRef.current && (element.clientWidth <= 0 || element.clientHeight <= 0))) return;
+        if (disposed || !visibleRef.current || (fixedViewportRef.current && (element.clientWidth <= 0 || element.clientHeight <= 0))) return;
         const context = readContext();
         const serialized = JSON.stringify(context);
         if (serialized === lastContext) return;
@@ -907,12 +916,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     return () => {
       dialog.close();
       dialog.setAttribute('open', '');
-      if (root.current && visibleRef.current) void controllerRef.current?.context(hostContext(localeRef.current, root.current, fixedRef.current)).catch(() => {});
+      if (root.current && visibleRef.current) void controllerRef.current?.context(hostContext(localeRef.current, root.current, fixedViewportRef.current)).catch(() => {});
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [mode]);
-  useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixed, mode, chrome, sizing]);
-  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode]);
+  useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixedViewport, mode, chrome, sizing]);
+  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixedViewport, mode, manualHeight]);
   const exitFullscreen = () => {
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
@@ -927,12 +936,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
-  const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
+  const sectionHeight = manualHeight ?? height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (
     <div
       ref={root}
       aria-busy={visible && !revealed ? true : undefined}
-      style={{ height: error ? 0 : fixed ? undefined : frameHeight, flex: fixed ? 1 : undefined, minHeight: 0 }}
+      style={{ height: error ? 0 : fixedViewport ? undefined : frameHeight, flex: fixedViewport ? 1 : undefined, minHeight: 0 }}
     />
   );
   if (petSurface) return (
@@ -947,7 +956,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       className={
         mode === 'fullscreen'
           ? 'mcp-app-fullscreen fixed inset-4 z-float m-0 flex h-auto max-h-none w-auto max-w-none flex-col rounded-xl border border-border bg-[var(--surface-elevated)] p-0 text-inherit'
-          : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixed ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
+          : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixedViewport ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
       }
       style={mode === 'fullscreen' && window.electronAPI?.platform === 'darwin'
         ? { marginTop: CONTENT_HEADER_HEIGHT_PX }
@@ -993,11 +1002,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       )}
       {sidebarSection ? (
         <div
-          className={fixed ? 'flex min-h-0 flex-1' : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
-          style={{ height: error ? 0 : fixed ? undefined : sidebarHeight }}
+          ref={mode === 'inline' && !error ? sidebarViewportRef : undefined}
+          className={mode === 'fullscreen' ? 'flex min-h-0 flex-1' : manualHeight !== undefined
+            ? 'relative flex min-h-0 shrink-0 overflow-hidden'
+            : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
+          style={{ height: error ? 0 : mode === 'fullscreen' ? undefined : sectionHeight }}
         >
           {frameMount}
-          {!fixed && showSpinner && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner size={16} /></div>}
+          {mode !== 'fullscreen' && showSpinner && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner size={16} /></div>}
         </div>
       ) : frameMount}
     </dialog>
