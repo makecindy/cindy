@@ -898,6 +898,29 @@ describe.runIf(posix)('Claude Code style Bash', () => {
     expect(long.endsWith('END')).toBe(true);
   });
 
+  it.runIf(posix)('interrupts active Bash and exec.run commands when their executor closes', async () => {
+    const { executor } = makeExecutor();
+    const fallback = new AbortController();
+    const shell = executor.callTool('Bash', { command: 'echo ready > bash-ready; sleep 30' }, fallback.signal);
+    const raw = executor.handle('exec.run', { command: 'echo ready > raw-ready; sleep 30' }, fallback.signal);
+    const settled = vi.fn();
+    const both = Promise.all([shell, raw]).then(([bash, pi]) => settled(text(bash), pi));
+    try {
+      await vi.waitFor(() => {
+        expect(fs.readdirSync(project)).toEqual(expect.arrayContaining(['bash-ready', 'raw-ready']));
+      });
+      await executor.close();
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(
+        expect.stringContaining('interrupted'), expect.objectContaining({ aborted: true }),
+      ));
+      expect(fallback.signal.aborted).toBe(false);
+    } finally {
+      fallback.abort();
+      await both;
+      await executor.close();
+    }
+  });
+
   it('stops the whole process group when a command is interrupted', async () => {
     const { executor } = makeExecutor();
     const marker = path.join(project, 'child-alive');

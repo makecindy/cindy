@@ -25,6 +25,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
@@ -37,7 +39,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-19
-verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
+verifiedRevision: ca169496b197ae14b6992e71a4f6c8be53481d37
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -96,7 +98,9 @@ Windows Firewall matches app rules by the full path to the program. The remote d
 
 If **Privacy screen while connected** is selected, Cindy first checks whether the PC can cover all displays before connecting. If the PC lacks this feature, the connection stops. If you see **Turning on the privacy screen**, wait for the PC to confirm coverage. Only then will the viewer show video and accept input. The connection stops if confirmation takes too long. Cindy checks again on reconnect.
 
-Windows hosts in this release do not yet support this protection at connection time. If you need privacy, stay disconnected. Proceed only if people at the PC may see the screen.
+This feature is off by default on Windows. If the PC cannot cover all displays before connecting, the switch stays unavailable and your current connection continues. During a protected session, press **Esc twice** on the PC’s physical keyboard to disconnect. Picture in Picture is unavailable during that session.
+
+If you previously selected the option and the PC cannot confirm coverage, stay disconnected if you need privacy. Proceed only if people at the PC may see the screen.
 
 - From a computer, select **Turn off the privacy screen and connect**.
 - From a phone, select **Turn off the privacy screen option**, then **Connect**.

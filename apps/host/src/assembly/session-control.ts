@@ -1,16 +1,85 @@
+import { realpathSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { Maker } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
-import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb, readSessionWorkingDirFromDb } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { isLibrarySlotRevoked, readVerifiedRevokedLibrarySlotsSync } from '../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { readSessionWorkingDirFromDb } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { createTaskWritableDirsUpdater } from '../../../desktop/src/main/projectDirectoryRuntime.js';
-import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, validateSessionDirectoryGrants, excludeDirectoryGrantConflictsWithSlots } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
+import { extraDirsForRuntime, isLibraryExtraDirSlot, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, validateSessionDirectoryGrants, excludeDirectoryGrantConflictsWithSlots } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { applyRemoteDirectoryGrantUpdate } from '../../../desktop/src/main/maker-ipc/remoteDirectoryGrantUpdate.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 import { captureSessionControlLease, type SessionControlAdmission } from '../agent/session-control-admission.js';
+
+function createLibraryRevocationVerifier(
+  capturedDbOwner: ReturnType<typeof getCurrentDbClientSnapshot>,
+  admissionProfile: string | undefined,
+) {
+  function resolveOwnerScope() {
+    const currentDbOwner = getCurrentDbClientSnapshot();
+    if (!capturedDbOwner || !currentDbOwner || !currentDbOwner.userId || currentDbOwner !== capturedDbOwner) {
+      throwIpcError('PRECONDITION_FAILED', 'Library revocation owner context is unavailable');
+    }
+    let realUserDataDir: string;
+    try {
+      realUserDataDir = realpathSync.native(getUserDataDir());
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Library revocation profile directory is unavailable');
+    }
+    if (admissionProfile !== undefined) {
+      let realAdmissionProfile: string;
+      try {
+        realAdmissionProfile = realpathSync.native(admissionProfile);
+      } catch {
+        throwIpcError('PRECONDITION_FAILED', 'Library revocation admission profile is unavailable');
+      }
+      if (realAdmissionProfile !== realUserDataDir) {
+        throwIpcError('PRECONDITION_FAILED', 'Library revocation admission profile mismatch');
+      }
+    }
+    return {
+      ownerBaseDir: ownerScopedPath(realUserDataDir, currentDbOwner.userId),
+      ownerId: currentDbOwner.userId,
+      profileDir: realUserDataDir,
+    };
+  }
+
+  function readVerifiedSlots() {
+    const { ownerBaseDir, ownerId, profileDir } = resolveOwnerScope();
+    const result = readVerifiedRevokedLibrarySlotsSync(ownerBaseDir, ownerId, profileDir);
+    if (result.kind === 'unverified') {
+      throwIpcError('PRECONDITION_FAILED', 'Library revocation state cannot be verified');
+    }
+    return result;
+  }
+
+  function filterCommittedExtraDirs(rawExtraDirs: readonly string[]): { dirs: string[]; removedRevoked: boolean } {
+    if (!rawExtraDirs.some(isLibraryExtraDirSlot)) {
+      return { dirs: [...rawExtraDirs], removedRevoked: false };
+    }
+    const result = readVerifiedSlots();
+    if (result.kind === 'none') {
+      return { dirs: [...rawExtraDirs], removedRevoked: false };
+    }
+    const filtered = rawExtraDirs.filter(dir => !isLibrarySlotRevoked(dir, result.slots));
+    return { dirs: filtered, removedRevoked: filtered.length !== rawExtraDirs.length };
+  }
+
+  function assertExtraDirsAllowed(dirs: readonly string[], requireProof = false): void {
+    if (!requireProof && !dirs.some(isLibraryExtraDirSlot)) return;
+    const result = readVerifiedSlots();
+    if (result.kind === 'slots' && dirs.some(dir => isLibrarySlotRevoked(dir, result.slots))) {
+      throwIpcError('PRECONDITION_FAILED', 'Library directory grant has been revoked');
+    }
+  }
+
+  return { filterCommittedExtraDirs, assertExtraDirsAllowed };
+}
 
 async function readCommittedDirectoryGrants(id: string) {
   const [row] = await getDbClient().drizzle.select({ extraDirs: sessions.extraDirs, writableDirs: sessions.writableDirs })
@@ -56,6 +125,7 @@ function extraDirsUpdater(ports: DirectoryPorts, captureWriter: () => (() => voi
     const dbOwner = getCurrentDbClientSnapshot();
     const generation = ports.profileHoldGeneration();
     const assertAdmission = captureWriter();
+    const revocations = createLibraryRevocationVerifier(dbOwner, ports.admission?.profile);
     const assertWriteAllowed = () => {
       assertAdmission?.();
       if ((assertAdmission && (!dbOwner || getCurrentDbClientSnapshot() !== dbOwner))
@@ -73,32 +143,56 @@ function extraDirsUpdater(ports: DirectoryPorts, captureWriter: () => (() => voi
       const session = ports.getMaker()?.getSession(sessionId);
       if (session && !session.capabilities.extraDirs.supported) return;
       const workDir = session?.workDir || await readSessionWorkingDirFromDb(sessionId);
-      const runtime = session
-        ? {
-            setExtraDirs: (dirs: string[], options?: { rollback: true }) => {
-              const roots = extraDirsForRuntime(dirs);
-              const library = libraryRootForRuntime(dirs);
-              if (!assertAdmission) return session.setExtraDirs(roots, library);
-              assertWriteAllowed();
-              return session.setExtraDirs(roots, library, undefined, { ...options, assertCurrent: assertWriteAllowed });
-            },
-            setWritableDirs: createTaskWritableDirsUpdater(session),
-          }
-        : { setExtraDirs: async () => {}, setWritableDirs: async () => {} };
-      const committed = assertAdmission && await readCommitted(sessionId);
-      const persisted = committed?.extraDirs ?? await readSessionExtraDirsFromDb(sessionId);
+      const committed = await readCommitted(sessionId);
+      assertWriteAllowed();
+      const rawHadLibrarySlot = committed.extraDirs.some(isLibraryExtraDirSlot);
+      const verified = revocations.filterCommittedExtraDirs(committed.extraDirs);
+      const persisted = verified.dirs;
+      const runtime = {
+        setExtraDirs: async (dirs: string[], options?: { rollback: true }) => {
+          const assertDirsAllowed = () => {
+            assertWriteAllowed();
+            revocations.assertExtraDirsAllowed(dirs, rawHadLibrarySlot);
+          };
+          assertDirsAllowed();
+          if (!session) return;
+          const roots = extraDirsForRuntime(dirs);
+          const library = libraryRootForRuntime(dirs);
+          return session.setExtraDirs(roots, library, undefined, { ...options, assertCurrent: assertDirsAllowed });
+        },
+        setWritableDirs: session ? createTaskWritableDirsUpdater(session) : async () => {},
+      };
       const dirs = replaceUserExtraDirs(requestedDirs, persisted);
       const result = await applyRemoteDirectoryGrantUpdate('extraDirs', dirs, runtime, {
         assertWriteAllowed,
         validate: dirs => validateExtraDirs(dirs, workDir),
         readExtraDirs: async () => persisted,
-        readWritableDirs: async () => committed?.writableDirs ?? readSessionWritableDirsFromDb(sessionId),
+        readWritableDirs: async () => committed.writableDirs,
         excludeConflicts: excludeDirectoryGrantConflictsWithSlots,
-        persist: patch => ports.persistSessionFields(sessionId, patch, assertAdmission && assertWriteAllowed),
+        persist: patch => {
+          const assertCommitAllowed = () => {
+            assertWriteAllowed();
+            revocations.assertExtraDirsAllowed(patch.extraDirs ?? persisted, rawHadLibrarySlot);
+          };
+          return ports.persistSessionFields(sessionId, patch, assertCommitAllowed);
+        },
         terminate: async () => {
           if (session) await ports.getMaker()?.closeSessionIfCurrent(session, 'runtime-refresh');
         },
       });
+      if (verified.removedRevoked && !result.changed) {
+        const assertCleanCommit = () => {
+          assertWriteAllowed();
+          revocations.assertExtraDirsAllowed(result.dirs, true);
+        };
+        assertCleanCommit();
+        try {
+          await ports.persistSessionFields(sessionId, { extraDirs: result.dirs }, assertCleanCommit);
+        } catch (error) {
+          if (session) await ports.getMaker()?.closeSessionIfCurrent(session, 'runtime-refresh');
+          throw error;
+        }
+      }
       return result.dirs;
     });
   };
@@ -119,16 +213,25 @@ function createHostWritableDirectoryControl(ports: {
   readCommitted: typeof readCommittedDirectoryGrants;
 }) {
   return async (sessionId: string, requested: readonly string[]) => {
+    const dbOwner = getCurrentDbClientSnapshot();
     const checkLease = captureSessionControlLease(ports.admission);
     const authority = ports.capture(sessionId);
+    const revocations = createLibraryRevocationVerifier(dbOwner, ports.admission?.profile);
     const check = () => { checkLease(); authority.assertCurrent(); };
-    const allowed = (dirs: string[]) => () => { check(); authority.assertDirectories(dirs); };
     const desired = [...requested];
     check();
     return withSendToSessionLock(sessionId, async () => {
       check();
       const previous = await ports.readCommitted(sessionId);
       check();
+      const rawHadLibrarySlot = previous.extraDirs.some(isLibraryExtraDirSlot);
+      const effectiveExtraDirs = revocations.filterCommittedExtraDirs(previous.extraDirs).dirs;
+      const assertExtraProof = () => revocations.assertExtraDirsAllowed(effectiveExtraDirs, rawHadLibrarySlot);
+      const allowed = (dirs: string[]) => () => {
+        check();
+        assertExtraProof();
+        authority.assertDirectories(dirs);
+      };
       return applyRemoteDirectoryGrantUpdate('writableDirs', desired, {
         setExtraDirs: async () => { throw new Error('Unexpected extra directory update'); },
         setWritableDirs: dirs => {
@@ -137,9 +240,9 @@ function createHostWritableDirectoryControl(ports: {
           return authority.apply(dirs, beforeMutation);
         },
       }, {
-        assertWriteAllowed: check,
+        assertWriteAllowed: () => { check(); assertExtraProof(); },
         validate: dirs => validateSessionDirectoryGrants('writableDirs', dirs, authority.workingDir),
-        readExtraDirs: async () => previous.extraDirs,
+        readExtraDirs: async () => effectiveExtraDirs,
         readWritableDirs: async () => previous.writableDirs,
         excludeConflicts: async (candidates, blocked) => {
           const accepted = await excludeDirectoryGrantConflictsWithSlots(candidates, blocked);
