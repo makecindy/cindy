@@ -14558,7 +14558,8 @@
         "chatModeSwitchedToTopic": "여기서부터 토픽 모드입니다",
         "chatModeSwitchedToStandard": "여기서부터 일반 채팅으로 돌아갑니다",
         "chatModeSwitchedToTopicBy": "{{name}}님이 토픽 모드를 켰습니다 · 새 메시지가 토픽으로 표시됩니다",
-        "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다"
+        "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다",
+        "openOriginalSession": "원본 대화 보기"
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
