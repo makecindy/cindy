@@ -77,7 +77,7 @@ export function getAppShortcutStore(): AppShortcutStore {
 
 export const appShortcutsPortableSettings: PortableOverrideSettings = {
   readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
-  applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
+  applyPatch: (...args) => getAppShortcutStore().portableSettings().applyPatch(...args),
 };
 
 export function registerAppShortcutIpc(): void {

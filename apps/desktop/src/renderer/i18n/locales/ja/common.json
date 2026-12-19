@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "無人起動",
+    "hint": "再起動後、デスクトップにログインせずに他の端末からタスクを実行できます。",
+    "setup": "設定…",
+    "disable": "無効化…",
+    "online": "稼働中 · リモート接続可。アプリを終了してもタスクは続行します。",
+    "remoteOff": "稼働中 · リモート操作はオフです。",
+    "offline": "稼働中 · リモート接続はまだ利用できません。",
+    "startTitle": "無人起動の設定",
+    "stopTitle": "無人起動を無効にしますか？",
+    "shared": "ログインすると Cindy がサービスに自動接続し、スマートフォンと同じタスクを表示します。",
+    "history": "初回は別のプロファイルを作成します。元のタスク、モデル、ログイン情報はそのまま残り、無効化後に Cindy を開き直すと確認できます。",
+    "disk": "起動ディスクのロック解除とネット接続が必要です。タスクとファイルに対応し、リモートデスクトップと対話型端末には未対応です。",
+    "startStep": "同一バージョンの Cindy バックグラウンドサービスが必要です。タスクの完了後、ターミナルを開いて Cindy を完全に終了し、指示に従ってログインとリモート操作の許可を行ってください。",
+    "stopInfo": "リモート操作がオフになり、実行中のタスクは中断します。履歴は保存され、Cindy を開き直すと元のプロファイルに戻ります。",
+    "stopStep": "タスク完了後、ターミナルを開いて Cindy を完全に終了し、指示に従って無効にしてください。",
+    "open": "ターミナルを開く",
+    "opened": "ターミナルで設定を終えたら Cindy を開き直してください。",
+    "unavailable": "設定アシスタントを開けません",
+    "manual": "管理者が同一バージョンの Cindy バックグラウンドサービスを /opt/cindy-host にインストール済みで、ターミナルを利用できることを確認してください。検証済みのインストール先で {{command}} を実行することもできます。"
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "このコンピューターの Cindy バックグラウンドサービスに接続しました",
+    "SERVICE_HISTORY": "デスクトップとリモート端末で同じタスクを利用できます。デスクトップを終了してもバックグラウンドタスクは続行されます。以前の履歴は別に保存されています。確認するには起動時のサービスを無効にして Cindy を開き直してください。",
+    "SERVICE_UPDATE": "デスクトップとバックグラウンドサービスのビルドが異なります。同じ地域の同じビルドをインストールして Cindy を開き直してください。",
     "WRITER_RESTART_REQUIRED": "引き継ぎ状態を記録しました。パソコンを一度再起動し、Cindy のバックグラウンドサービスを起動してください。再起動済みの場合は、下のコードをサポートにお送りください。",
     "WRITER_UPGRADE_REQUIRED": "Cindy を更新してから、もう一度開いてこのプロファイルを使用してください。",
     "HOST_PROFILE_ADOPTED": "このプロファイルは Cindy バックグラウンドサービスに切り替わりました。古いデスクトップアプリを閉じ、更新された Cindy クライアントを開いてください。",
@@ -1328,12 +1352,14 @@
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
     "windowsready": "現在の Cindy で有効です。Cindy を再起動すると管理者の再承認が必要です。",
-    "windowsmissing": "ロック画面と管理者の確認画面を操作するには管理者の承認が必要です。",
+    "windowsmissing": "通常のデスクトップには追加の許可は不要です。ロック画面や管理者の確認画面を操作する場合は、この PC で管理者の許可が必要です。Cindy の再起動・更新後は再度許可してください。",
     "windowsinstallRequired": "Cindy のインストール場所を確認できません。Cindy を再起動してもう一度お試しください。",
-    "windowsunavailable": "システムサービスを利用できません。Cindy を再インストールしてください。",
+    "windowsunavailable": "ロック画面の操作権限を確認できません。再確認してください。",
     "windowsEnable": "承認して有効化",
     "windowsDisable": "サービスを削除",
     "windowsError": "承認が完了していません。このコンピューターで再試行してください。",
+    "windowsSettingsError": "リモートデスクトップの設定を確認できません。もう一度お試しください。",
+    "windowsRemovalError": "ロック画面制御サービスの削除を確認できません。",
     "windowsErrorDetail": "エラーコード {{code}}",
     "permissionsTitle": "リモートデスクトップの権限",
     "permissionsIntro": "接続先の Mac で画面収録を許可するとデスクトップを表示できます。キーボードとマウスを使うには、{{app}} にアプリの操作も許可してください。許可の状態は自動で確認されます。",
@@ -1394,6 +1420,7 @@
     "zoomOut": "縮小",
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
+    "displayNumber": "ディスプレイ {{number}}",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
@@ -1432,11 +1459,24 @@
       "checkFailed": "コンピュータの状態を確認できません。接続先のネットワーク接続を確認してください。",
       "checkInterrupted": "現在コンピュータの状態を確認できませんでした。次に表示したときに自動的に再確認します。",
       "unresponsive": "このコンピュータは現在応答していません。復旧すると自動的に再確認します。",
-      "screenRecordingRequired": "接続先 Mac のシステム設定 → プライバシーとセキュリティで、Cindy の画面収録を許可してください。求められた場合は Cindy を開き直してください。",
+      "screenRecordingRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリに画面収録を許可してください。求められたらそのアプリを開き直してください。",
       "noDisplay": "このコンピュータに利用可能なディスプレイがありません。"
     },
     "viewer": {
       "displayPanel": "画面とサウンド",
+      "fileDropHere": "ここにドロップしてこの端末のダウンロードに保存",
+      "fileTransfer": "ファイルを転送中…",
+      "fileCopied": "この端末にコピーしました。フォルダに貼り付けられます。",
+      "filePasted": "リモート端末に送信しました。貼り付け先をご確認ください。",
+      "fileDownloaded": "この端末のダウンロードに保存しました",
+      "fileFailed": "転送できませんでした。選択内容と権限を確認して再試行してください。",
+      "filePausedDirect": "一時停止中です。10 分以内に直接接続を復旧して再開してください。",
+      "filePaused": "転送を一時停止しました。10 分以内に再開できます",
+      "fileResume": "転送を再開",
+      "fileDropSaved": "リモートのフォルダに保存しました",
+      "fileTargetFailed": "Finder、エクスプローラー、デスクトップのフォルダまたは空白部分にドロップしてください",
+      "fileSpace": "受信側のディスクの空き容量が不足しています",
+      "fileTooLarge": "リレー接続や旧バージョンでは 1 回につき 1 GiB、2048 項目までです。分けて送るか、両端末を更新して直接接続してください。",
       "clipboardPanel": "クリップボード",
       "securityPanel": "セキュリティ",
       "controlGroup": "リモート操作",
@@ -1493,6 +1533,8 @@
     "privacyScreen": "接続中にプライバシースクリーンを表示",
     "privacyScreenHint": "リモート操作中、このパソコンの画面を覆います。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
+    "windowsPrivacyScreenHint": "接続前に接続先のパソコンの全画面を覆います。接続先のパソコンで Esc キーを 2 回押すと切断できます。",
+    "windowsPrivacyActive": "プライバシースクリーンがオンです。接続先のパソコンで Esc キーを 2 回押すと切断できます。",
     "privacyStarting": "プライバシースクリーンをオンにしています",
     "privacyStartFailed": "すべての画面が覆われたことを確認できないため、接続を停止しました。リモートパソコンのバージョンと権限を確認してください。",
     "privacyStartUnsupported": "このパソコンは接続前のプライバシースクリーン自動有効化にまだ対応していないため、接続を停止しました。",
@@ -1529,7 +1571,7 @@
     "credentialSigningRequired": "Mac の開発版に署名設定がありません。Mac で署名を設定して Cindy を再起動し、もう一度お試しください。",
     "credentialPasswordRejected": "Mac のログインパスワードを確認できませんでした。もう一度入力してください。",
     "credentialIdentityChanged": "コンピュータの識別情報を確認できません。未確認のデバイスにはパスワードを送信しません。",
-    "credentialAccessibilityRequired": "Mac で実行中の Cindy に操作の許可があるか確認してから、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "credentialUnlockUnavailable": "この Mac を安全にロック解除できませんでした。ロック画面で自分のアカウントを選んで再接続してください。解決しない場合は Mac で手動解除してください。",
     "disconnecting": "切断中…",
     "loadingDisplayModes": "解像度を読み込み中…",
@@ -1562,7 +1604,16 @@
     },
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
+    "standbyIntro": "リモートデスクトップは独立したアプリで、Cindy と権限を共有しません。この Mac で個別に許可してください。",
+    "standbyScreenPurpose": "この Mac の画面をリモートで表示します。",
+    "standbyControlPurpose": "「アクセシビリティ」でキーボードとマウスの遠隔操作を許可します。",
+    "standbyFullControl": "Mac 全体の制御が必要です。一部のアプリのみ許可すると、キーボードとマウスで遠隔操作できません。",
+    "standbyDragHint": "システム設定で「{{app}}」を許可します。一覧にない場合は、フローティングウインドウの枠で囲まれたアプリを一覧にドラッグしてから許可します。",
+    "standbyAutoCheck": "許可の状態は自動で確認されます。",
+    "standbySteps": "詳しい手順を表示",
     "revealCurrentApp": "{{app}} を Finder に表示",
+    "listedAs": "システム設定で探す項目",
+    "revealInFinder": "Finder に表示",
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
@@ -4897,7 +4948,6 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
-        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -7666,7 +7716,7 @@
           "defaultWorkspaceChip": "デフォルト: {{name}}",
           "defaultWorkspaceAria": "タスク発行時に使う既定のプロジェクトを選択",
           "defaultWorkspaceRadioAria": "「{{name}}」を既定のプロジェクトに設定",
-          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord・WeCom でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
+          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord・WeCom・DingTalk でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
           "defaultProjectTag": "既定",
           "defaultProjectFullAccessWarning": "既定のプロジェクト「{{name}}」の権限はフルアクセスです。どのグループから @ で呼ばれても、この中でフルアクセスで実行されます。",
           "sharedSettingsPointer": "プロジェクト・モデル・権限はすべての公式ボットで共通です。",
@@ -7976,6 +8026,41 @@
             "copy": "コードをコピー",
             "copied": "連携コードをコピーしました",
             "hint": "WeCom の DM でこのコードを組織の {{appName}} bot に送信するか、/bind に続けてコードを送信してください。"
+          }
+        },
+        "dingtalk": {
+          "description": "DingTalk アカウントを連携し、組織の DingTalk bot の DM やグループチャットで {{appName}} にタスクを依頼できます。",
+          "disabledHint": "スイッチをオンにすると連携コードが発行されます。DingTalk で組織の {{appName}} bot に送信して連携を完了してください。",
+          "toggleAria": "DingTalk（組織）接続を切り替える",
+          "connect": "DingTalk と連携",
+          "cancel": "連携をキャンセル",
+          "retry": "連携を再試行",
+          "unlink": "DingTalk の連携を解除",
+          "unlinkConfirmTitle": "DingTalk（組織）の連携を解除しますか？",
+          "unlinkConfirmDescription": "DingTalk からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · DingTalk プラグイン",
+          "pluginOpen": "開く",
+          "status": {
+            "checking": "サーバーの対応状況を確認中…",
+            "unavailable": "このサーバーでは利用できません",
+            "disabled": "無効",
+            "none": "未連携",
+            "pending": "連携コードを {{appName}} bot に送信してください",
+            "awaiting_confirmation": "DingTalk で連携を確認してください",
+            "confirmed": "{{user}} と連携済み",
+            "denied": "連携が拒否されました",
+            "expired": "連携コードの期限が切れました",
+            "failed": "連携に失敗しました",
+            "revoked": "連携を解除しました",
+            "superseded": "別のデバイスに連携されています",
+            "botNotConfigured": "組織で DingTalk bot がまだ設定されていません。組織の管理者にお問い合わせください。",
+            "personalAccount": "組織アカウントでのみ利用できます。組織アカウントでサインインしてください。"
+          },
+          "bindCode": {
+            "label": "連携コード",
+            "copy": "コードをコピー",
+            "copied": "連携コードをコピーしました",
+            "hint": "DingTalk の DM でこのコードを組織の {{appName}} bot に送信するか、/bind に続けてコードを送信してください。"
           }
         }
       },
@@ -8463,6 +8548,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom（組織）",
+        "providerDingtalk": "DingTalk（組織）",
         "requireConnected": "{{provider}} 接続後に編集できます（上のスイッチをオンにして接続をお待ちください）。",
         "offlineLocal": "{{provider}} に接続できない間、変更はこのコンピューターに保存されます。再接続後にチャットのモデルカードへ同期します。",
         "requireBinding": "先に {{provider}} アカウントの連携を完了してください。",
@@ -8636,6 +8722,7 @@
           "reasonExpired": "クラウドホストの利用期間が終了しています。延長すると更新できます。",
           "reasonReleaseUnavailable": "新しいバージョンを現在取得できません。しばらくしてから再試行してください。",
           "reasonUnsupported": "このクラウドホストはここではまだ更新できません。",
+          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンラインで更新できません。Web コンソールで一度システムを再インストールすると、オンライン更新できるようになります。再インストールするとシステムディスクの環境とファイルは初期化されます。",
           "outcomeUpdated": "{{version}} に更新しました。",
           "outcomeAlreadyCurrent": "すでに最新です。",
           "outcomeBusy": "実行中のタスクがあったため、更新しませんでした。",
@@ -8834,6 +8921,12 @@
         "groupPermissionHint": "グループでボットを @ して新しいトピックを始めたり /new を送ったりしたときの権限"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "自分だけが呼び出せる",
+          "follow": "仲間に従う",
+          "permissionHint": "このチャットの承認を厳しくできます。次のメッセージから適用されます。",
+          "membersHint": "オンにすると、他のメンバーもボットにメンションして質問できます。承認は自動承認までに制限されます。"
+        },
         "title": "グループチャット",
         "description": "ボットが参加しているグループごとに、プロジェクト・モデル・権限と、ほかのメンバーが質問できるかを個別に指定できます。",
         "rules": "指定しない項目は、プロジェクトを設定したグループなら「プロジェクトとモデル」のそのプロジェクトに、設定していないグループならボットの「プロジェクト」に従います。ボットにもプロジェクトがなければ、ボットのモデル設定に従います。グループのメインとトピックは同じグループの設定を共有します。",
@@ -12594,6 +12687,79 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "oneDay": "Cindy と過ごした一日",
+      "fewDays": "Cindy と過ごした日々",
+      "footprints": "一緒に残した足跡",
+      "scrubDays": "日付を選んでその日の使用量を表示",
+      "details": "詳細",
+      "poster": "ポスターをコピー",
+      "scrub": {
+        "models": "上下にドラッグしてランキングを確認",
+        "story": "曲線をなぞって上位3件を表示",
+        "mountains": "山を左右に動かして前後の日を比較",
+        "orbit": "外周を回して日付を選択",
+        "train": "駅をタップして首位交代日や始発・終点へ",
+        "vinyl": "レコードを回して早送り・巻き戻し",
+        "pulse": "コースを上にドラッグして進み、下で戻る",
+        "prism": "スペクトルをタップまたはドラッグして比較",
+        "lanterns": "下のランタンをタップして月を選択"
+      },
+      "story": "私の Cindy",
+      "report": "一年の記録",
+      "models": "モデル別の使用量",
+      "engines": "ハーネス別の使用量",
+      "daily": "日別モデル上位3位",
+      "weekly": "直近7日間の上位3位",
+      "pair": "一番使った組み合わせ",
+      "setup": "私の環境",
+      "computers": "使用記録のある PC",
+      "providers": "モデルプロバイダー",
+      "accounts": "識別済みの購読アカウント",
+      "usedProviders": "年内に利用したプロバイダー",
+      "connected": "現在接続中",
+      "rest": "その他",
+      "empty": "使用なし",
+      "tie": "同率",
+      "changes": "首位交代回数",
+      "tokenUsage": "トークン使用量",
+      "share": "トークン比率",
+      "lead": "連続首位",
+      "weeks": "週間",
+      "invite": "あなたの {{year}} 年の振り返り",
+      "daysTogether": "Cindy と過ごした {{days}} 日間",
+      "dismissHint": "閉じた後は「{{page}}」から開けます",
+      "mountains": "山と海",
+      "orbit": "星の便り",
+      "train": "夕焼け列車",
+      "vinyl": "レコード",
+      "pulse": "光のトンネル",
+      "prism": "プリズム",
+      "lanterns": "天灯の夜",
+      "portrait": "縦向き",
+      "landscape": "横向き",
+      "music": "音楽を付ける",
+      "save": "動画を保存",
+      "cancel": "書き出しを中止",
+      "exportFailed": "動画を作成できませんでした。もう一度お試しください。",
+      "watch": "{{year}} 年の振り返り",
+      "title": "Cindy と過ごした一年",
+      "first": "最初の利用記録",
+      "active": "利用日数",
+      "cache": "キャッシュ読み取りの割合",
+      "includesCache": "キャッシュの読み書きを含む",
+      "partial": "一部のデータのみ",
+      "remote": "リモート端末",
+      "streak": "最長連続利用日数",
+      "peak": "トークン使用量が最多の日",
+      "prev": "前のシーン",
+      "next": "次のシーン",
+      "play": "再生",
+      "pause": "一時停止",
+      "replay": "もう一度見る",
+      "year": "年",
+      "copyFailed": "画像をコピーできませんでした。もう一度お試しください。"
+    },
     "description": "お使いの各コンピュータの Cindy 内で発生したトークン使用量です。既定では合算して表示し、1 台ずつ表示することもできます。ほかのコンピュータはオンラインでリモート操作を許可している場合に読み取れます。読み取れないときは前回読み取ったデータを使います。記録は機能の提供開始時から蓄積され、それ以前の履歴は補完されません。",
     "empty": "まだ使用記録がありません。会話を始めると記録されます。",
     "loadFailed": "使用履歴を読み込めませんでした。設定を開き直して、もう一度お試しください。",
@@ -14423,7 +14589,8 @@
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
-        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました",
+        "openOriginalSession": "元の会話を見る"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -15410,6 +15577,7 @@
       "loadFailed": "クラウドの会話を読み込めませんでした",
       "reload": "会話を再読み込み",
       "loadOlder": "以前のメッセージを読み込む",
+      "earlierOfflineNote": "これより前の履歴はクラウドに保存されています。接続後に表示できます。",
       "unknownDevice": "別のパソコン",
       "loadingDevices": "パソコンの一覧を読み込んでいます…",
       "devicesFailed": "パソコンの一覧を読み込めませんでした",
@@ -16342,6 +16510,10 @@
           "filePreparing": "[📎 {{name}} · 送信準備中…]"
         },
         "dingtalk": {
+          "choiceHint": "番号または選択肢のテキストを返信して選んでください。",
+          "formDone": "処理済み",
+          "formSubmit": "回答を送信",
+          "thinking": "考え中…",
           "uploadedImageAlt": "画像"
         },
         "common": {
@@ -17552,14 +17724,32 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "groupQuota": {
+        "short": "残り {{amount}}",
+        "exhausted": "今月のクォータを使い切りました",
+        "details": "グループのクォータの詳細",
+        "remainingAmount": "残り {{amount}}",
+        "remainingPercent": "今月は残り {{percent}}",
+        "usedTotal": "今月の使用分 / 総額",
+        "models": "グループ内のモデル",
+        "reset": "リセット：{{at}}",
+        "shared": "このグループ内のモデルは今月のクォータを共有します。",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
-        "badge": "要申請",
-        "unlock": "申請する",
-        "title": "先に申請が必要です",
-        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
-        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
-        "action": "利用を申請",
-        "dismiss": "閉じる"
+        "group": "{{provider}} の利用前にアカウントを用意する必要があります。事前に申請してください。",
+        "groupNoLink": "{{provider}} の利用前にアカウントを用意する必要があります。組織の手続きに沿って申請してください。",
+        "row": "利用前にアカウントを用意する必要があります。事前に申請してください。",
+        "rowNoLink": "利用前にアカウントを用意する必要があります。組織の手続きに沿って申請してください。",
+        "action": "申請する",
+        "title": "利用前にアカウントの準備が必要です",
+        "description": "{{model}} を利用できるよう、事前にアカウントを用意します。あらかじめ申請してください。",
+        "descriptionNoLink": "{{model}} を利用できるよう、事前にアカウントを用意します。組織の手続きに沿って申請してください。",
+        "dismiss": "わかりました",
+        "customTitle": "このモデルを使う前に",
+        "customHint": "利用前に申請が必要です。クリックして詳細を確認してください。",
+        "provider": "プロバイダー：{{provider}}",
+        "destination": "{{domain}} を開きます"
       },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
@@ -17575,6 +17765,7 @@
       "retryRemoteModels": "モデルを再読み込み",
       "remoteEmpty": "このデバイスには利用可能なモデルがありません",
       "effortLabel": "推論強度",
+      "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
         "fixed": "固定",
@@ -18981,6 +19172,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "piRetryContextUnavailable": "メッセージは送信されませんでした。Pi は未完了の応答を再試行するためのコンテキスト容量を確認できませんでした。タスクを圧縮するか、新しいタスクで続けてください。",
       "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
@@ -19654,6 +19846,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
           "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+          "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
           "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
           "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
           "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"
@@ -20063,6 +20256,7 @@
       "actionFailed": "変更を適用できませんでした。もう一度お試しください",
       "partial": "正確に取得できた変更のみ表示しています",
       "partialNone": "ファイルは変更されましたが、内容を記録できなかったため、ここではレビューや元に戻す操作ができません",
+      "outsideWorkingDirectory": "現在の作業ディレクトリ外の変更はここには記録されません。実際に変更されたディレクトリで確認してください",
       "partialReversible": "元に戻す操作と再適用の対象は正確に取得された変更のみです。取得されていない変更は処理されません",
       "partialActionHint": "正確に取得されたファイル変更のみを元に戻すか再適用します",
       "showMore": "さらに {{count}} ファイルを表示",
@@ -20282,6 +20476,10 @@
       "providerGroupMemberPaused": "このタスクに割り当てられたコンピューターは所属するコンピューターグループで割り当て停止中であり、代わりに使えるコンピューターがありません。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
       "providerGroupMemberRemoved": "このタスクに割り当てられたコンピューターは所属するコンピューターグループから削除されており、代わりに使えるコンピューターがありません。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
       "providerGroupMemberUnavailable": "このタスクに割り当てられたコンピューターは所属するコンピューターグループで割り当て停止中か、利用できなくなっています。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
+      "providerGroupModelCoolingUntil": "コンピューターグループでモデル {{model}} は {{resetAt}} までクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupModelCooling": "コンピューターグループでモデル {{model}} はクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupCoolingUntil": "コンピューターグループ内のコンピューターは {{resetAt}} までクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupCooling": "コンピューターグループ内のコンピューターはクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
       "legacy": "このタスクに割り当てられたサブスクリプションアカウントを利用できません。実行先のコンピューターでログイン状態と使用量を確認するか、別のモデル接続先を選んでください。アカウントは自動では切り替わりません。"
     },
     "forkRecovery": {
@@ -20774,6 +20972,7 @@
         "barShown": "表示",
         "barHidden": "非表示"
       },
+      "locateCurrentSession": "現在のタスクを表示",
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
         "collapseProjects": "プロジェクトグループを折りたたむ",
@@ -24781,6 +24980,8 @@
       "remoteCompanionHint": "「{{device}}」上でこの仲間として動作し、記憶・Skill・モデル設定をそのまま使います。"
     },
     "rolePill": {
+      "focusSyncPending": "同期中",
+      "focusSyncFailed": "リモート端末からまだ応答がありません。「{{name}}」が起動したか確認できませんでした。",
       "unread": "未読の更新",
       "identifier": "Worker ID",
       "copyIdentifier": "Worker ID をコピー",
@@ -25147,6 +25348,7 @@
       "doneOrca": "協同 Worker {{count}} 件も併せてインポートしました",
       "conflictTitle": "このタスクは既に存在します",
       "conflictBody": "同じ識別子を持つタスクがこの端末に既に存在します（以前にインポート済み、または元のタスクがこの端末にあります）。再インポートすると、既存のタスクはこの共有ファイルの内容で上書きされます。",
+      "conflictBodyReplaceUnavailable": "同じ識別子を持つタスクがこの端末に既に存在します。この端末では既存タスクの上書きにまだ対応していないため、既存のタスクはそのまま残ります。",
       "conflictOverwrite": "上書きしてインポート",
       "conflictCancel": "キャンセル",
       "failed": "インポートに失敗しました"
@@ -27363,6 +27565,37 @@
       "start": "始める",
       "next": "この後"
     },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
+    },
     "migration": {
       "title": "別のパソコンの Cindy をこのパソコンへ",
       "body": "このアカウントには設定済みのパソコンがあります。移行アシスタントが、そのプラグイン、スキル、設定、接続をこのパソコンにコピーします。キーは、そのパソコンで「許可」を選んだ後にだけコピーされます。",
@@ -27683,6 +27916,9 @@
     "verifyAccountAria": "ブラウザで {{name}} を確認",
     "verifyAccountDetail": "このアカウントを使うには、サービス側がブラウザでの確認を求めています。確認して Cindy に戻るとクォータが表示されます。",
     "loginIdentityMismatch": "選択したアカウントとは別のアカウントにログインしました。もう一度ログインし、この行に表示されているアカウントを選択してください。",
+    "switchAccount": "アカウントを切り替える",
+    "switchAccountDetail": "{{previous}} からログイン中の {{current}} に切り替えますか？元のアカウントに紐づくすべてのタスクは、次回の実行から新しいアカウントとその利用枠を使います。",
+    "useSignedIn": "ログイン中のアカウントを使う",
     "loginSignedInAs": "ログインアカウントが異なります · 現在は {{identity}}",
     "loginSignedInElsewhere": "コマンドラインがまだ別のアカウントでログインしているため、再ログインしても切り替わりません。先にコマンドラインでログアウトしてから「再ログイン」を選んでください。個別に追加したアカウントは、削除してから追加し直してください。",
     "unassigned": "アカウント未割り当て",

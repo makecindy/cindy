@@ -123,6 +123,9 @@ export interface RemoteViewerSafety {
   notice: string | null;
   clipboardNoticeVersion?: number;
   clipboardProgress: number | null;
+  fileProgress?: number;
+  filePaused?: number;
+  filePausedDirect?: true;
 }
 export type RememberedViewerResolution =
   | { kind: 'mode'; modeId: string; width: number; height: number }
@@ -181,6 +184,10 @@ export interface RemoteDesktopViewerApi {
   ): Promise<unknown>;
   ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
   linkDirect?(generation: number): Promise<boolean>;
+  files?(generation: number, action: 'copy' | 'paste' | 'download' | 'cancel' | 'resume' | {
+    files: File[];
+    point: { x: number; y: number };
+  }): Promise<boolean | 'cancelled' | 'paused' | 'downloaded'>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;

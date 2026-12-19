@@ -1,8 +1,8 @@
 ## 2. ghost.json 身份卡
 
-新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.12.0 的
-[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.12.0/ghost.d.ts)和
-[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.12.0/ghost.schema.json)。
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.13.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.13.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.13.0/ghost.schema.json)。
 将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
 `"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
 字段间引用、字节数和宿主批准要求。
@@ -414,11 +414,16 @@ node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等�
     "source": "user",                               // 可选:凭证值来源。"user"(缺省)=用户可在调用前的主机 Setup 卡内填写,也可在你的 settingsHtml 里长期管理/替换/清除(当前仍要求同时声明 settingsHtml,见 §4.7);"login-email"=主机登录邮箱自动派生(用户不填;声明它时不允许再写 url,见 §4.7);"oauth"=主机托管 OAuth 授权,值 = 授权换来的 access token(必须同时声明 oauth 详单,见 §4.7 与下方 oauth 字段);"gh-cli"=已批准且身份已确认的实例可声明,优先复用本机 gh 登录、不可用时回落同 key 的设置页 PAT;"oidc-token"=企业插件由主机为当前企业 Membership 按需签发短时 Connection JWT;官方市场的公共插件(试点期仅官方插件)由主机签发只含插件专属 ID 的短时身份令牌,个人身份下自动提供、企业身份下需企业添加该插件(两种情形插件都不可读取令牌,必须显式限制 inject.hosts,固定 Authorization: Bearer {value},公共插件不得同时声明 login-email,接收域名不得是共享托管子域,见 §4.7)
     "hint": "在控制台生成后粘贴",                     // 可选提示(主机 Setup 卡与 settingsHtml 都会用到)
     "url": "https://example.com/settings/keys",     // 可选:控制台/申请地址(仅 https)。调用前缺凭证时,主机 Setup 卡会在输入框旁展示本地化的「获取凭证」入口；settingsHtml 也可用 <a href> 逐字引用它,点击经主机转系统浏览器打开(见 §4.8「外链」)
-    "inject": {                                     // 必填:这条凭证怎么进请求
+    "inject": {                                     // 必填:这条凭证怎么进请求(也可写成 1–4 项的数组,见下方说明)
       "header": "Authorization",                    // 注入的请求头名(Host/Cookie 等协议关键头禁用)
       "format": "Bearer {value}",                   // 恰含一个 {value} 占位,其余静态文本
       "hosts": ["api.example.com"]                  // 可选:注入范围(hosts 声明条目的子集,逐字);缺省只覆盖普通域名，完整 origin 必须显式写出，凭证只走 HTTPS/WSS
     },
+    // 同一凭证要进多个请求头时,inject 写成数组(每项同上,各按自己的 hosts 注入,同一凭证内头名不得重复,大小写不敏感):
+    // "inject": [{ "header": "Authorization", "format": "Bearer {value}", "hosts": ["mcp.example.com"] },
+    //            { "header": "X-User-Token", "format": "{value}", "hosts": ["mcp.example.com"] },
+    //            { "header": "X-Api-Token", "format": "{value}", "hosts": ["api.example.com"] }]
+    // oidc-token / gh-cli 只能写单个对象;旧版 Cindy 不认数组写法会拒装,需兼容旧版时请按新版本声明 minCindyVersion
     "exchange": {                                   // 可选:key 换令牌二段式(服务要求先拿 key 换临时令牌时声明,主机照单代办,见 §4.7;与 oauth 互斥)
       "url": "https://api.example.com/token",       // 交换端点(https;域名必须命中 hosts 白名单)
       "bodyFormat": "{\"sub\":\"{value}\"}",        // POST 请求体模板,恰含一个 {value}(原始 key 落点,主机按 contentType 转义)
@@ -444,7 +449,7 @@ node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等�
       "brokerBounce": { "path": "/example/bounce", "callbackPath": "/example/callback" }  // 可选:双地址弹跳回调(服务商后台只收 https redirect、不收 http loopback 时用)。必须与 tokenBroker、redirectPort 同时声明;报给服务商的 redirect_uri = broker 服务基地址 + path(主机运行时拼,清单不落域名),浏览器授权后由弹跳路由 302 回 http://127.0.0.1:<redirectPort><callbackPath>
     }
   }],
-  "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7「多连接」)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
+  "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7.5)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
     "key": "gitlab",                                // 小写字母开头,小写/数字/下划线,1–32;禁用宿主保留键;与 secrets[].key 共用命名空间,撞名拒装
     "label": "GitLab 实例",                          // 给用户看的连接类型名(1–64 字;详情页与设置页展示)
     "source": "glab-cli",                           // 可选:"user"(缺省)/"glab-cli"(未添加同域名连接时回退复用本机 glab 登录)

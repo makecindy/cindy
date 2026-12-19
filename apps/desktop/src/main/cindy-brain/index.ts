@@ -1037,6 +1037,7 @@ import {
   buildGhostHostCapabilities,
   ghostManifestWithApprovedHostTools,
   deriveGhostSessionContext,
+  ghostSecretExplicitInjectHosts,
   toGhostSessionContextSnapshot,
 } from '../../shared/ghost.js';
 import type { PrRef } from '../git-context/prRefExtractor.js';
@@ -10093,6 +10094,9 @@ export function registerGhostIpc(
     const ghost = findGhostForRemotePluginIdentity(availableGhosts(), id);
     return ghost ? { name: ghost.manifest.name, iconDataUrl: ghost.iconDataUrl } : undefined;
   }, {
+    taskShortcutPlugins: () => new Set(availableGhostsIn(getGhostManager, { readOnly: true })
+      .filter(ghost => ghost.enabled && ghost.approval?.state === 'approved' && ghost.manifest.card)
+      .map(installedGhostStoragePart)),
     externalLinks: id => findGhostForPhysicalStoragePart(id)?.manifest.card?.externalLinks === true,
     dispatch: async (callId, actionId, prompt, pageId, ghostId, controllerId, formValues, formChange, mailUpload, modelSelection) => {
       if (!mobilePluginPages) return false;
@@ -10597,7 +10601,7 @@ export function registerGhostIpc(
         : null;
     const managedSecretStates = managedSecretDecls.map((s) => ({
       key: s.key,
-      saved: isConnectionSecretReady(s.inject.hosts ?? [], connectionResolution),
+      saved: isConnectionSecretReady(ghostSecretExplicitInjectHosts(s.inject), connectionResolution),
     }));
     const ghCliSecretDecls = canUseGithubHostCredentials(ghost)
       ? networkSecretDecls.filter((s) => s.source === 'gh-cli')

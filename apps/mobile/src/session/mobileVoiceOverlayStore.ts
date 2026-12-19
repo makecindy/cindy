@@ -1,4 +1,4 @@
-import type { HoldToTalkExternalActionKind } from './composerHoldToTalk';
+import type { HoldToTalkOverlayAction } from './composerHoldToTalk';
 
 export type MobileVoiceOverlayZone = 'send' | 'cancel' | 'edit';
 
@@ -23,11 +23,13 @@ export type MobileVoiceOverlayStrings = {
   send: string;
   listening: string;
   preparing: string;
+  minimize?: string;
 };
 
 export type MobileVoiceOverlayState = {
   sessionId: string;
   tapMode: boolean;
+  minimizeSupported?: boolean;
   limitSeconds: number;
   startedAt: number;
   zone: MobileVoiceOverlayZone;
@@ -42,7 +44,7 @@ export type MobileVoiceOverlayState = {
 
 type OverlayEntry = {
   state: MobileVoiceOverlayState;
-  onAction: (action: HoldToTalkExternalActionKind) => void;
+  onAction: (action: HoldToTalkOverlayAction) => void;
   safetyTimer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -113,9 +115,11 @@ export function setMobileVoiceOverlayZoneRects(rects: {
 export function presentMobileVoiceOverlay(input: {
   sessionId: string;
   tapMode: boolean;
+  minimizeSupported?: boolean;
   limitSeconds: number;
+  startedAt?: number;
   strings: MobileVoiceOverlayStrings;
-  onAction: (action: HoldToTalkExternalActionKind) => void;
+  onAction: (action: HoldToTalkOverlayAction) => void;
 }): boolean {
   if (currentEntry) return false;
   cancelRect = null;
@@ -125,7 +129,8 @@ export function presentMobileVoiceOverlay(input: {
       sessionId: input.sessionId,
       tapMode: input.tapMode,
       limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
-      startedAt: Date.now(),
+      startedAt: input.startedAt ?? Date.now(),
+      minimizeSupported: input.minimizeSupported,
       zone: 'send',
       settled: '',
       pending: '',
@@ -188,7 +193,7 @@ export function moveMobileVoiceOverlayPointer(
 
 export function chooseMobileVoiceOverlayAction(
   sessionId: string,
-  action: HoldToTalkExternalActionKind,
+  action: HoldToTalkOverlayAction,
 ): void {
   const entry = currentEntry;
   if (!entry || entry.state.sessionId !== sessionId) return;
@@ -210,7 +215,9 @@ export function chooseMobileVoiceOverlayAction(
 
   if (entry.state.closing) return;
 
-  if (action === 'cancel' || action === 'edit' || action === 'interrupted') {
+  if (action === 'minimize' && (!entry.state.tapMode || !entry.state.minimizeSupported)) return;
+
+  if (action === 'cancel' || action === 'edit' || action === 'interrupted' || action === 'minimize') {
     if (entry.safetyTimer) clearTimeout(entry.safetyTimer);
     currentEntry = null;
     cancelRect = null;

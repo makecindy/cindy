@@ -114,6 +114,7 @@ export function OrcaWorkerPanel({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,
@@ -147,6 +148,12 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const handlePanelSwitchFocus = useCallback((workerId: string) => {
+    if (shownWorker && secondaryWorker?.workerId === workerId) {
+      setSplitWorkerId(shownWorker.workerId);
+    }
+    handleSwitchFocus(workerId);
+  }, [handleSwitchFocus, secondaryWorker, shownWorker]);
   const handleToggleSplitWorker = useCallback(() => {
     if (secondaryWorker) {
       setSplitWorkerId(null);
@@ -245,10 +252,11 @@ export function OrcaWorkerPanel({
           worker={selectedWorkerRecord ?? focusedWorker}
           workers={workers}
           selectedWorkerId={selectedWorkerId}
+          focusSync={focusSync}
           activeWorkerCount={activeWorkerCount}
           softLimit={softLimit}
           hardLimit={hardLimit}
-          onSwitchFocus={handleSwitchFocus}
+          onSwitchFocus={handlePanelSwitchFocus}
           onOpenCreate={() => void openCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}

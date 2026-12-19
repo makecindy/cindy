@@ -7,6 +7,7 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 export * from './botGroupQuote';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
+export * from './botGroupAttachmentLinks.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
