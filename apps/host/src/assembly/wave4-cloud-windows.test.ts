@@ -379,7 +379,7 @@ async function cloudFixture(context: import('node:test').TestContext, { legacy =
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === cloudFamily);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[cloudFamily];
-  assert.equal(cloudEntries.length, 9);
+  assert.equal(cloudEntries.length, 19);
   assert.deepEqual(Object.keys(bindings).sort(), cloudEntries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -436,7 +436,24 @@ async function cloudFixture(context: import('node:test').TestContext, { legacy =
     if (probe) for (const item of cloudEntries) {
       assert.equal(item.documentScope, 'connection');
       assert.equal(item.nativeOnly, true);
-      assert.equal((await post(item.channel, { args: [{ deviceId }] })).status, 403, item.channel);
+      const probeArgs = item.channel.startsWith('cloud-settings-client:')
+        ? [{ deviceId }]
+        : item.channel === 'maker:chat-server:status' || item.channel === 'maker:chat-server:ownedBots'
+          ? []
+          : item.channel === 'maker:companion-avatar:resolve'
+            ? [{ avatar: 'https://avatars.invalid/probe.png' }]
+            : item.channel === 'maker:chat-server:acceptInvite'
+              ? [{ link: 'https://share.invalid/g/team-probe', clientId: randomUUID() }]
+              : item.channel === 'maker:chat-server:createInvite'
+                ? [{ groupId: randomUUID(), clientId: randomUUID() }]
+                : item.channel === 'maker:chat-server:revokeInvite'
+                  ? [{ groupId: randomUUID(), link: 'https://share.invalid/g/team-probe', clientId: randomUUID() }]
+                  : item.channel === 'maker:chat-server:react'
+                    ? [{ groupId: randomUUID(), messageId: randomUUID(), emoji: '👍', present: true }]
+                    : item.channel === 'maker:chat-server:manage'
+                      ? [{ groupId: randomUUID(), action: { type: 'hide' } }]
+                      : [{ groupId: randomUUID() }];
+      assert.equal((await post(item.channel, { args: probeArgs })).status, 403, item.channel);
     }
     const ready = Promise.withResolvers<void>();
     const stream = startHostEventStream({

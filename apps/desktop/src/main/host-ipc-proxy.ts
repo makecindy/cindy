@@ -785,6 +785,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         trimmed = [{ ...input, avatar: { ...input.avatar, data: Buffer.from(data).toString('base64') } }, ...trimmed.slice(1)];
       }
     }
+    if (entry.channel === 'maker:chat-server:manage') {
+      const input = trimmed[0] as { action?: { type?: unknown; avatar?: { type?: unknown; data?: unknown } } } | null;
+      if ((input?.action?.type === 'avatar' || input?.action?.type === 'groupAvatar') && input.action.avatar?.type === 'set') {
+        const { data } = input.action.avatar;
+        if (!(data instanceof Uint8Array) || data.byteLength > PROFILE_AVATAR_MAX_BYTES) {
+          throw createIpcError('INVALID_PARAMS', 'Group avatar bytes are invalid');
+        }
+        trimmed = [{ ...input, action: { ...input.action, avatar: { ...input.action.avatar, data: Buffer.from(data).toString('base64') } } }, ...trimmed.slice(1)];
+      }
+    }
     const wireArgs = stripWindowMetadata(trimmed).map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
