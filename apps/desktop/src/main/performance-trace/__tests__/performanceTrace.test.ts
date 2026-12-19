@@ -88,6 +88,24 @@ afterEach(() => {
 });
 
 describe('performance recording', () => {
+  it('retains startup samples only while the capture owner is current', async () => {
+    const f = fixture();
+    const sample = { at: 1_500, loopDelayMs: 35, processes: [] };
+    const startup = [{ stage: 'main', outcome: 'ready', durationMs: 500 } as const];
+    vi.mocked(f.deps.begin).mockImplementationOnce(async () => {
+      f.controller.sample(sample);
+      f.owner('bob:2');
+      f.controller.sample({ ...sample, at: 2_000 });
+      f.owner('alice:1');
+      f.advance(1_500);
+      return { stop: f.stop, startup };
+    });
+    await f.controller.start();
+    await f.controller.stop();
+    expect(f.reports[0].samples).toEqual([sample]);
+    expect(f.reports[0].startup).toEqual(startup);
+  });
+
   it('terminates a stalled preparation worker at the deadline', async () => {
     redactionWorker.mode = 'hang';
     vi.useFakeTimers();
