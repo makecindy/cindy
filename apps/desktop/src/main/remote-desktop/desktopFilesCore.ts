@@ -75,7 +75,7 @@ export class DesktopFileSource {
     check();
   }
 
-  async read(offset: number, check: CheckTransfer, limit = DESKTOP_FILE_CHUNK): Promise<string> {
+  async read(offset: number, check: CheckTransfer, limit = DESKTOP_FILE_CHUNK, onActivity?: () => void): Promise<string> {
     let low = 0;
     let high = this.sources.length;
     while (low < high) {
@@ -86,6 +86,7 @@ export class DesktopFileSource {
     const source = this.sources[low - 1];
     if (!source || offset >= source.start + Number(source.stat.size)) invalid();
     check();
+    onActivity?.();
     const file = await open(source.local, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const position = offset - source.start;
@@ -149,7 +150,7 @@ export class DesktopFileSink {
     }
   }
 
-  async write(offset: number, data: string, check: CheckTransfer): Promise<void> {
+  async write(offset: number, data: string, check: CheckTransfer, onActivity?: () => void): Promise<void> {
     check();
     if (offset === this.previous?.offset && data === this.previous.data) return;
     if (offset !== this.offset || typeof data !== 'string' || !data.length ||
@@ -159,6 +160,7 @@ export class DesktopFileSink {
     while (this.index < this.entries.length && !this.entries[this.index].size) this.index++;
     const entry = this.entries[this.index];
     if (!entry?.size || bytes.length + this.written > entry.size) invalid();
+    onActivity?.();
     const dest = path.join(this.dir, entry.path);
     const file = await open(dest, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
     try {

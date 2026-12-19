@@ -71,7 +71,7 @@ export class DesktopFileReceiver {
 
   idle() { return this.tail; }
 
-  async write(offset: number, data: string, check: CheckTransfer): Promise<number> {
+  async write(offset: number, data: string, check: CheckTransfer, onActivity?: () => void): Promise<number> {
     if (this.outstanding >= DESKTOP_FILE_WINDOW * 2) throw new Error('DESKTOP_CLIPBOARD_BUSY');
     this.outstanding++;
     const task = this.tail.then(async () => {
@@ -84,6 +84,7 @@ export class DesktopFileReceiver {
       }
       if (this.plan.get(offset) !== length || Buffer.from(data, 'base64').toString('base64') !== data ||
           (this.waiting.has(offset) && this.waiting.get(offset) !== data)) throw new Error('INVALID_REQUEST');
+      onActivity?.();
       this.waiting.set(offset, data);
       while (this.waiting.has(this.sink.offset)) {
         const start = this.sink.offset;

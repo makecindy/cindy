@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
 import { DesktopFileHost } from '../desktopFilesTransportCore';
 import { enumerateDesktopSources } from '../captureSource';
-import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
+import { DESKTOP_FILE_CHUNK, type RemoteDesktopIceReply, type RemoteDesktopLease } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const diagnosticWarn = vi.hoisted(() => vi.fn());
 const diagnosticLog = vi.hoisted(() => vi.fn());
@@ -2704,6 +2707,154 @@ describe('host-enforced idle lock', () => {
     h.controller.tick();
     await h.controller.stop();
     expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+  });
+  it('keeps the lease alive across active file upload chunks and resumes idle lock after commit', async () => {
+    const h = await setup();
+    let boardVersion = 1;
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async (next) => {
+      if (next.paths) boardVersion += 1;
+      return { version: String(boardVersion), paths: next.paths ?? [] };
+    }));
+    const { id } = await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'begin', entries: [{ path: 'payload.bin', size: 6 }],
+    }) as { id: string };
+    await h.keepAlive(45000);
+    await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 0,
+      data: Buffer.from('ab').toString('base64'),
+    });
+    await h.keepAlive(45000);
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+    await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 2,
+      data: Buffer.from('cd').toString('base64'),
+    });
+    await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 4,
+      data: Buffer.from('ef').toString('base64'),
+    });
+    await h.controller.request('phone', { op: 'desktopFiles', lease: h.lease, action: 'commit', id });
+    await h.keepAlive(57000);
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+    h.advance(3000);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+  });
+  it('keeps the lease alive across active file download chunks and resumes idle lock after completion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-rd-idle-'));
+    try {
+      const filePath = join(dir, 'sample.bin');
+      await writeFile(filePath, Buffer.alloc(DESKTOP_FILE_CHUNK + 4, 0x61));
+      const h = await setup();
+      let copied = false;
+      h.deps.input = vi.fn(async () => {
+        copied = true;
+        return true;
+      });
+      h.deps.files = new DesktopFileHost(vi.fn(async () => (
+        copied ? { version: '2', paths: [filePath] } : { version: '1', paths: [] }
+      )));
+      const { id } = await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'offer', drag: false,
+      }) as { id: string };
+      await h.keepAlive(45000);
+      await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'read', id, offset: 0,
+      });
+      await h.keepAlive(45000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      const tail = await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'read', id, offset: DESKTOP_FILE_CHUNK,
+      }) as { data: string };
+      expect(Buffer.from(tail.data, 'base64').length).toBe(4);
+      await h.keepAlive(57000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      h.advance(3000);
+      await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+      await h.controller.stop();
+      expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('does not extend idle lock on invalid file transfer requests or cancel cleanup', async () => {
+    const h = await setup();
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    await h.keepAlive(45000);
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0, data: Buffer.from('a').toString('base64'),
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'read', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0,
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'resume', id: '00000000-0000-0000-0000-000000000000',
+      stream: true,
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await h.keepAlive(12000);
+    h.advance(3000);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+
+    const h2 = await setup();
+    h2.deps.input = vi.fn(async () => true);
+    h2.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    const { id } = await h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'begin', entries: [{ path: 'f.bin', size: 4 }],
+    }) as { id: string };
+    await h2.keepAlive(45000);
+    await expect(h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'write', id, offset: 1,
+      data: Buffer.from('a').toString('base64'),
+    })).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+    await h2.controller.request('phone', { op: 'desktopFiles', lease: h2.lease, action: 'cancel', id });
+    await h2.keepAlive(12000);
+    h2.advance(3000);
+    await expect(h2.controller.request('phone', { op: 'heartbeat', lease: h2.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h2.controller.stop();
+    expect(h2.deps.lockScreen).toHaveBeenCalledOnce();
+  });
+  it('rejects late or mid-flight expired file transfers without resurrecting the session', async () => {
+    const h = await setup();
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    const { id } = await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'begin', entries: [{ path: 'f.bin', size: 4 }],
+    }) as { id: string };
+    await h.keepAlive(57000);
+    h.advance(3000);
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 0,
+      data: Buffer.from('ab').toString('base64'),
+    })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    expect(h.controller.state).toBeNull();
+
+    const h2 = await setup();
+    let finishWrite!: () => void;
+    h2.deps.files = {
+      handle: vi.fn(async () => {
+        await new Promise<void>((resolve) => { finishWrite = resolve; });
+        return { offset: 2 };
+      }),
+      reset: vi.fn(async () => {}),
+      disconnect: vi.fn(),
+    } as unknown as DesktopFileHost;
+    const inflight = h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'write', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0, data: Buffer.from('ab').toString('base64'),
+    });
+    await Promise.resolve();
+    await h2.controller.request('phone', { op: 'control', lease: h2.lease, enabled: false });
+    finishWrite();
+    await expect(inflight).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   });
 });
 
