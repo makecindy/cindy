@@ -5,7 +5,8 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, StyleSheet, View } from 'react-native';
+import { CompanionDirectMessageList } from '@/session/CompanionDirectMessageList';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -99,32 +100,35 @@ export default function CompanionDirectMessages() {
       <WallpaperBackdrop />
     <SimpleStackHeader wallpaper={wallpaper} scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
       onBack={() => goBackGuarded(router)} />
-    <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
-      refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>
-      {hostOffline ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
-      {messages.map((message) => {
+    <CompanionDirectMessageList {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
+      messages={messages}
+      renderMessage={(message) => {
         const ownSide = message.senderBotId === botId;
         const sender = participant(message.senderBotId, message.senderBotName);
         const avatar = <RemoteCompanionAvatar avatar={sender.avatar} deviceId={deviceId} name={sender.name} online={online} size={AVATAR_SIZE} framed />;
-        return <View key={message.id} style={[styles.row, ownSide ? styles.rowOwn : styles.rowPeer]} testID={`companion.directMessage.${ownSide ? 'own' : 'peer'}`}>
+        return <View style={[styles.row, ownSide ? styles.rowOwn : styles.rowPeer]} testID={'companion.directMessage.' + (ownSide ? 'own' : 'peer')}>
           {!ownSide ? avatar : null}
           <View style={[styles.column, ownSide ? styles.columnOwn : styles.columnPeer]}>
-            <Text style={styles.meta}>{`${sender.name} · ${formatBotMessageGroupTime(message.createdAt, i18n.language)}`}</Text>
+            <Text style={styles.meta}>{sender.name + ' · ' + formatBotMessageGroupTime(message.createdAt, i18n.language)}</Text>
             <Text selectable style={[styles.bubble, ownSide ? styles.bubbleOwn : styles.bubblePeer]}>{forwardedRequestDisplayText(message.content)}</Text>
           </View>
           {ownSide ? avatar : null}
         </View>;
-      })}
-      {thread && messages.length === 0 ? <Text style={[styles.note, styles.empty]}>{t('devices.companions.directEmpty')}</Text> : null}
-      {thread?.closeReason === 'message-limit' ? <View style={styles.limit} testID="companion.directLimit">
-        <View style={styles.limitLine} />
-        <Text style={styles.limitText}>{t('devices.companions.directLimitReached')}</Text>
-        <View style={styles.limitLine} />
-      </View> : null}
-      {!thread && !hostOffline && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
-      {!thread && failed ? <Text style={[styles.note, styles.empty]}>{t(value?.ok === false ? 'devices.companions.directUnavailable' : 'devices.companions.actionFailed')}</Text> : null}
-      {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: refresh }} /> : null}
-    </ScrollView>
+      }}
+      ListHeaderComponent={hostOffline ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
+      ListEmptyComponent={thread && messages.length === 0 ? <Text style={[styles.note, styles.empty]}>{t('devices.companions.directEmpty')}</Text> : null}
+      ListFooterComponent={<>
+        {thread?.closeReason === 'message-limit' ? <View style={styles.limit} testID="companion.directLimit">
+          <View style={styles.limitLine} />
+          <Text style={styles.limitText}>{t('devices.companions.directLimitReached')}</Text>
+          <View style={styles.limitLine} />
+        </View> : null}
+        {!thread && !hostOffline && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
+        {!thread && failed ? <Text style={[styles.note, styles.empty]}>{t(value?.ok === false ? 'devices.companions.directUnavailable' : 'devices.companions.actionFailed')}</Text> : null}
+        {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: refresh }} /> : null}
+      </>}
+      refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>
+    </CompanionDirectMessageList>
   </SafeAreaView>;
 }
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
