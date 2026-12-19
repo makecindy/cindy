@@ -28,6 +28,7 @@ import {
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const state = vi.hoisted(() => ({
+  platform: 'ios',
   blockGate: false,
   focused: true,
   persistent: true,
@@ -64,7 +65,7 @@ vi.mock('react-native', async () => {
     Keyboard: { dismiss: state.dismissKeyboard },
     View: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
     StyleSheet: { create: (styles: unknown) => styles },
-    Platform: { OS: 'ios' }, Alert: { alert: vi.fn() },
+    Platform: { get OS() { return state.platform; } }, Alert: { alert: vi.fn() },
   };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
@@ -145,6 +146,7 @@ describe('side chat task lifecycle', () => {
   });
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    state.platform = 'ios';
     state.focused = true;
     state.persistent = true;
     state.back.mockClear();
@@ -378,6 +380,74 @@ describe('side chat task lifecycle', () => {
     expect(dispatch!({ pathname: '/sessions/[sessionId]', params: { ...params, draft: 'new draft' } })).toBe(false);
     expect(state.replaceParams).toHaveBeenCalledTimes(1);
     expect(state.back).not.toHaveBeenCalled();
+  });
+
+  it.each(['android', 'ios'])('refocuses a repeated sidebar hit in the mounted %s task without switching tasks', platform => {
+    state.platform = platform;
+    const beforeSwitch = vi.fn();
+    const show = () => act(() => root.render(<SessionTaskLayout>{chrome => {
+      chrome.beforeSessionSwitchRef.current = beforeSwitch;
+      return <textarea aria-label="Current task" />;
+    }}</SessionTaskLayout>));
+    const hit = { session: { id: 'child', deviceLinkDeviceId: 'host' }, searchFocusClientId: 'm1' } as unknown as RemoteSessionListItem;
+    show();
+    expect(state.sidebar?.persistent).toBe(true);
+    const original = host.querySelector('[aria-label="Current task"]');
+    expect(original).not.toBeNull();
+    for (let i = 0; i < 2; i++) {
+      act(() => state.sidebar!.onSelectSession!(hit));
+      const params = state.setParams.mock.calls[i]?.[0];
+      expect(params).toEqual({ focusClientId: 'm1', focusRequestKey: expect.any(String) });
+      state.route = { ...state.route, ...params };
+      show();
+      expect(state.setParams).toHaveBeenCalledTimes(i + 1);
+      expect(host.querySelector('[aria-label="Current task"]')).toBe(original);
+    }
+    expect(state.setParams.mock.calls[0][0].focusRequestKey).not.toBe(state.setParams.mock.calls[1][0].focusRequestKey);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+    expect(beforeSwitch).not.toHaveBeenCalled();
+  });
+
+  it('still switches for a sidebar message match with the same session id on another host', () => {
+    state.platform = 'android';
+    const beforeSwitch = vi.fn();
+    act(() => root.render(<SessionTaskLayout>{chrome => {
+      chrome.beforeSessionSwitchRef.current = beforeSwitch;
+      return <textarea />;
+    }}</SessionTaskLayout>));
+    const hit = { session: { id: 'child', deviceLinkDeviceId: 'other', deviceLinkDeviceName: 'Other' },
+      searchFocusClientId: 'm1' } as unknown as RemoteSessionListItem;
+    act(() => state.sidebar!.onSelectSession!(hit));
+    expect(beforeSwitch).toHaveBeenCalledOnce();
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'child', deviceId: 'other', deviceName: 'Other', focusClientId: 'm1', sessionEntry: 'taskList',
+    });
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('respects a pending send before refocusing the sidebar hit, left and returned=%s', left => {
+    state.platform = 'android';
+    const pending: (() => void)[] = [];
+    const show = (sessionId: string) => {
+      state.route = { deviceId: 'host', sessionId };
+      act(() => root.render(<SessionTaskLayout>{chrome => {
+        chrome.deferSendNavigationRef.current = leave => {
+          pending.push(leave);
+          return true;
+        };
+        return <textarea />;
+      }}</SessionTaskLayout>));
+    };
+    show('child');
+    const hit = { session: { id: 'child', deviceLinkDeviceId: 'host' }, searchFocusClientId: 'm1' } as unknown as RemoteSessionListItem;
+    act(() => state.sidebar!.onSelectSession!(hit));
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(pending).toHaveLength(1);
+    if (left) show('other');
+    show('child');
+    act(() => pending[0]!());
+    expect(state.setParams).toHaveBeenCalledTimes(left ? 0 : 1);
+    expect(state.replaceParams).not.toHaveBeenCalled();
   });
 
   it('discards the outgoing attachment scope before sidebar navigation and preserves search focus', () => {
