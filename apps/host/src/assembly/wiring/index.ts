@@ -1,4 +1,5 @@
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
+import { wireAdoptableReads, type AdoptableReadsServices } from './adoptable-reads.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
@@ -49,6 +50,7 @@ type HostWiringServices =
   & SessionsServices
   & WorktreesServices
   & AccountsCompanionsServices
+  & AdoptableReadsServices
   & CatalogsCredentialsServices
   & DevicesOrcaServices
   & ImConnectionsServices
@@ -86,6 +88,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireProfileModels(ports),
     ...wireCore(ports),
     ...wireAccountsCompanions(ports),
+    ...wireAdoptableReads(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
