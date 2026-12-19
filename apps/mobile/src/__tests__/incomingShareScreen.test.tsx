@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   cachedSessions: [] as any[],
   liveActivity: {} as Record<string, { phase?: string }>,
   runningSessions: new Set<string>(),
+  presenceVersion: 0,
   preferredDevice: null as { deviceId: string; name: string } | null,
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
   acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async () => [] as any[]),
@@ -79,7 +80,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     openLink: mock.openLink,
     invoke: mock.invoke,
     status: 'online',
-    presenceVersion: 0,
+    presenceVersion: mock.presenceVersion,
   }),
 }));
 vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => mock.revoked }));
@@ -146,6 +147,8 @@ beforeEach(() => {
   mock.cachedSessions = [];
   mock.liveActivity = {};
   mock.runningSessions = new Set();
+  mock.revoked = new Set();
+  mock.presenceVersion = 0;
   mock.preferredDevice = null;
   mock.invoke.mockResolvedValue([]);
   mock.roster.items = [];
@@ -200,6 +203,41 @@ it('cycles online computers inline on the New Task row before navigating', async
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
   expect(mock.select).toHaveBeenCalledExactlyOnceWith('share-1', 'new', { deviceId: 'macbook', name: 'MacBook' });
   expect(mock.dismissTo.mock.calls[0]![0].params).toMatchObject({ deviceId: 'macbook', deviceName: 'MacBook', deviceExplicit: '1' });
+});
+
+it.each(['offline', 'revoked', 'removed'])('keeps a share pending when the chosen computer is %s', async state => {
+  const first = desktop('first');
+  const second = desktop('second');
+  const others = state === 'removed' ? [] : [desktop('third')];
+  if (others.length) {
+    mock.routes = [{ name: 'sessions/new', params: { deviceId: 'third', workingDir: '/existing' } }, { name: 'incoming-share' }];
+  }
+  mock.readDevices.mockResolvedValue({ devices: [first, second, ...others] });
+  const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="incomingShare.${id}"]`)!;
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => button('newTaskDevice').click());
+  expect(button('newTaskDevice').textContent).toBe('second');
+
+  if (state === 'revoked') mock.revoked = new Set(['second']);
+  mock.readDevices.mockResolvedValue({
+    devices: state === 'removed' ? [first] : [first, { ...second, online: state !== 'offline' }, ...others],
+  });
+  mock.presenceVersion++;
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => button('newTask').click());
+  expect(mock.dismissTo).not.toHaveBeenCalled();
+  expect(mock.select).not.toHaveBeenCalled();
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(button('newTask').disabled).toBe(true);
+  expect(button('newTaskDevice').getAttribute('aria-label')).toBe('session.new.selectDevice');
+  expect(button('newTaskDevice').textContent).toBe('session.new.selectDevice');
+
+  await act(() => button('newTaskDevice').click());
+  expect(button('newTaskDevice').textContent).toBe('first');
+  expect(mock.dismissTo).not.toHaveBeenCalled();
+  await act(() => button('newTask').click());
+  expect(mock.select).toHaveBeenCalledExactlyOnceWith('share-1', 'new', { deviceId: 'first', name: 'first' });
+  expect(mock.dismissTo.mock.calls[0]![0].params).toMatchObject({ deviceId: 'first', deviceExplicit: '1' });
 });
 
 it('retains the share without navigating when no eligible computer can create a task', async () => {
