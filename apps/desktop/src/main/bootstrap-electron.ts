@@ -1,4 +1,9 @@
 import { runHostChatAttachmentsClear } from './cindy-media/chatAttachmentClearProxyCore.js';
+import { createFileCallerCapture } from './cindy-files/localFileActionsCore.js';
+import {
+  collectVerifiedLibraryManagedRoots,
+  installHostLibraryPickWindow,
+} from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
@@ -32,7 +37,8 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -1317,6 +1323,7 @@ import {
   resetSubagentModelSettings,
   writeSubagentModelSettingsPatch,
 } from './maker-host/subagent-model-settings-store.js';
+import { createNativeOAuthWindow, isNativeOAuthAction } from './host-window-adapters/nativeOAuthWindowCore.js';
 import { createCredentialFiles, createNativeOAuthCommands, type NativeProvider } from './stage5CredentialsCore.js';
 import { withCrossProcessLock } from './device-link/crossProcessLock.js';
 import { readLspModeSettings, writeLspModeEnabled } from './maker-host/lsp-mode-store.js';
@@ -1879,6 +1886,7 @@ const hostWindowRoles = createHostWindowRoles({
 });
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+let vaultWindow: import('./vaultWindowCore.js').VaultWindow | undefined;
 
 export function openRegionalClientWindow(sender: Electron.WebContents) {
   const document = capturePickerDocument?.(sender);
@@ -1917,6 +1925,8 @@ async function chooseOwnerLocation(channel: keyof typeof ownerLocationPickerTitl
     : await dialog.showOpenDialog(options);
   return result.canceled ? null : result.filePaths[0] ?? null;
 }
+
+let nativeOAuthWindow: ReturnType<typeof createNativeOAuthWindow> | undefined;
 
 function installHostClientMode(): boolean {
   const delegation = hostDelegation();
@@ -2176,8 +2186,28 @@ function installHostClientMode(): boolean {
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   attachConsentWriter();
+  const captureLibraryPickerCaller = createFileCallerCapture(() => {
+    const owner = readPluginPanelOwner();
+    return owner?.dataOwnerId ? `${owner.ownerGeneration}\0${owner.dataOwnerId}` : null;
+  }, onAppSessionInvalidated);
+  installHostLibraryPickWindow({
+    capture: captureLibraryPickerCaller,
+    managedRoots: () => collectVerifiedLibraryManagedRoots(app.getPath('userData')),
+    async pickDirectory(event, signal) {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.webContents !== event.sender || parent.isDestroyed()) {
+        throwIpcError('PRECONDITION_FAILED', 'Original library location picker unavailable');
+      }
+      signal.throwIfAborted();
+      const picked = await dialog.showOpenDialog(parent, { properties: ['openDirectory', 'createDirectory'] });
+      return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
+    },
+  });
+  const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
   const routed = registerHostIpcProxies({
+    vault: () => vaultWindow,
     ipcMain,
+    nativeControls: [localAgentControl],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2198,6 +2228,10 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isNativeOAuthAction(entry.channel)) {
+        if (!nativeOAuthWindow) throwIpcError('PRECONDITION_FAILED', 'Native authorization not ready');
+        return nativeOAuthWindow(ipcProxy, document, captureWindowAction(event), entry.channel, args);
+      }
       if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
@@ -2639,6 +2673,15 @@ function installHostClientMode(): boolean {
     },
     onError: message => hostIpcLog.warn(message),
   }));
+  const localAgentRelay = superviseLocalAgentWindow({
+    main: () => mainWindowRef, proxy: ipcProxy, control: localAgentControl,
+    document: contents => capturePickerDocument?.(contents),
+    warn: () => console.warn('[bootstrap-electron] local application confirmation relay will retry'),
+  });
+  app.on('browser-window-created', (_event, window) => {
+    window.webContents.on('did-finish-load', localAgentRelay.kick);
+  });
+  onQuit('host-local-agent-relay', localAgentRelay.stop);
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
@@ -2867,7 +2910,10 @@ function installHostClientMode(): boolean {
     expectedRelease: delegation.expectedRelease,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
-    onWallpaperProgressReady: hostWindowRoles.ready,
+    onWallpaperProgressReady: port => {
+      hostWindowRoles.ready(port);
+      localAgentRelay.kick();
+    },
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
@@ -7446,7 +7492,7 @@ const registerIpcHandlers = () => {
       }
       const { sender } = document as { sender?: Electron.WebContents };
       return runGrokOAuthLogin({
-        method, cancellationSignal: context.signal, assertCurrent: context.assertCurrent,
+        method, cancellationSignal: context.signal, assertCurrent: context.assertCurrent, beforeCommit: context.beforeCommit,
         onDeviceCode(code) {
           context.assertCurrent();
           if (!sender) return presentManagementDeviceCode(code);
@@ -7496,13 +7542,25 @@ const registerIpcHandlers = () => {
       throw error;
     }
   }
-  const providerIpc = cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) });
-  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, (event, key) =>
-    loginNativeProvider(event, 'claude', typeof key === 'string' ? key : undefined));
-  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, (event, owner) =>
-    nativeOAuth.logout('claude', captureWindowAction(event, owner)));
-  ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, (event, key?: string) =>
-    nativeOAuth.captureCancel('claude', captureWindowAction(event), key)());
+  if (hostClientMode) nativeOAuthWindow = createNativeOAuthWindow(nativeOAuth);
+  else {
+    const providerIpc = cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) });
+    providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, (event, key) =>
+      loginNativeProvider(event, 'claude', typeof key === 'string' ? key : undefined));
+    providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, (event, owner) =>
+      nativeOAuth.logout('claude', captureWindowAction(event, owner)));
+    ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, (event, key?: string) =>
+      nativeOAuth.captureCancel('claude', captureWindowAction(event), key)());
+    providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, (event, method) => {
+      if (method !== undefined && method !== 'browser' && method !== 'device')
+        throwIpcError('INVALID_ARGUMENT', 'Invalid xAI login method');
+      return loginNativeProvider(event, 'xai', undefined, method);
+    });
+    providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, (event, owner) =>
+      nativeOAuth.logout('xai', captureWindowAction(event, owner)));
+    ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, event =>
+      nativeOAuth.captureCancel('xai', captureWindowAction(event))());
+  }
 
   setSubscriptionAccountInvalidatedHandler((providerId) => {
     const scope = activeOwnerScopeKey();
@@ -7561,16 +7619,6 @@ const registerIpcHandlers = () => {
   setGrokDeviceLoginConnectedHandler(async (owner) => {
     await finishXaiLogin(owner);
   });
-
-  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, (event, method) => {
-    if (method !== undefined && method !== 'browser' && method !== 'device')
-      throwIpcError('INVALID_ARGUMENT', 'Invalid xAI login method');
-    return loginNativeProvider(event, 'xai', undefined, method);
-  });
-  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, (event, owner) =>
-    nativeOAuth.logout('xai', captureWindowAction(event, owner)));
-  ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, event =>
-    nativeOAuth.captureCancel('xai', captureWindowAction(event))());
 
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
@@ -7897,7 +7945,11 @@ const registerIpcHandlers = () => {
       notifyProviderKeyChanged('xd');
     },
   });
-  ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
+  if (hostClientMode) vaultWindow = {
+    serviceProfile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    capture: captureWindowAction, files: credentialFiles,
+  };
+  else ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
     try { return await credentialFiles.store(captureWindowAction(event), key, value); }
     catch { return false; }
   });
@@ -7937,7 +7989,9 @@ const registerIpcHandlers = () => {
     },
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  cloudManagementProviderRegistry({ handle(channel, handler) {
+    if (!hostClientMode) ipcMain.handle(channel, handler);
+  } }).handle(
     'safe-storage-remove', async (event, key) => {
       try { return await credentialFiles.remove(captureWindowAction(event), key as string); }
       catch { return { success: false, error: 'remove_failed' }; }

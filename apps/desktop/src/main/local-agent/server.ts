@@ -78,6 +78,11 @@ interface Pair {
   approval?: Promise<void>;
   consent?: AbortController;
 }
+interface ResumeBinding {
+  owner: string;
+  model: string;
+  native: string;
+}
 interface Run {
   owner: string;
   runtime?: LocalAgentRuntime;
@@ -91,6 +96,8 @@ interface Run {
   mcpToken: string;
   pending: Map<string, { resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }>;
   resumeKey?: string;
+  binding?: ResumeBinding;
+  assertRun(): void;
   closing?: Promise<void>;
   opening?: Promise<LocalAgentRuntime>;
 }
@@ -100,11 +107,15 @@ export interface LocalAgentServerDeps {
   version: string;
   instanceInfo?: Readonly<LocalAgentInstanceInfo>;
   scope(): string;
+  assertStartup?(): void;
+  revision?(): number;
   models(): Promise<LocalAgentModel[]>;
-  approve(signal: AbortSignal, client: LocalAgentClientIdentity): Promise<boolean>;
+  approve(
+    signal: AbortSignal, client: LocalAgentClientIdentity, register: (current: () => boolean) => void,
+  ): Promise<boolean>;
   open(
     input: LocalAgentOpen,
-    bridge: { url: string; token: string; emit(event: unknown): void },
+    bridge: { url: string; token: string; emit(event: unknown): void; assertRun(): void },
   ): Promise<LocalAgentRuntime>;
   warn(code: string): void;
   changed?(): void;
@@ -174,7 +185,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   const grantFile = path.join(deps.directory, 'grants.json');
   let grants: Grant[] = [];
   let legacyStore: string | undefined;
-  let bindings: Record<string, { owner: string; model: string; native: string }> = {};
+  let bindings: Record<string, ResumeBinding> = {};
   try {
     const stat = await fs.stat(grantFile).catch((error) => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -236,23 +247,58 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   let persistence = Promise.resolve();
   let preferenceChanges = Promise.resolve();
   let unsaved = false;
-  const persist = () => {
-    const value = JSON.stringify({ version: 2, grants, bindings });
+  type GrantChange = { check(): void } & (
+    { kind: 'approve'; grant: Grant } |
+    { kind: 'preference'; grant: Grant; enabled: boolean } |
+    { kind: 'binding'; key: string; value: ResumeBinding; native: string } |
+    { kind: 'revoke'; ids: Set<string> }
+  );
+  const persist = (change?: GrantChange) => {
     const write = async () => {
       if (legacyStore !== undefined) {
+        change?.check();
         try {
           await fs.writeFile(`${grantFile}.v1.bak`, legacyStore, { mode: 0o600, flag: 'wx' });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         }
       }
-      atomicWriteFileSync(grantFile, value);
+      change?.check();
+      let rows = grants;
+      if (change?.kind === 'approve') rows = [...grants, change.grant];
+      if (change?.kind === 'preference') {
+        rows = grants.map(grant => grant === change.grant
+          ? { ...grant, createVisibleSessions: change.enabled || undefined }
+          : grant);
+      }
+      let next = bindings;
+      if (change?.kind === 'revoke') {
+        rows = grants.filter(row => !change.ids.has(row.id));
+        next = Object.fromEntries(Object.entries(bindings).filter(([, row]) => !change.ids.has(row.owner)));
+      }
+      if (change?.kind === 'binding')
+        next = { ...bindings, [change.key]: { ...change.value, native: change.native } };
+      const value = JSON.stringify({ version: 2, grants: rows, bindings: next });
+      atomicWriteFileSync(grantFile, value, { beforeWrite: change?.check });
+      if (change?.kind === 'revoke') {
+        grants = rows;
+        bindings = next;
+      }
+      if (change?.kind === 'binding') {
+        change.value.native = change.native;
+        bindings[change.key] = change.value;
+      }
+      if (change?.kind === 'approve') grants.push(change.grant);
+      if (change?.kind === 'preference') {
+        if (change.enabled) change.grant.createVisibleSessions = true;
+        else delete change.grant.createVisibleSessions;
+      }
       legacyStore = undefined;
       unsaved = false;
     };
     const result = persistence.then(write, write);
     persistence = result.catch(() => {
-      unsaved = true;
+      if (!change) unsaved = true;
     });
     return result;
   };
@@ -341,11 +387,13 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     }
   };
   const syncBinding = async (run: Run) => {
-    const binding = run.resumeKey && bindings[run.resumeKey];
-    if (binding && run.runtime && binding.native !== run.runtime.id) {
-      binding.native = run.runtime.id;
-      await persist();
-    }
+    const { resumeKey: key, binding, runtime } = run;
+    if (!key || !binding || !runtime || binding.native === runtime.id) return;
+    const check = () => {
+      run.assertRun();
+      if (bindings[key] !== binding) throw new LocalAgentError('RESUME_UNAVAILABLE', '会话恢复记录已更改。');
+    };
+    await persist({ kind: 'binding', key, value: binding, native: runtime.id, check });
   };
   const emit = (id: string, event: unknown) => {
     const run = runs.get(id);
@@ -386,13 +434,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       throw new LocalAgentError('UNAUTHORIZED', '连接授权已撤销或账号已更改。');
   };
   const runKey = (grant: Grant, id: string) => hash(JSON.stringify([grant.id, id]));
-  const revoke = async (id: string) => {
-    const found = grants.some((grant) => grant.id === id && grant.scope === deps.scope());
-    if (!found) return false;
-    grants = grants.filter((grant) => grant.id !== id);
-    bindings = Object.fromEntries(
-      Object.entries(bindings).filter(([, binding]) => binding.owner !== id),
-    );
+  const stopGrant = (id: string) => {
     for (const [key, pair] of pairs)
       if (pair.grant?.id === id) {
         pair.consent?.abort();
@@ -401,9 +443,18 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     for (const key of dedup.keys()) if (key.startsWith(`${id}:`)) dedup.delete(key);
     for (const key of clients.keys()) if (key.startsWith(`${id}:`)) clients.delete(key);
     for (const key of retired) if (key.startsWith(`${id}:`)) retired.delete(key);
-    const stopped = Promise.all(
+    return Promise.all(
       [...runs].filter(([, run]) => run.owner === id).map(([key]) => closeRun(key)),
     ).then(() => lateClosed(id));
+  };
+  const revoke = async (id: string) => {
+    const found = grants.some((grant) => grant.id === id && grant.scope === deps.scope());
+    if (!found) return false;
+    grants = grants.filter((grant) => grant.id !== id);
+    bindings = Object.fromEntries(
+      Object.entries(bindings).filter(([, binding]) => binding.owner !== id),
+    );
+    const stopped = stopGrant(id);
     try {
       await Promise.all([persist(), stopped]);
     } finally {
@@ -427,6 +478,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       return {};
     }
     if (method === 'session/open') {
+      const revision = deps.revision?.();
       if (p.ephemeral !== undefined && typeof p.ephemeral !== 'boolean')
         throw new LocalAgentError('INVALID_REQUEST', '临时会话标记必须是布尔值。');
       const ephemeral = p.ephemeral === true;
@@ -492,9 +544,17 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       };
       if (!ephemeral) checkBindingCapacity();
       assertGrant(grant);
+      if (deps.revision?.() !== revision) throw new LocalAgentError('UNAUTHORIZED', '连接授权已失效。');
       if (runs.has(id)) throw new LocalAgentError('SESSION_EXISTS', '会话编号已被此连接使用。');
       if (runs.size >= MAX_RUNS) throw new LocalAgentError('BUSY', 'Cindy 本机接入的会话已满。');
+      const visible = grant.createVisibleSessions;
       const run: Run = {
+        assertRun() {
+          assertGrant(grant);
+          if (run.closed || runs.get(id) !== run || revision !== deps.revision?.() ||
+              (!run.runtime && visible !== grant.createVisibleSessions))
+            throw new LocalAgentError('SESSION_UNAVAILABLE', '原会话已关闭。');
+        },
         owner: grant.id,
         touched: Date.now(),
         seq: 0,
@@ -532,39 +592,33 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           {
             url: `${base}/mcp/${id}`,
             token: run.mcpToken,
+            assertRun: run.assertRun,
             emit: (event) => {
               if (runs.get(id) === run) emit(id, event);
             },
           },
         );
         run.runtime = await run.opening;
-        if (run.closed || !grants.includes(grant) || grant.scope !== deps.scope())
-          throw new LocalAgentError('UNAUTHORIZED', '连接已失效。');
+        run.assertRun();
         const opened = {
           sessionId,
           ...(run.runtime.visibleSessionId ? { cindySessionId: run.runtime.visibleSessionId } : {}),
         };
         if (ephemeral) return { ...opened, resumed: false };
         checkBindingCapacity();
-        run.resumeKey = binding && resumeKey ? resumeKey : token();
-        const key = run.resumeKey,
-          prior = bindings[key],
-          added = {
-            owner: grant.id,
-            model: model.id,
-            native: run.runtime.id,
-          };
-        bindings[key] = added;
-        try {
-          await persist();
-        } catch (error) {
-          if (bindings[key] === added) {
-            if (prior) bindings[key] = prior;
-            else delete bindings[key];
-          }
-          throw error;
-        }
-        assertGrant(grant);
+        const key = binding && resumeKey ? resumeKey : token();
+        const value = { owner: grant.id, model: model.id, native: run.runtime.id };
+        await persist({
+          kind: 'binding', key, value, native: value.native,
+          check() {
+            run.assertRun();
+            checkBindingCapacity();
+            if (bindings[key] !== binding) throw new LocalAgentError('RESUME_UNAVAILABLE', '会话恢复记录已更改。');
+          },
+        });
+        run.resumeKey = key;
+        run.binding = value;
+        run.assertRun();
         return { id: run.resumeKey, resumed: run.runtime.resumed, ...opened };
       } catch (error) {
         await closeRun(id, run);
@@ -632,7 +686,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     if (pair.approval) return pair.approval;
     pair.consent = new AbortController();
     pair.approval = (async () => {
-      const approved = await deps.approve(pair.consent!.signal, pair.client);
+      let acceptedBy: (() => boolean) | undefined;
+      const approved = await deps.approve(pair.consent!.signal, pair.client, current => { acceptedBy = current; });
       if (
         closing ||
         pairs.get(pair.id) !== pair ||
@@ -650,19 +705,18 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           hash: hash(secret),
           scope: pair.scope,
         };
-        if (grants.length >= 32)
-          throw new LocalAgentError('GRANT_LIMIT', '本机应用授权已满，请先撤销不用的连接。');
-        grants.push(grant);
-        try {
+        const check = () => {
+          if (closing || pair.consent?.signal.aborted || pairs.get(pair.id) !== pair ||
+              pair.expires < Date.now() || pair.scope !== deps.scope() || !acceptedBy?.())
+            throw new LocalAgentError('PAIR_EXPIRED', '连接申请已过期或当前账号已更改。');
+          if (grants.length >= 32)
+            throw new LocalAgentError('GRANT_LIMIT', '本机应用授权已满，请先撤销不用的连接。');
+        };
+        await persist({ kind: 'approve', grant, check });
+        if (pairs.get(pair.id) !== pair || pair.scope !== deps.scope()) {
+          grants = grants.filter(g => g !== grant);
           await persist();
-          if (pairs.get(pair.id) !== pair || pair.scope !== deps.scope()) {
-            grants = grants.filter((g) => g !== grant);
-            await persist();
-            throw new LocalAgentError('PAIR_EXPIRED', '连接申请已取消。');
-          }
-        } catch (error) {
-          grants = grants.filter((g) => g !== grant);
-          throw error;
+          throw new LocalAgentError('PAIR_EXPIRED', '连接申请已取消。');
         }
         pair.secret = secret;
         pair.grant = grant;
@@ -910,6 +964,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     atomicWriteFileSync(
       discoveryFile,
       JSON.stringify({ protocol: 1, port: address.port, instance: instanceId }),
+      { beforeWrite: deps.assertStartup },
     );
   } catch {
     closing = true;
@@ -969,23 +1024,16 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         })),
     setCreateVisibleSessions(connectionId: string, enabled: boolean, assertCaller?: () => void) {
       const authorized = captureGrantAuthority(connectionId);
+      const grant = grants.find(g => g.id === connectionId && g.scope === deps.scope());
       const operation = preferenceChanges.then(async () => {
         assertCaller?.();
-        if (!authorized()) return false;
-        const grant = grants.find((g) => g.id === connectionId && g.scope === deps.scope());
-        if (!grant || closing) return false;
-        const previous = grant.createVisibleSessions;
-        if (enabled) grant.createVisibleSessions = true;
-        else delete grant.createVisibleSessions;
-        try {
-          await persist();
-        } catch (error) {
-          if (grant.createVisibleSessions === (enabled ? true : undefined)) {
-            if (previous === undefined) delete grant.createVisibleSessions;
-            else grant.createVisibleSessions = previous;
-          }
-          throw error;
-        }
+        if (!grant || !authorized()) return false;
+        const check = () => {
+          assertCaller?.();
+          assertGrant(grant);
+          if (!authorized()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
+        };
+        await persist({ kind: 'preference', grant, enabled, check });
         deps.changed?.();
         return grants.includes(grant) && grant.scope === deps.scope() && !closing;
       });
@@ -996,6 +1044,31 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       return operation;
     },
     revoke,
+    async revokeConfirmed(id: string | undefined, assertCaller: () => void) {
+      const scope = deps.scope();
+      const selected = grants.filter(g => g.scope === scope && (id === undefined || g.id === id));
+      if (!scope || (id !== undefined && !selected.length)) return false;
+      const ids = new Set(selected.map(g => g.id));
+      const authorized = captureGrantAuthority(id);
+      const check = () => {
+        assertCaller();
+        if (!authorized()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
+      };
+      await persist({ kind: 'revoke', ids, check });
+      if (id === undefined) {
+        for (const [key, pair] of pairs) {
+          if (pair.scope !== scope || (pair.grant && !ids.has(pair.grant.id))) continue;
+          pair.consent?.abort();
+          pairs.delete(key);
+        }
+      }
+      try {
+        await Promise.all(selected.map(g => stopGrant(g.id)));
+      } finally {
+        deps.changed?.();
+      }
+      return true;
+    },
     async revokeAll() {
       grants = [];
       bindings = {};

@@ -36,6 +36,7 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   isTransportDisconnectOnly?(): boolean;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): AnyWindowBinding | undefined;
   authorizeCaptureRetiring?(
@@ -82,6 +83,14 @@ export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
 }
 
 type Request = HostIpcHandlerContext;
@@ -439,6 +448,9 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
+      }
       if (reply) {
         const ctx = context as Request;
         const { stream, born, document, instance, windowBinding } = life;

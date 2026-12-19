@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
-  countConnections,
   festiveYear,
   parseRows,
   synchronize,
   type Reader,
   type Snapshot,
 } from '../recap/history';
+import { readRecapConnections, type RecapSource } from '@cindy/maker-shared/recap-connections';
 import { recapDocument } from '../recap/document';
 import { gzipSync } from 'node:zlib';
 import { decodeGzipBase64TextBounded } from '../utils/gzipBase64';
@@ -67,6 +67,40 @@ describe('mobile recap usage', () => {
     expect(result.activeComputersByYear).toEqual({ 2025: 2, 2026: 2 });
     expect(result.modelDaily).toHaveLength(4);
   });
+  it('combines anonymous provider sets by year, tolerates old or malformed peers and exports only totals', async () => {
+    const key = 'a'.repeat(24);
+    const providerYears = { 2026: [key], 2025: ['b'.repeat(24)] };
+    const packetWith = (years: unknown) => ({
+      ...packet([]),
+      rowsGz: gzipSync(JSON.stringify({ modelRows: [row], providerYears: years })).toString(
+        'base64',
+      ),
+    });
+    const result = await synchronize(
+      reader({
+        list: async () => ({ devices: ['one', 'two', 'legacy'].map(computer) }),
+        request: async (id) =>
+          packetWith(
+            id === 'one'
+              ? providerYears
+              : id === 'two'
+                ? { 2026: [key, 'c'.repeat(24)] }
+                : { 2026: ['PRIVATE'] },
+          ),
+      }),
+      [],
+    );
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
+    const history = aggregate(result.snapshots, '2026-12-19');
+    expect(history.providersByYear).toEqual({ 2026: { count: 2, partial: true } });
+    expect(JSON.stringify(history)).not.toContain(key);
+    expect(
+      aggregate(
+        result.snapshots.filter((s) => s.id === 'one'),
+        '2026-12-19',
+      ).providersByYear,
+    ).toEqual({ 2026: { count: 1, partial: false } });
+  });
   it('does not retain task, provider, account or engine display names from legacy responses', async () => {
     const result = await synchronize(
       reader({
@@ -81,7 +115,9 @@ describe('mobile recap usage', () => {
     ]);
   });
   it('isolates failures, skips mobile devices and removes disconnected computers from a complete roster', async () => {
-    const request = vi.fn(async (id: string) => (id === 'lost' ? { oversize: true } : packet([row])));
+    const request = vi.fn(async (id: string) =>
+      id === 'lost' ? { oversize: true } : packet([row]),
+    );
     const result = await synchronize(
       reader({
         request,
@@ -163,11 +199,23 @@ describe('mobile recap usage', () => {
 });
 
 describe('recap connection counts', () => {
-  it('counts providers and accounts once across computers and never exports their identities', () => {
-    const p = { id: 'private-account', connected: true, subscriptionAccountKeys: ['one', 'two', ''] };
+  async function countConnections(catalogs: Awaited<ReturnType<RecapSource['catalog']>>[]) {
+    const sources = catalogs.map((catalog) => ({
+      catalog: async () => catalog,
+      engines: async () => [],
+      accounts: async (providerId: string) => ({ providerId, accounts: [] }),
+    }));
+    return (await readRecapConnections(sources, () => true)).counts;
+  }
+  it('counts providers and accounts once across computers and never exports their identities', async () => {
+    const p = {
+      id: 'private-account',
+      connected: true,
+      subscriptionAccountKeys: ['one', 'two', ''],
+    };
     const second = { ...p, id: 'private-b', subscriptionAccountKeys: ['two', 'three'] };
     expect(
-      countConnections([
+      await countConnections([
         { providers: [p] },
         {
           providers: [
@@ -181,11 +229,13 @@ describe('recap connection counts', () => {
       ]),
     ).toEqual({ providers: 2, accounts: 3 });
   });
-  it('omits uncertain counts rather than treating missing records as zero', () => {
-    expect(countConnections([])).toBeUndefined();
-    expect(countConnections([{ providers: [], deferredProviderIds: ['a'] }])).toBeUndefined();
+  it('omits uncertain counts rather than treating missing records as zero', async () => {
+    expect(await countConnections([])).toBeUndefined();
+    expect(await countConnections([{ providers: [], deferredProviderIds: ['a'] }])).toBeUndefined();
     expect(
-      countConnections([{ providers: [{ id: 'a', connected: true, subscriptionReadUnavailable: true }] }]),
+      await countConnections([
+        { providers: [{ id: 'a', connected: true, subscriptionReadUnavailable: true }] },
+      ]),
     ).toBeUndefined();
   });
 });
