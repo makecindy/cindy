@@ -139,6 +139,7 @@ import {
   selectControlledTaskAgentDevices,
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
+import { YearRecapGift } from './YearRecapGift';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
@@ -10389,6 +10390,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                         )}
                     </span>
                   </div>
+                )}
+                {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isAgentDeviceDraft && (
+                  <YearRecapGift key={dataOwnerGeneration} owner={dataOwnerId} />
                 )}
                 {showProviderOnboardingCard && (
                   <HomeZeroModelAction
