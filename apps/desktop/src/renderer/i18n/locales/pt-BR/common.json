@@ -21619,7 +21619,9 @@
       "railNav": {
         "pinned": "Fixadas",
         "projects": "Projetos",
-        "dialogues": "Conversas"
+        "dialogues": "Conversas",
+        "allBots": "Todos os amigos",
+        "noBots": "Ainda não há amigos"
       },
       "railNavCount": "{{count}} tarefas",
       "groupSummary": {
