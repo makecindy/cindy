@@ -3,8 +3,8 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Stack, useIsFocused, useNavigation } from 'expo-router';
+import { ActivityIndicator, Alert, BackHandler, Dimensions, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { Stack, useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -48,6 +48,7 @@ import { CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from 
 import { CompanionCardActions, CompanionCardButton } from './CompanionCardButton';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
 import { CompanionSheet } from './CompanionSheet';
+import { taskListEntryParams } from './taskListNavigationPolicy';
 import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
@@ -242,6 +243,18 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [botId, deviceId]);
   useEffect(() => { if (waiting) tick(); });
   const stackNavigation = useNavigation();
+  const fromSidebar = taskListEntryParams(useLocalSearchParams()).taskListEntry === 'sidebar';
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !fromSidebar || !focused || picker || deleteOpen || openMedia) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      const screen = Dimensions.get('screen');
+      if (Math.min(screen.width, screen.height) < 600 || !stackNavigation.isFocused()) return false;
+      backToTaskList();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [backToTaskList, deleteOpen, focused, fromSidebar, openMedia, picker, stackNavigation]);
+
   const handedBack = useRef<boolean | null>(null);
   if (handedBack.current === null) {
     const state = stackNavigation.getState();
