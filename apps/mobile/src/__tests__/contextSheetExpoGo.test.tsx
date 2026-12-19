@@ -4,11 +4,18 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContextSheetDrag, type UseContextSheetDragInput } from '@/session/useContextSheetDrag';
 
-const runtime = vi.hoisted(() => ({ animationHeight: undefined as number | undefined, reduceMotion: false, durations: [] as number[] }));
+const runtime = vi.hoisted(() => ({
+  deferUI: false, ui: [] as Array<() => void>,
+  animationHeight: undefined as number | undefined, reduceMotion: false, durations: [] as number[],
+}));
 vi.mock('expo-constants', () => ({
   default: { executionEnvironment: 'storeClient' }, ExecutionEnvironment: { StoreClient: 'storeClient' },
 }));
-vi.mock('react-native', () => ({ PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) } }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
+  Dimensions: { get: () => ({ width: 960, height: 1200 }) },
+  PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) },
+}));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => runtime.reduceMotion }));
 vi.mock('@/theme', () => ({ motionDuration: { fast: 180 }, motionEasing: { move: [0, 0, 1, 1] } }));
 vi.mock('@/platform/gestureHandler', () => ({ Gesture: { Pan: () => {
@@ -19,7 +26,10 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: unknown) => useRef({ value }).current,
   useAnimatedStyle: (calculate: () => unknown) => ({ get current() { return calculate(); } }),
   runOnJS: (fn: unknown) => fn,
-  runOnUI: (fn: unknown) => fn,
+  runOnUI: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (runtime.deferUI) runtime.ui.push(() => fn(...args));
+    else fn(...args);
+  },
   cancelAnimation: vi.fn(),
   withTiming: (value: number, config: { duration: number }) => {
     runtime.durations.push(config.duration);
@@ -31,6 +41,8 @@ vi.mock('react-native-reanimated', () => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 beforeEach(() => {
+  runtime.deferUI = false;
+  runtime.ui = [];
   runtime.animationHeight = undefined;
   runtime.reduceMotion = false;
   runtime.durations = [];
@@ -49,7 +61,7 @@ function mountSheet() {
   const handlers = () => result!.panHandlers as unknown as {
     onPanResponderGrant(): void;
     onPanResponderMove(event: unknown, gesture: { dy: number }): void;
-    onPanResponderRelease(): void;
+    onPanResponderRelease(event: unknown, gesture: { dy: number }): void;
     onPanResponderTerminate(): void;
   };
   return {
@@ -57,12 +69,43 @@ function mountSheet() {
     get height() { return (result!.animatedStyle as unknown as { current: { height: number } }).current.height; },
     begin: () => handlers().onPanResponderGrant(),
     move: (dy: number) => handlers().onPanResponderMove({}, { dy }),
-    release: () => handlers().onPanResponderRelease(),
+    release: (dy = 0) => handlers().onPanResponderRelease({}, { dy }),
     cancel: () => handlers().onPanResponderTerminate(),
   };
 }
 
 describe('Expo Go sheet release boundary', () => {
+  it('keeps a new responder drag live when an earlier tablet resize reaches the UI', () => {
+    const sheet = mountSheet();
+    runtime.deferUI = true;
+    sheet.input.heights = { half: 616, full: 640 };
+    sheet.rerender();
+    sheet.begin();
+    sheet.move(-40);
+    for (const job of runtime.ui.splice(0)) job();
+    sheet.release(-40);
+    expect(sheet.input.onDismiss).not.toHaveBeenCalled();
+    expect(sheet.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
+    expect(sheet.height).toBe(640);
+  });
+
+  it('discards stale tablet moves and release after resize without blocking a new drag', () => {
+    const sheet = mountSheet();
+    sheet.begin();
+    sheet.move(40);
+    sheet.input.heights = { half: 616, full: 640 };
+    sheet.rerender();
+    sheet.move(50);
+    sheet.release();
+    expect(sheet.input.onDismiss).not.toHaveBeenCalled();
+    expect(sheet.input.onSnapChange).not.toHaveBeenCalled();
+    expect(sheet.height).toBe(616);
+    sheet.begin();
+    sheet.move(260);
+    sheet.release();
+    expect(sheet.input.onDismiss).toHaveBeenCalledOnce();
+  });
+
   it.each(['tap', 'micro move', 'return to start', 'cancel'])('preserves an external expansion during %s', (event) => {
     const sheet = mountSheet();
     runtime.animationHeight = 450;
