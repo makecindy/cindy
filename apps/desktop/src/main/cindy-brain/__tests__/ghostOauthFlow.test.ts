@@ -13,6 +13,8 @@ import {
   type GhostOauthFlowResult,
 } from '../ghostOauthFlow.js';
 
+vi.mock('@cindy/maker-shared/branding', () => ({ BRAND_NAME: 'ExampleApp' }));
+
 const BASE_CONFIG: GhostOauthClientConfig = {
   authorizeUrl: 'https://auth.example.com/authorize',
   tokenUrl: 'https://auth.example.com/token',
@@ -96,6 +98,7 @@ describe('startGhostOauthFlow', () => {
 
   it('happy path:PKCE + state 校验 + code 换 token', async () => {
     let capturedAuthorizeUrl = '';
+    let callbackHtml = '';
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const form = new URLSearchParams(String(init?.body ?? ''));
       const challenge = new URL(capturedAuthorizeUrl).searchParams.get('code_challenge');
@@ -134,11 +137,18 @@ describe('startGhostOauthFlow', () => {
         return browserRedirect(url, (au) => ({
           code: 'code-abc',
           state: au.searchParams.get('state') ?? '',
-        }));
+        }), async (input, init) => {
+          const response = await fetch(input, init);
+          callbackHtml = await response.clone().text();
+          return response;
+        });
       },
     });
 
     expect(result.ok).toBe(true);
+    expect(callbackHtml).toContain('You can close this page and return to ExampleApp.');
+    expect(callbackHtml).toContain('>Return to ExampleApp</a>');
+    expect(callbackHtml).toContain('<title>Authorization successful · ExampleApp</title>');
     if (result.ok) {
       expect(result.bundle.accessToken).toBe('at-1');
       expect(result.bundle.refreshToken).toBe('rt-1');
@@ -297,6 +307,7 @@ describe('startGhostOauthFlow', () => {
     let bodyText = '';
     const result = await startGhostOauthFlow({
       config: BASE_CONFIG,
+      brandName: 'Custom & <App>',
       fetchImpl: vi.fn() as unknown as typeof fetch,
       openExternal: (url) => {
         const u = new URL(url);
@@ -318,6 +329,8 @@ describe('startGhostOauthFlow', () => {
     expect(bodyText).not.toContain('<b>');
     expect(bodyText).toContain('&lt;b&gt;');
     expect(bodyText).toContain('授权服务器返回错误');
+    expect(bodyText).toContain('<title>授权失败 · Custom &amp; &lt;App&gt;</title>');
+    expect(bodyText).toContain('>返回 Custom &amp; &lt;App&gt;</a>');
   });
 
   it('超时 → TIMEOUT', async () => {
