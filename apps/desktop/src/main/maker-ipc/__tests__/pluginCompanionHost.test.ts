@@ -466,3 +466,63 @@ it('reads the conversation of a companion on another computer from there, and no
   const older = createPluginCompanionHost(deps(laptop(() => { throw Object.assign(new Error('x'), { code: 'INVALID_PARAMS' }); })));
   expect(await older.history('far', 20, () => {})).toBeNull();
 });
+
+it('opens local and remote companions or delegated interactions in a new window, and falls back when unsupported', async () => {
+  const canonicalRef = refOf('ada-main', 'req-canonical');
+  const remoteCanonicalRef = 'r-far-main';
+  pending.set('ada-main', [
+    { request: { kind: 'ask_user_question', requestId: 'req-canonical', questions: [{ question: 'Open here?' }] } },
+  ]);
+  mocks.delegated.set('ada', [{
+    sessionId: 'ada-main', phase: 'needs-interaction', workingPhase: null,
+    currentActionSummary: null, startedAtMs: 1, lastActivityAtMs: 2,
+  }]);
+  const remote = laptop(() => ({
+    version: 1,
+    companions: [{
+      ...farOnLaptop,
+      interactions: [...farOnLaptop.interactions, { ref: remoteCanonicalRef, kind: 'question', title: 'Main chat?' }],
+    }],
+    sessions: { 'r-far': 'far-task', [remoteCanonicalRef]: 'far-main' },
+    conversations: { far: 'far-main' },
+  }));
+  const openSessionInNewWindow = vi.fn();
+  const d = { ...deps(remote), openSessionInNewWindow };
+  const host = createPluginCompanionHost(d);
+  const [ada] = await host.list(() => {});
+
+  await host.open('bo', undefined, () => {}, { newWindow: false });
+  expect(d.openSession).toHaveBeenLastCalledWith('bo-main');
+  expect(openSessionInNewWindow).not.toHaveBeenCalled();
+
+  await host.open('bo', undefined, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('/bots/bo');
+  await host.open('ada', canonicalRef, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('/bots/ada');
+  await host.open('ada', ada!.interactions[1]!.ref, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('ada-task');
+
+  await host.open('far', undefined, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('/bots/remote/laptop/far');
+  await host.open('far', remoteCanonicalRef, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('/bots/remote/laptop/far');
+  await host.open('far', 'r-far', () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('far-task', 'laptop');
+  expect(d.openSession).toHaveBeenCalledTimes(1);
+
+  mocks.sources = [source('list')];
+  await host.open('list', undefined, () => {}, { newWindow: true });
+  expect(openSessionInNewWindow).toHaveBeenLastCalledWith('list-main');
+
+  mocks.sources = [source('ada'), source('bo'), source('far')];
+  const fallbackDeps = deps(remote);
+  const fallbackHost = createPluginCompanionHost(fallbackDeps);
+  await fallbackHost.open('bo', undefined, () => {}, { newWindow: true });
+  expect(fallbackDeps.openSession).toHaveBeenLastCalledWith('bo-main');
+  await fallbackHost.open('ada', ada!.interactions[1]!.ref, () => {}, { newWindow: true });
+  expect(fallbackDeps.openSession).toHaveBeenLastCalledWith('ada-task');
+  await fallbackHost.open('far', undefined, () => {}, { newWindow: true });
+  expect(fallbackDeps.openSession).toHaveBeenLastCalledWith('far-main', 'laptop');
+  await fallbackHost.open('far', 'r-far', () => {}, { newWindow: true });
+  expect(fallbackDeps.openSession).toHaveBeenLastCalledWith('far-task', 'laptop');
+});
