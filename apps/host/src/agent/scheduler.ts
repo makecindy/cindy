@@ -19,6 +19,8 @@ import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type Schedu
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/process-scope-paths.js';
 import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
@@ -153,6 +155,9 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
