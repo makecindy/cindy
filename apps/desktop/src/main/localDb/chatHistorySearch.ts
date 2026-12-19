@@ -334,15 +334,13 @@ async function runVectorArm(
     return { rows: [], skipReason: 'sqlite-vec 扩展未加载, 本次仅用 FTS 全文检索。' };
   }
   const { clause, params } = buildFilterClause(args, workdirCandidates);
-  const eligibleRowids =
-    args.remoteVisibleOnly || args.teammateId || args.source
-      ? `rowid IN (
-        SELECT j.rowid FROM embedding_jobs j
-        JOIN messages m ON m.id = j.source_id
-        JOIN sessions s ON s.id = m.session_id
-        WHERE ${clause}
-      )`
-      : '';
+  const scopedRowids = `rowid IN (
+    SELECT j.rowid FROM embedding_jobs j
+    JOIN messages m ON m.id = j.source_id
+    JOIN sessions s ON s.id = m.session_id
+    WHERE ${clause}
+  )`;
+  const eligibleRowids = args.remoteVisibleOnly || args.teammateId || args.source ? scopedRowids : '';
   try {
     const probe = await (readClient ?? getDbClient)().queryOne<{ rowid: number }>(
       `SELECT rowid FROM "${CHAT_VEC_TABLE}" ${eligibleRowids ? `WHERE ${eligibleRowids}` : ''} LIMIT 1`,
@@ -381,12 +379,18 @@ async function runVectorArm(
 
   const f32 = Buffer.from(Float32Array.from(queryVec).buffer);
   const vectorPoolLimit = clampInternalPoolLimit(args.vectorPoolLimit, ARM_POOL);
-  const sql = `
+  const fetchNeighbors = (rowidFilter: string) => (readClient ?? getDbClient)().query<{
+    messageId: string;
+    sessionId: string;
+    role: string;
+    createdAt: number;
+    distance: number;
+  }>(`
     WITH knn AS (
       SELECT rowid, distance
         FROM "${CHAT_VEC_TABLE}"
        WHERE embedding MATCH ?
-         ${eligibleRowids ? `AND ${eligibleRowids}` : ''}
+         ${rowidFilter ? `AND ${rowidFilter}` : ''}
        ORDER BY distance
        LIMIT ?
     )
@@ -401,21 +405,22 @@ async function runVectorArm(
       JOIN sessions       s ON s.id        = m.session_id
      WHERE ${clause}
      ORDER BY knn.distance
-     LIMIT ?`;
+     LIMIT ?`, [
+    f32,
+    ...(rowidFilter ? params : []),
+    vectorPoolLimit * VEC_OVERFETCH,
+    ...params,
+    vectorPoolLimit,
+  ]);
   try {
-    const rows = await (readClient ?? getDbClient)().query<{
-      messageId: string;
-      sessionId: string;
-      role: string;
-      createdAt: number;
-      distance: number;
-    }>(sql, [
-      f32,
-      ...(eligibleRowids ? params : []),
-      vectorPoolLimit * VEC_OVERFETCH,
-      ...params,
-      vectorPoolLimit,
-    ]);
+    let rows = await fetchNeighbors(eligibleRowids);
+    if (!eligibleRowids && (args.sessionIds !== null || workdirCandidates !== null) && rows.length < vectorPoolLimit) {
+      try {
+        rows = await fetchNeighbors(scopedRowids);
+      } catch (e) {
+        log.warn(JSON.stringify({ event: 'chatHistorySearch.knn.refillError', error: errMsg(e) }));
+      }
+    }
     return {
       rows: rows.map((r) => ({
         messageId: r.messageId,

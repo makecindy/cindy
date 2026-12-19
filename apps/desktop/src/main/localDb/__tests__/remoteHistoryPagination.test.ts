@@ -283,9 +283,14 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect((legacy as any).hits.map((hit: any) => hit.sessionId)).toEqual(['ordinary']);
   });
 
-  it.each([{ teammateId: 'visible' }, { source: 'telegram' }])(
+  it.each([
+    { teammateId: 'visible' },
+    { source: 'telegram' },
+    { sessionIds: ['visible'] },
+    { workdir: 'E:/fixture/visible' },
+  ])(
     'filters local vector candidates before limiting: %j', async (filter) => {
-      db.prepare("UPDATE sessions SET source='telegram' WHERE id='visible'").run();
+      db.prepare("UPDATE sessions SET source='telegram', working_dir='E:/fixture/visible' WHERE id='visible'").run();
       const result = await searchChatHistoryHybrid({
         ...searchArgs, remoteVisibleOnly: false, query: 'semantic-only', ...filter,
       });
@@ -295,6 +300,19 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       expect(result.hits[0].ftsRank).toBeNull();
     },
   );
+
+  it('fills the next page when another session crowds out later semantic hits', async () => {
+    db.prepare("UPDATE messages SET session_id='visible' WHERE id='hidden-0'").run();
+    const args = { ...searchArgs, remoteVisibleOnly: false, query: 'semantic-only', sessionIds: ['visible'] };
+    const first = await searchChatHistoryHybrid(args);
+    expect(first.hits.map(hit => hit.messageId)).toEqual(['hidden-0']);
+    expect(first).toMatchObject({ poolSize: 2, hasMore: true, nextOffset: 1 });
+
+    const second = await searchChatHistoryHybrid({ ...args, offset: 1 });
+    expect(second.hits.map(hit => hit.messageId)).toEqual(['visible']);
+    expect(second.hits[0]).toMatchObject({ vectorRank: 2, ftsRank: null });
+    expect(second).toMatchObject({ hasMore: false, nextOffset: null });
+  });
 
   it('paginates activity ties and preserves the existing scope intersection', async () => {
     db.exec(`
