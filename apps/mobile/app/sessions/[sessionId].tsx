@@ -3507,12 +3507,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
-  const canOpenTaskTools = !!deviceId && !!currentSession
-    && !isDeviceAccessRevoked && !isScopedPeer(deviceId) && !sessionManagedByHost
-    && currentSession.orcaRole !== 'worker' && currentSession.source !== 'side-chat';
-  const taskToolsEnabled = liveScreensFocused && canOpenTaskTools;
-  const taskLiveScreens = useTaskLiveScreens(deviceId, sessionId, taskToolsEnabled);
-  const taskPlugins = useTaskPluginShortcuts({ deviceId, sessionId, enabled: taskToolsEnabled });
+  // Remote desktop, files and live screens keep their original availability (scoped peers and
+  // host-managed tasks included); only the new plugin shortcuts require a regular owned task.
+  const canOpenTaskTools = !!deviceId && !!currentSession;
+  const canUseLiveScreens = !!deviceId && !!currentSession && currentSession.orcaRole !== 'worker'
+    && currentSession.source !== 'side-chat';
+  const canUsePluginShortcuts = canUseLiveScreens && !isDeviceAccessRevoked
+    && !isScopedPeer(deviceId) && !sessionManagedByHost;
+  const taskLiveScreens = useTaskLiveScreens(deviceId, sessionId, liveScreensFocused && canUseLiveScreens);
+  const taskPlugins = useTaskPluginShortcuts({ deviceId, sessionId, enabled: liveScreensFocused && canUsePluginShortcuts });
   const taskTools = useTaskShortcuts(shortcutScope, !canOpenTaskTools ? [] : [
     {
       id: 'remoteDesktop', label: t('remoteDesktop.title'), icon: 'desktop',
@@ -13547,7 +13550,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   setSettingsOpen(false);
                 },
               })),
-              ...(!currentSession.remoteHostId?.trim() ? [{
+              ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{
                 id: 'remoteTerminal',
                 label: t('remoteTerminal.title'),
                 icon: Terminal,

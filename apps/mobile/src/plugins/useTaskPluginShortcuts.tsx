@@ -60,7 +60,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
   }, [active, binding, opened]);
   useEffect(() => {
     if (!active || !deviceId || !sessionId || status !== 'online') return;
-    let disposed = false, reading = false, dirty = false;
+    let disposed = false, reading = false, dirty = false, failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       if (disposed || AppState.currentState !== 'active') return;
@@ -74,10 +74,15 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
         const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
           { collectionId: 'plugin-results', kind: 'card', id: sessionId },
           undefined, ['plugin-card-actions'], 'task-shortcuts');
+        failures = 0;
         if (!disposed) setSnapshot({ binding, items: entries(result.blocks ?? []) });
       } catch {
-        // Older hosts do not support the projection. Original card buttons still work.
-        if (!disposed) setSnapshot(undefined);
+        // Keep the last good entries through a transient failure and retry a few times with backoff.
+        // Older hosts never answer the projection; after the retries the original card buttons remain.
+        failures += 1;
+        if (!disposed && failures <= 3 && !timer) {
+          timer = setTimeout(() => { timer = undefined; void read(); }, 2000 * failures);
+        }
       } finally {
         reading = false;
         if (dirty) { dirty = false; schedule(); }
