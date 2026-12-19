@@ -500,7 +500,7 @@ async function warmLocalAccounts(
     });
   };
   await Promise.all([
-    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
+    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId, false, undefined, undefined, { passive: true }))),
     ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
   ]);
 }

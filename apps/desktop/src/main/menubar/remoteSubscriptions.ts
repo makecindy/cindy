@@ -103,7 +103,8 @@ async function readAccount(
   failed: string[],
 ): Promise<MenubarSubscriptionInput[] | null> {
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
-    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
+    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      [{ action: 'read', providerId: provider.id, background: true }]);
     if (response.ok) {
       const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {
