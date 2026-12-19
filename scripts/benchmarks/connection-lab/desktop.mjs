@@ -1,4 +1,5 @@
 const size = 256 * 1024;
+const controlDeadlineMs = 16_000;
 const directions = ['a-to-b', 'b-to-a'];
 const versions = ['reference', 'candidate'];
 const time = value => Number.isFinite(value) && value > 0;
@@ -17,11 +18,12 @@ function sample(row) {
   const file = row.verified === true;
   if (file && (row.bytes !== size || !time(row.fileMs) || offset !== size || !row.blocks.every(b => time(b.duration))))
     throw new Error('invalid file verification');
-  const ack = time(row.ackMs) && time(row.ackAt) && !row.ackError && (!file || row.ackAt < row.fileMs);
+  const late = time(row.ackMs) && row.ackMs > controlDeadlineMs;
+  const ack = time(row.ackMs) && time(row.ackAt) && !late && !row.ackError && (!file || row.ackAt < row.fileMs);
   return {
     fileMs: file ? row.fileMs : null, ackMs: ack ? row.ackMs : null,
     stalled: row.stalls > 0, disconnected: row.unexpectedClose > 0 || row.reopens > 0,
-    timedOut: row.ackError === 'INVOKE_TIMEOUT' || row.error === 'INVOKE_TIMEOUT',
+    timedOut: late || row.ackError === 'INVOKE_TIMEOUT' || row.error === 'INVOKE_TIMEOUT',
     complete: file && ack && !row.error && !row.unexpectedClose && !row.reopens,
   };
 }
@@ -46,6 +48,7 @@ export function desktopReport(input, profile) {
     const rounds = input.runs.filter(run => run.direction === direction);
     const samples = { reference: [], candidate: [] };
     let lastTrial, lastFirst;
+    let lastEnd = 0;
     for (const { events } of rounds) {
       const start = events?.[0];
       if (!Array.isArray(events) || start?.kind !== 'start' || start.mode !== 'trace' || !Number.isSafeInteger(start.start)
@@ -60,6 +63,14 @@ export function desktopReport(input, profile) {
         || new Set(order).size !== rows.length) throw new Error('invalid desktop version pair');
       if (!done || !time(events.at(-1).elapsed) || order.length !== 2 || lastFirst === order[0]
         || (lastTrial !== undefined && start.trial !== lastTrial + 1)) eligible = false;
+      if (done && time(events.at(-1).elapsed)) {
+        const elapsed = events.at(-1).elapsed;
+        const measured = rows.reduce((total, row) => total + Math.max(
+          time(row.fileMs) ? row.fileMs : 0, time(row.ackAt) && time(row.ackMs) ? row.ackAt + row.ackMs : 0,
+        ), 0);
+        if (start.start < lastEnd || measured > elapsed + 1) eligible = false;
+        lastEnd = start.start + elapsed;
+      }
       lastTrial = start.trial;
       lastFirst = order[0];
       for (const row of rows) samples[row.version].push(sample(row));

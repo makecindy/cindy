@@ -9,7 +9,7 @@ function desktopRuns() {
     const sessions = ['reference', 'candidate'].map(version => ({ kind: 'session', trial, version, verified: true,
       bytes: 262144, fileMs: 4500, ackAt: 330, ackMs: 880, stalls: 0, reopens: 0, unexpectedClose: 0,
       blocks: [{ offset: 0, bytes: 262144, duration: 4490 }] }));
-    return { direction, events: [{ kind: 'start', trial, start: 1700000000000 + trial + index * 10, mode: 'trace' },
+    return { direction, events: [{ kind: 'start', trial, start: 1700000000000 + trial * 30000 + index * 14000, mode: 'trace' },
       ...(trial === 2 ? sessions.reverse() : sessions), { kind: 'done', trial, elapsed: 11000 }] };
   }));
   return { format: 'desktop-trace-v1', profile, reference: 'a'.repeat(64), candidate: 'b'.repeat(64), runs };
@@ -27,6 +27,21 @@ it('requires complete interleaved desktop pairs in both directions and strips ra
   expect(desktopReport(data, profile).eligible).toBe(false);
   data.runs.splice(0, 3);
   expect(desktopReport(data, profile).eligible).toBe(false);
+});
+
+it('excludes late controls, overlapping rounds and impossible elapsed times from the desktop baseline', () => {
+  const slow = desktopRuns();
+  slow.runs[0].events[1].ackMs = 16001;
+  slow.runs[0].events.at(-1).elapsed = 22000;
+  const report = desktopReport(slow, profile);
+  expect(report.eligible).toBe(false);
+  expect(report.groups['a-to-b'].reference).toMatchObject({ controls: 2, timeouts: 1, files: 3 });
+  const overlap = desktopRuns();
+  overlap.runs[1].events[0].start = overlap.runs[0].events[0].start + 1;
+  expect(desktopReport(overlap, profile).eligible).toBe(false);
+  const short = desktopRuns();
+  short.runs[0].events.at(-1).elapsed = 200;
+  expect(desktopReport(short, profile).eligible).toBe(false);
 });
 
 it('counts a timed-out control, interrupted file and missing comparison independently', () => {

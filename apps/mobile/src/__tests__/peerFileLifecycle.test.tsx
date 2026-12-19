@@ -735,7 +735,6 @@ it.each([
   );
   const block = 256 * 1024;
   const size = 5 * block;
-  let fullWindow = rtt !== 320;
   let activeReads = 0;
   let maxInFlight = 0;
   let gateOpen = false;
@@ -748,7 +747,7 @@ it.each([
       activeReads += 1;
       maxInFlight = Math.max(maxInFlight, activeReads);
       try {
-        if (!gateOpen || (!fullWindow && request.offset >= 320 * 1024)) {
+        if (!gateOpen) {
           await new Promise<void>((resolve) => {
             pendingReads.push(resolve);
           });
@@ -766,13 +765,14 @@ it.each([
     await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
     await Promise.resolve();
     expect(pendingReads.length).toBe(expectedMaxInFlight);
+    if (rtt === 320) {
+      for (const expected of [2, 4]) {
+        pendingReads.shift()!();
+        await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
+      }
+    }
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
-    if (!fullWindow) {
-      await vi.waitFor(() => expect(pendingReads.length).toBe(4));
-      fullWindow = true;
-      for (const release of pendingReads.splice(0)) release();
-    }
     const result = await download;
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
     expect(maxInFlight).toBe(routePath === "direct" ? 4 : 2);
@@ -783,7 +783,7 @@ it.each([
       expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
     }
   } finally {
-    gateOpen = fullWindow = true;
+    gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
     off();
   }

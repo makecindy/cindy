@@ -886,6 +886,12 @@ describe('authorized file peer source', () => {
       await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
+      if (rtt === 320) {
+        for (const expected of [2, 4]) {
+          pendingReads.shift()!();
+          await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
+        }
+      }
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       const received = await transfer;
