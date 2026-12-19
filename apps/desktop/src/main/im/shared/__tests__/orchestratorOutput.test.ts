@@ -50,9 +50,9 @@ import { buildTelegramAdapter } from '../../telegram/adapter';
 import { buildWecomAdapter } from '../../wecom/adapter';
 import { wireIMessageOrchestrator } from '../../imessage/adapter';
 import { encodeWecomGroupLane, type BlueBubblesIM, type TelegramIM, type WecomIM } from '@cindy/im';
+import { ChannelReplyUnavailableError } from '../../../maker-ipc/channelReplyRequest';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
-  ChannelReplyUnavailableError,
   withChannelTurnSource,
   channelTurnReservation,
   channelTurnSourceFor,
