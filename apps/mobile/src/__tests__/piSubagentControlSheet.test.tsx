@@ -207,6 +207,81 @@ async function changeAppState(next: string) {
   });
 }
 
+function childDraftInput() {
+  const field = () => host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')!;
+  const edit = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field(), text);
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  return { field, edit };
+}
+
+it.each(['same-session', 'same-role', 'ambiguous'] as const)('restores only a uniquely identified child draft after a refresh (%s)', async mode => {
+  const first = run.children![0]!;
+  const sibling = { ...first, id: 'other' };
+  let children = [first, sibling];
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: { ...run, children } };
+    if (channel === 'maker:pi-subagent:control') return { ok: true, controlled: 1 };
+    return { supported: true, entries: [] };
+  });
+  await mount();
+  const select = (index: number) => act(() => host.querySelectorAll<HTMLButtonElement>('[data-testid="piSubagent.child"]')[index]!.click());
+  const { field, edit } = childDraftInput();
+  select(2);
+  edit('Second');
+  select(1);
+  edit('First');
+  await changeAppState('background');
+  children = [
+    { ...sibling, identityAliases: mode === 'ambiguous' ? [first.id] : [] },
+    { ...first, id: 'next', identityAliases: mode === 'same-role' ? [] : [first.id] },
+  ];
+  await changeAppState('active');
+  if (mode !== 'same-session') select(2);
+  expect(field().value).toBe(mode === 'same-session' ? 'First' : '');
+  if (mode === 'same-session') {
+    await act(async () => button('piSubagent.followUp').click());
+    expect(state.invoke.mock.calls.filter(call => call[1] === 'maker:pi-subagent:control').map(call => call[2]))
+      .toEqual([[expect.objectContaining({ action: 'follow_up', childId: 'next', message: 'First' })]]);
+    expect(field().value).toBe('');
+  }
+  select(1);
+  expect(field().value).toBe('Second');
+});
+
+it.each([
+  { accepted: true, edited: false, expected: '' },
+  { accepted: true, edited: true, expected: 'Next draft' },
+  { accepted: false, edited: false, expected: 'First' },
+])('keeps drafts separate during a child ID change (accepted: $accepted, edited: $edited)', async ({ accepted, edited, expected }) => {
+  vi.useFakeTimers();
+  try {
+    const first = run.children![0]!;
+    let child = first;
+    let finish!: () => void;
+    const receipt = new Promise(resolve => { finish = () => resolve({ ok: accepted, controlled: accepted ? 1 : 0 }); });
+    state.invoke.mockImplementation(async (_device, channel) => {
+      if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: { ...run, children: [child] } };
+      if (channel === 'maker:pi-subagent:control') return receipt;
+      return { supported: true, entries: [] };
+    });
+    await mount();
+    const { field, edit } = childDraftInput();
+    edit('First');
+    act(() => button('piSubagent.followUp').click());
+    child = { ...first, id: 'next', identityAliases: [first.id] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    if (edited) edit('Next draft');
+    await act(async () => finish());
+    expect(field().value).toBe(expected);
+    expect(state.invoke.mock.calls.filter(call => call[1] === 'maker:pi-subagent:control').map(call => call[2]))
+      .toEqual([[expect.objectContaining({ childId: first.id, message: 'First' })]]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('preserves the running status and exact stop control after a failed receipt', async () => {
   await mount();
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
