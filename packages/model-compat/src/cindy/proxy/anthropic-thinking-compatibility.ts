@@ -1,5 +1,10 @@
 import { Buffer } from 'node:buffer';
 
+import type { RecoveryRule } from './types.js';
+
+const UNSUPPORTED_THINKING_TYPE_RE =
+  /field Thinking\.Type invalid, should be one of: enabled, disabled/i;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -18,4 +23,15 @@ export function rewriteAdaptiveAnthropicThinkingBody(body: Buffer): Buffer | nul
   } catch {
     return null;
   }
+}
+
+export function createAnthropicThinkingTypeCompatibilityRule(): RecoveryRule {
+  return {
+    id: 'anthropic_thinking_type_compat',
+    enabled: () => true,
+    matches: (errorText) => UNSUPPORTED_THINKING_TYPE_RE.test(errorText),
+    strip: (body) => rewriteAdaptiveAnthropicThinkingBody(body),
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+  };
 }
