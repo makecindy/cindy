@@ -213,7 +213,7 @@ function MarkdownHarness({ richNodeVisible = true, pinContentWidth = false, andr
   ` + markdownReturn.getText(rendererSource) + String.raw`
 }
 const MarkdownBody = MarkdownHarness;
-function BubbleHarness({ body, kind = 'user', automationOrigin: origin }) {
+function BubbleHarness({ body, kind = 'user', automationOrigin: origin, width = 402 }) {
   const styles = {};
   const isUser = kind === 'user';
   const item = { message: { key: "message", source: { clientId: "message" }, kind, body, automationOrigin: origin } };
@@ -236,7 +236,7 @@ function BubbleHarness({ body, kind = 'user', automationOrigin: origin }) {
   const replyTarget = null;
   const replyTargetId = null;
   const isStreamingAssistant = false;
-  const contentLayout = buildMessageContentLayout({ screenWidth: 402 });
+  const contentLayout = buildMessageContentLayout({ screenWidth: width });
   const t = i18n.t.bind(i18n);
   ` + collapseCode + ['ownBubbleColors', 'tableFallbackBackground', 'bubble']
     .map(name => bodyStatement(name, 'MessageBubble').getText(rendererSource)).join(String.fromCharCode(10)) + String.raw`
@@ -284,6 +284,48 @@ describe('MessageRenderer bounded long-message native behavior', () => {
     act(() => root.render(React.createElement(BubbleHarness, { body: PR_WATCH_EXPANDED_BLANK_FIXTURE, automationOrigin: { kind: 'schedule' } })));
     expect(host.querySelector('[data-hidden="true"] [data-max-lines]')?.getAttribute('data-max-lines'))
       .toBe(String(AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD + 1));
+  });
+
+  it('does not keep a hidden text copy after Android collapse is latched at split-screen widths', () => {
+    harnessPlatform.OS = 'android';
+    const body = PR_WATCH_EXPANDED_BLANK_FIXTURE;
+    const draw = (width: number) => act(() => root.render(React.createElement(BubbleHarness, { body, width })));
+    const count = [960, 810, 650, 512, 390, 330].map(width => {
+      draw(width);
+      expect(host.querySelector('[data-testid="message.collapsedBody"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="message.collapseToggle"]')).not.toBeNull();
+      return host.querySelectorAll('[data-hidden="true"] [data-max-lines]').length;
+    });
+    expect(count).toEqual([0, 0, 0, 0, 0, 0]);
+    act(() => host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
+    expect(host.querySelector('[data-testid="message.collapsedBody"]')).toBeNull();
+    draw(775);
+    expect(host.querySelector('[data-testid="message.collapsedBody"]')).toBeNull();
+    expect(host.querySelector('[data-hidden="true"] [data-max-lines]')).toBeNull();
+  });
+
+  it('retains genuine Android width measurements until collapse is known and restarts after a text edit', () => {
+    harnessPlatform.OS = 'android';
+    const text = Array.from({ length: 13 }, (_, i) => `Might fit ${i}`).join('\n');
+    const draw = (width: number, body = text) => act(() => root.render(React.createElement(BubbleHarness, { body, width })));
+    const measurement = () => host.querySelector('[data-hidden="true"] [data-max-lines]');
+    const answer = (lineCount: number) => act(() => nativeTextLayouts.get('measure')!({
+      nativeEvent: { lines: Array.from({ length: lineCount }, () => ({ text: 'line' })) },
+    }));
+    draw(960, 'A short note');
+    expect(measurement()).toBeNull();
+    draw(960);
+    expect(measurement()?.getAttribute('data-max-lines')).toBe(String(LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD + 1));
+    answer(LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD);
+    expect(host.querySelector('[data-testid="message.collapseToggle"]')).toBeNull();
+    expect(measurement()).not.toBeNull();
+    draw(340);
+    answer(LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD + 1);
+    expect(host.querySelector('[data-testid="message.collapseToggle"]')).not.toBeNull();
+    expect(measurement()).toBeNull();
+    draw(810, text + ' edited');
+    expect(host.querySelector('[data-testid="message.collapseToggle"]')).toBeNull();
+    expect(measurement()).not.toBeNull();
   });
 
   it('uses RN Text for expanded long iOS messages while ordinary selectable messages keep UITextView', () => {

@@ -4686,6 +4686,8 @@ function MessageBubble({
   const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
+  const needsCollapseMeasurement = collapseMeasureEnabled
+    && (Platform.OS !== 'android' || !collapseLatched);
   const collapseResolved = collapseMeasureEnabled
     && resolveUserMessageCollapse(displayBubbleBody, measuredBodyLines, collapseThreshold);
   useEffect(() => {
@@ -5070,7 +5072,7 @@ function MessageBubble({
           />
         )
       ) : null}
-      {collapseMeasureEnabled ? (
+      {needsCollapseMeasurement ? (
         <View
           accessibilityElementsHidden
           accessible={false}
