@@ -182,6 +182,40 @@ function quotedWordContinues(text: string, index: number, inBacktick = false): b
   return !/['"\\]/.test(char);
 }
 
+function assignedVariableValue(command: string, upTo: number, name: string, payloadQuote: boolean): string | undefined {
+  const head = new RegExp(`(?:^|[\\n;&|(]${payloadQuote ? "|['\"]" : ''})\\s*(?:export\\s+|env\\s+)?${name}=`);
+  const found = head.exec(command.slice(0, upTo));
+  if (!found) return undefined;
+  let index = found.index + found[0].length;
+  const quote = command[index] === '"' || command[index] === "'" ? command[index] : null;
+  if (quote) index += 1;
+  let value = '';
+  for (; index < upTo; index += 1) {
+    const char = command[index];
+    if (quote) {
+      if (char === quote) return value;
+      value += char;
+      continue;
+    }
+    if (char === '\\' && /[\r\n]/.test(command[index + 1] ?? '')) { index += 1; continue; }
+    if (/[\s;&|()\r\n]/.test(char)) return value;
+    value += char;
+  }
+  return value;
+}
+
+function variableSuffixReachesPathBoundary(command: string, suffix: number, upTo: number, payloadQuote: boolean): boolean {
+  const matched = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(command.slice(suffix, suffix + 1024));
+  if (!matched) return false;
+  const value = assignedVariableValue(command, upTo, matched[1] ?? matched[2], payloadQuote);
+  if (value === undefined) return false;
+  if (value === '') return true;
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : null;
+  const head = quote ? value.slice(1) : value;
+  if (head === '') return true;
+  return head[0] === '/' || head[0] === '\\';
+}
+
 function matchingExpansionClose(text: string, open: number): number {
   let depth = 0;
   let quote: '"' | "'" | null = null;
@@ -1214,7 +1248,9 @@ export class ExecutorWorkspace {
       while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
       return inPathList(wordStart, start);
     };
-    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState, upTo = nextIndex): boolean => {
+      if (dialect === 'bash' && text[nextIndex] === '$'
+        && variableSuffixReachesPathBoundary(text, nextIndex, upTo, state.quote !== 'none')) return true;
       const afterExpansion = parameterExpansionEnd(text, nextIndex);
       if (afterExpansion > nextIndex) {
         if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
@@ -1272,7 +1308,7 @@ export class ExecutorWorkspace {
       const closesNestedBacktick = (nextIndex: number): boolean =>
         stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
       if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
-        if (nestedWordEnd(text, index + 1, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        if (nestedWordEnd(text, index + 1, start, stateAtStart, index)) return isSafeNestedTarget(aliasTo, true);
         if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
         return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
@@ -1296,6 +1332,10 @@ export class ExecutorWorkspace {
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
         if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        if (alias && dialect === 'bash' && text[afterExpansion] === '$'
+          && variableSuffixReachesPathBoundary(text, afterExpansion, index, context !== 'none')) {
+          return 'separator';
+        }
         return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
       }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
