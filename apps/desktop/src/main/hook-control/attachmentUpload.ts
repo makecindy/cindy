@@ -17,16 +17,20 @@ export function isAttachmentStream(source: unknown): source is AttachmentStream 
 }
 
 export type AttachmentUpload<T = string | Buffer> = ((
-  source: T, progress?: (percent: number) => void, check?: () => void,
+  source: T, progress?: (percent: number) => void, check?: () => void, signal?: AbortSignal,
 ) => Promise<string>) & { readonly maxBytes?: number; download?: TelegramDownload };
 
 export function createAttachmentUpload(
-  transmit: (requestId: string, frame: Buffer) => Promise<'ok' | 'retry' | 'failed' | { sha256: string }>,
+  transmit: (requestId: string, frame: Buffer, signal?: AbortSignal) => Promise<'ok' | 'retry' | 'failed' | { sha256: string }>,
   provider: keyof typeof ATTACHMENT_LIMITS = 'telegram',
   maxBytes: number = ATTACHMENT_LIMITS[provider],
 ): AttachmentUpload<string | Buffer | AttachmentStream> {
-  const upload: AttachmentUpload<string | Buffer | AttachmentStream> = async (source, progress, check) => {
-    check?.();
+  const upload: AttachmentUpload<string | Buffer | AttachmentStream> = async (source, progress, validate, signal) => {
+    const check = () => {
+      signal?.throwIfAborted();
+      validate?.();
+    };
+    check();
     const initial = typeof source === 'string' ? await stat(source, { bigint: true }) : null;
     if (initial && !initial.isFile()) throw new Error('UPLOAD_NOT_FILE');
     const file = typeof source === 'string'
@@ -45,7 +49,7 @@ export function createAttachmentUpload(
       const deadline = hash ? Date.now() + 60 * 60_000 : Infinity;
       let reported = -1;
       for (let offset = 0; offset < size; offset += TELEGRAM_UPLOAD_CHUNK) {
-        check?.();
+        check();
         const length = Math.min(TELEGRAM_UPLOAD_CHUNK, size - offset);
         const frame = Buffer.alloc(84 + length);
         frame.write(provider === 'telegram' ? 'CTG1' : 'CIM1');
@@ -57,7 +61,7 @@ export function createAttachmentUpload(
           if (bytesRead !== length) throw new Error('UPLOAD_CHANGED');
         } else if (reader) {
           for (let filled = 0; filled < length;) {
-            check?.();
+            check();
             if (!pending.length) {
               const chunk = await reader.read();
               if (chunk.done || !chunk.value.byteLength || chunk.value.byteLength > TELEGRAM_UPLOAD_CHUNK) throw new Error('UPLOAD_CHANGED');
@@ -73,11 +77,12 @@ export function createAttachmentUpload(
         hash?.update(frame.subarray(84));
         const expected = offset + length === size ? hash?.digest('hex') : undefined;
         for (let attempt = 0; ; attempt++) {
-          check?.();
+          check();
           if (Date.now() >= deadline) throw new Error('UPLOAD_TIMEOUT');
           const requestId = randomUUID();
           frame.write(requestId, 4);
-          const result = await transmit(requestId, frame);
+          const result = await transmit(requestId, frame, signal);
+          signal?.throwIfAborted();
           if (result === 'ok' || typeof result === 'object') {
             if (expected && (result === 'ok' || result.sha256 !== expected)) throw new Error('UPLOAD_CHECKSUM');
             break;
@@ -93,7 +98,7 @@ export function createAttachmentUpload(
       if (reader && (pending.length || !(await reader.read()).done)) throw new Error('UPLOAD_CHANGED');
       input?.verify();
       if (file && (await file.stat({ bigint: true })).mtimeNs !== info?.mtimeNs) throw new Error('UPLOAD_CHANGED');
-      check?.();
+      check();
       return id;
     } finally {
       await reader?.cancel().catch(() => undefined);

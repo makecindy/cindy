@@ -429,7 +429,7 @@ export async function collectOutboundAttachments(
             return false;
           }
           const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
-          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const send = (file: string) => upload(file, report, undefined, deps.signal);
           const large = info.size > limit;
           const copyName = path.parse(fileName).name + '.compressed.mp4';
           deps.signal?.throwIfAborted();
