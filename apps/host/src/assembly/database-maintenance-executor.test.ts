@@ -164,7 +164,10 @@ function startDesktopPicker(t: TestContext) {
 }
 
 async function setup(context: TestContext, options: { picker?: boolean } = {}) {
-  const state = { held: null as string | null, holdGeneration: 0, refuseNext: false, refuseReply: false, approve: true };
+  const state = {
+    held: null as string | null, holdGeneration: 0, refuseNext: false, refuseReply: false, approve: true,
+    remote: 0, phase: 'idle', remoteBeforeCommit: false, remoteReads: {} as Record<string, number>,
+  };
   const { t, root, profile, lease } = await createD4ProfileOccupancy(context, 'db-maint-exec-', () => Boolean(state.held));
   const evidenceDir = path.join(root, 'evidence');
   fs.mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
@@ -193,7 +196,13 @@ async function setup(context: TestContext, options: { picker?: boolean } = {}) {
     observation,
     hostControl: () => endpoint!,
   });
-  const drain = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const drain = createMaintenanceDrain({
+    ...idleMaintenanceSources(),
+    remote: () => {
+      state.remoteReads[state.phase] = (state.remoteReads[state.phase] ?? 0) + 1;
+      return state.remote;
+    },
+  }, () => {});
   let stops = 0;
   const stopped = Promise.withResolvers<void>();
   const runtime = assembleHostMaintenanceRuntime({
@@ -271,7 +280,17 @@ async function setup(context: TestContext, options: { picker?: boolean } = {}) {
         hostWriteRefusal: writeAdmission.reason,
         profileHolds,
         taskWriteAdmission: authority,
-        maintenanceBridge: runtime.bridge,
+        maintenanceBridge: {
+          ...runtime.bridge,
+          flushPendingCommit(attemptId?: symbol) {
+            state.phase = `${state.phase}:commit`;
+            if (state.remoteBeforeCommit) {
+              state.remoteBeforeCommit = false;
+              state.remote = 1;
+            }
+            runtime.bridge.flushPendingCommit(attemptId);
+          },
+        },
         databaseMaintenanceSupervision: runtime.databaseMaintenance,
         targetedConfirmations: confirmations,
       });
@@ -604,4 +623,61 @@ test('a backup without a chosen folder still schedules into the default location
   await h.stopped;
   await h.supervisor.commitSettled();
   assert.deepEqual({ commits: h.supervisor.commits, stops: h.stops }, { commits: [scanId], stops: 1 });
+});
+
+test('remote activity that starts after the drained prepare and before the stop commit never stops or cleans, but leaves the delivered schedule unrecoverable in this Host', { timeout: 90_000 }, async (context) => {
+  const h = await setup(context, { picker: true });
+  const picker = h.desktopPicker!;
+  const children: ChildProcess[] = [];
+  context.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      await waitExit(child);
+    }
+  });
+  const chosen = path.join(h.root, 'race-backups');
+  fs.mkdirSync(chosen, { mode: 0o700 });
+  picker.picker.pick = chosen;
+  const granted = await picker.choose(h.window);
+  const grantId = granted.body.result!.grantId!;
+  const { scanId } = await h.scan();
+  const observe = () => ({
+    stops: h.stops, commits: [...h.supervisor.commits], prepares: h.supervisor.prepareCalls(), prepared: h.supervisor.preparedReceiptId(),
+    registered: h.supervisor.registeredReceiptIds(), pending: h.runtime.bridge.hasPendingCommit(), drainClosed: h.drain.closed,
+    request: readDbSlimmingRequest(h.profile)?.id ?? null, journal: journalPhase(h.profile, scanId), reads: { ...h.state.remoteReads },
+    backups: backupFiles(chosen),
+  });
+  const stuck = (reads: Record<string, number>) => ({
+    stops: 0, commits: [], prepares: 1, prepared: null, registered: [scanId], pending: false, drainClosed: false,
+    request: scanId, journal: 'scheduled', reads, backups: [],
+  });
+
+  h.state.phase = 'schedule';
+  h.state.remoteBeforeCommit = true;
+  const delivered = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  await h.supervisor.commitSettled();
+  assert.deepEqual({ status: delivered.status, result: delivered.body.result }, { status: 200, result: { scheduled: true } });
+  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
+
+  h.state.remote = 0;
+  h.state.phase = 'retry';
+  const retried = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  await h.supervisor.commitSettled();
+  assert.deepEqual({ status: retried.status, code: retried.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
+
+  const rescanned = await h.scan();
+  h.state.phase = 'fresh';
+  const fresh = await h.scheduleOnce(rescanned.scanId, { backupEnabled: false });
+  assert.deepEqual({ status: fresh.status, code: fresh.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(observe(), stuck({ schedule: 2, 'schedule:commit': 1 }));
+
+  await h.closeDatabase();
+  const unsupervised = await runSuccessor(h, children, 'none', 'none');
+  await waitExit(unsupervised.child);
+  const outcome = readOutcome(unsupervised.resultFile);
+  assert.deepEqual(
+    { ok: outcome.ok, messages: outcome.messages, request: readDbSlimmingRequest(h.profile)?.id, journal: journalPhase(h.profile, scanId), backups: backupFiles(chosen), stops: h.stops },
+    { ok: true, messages: 5, request: scanId, journal: 'scheduled', backups: [], stops: 0 },
+  );
 });
