@@ -505,6 +505,14 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   }
   assert.equal(checks.steps.find(s=>s.name==='Check design inventory registration').run, 'pnpm check:design-inventory');
   assert.ok(checks.steps.some(s=>s.run==='pnpm test:runner:contracts'));
+  const migrationCheck = checks.steps.find(step => step.name === 'Validate SQLite migrations');
+  assert.equal(migrationCheck.if, "needs.changes.outputs.db_validate == 'true'");
+  const migrationCommands = migrationCheck.run.trim().split(/\r?\n/);
+  assert.deepEqual(migrationCommands, [
+    'git lfs pull --include="apps/desktop/native/sqlite-vec/linux-x64/vec0.so" --exclude=""',
+    'pnpm --filter desktop db:validate',
+    'pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts',
+  ]);
   assert.ok(workflow.jobs['linux-runner-tests'].steps.some(s=>s.run==='pnpm test:runner'));
   assert.ok(pkg.scripts['test:runner'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
   assert.ok(pkg.scripts['test:runner:contracts'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
