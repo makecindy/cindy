@@ -845,7 +845,10 @@
     "loadReactorsFailed": "Impossible de charger les membres ayant réagi",
     "unknownMember": "Membre",
     "you": "Vous",
-    "formerMember": "Ancien membre"
+    "formerMember": "Ancien membre",
+    "remaining_many": "et {{count}} autres personnes",
+    "remaining_one": "et {{count}} autre personne",
+    "remaining_other": "et {{count}} autres personnes"
   },
   "failureHint": {
     "title": "Réponses échouées",

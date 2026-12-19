@@ -30,6 +30,7 @@ import { TextLightbox } from './lazyPreviewLightboxes';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { isHtmlFilePath } from './messageLinkActions';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const MAX_VISIBLE_FILES = 3;
 
@@ -144,10 +145,10 @@ export const TurnChangesCard = memo(function TurnChangesCard({
 
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
-    void openTurnReview(sessionId, [changeSet.id], {
+    void settleUserSidebarOpen(openTurnReview(sessionId, [changeSet.id], {
       selectedDiffId: selectedDiffId ?? null,
       hostSessionId,
-    });
+    }));
   };
 
   const applyTurnChange = async (): Promise<void> => {
@@ -236,13 +237,15 @@ export const TurnChangesCard = memo(function TurnChangesCard({
           )}
           {isPartial && (
             <div className="mt-1 flex items-center gap-1 text-11 text-[var(--warning-fg)]">
-              <AlertTriangle size={12} />
+              <AlertTriangle size={12} className="shrink-0" />
               <span>{t(
-                files.length === 0
-                  ? 'chat.turnChanges.partialNone'
-                  : appliesCapturedSubset
-                    ? 'chat.turnChanges.partialReversible'
-                    : 'chat.turnChanges.partial',
+                changeSet.incompleteReasons.includes('outside-workspace')
+                  ? 'chat.turnChanges.outsideWorkingDirectory'
+                  : files.length === 0
+                    ? 'chat.turnChanges.partialNone'
+                    : appliesCapturedSubset
+                      ? 'chat.turnChanges.partialReversible'
+                      : 'chat.turnChanges.partial',
               )}</span>
             </div>
           )}

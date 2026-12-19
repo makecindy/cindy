@@ -2,13 +2,14 @@ import { File } from 'expo-file-system';
 import { getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { openNativeByteStream, toBase64Url, type NativeMediaStream } from '@cindy/agent-net/portable';
 import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES, FILE_PEER_RANGE_BYTES, FILE_PEER_WRITE_BATCH_BYTES, validFileVersion, type DeviceFileResult, type FilePeerVideoCompat } from '@cindy/device-link';
+import { registerPeerVideoDownload } from './peerVideoDownload';
 import { reportPeerPlaybackRange } from './peerPlaybackStart';
 import type { VideoRangeCache } from './videoRangeCache';
 import type { FastMediaRead } from './peerMediaRead';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { tryMobilePeerFileRange, peerMediaUri, releasePeerMedia, recordPeerMediaPlayback } from './peerFileRegistry';
 
-interface ReadActivity { (state: 'queued' | 'active', loaded?: number): void; signal?: AbortSignal; }
+interface ReadActivity { background?: boolean; (state: 'queued' | 'active', loaded?: number): void; signal?: AbortSignal; }
 const streams = new Set<NativeMediaStream>();
 let opening = 0;
 
@@ -27,11 +28,12 @@ export async function openPeerMediaStream(device: string, url: string, metadata:
 async function open(device: string, url: string, metadata: DeviceFileResult,
   current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat, fastRead?: FastMediaRead, cache?: VideoRangeCache): Promise<DeviceFileResult | null> {
   const guard = () => { if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED'); };
-  const fetchRange = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
+  const fetchRange = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity, background = false) => {
     guard();
     if (fastRead) {
       activity?.('active');
-      const bytes = await fastRead(start, end, readSignal, loaded => activity?.('active', loaded));
+      const report = (loaded: number) => activity?.('active', loaded);
+      const bytes = background ? await fastRead(start, end, readSignal, report, true) : await fastRead(start, end, readSignal, report);
       guard();
       if (readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       if (bytes) {
@@ -73,7 +75,7 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       entry.bytes = fetchRange(start, end, entry.controller.signal, (state, loaded = entry.loaded) => {
         entry.state = state; entry.loaded = Math.max(loaded, entry.loaded);
         for (const listener of entry.listeners) if (!listener.signal?.aborted) listener(state, entry.loaded);
-      }).finally(() => readSignal?.removeEventListener('abort', abort));
+      }, activity?.background).finally(() => readSignal?.removeEventListener('abort', abort));
     }
     const entry = cached;
     let abort: (() => void) | undefined;
@@ -100,6 +102,8 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
   const engine = await MobileAgentNetEngine.create({ seed: toBase64Url(await getRandomBytesAsync(32)),
     context: 'cindy-file-player', deviceId: randomUUID(), udp: false }, guard);
   let stream: NativeMediaStream;
+  const playback = new Set<Promise<unknown>>();
+  let unregister: (() => void) | undefined;
   try {
     stream = await openNativeByteStream(engine, metadata.mimeType, async options => ({
       size: metadata.size,
@@ -112,17 +116,25 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
         const prefix = first?.subarray(start, end + 1);
         const offset = prefix?.length ?? 0;
         const needsRange = start + offset <= end;
-        const bytes = needsRange ? await read(start + offset, end, options.signal, activity) : null;
+        const pending = needsRange ? read(start + offset, end, options.signal, activity) : null;
+        if (pending) playback.add(pending);
+        let bytes;
+        try { bytes = await pending; }
+        finally { if (pending) playback.delete(pending); }
         guard();
         if (activity?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
         if (!bytes && needsRange) throw new Error('FILE_PEER_UNAVAILABLE');
         if (prefix?.length) await write(prefix, 0);
         if (bytes) await write(bytes, offset);
       },
-      async close() { first = null; cached?.controller.abort(); cached = undefined; fastRead?.close(); cache?.close(); },
+      async close() { unregister?.(); first = null; cached?.controller.abort(); cached = undefined; fastRead?.close(); cache?.close(); },
     }), { assertCurrent: guard, signal });
   } catch (error) { await engine.destroy(); throw error; }
   streams.add(stream);
+  if (cache && stream.isOpen()) {
+    unregister = registerPeerVideoDownload(stream, cache, guard, playback, (start, end, cancel) =>
+      read(start, end, signal, Object.assign(() => {}, { signal: cancel, background: true })));
+  }
   const result = { ...metadata, ossKey: '' };
   recordPeerMediaPlayback(result, stream);
   return result;

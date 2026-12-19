@@ -12,6 +12,7 @@ import { isTestFlightBuild } from '@/platform/appDistribution';
 import { hydrateBetaChannel, isBetaChannel, subscribeBetaChannel } from '@/update/betaChannelStore';
 import { hydrateCanaryChannel, isCanaryChannel, subscribeCanaryChannel } from '@/update/canaryChannelStore';
 import { mobileDebugEnabled, mobileDebugLog } from './mobileDebugLog';
+import { acknowledgeStoredCrashDiagnostics, readStoredCrashDiagnostics } from './nativeCrashDiagnostics';
 import { startSevereJsStallMonitor } from './jsStallWatchdog';
 import { mobileDiagnosticRoute, recordMobileHealth, setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
 import {
@@ -82,6 +83,8 @@ function getController(): MobileStructuredDiagnostics {
     startStallMonitor: report => startSevereJsStallMonitor(report, undefined, {
       reportHealth: recordMobileHealth,
     }),
+    readStoredCrashes: readStoredCrashDiagnostics,
+    acknowledgeStoredCrashes: acknowledgeStoredCrashDiagnostics,
   });
   return controller;
 }

@@ -3,15 +3,16 @@ import { constants } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { ATTACHMENT_LIMITS, TELEGRAM_UPLOAD_CHUNK } from '@cindy/slack-hook-protocol';
 
-export type AttachmentUpload = (
+export type AttachmentUpload = ((
   source: string | Buffer, progress?: (percent: number) => void, check?: () => void,
-) => Promise<string>;
+) => Promise<string>) & { readonly maxBytes?: number };
 
 export function createAttachmentUpload(
   transmit: (requestId: string, frame: Buffer) => Promise<'ok' | 'retry' | 'failed'>,
   provider: keyof typeof ATTACHMENT_LIMITS = 'telegram',
+  maxBytes: number = ATTACHMENT_LIMITS[provider],
 ): AttachmentUpload {
-  return async (source, progress, check) => {
+  const upload: AttachmentUpload = async (source, progress, check) => {
     check?.();
     const initial = typeof source === 'string' ? await stat(source, { bigint: true }) : null;
     if (initial && !initial.isFile()) throw new Error('UPLOAD_NOT_FILE');
@@ -21,7 +22,7 @@ export function createAttachmentUpload(
       const info = await file?.stat({ bigint: true });
       if (info && (!info.isFile() || info.dev !== initial?.dev || info.ino !== initial.ino)) throw new Error('UPLOAD_CHANGED');
       const size = info ? Number(info.size) : source.length;
-      if (!size || size > ATTACHMENT_LIMITS[provider]) throw new Error('UPLOAD_SIZE');
+      if (!size || size > maxBytes) throw new Error('UPLOAD_SIZE');
       const id = randomUUID();
       let reported = -1;
       for (let offset = 0; offset < size; offset += TELEGRAM_UPLOAD_CHUNK) {
@@ -57,4 +58,5 @@ export function createAttachmentUpload(
       await file?.close();
     }
   };
+  return Object.assign(upload, { maxBytes });
 }
