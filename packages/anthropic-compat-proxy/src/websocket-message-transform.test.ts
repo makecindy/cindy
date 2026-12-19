@@ -56,6 +56,31 @@ it.each([
   expect(output).toEqual([]);
 });
 
+it('answers once per over-limit message, draining split payloads without losing control frames or the next request', async () => {
+  const replies: Buffer[] = [];
+  const inbound = createWebSocketMessageTransform(false, message => message);
+  inbound.on('data', chunk => replies.push(chunk));
+  const forwarded: Buffer[] = [];
+  const writer = createWebSocketMessageTransform(true, message => message, 16, () => ({ reply: Buffer.from('413'), to: inbound }));
+  writer.on('data', chunk => forwarded.push(chunk));
+  const ended = once(writer, 'end');
+  const ping = frame(Buffer.from('ping'), true, 9);
+  const next = frame(Buffer.from('next'), true);
+  const input = Buffer.concat([
+    frame(Buffer.alloc(65536), true),
+    frame(Buffer.alloc(12), true, 1, false),
+    frame(Buffer.alloc(8), true, 0, false),
+    ping, frame(Buffer.alloc(4), true, 0), next,
+  ]);
+  for (let offset = 0; offset < input.length; offset += 101) writer.write(input.subarray(offset, offset + 101));
+  writer.end();
+  await ended;
+  inbound.end();
+  expect(Buffer.concat(forwarded)).toEqual(Buffer.concat([ping, next]));
+  const reply = frame(Buffer.from('413'), false);
+  expect(Buffer.concat(replies)).toEqual(Buffer.concat([reply, reply]));
+});
+
 it('does not forward a partial message if the connection closes before FIN', async () => {
   const transform = createWebSocketMessageTransform(true, message => message);
   const output: Buffer[] = []; transform.on('data', chunk => output.push(chunk));

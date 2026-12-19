@@ -138,19 +138,22 @@ export function codexTextOnlyRequestGuard(
 export function codexTextOnlyWebSocketTransforms(
   disabled: () => boolean,
   requiresSerial = false,
-  transformRequest: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer> = message => message,
+  transformRequest: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer | null> = message => message,
   observeInbound?: (message: Buffer) => void,
+  tooLargeReply?: Buffer,
 ) {
   let restricted = false;
   let completed = true;
-  return {
-    outbound: createWebSocketMessageTransform(true, (message, signal) => {
+  const transforms: { outbound: Transform; inbound: Transform } = {
+    outbound: createWebSocketMessageTransform(true, async (message, signal) => {
       const next = disabled();
       if (restricted && !completed) reject();
       restricted = next;
       completed = false;
-      return transformRequest(restricted ? restrictCodexRequest(message, { serial: requiresSerial }) : message, signal);
-    }),
+      const result = await transformRequest(restricted ? restrictCodexRequest(message, { serial: requiresSerial }) : message, signal);
+      if (result === null) completed = true;
+      return result;
+    }, undefined, tooLargeReply ? () => ({ reply: tooLargeReply, to: transforms.inbound }) : undefined),
     inbound: createWebSocketMessageTransform(false, message => {
       if (observeInbound) {
         try { observeInbound(message); } catch { }
@@ -163,4 +166,5 @@ export function codexTextOnlyWebSocketTransforms(
       return message;
     }),
   };
+  return transforms;
 }

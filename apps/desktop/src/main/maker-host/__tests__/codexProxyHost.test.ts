@@ -3700,7 +3700,7 @@ describe('codex proxy host', () => {
       expect(raw.length).toBe(33 * 1024 * 1024);
       const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
       expect(response.status).toBe(413);
-      expect(await response.json()).toEqual({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } });
+      expect(await response.json()).toEqual({ error: { type: 'request_too_large', message: '对话过大，请新建对话。' } });
       expect(upstreamRequests).toBe(0);
       vi.stubEnv('XDT_REQUEST_SIZE_CONTROL_DISABLE', '1');
       const disabled = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
@@ -3997,6 +3997,48 @@ describe('codex proxy host', () => {
     expect(extended.subarray(0, first.length - 2)).toEqual(first.subarray(0, -2));
     const incremental = await send(Array.from({ length: 52 }, () => tiny), 'prior-response');
     expect(JSON.parse(incremental.toString()).input).toEqual(Array.from({ length: 52 }, () => tiny));
+  });
+
+  it('recovers tool audio after WebSocket size control fails and answers unfit history without forwarding it', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.requestSizeControllerFactory = () => ({ control: async () => null });
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const opts = mockState.createAnthropicCompatProxy.mock.calls[0][0] as Parameters<typeof actual.createAnthropicCompatProxy>[0];
+    const { outbound, inbound } = opts.webSocketTransforms!({ url: '/backend-api/codex/responses', headers: {} });
+    const forwarded: unknown[] = [];
+    const replies: unknown[] = [];
+    const capture = (stream: Transform, masked: boolean, into: unknown[]) => {
+      const reader = stream.pipe(actual.createWebSocketMessageTransform(masked, message => {
+        into.push(JSON.parse(message.toString()));
+        return message;
+      }));
+      reader.resume();
+      return once(reader, 'end');
+    };
+    const done = [capture(outbound, true, forwarded), capture(inbound, false, replies)];
+    const send = (input: unknown[]) => {
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', input }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 255; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      outbound.write(Buffer.concat([header, payload]));
+    };
+    const audio = { type: 'input_audio', audio_url: 'data:audio/wav;base64,' + 'AAAA'.repeat(3 << 20) };
+    send([{ type: 'custom_tool_call_output', call_id: 'listen', output: [audio] }]);
+    send([{ role: 'user', content: [audio] }]);
+    send([{ role: 'user', content: 'next' }]);
+    outbound.end(() => inbound.end());
+    await Promise.all(done);
+    expect(replies).toEqual([{ type: 'error', status: 413, error: {
+      type: 'request_too_large', code: 'request_too_large', message: '对话过大，请新建对话。',
+    } }]);
+    expect(forwarded).toHaveLength(2);
+    expect(forwarded[0]).toMatchObject({ input: [{ type: 'custom_tool_call_output', call_id: 'listen',
+      output: [{ type: 'input_text', text: expect.stringContaining('/tmp/preserved.png') }] }] });
+    expect(forwarded[1]).toMatchObject({ input: [{ role: 'user', content: 'next' }] });
   });
 
   it('only resolves the websocket upstream for the oauth-bearer spawn identity', async () => {
