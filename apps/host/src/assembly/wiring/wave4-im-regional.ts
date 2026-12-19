@@ -4,6 +4,8 @@ import {
 } from '../../agent/wave4/regionalChannelsCore.js';
 import type { HostAssemblySources } from '../context.js';
 import type { ImServices } from './im.js';
+import type { PluginsServices } from './plugins.js';
+import type { ProfileModelsServices } from './profile-models.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4ImRegionalServices = Pick<
@@ -18,12 +20,15 @@ export type Wave4ImRegionalServices = Pick<
   | 'profileDir'
   | 'profileHolds'
   | 'taskWriteAdmission'
-> & Pick<ImServices, 'telegram'>;
+> & Pick<ImServices, 'telegram'>
+  & Partial<Pick<PluginsServices, 'layout'>>
+  & Partial<Pick<ProfileModelsServices, 'profileWritableListeners'>>;
 
 export function wireWave4ImRegional(ports: Wave4ImRegionalServices) {
   let regional: ReturnType<typeof createRegionalChannelsRuntime> | undefined;
   const runtime = () => regional ??= createRegionalChannelsRuntime({
     profileDir: ports.profileDir,
+    version: typeof ports.layout?.version === 'string' ? ports.layout.version : undefined,
     admission: () => ports.admission,
     readOwnerStamp: () => ports.taskWriteAdmission.readOwnerStamp(),
     readRealm: () => ports.account.realm,
@@ -37,6 +42,14 @@ export function wireWave4ImRegional(ports: Wave4ImRegionalServices) {
     subscribeHold: listener => typeof ports.profileHolds?.subscribe === 'function'
       ? ports.profileHolds.subscribe(listener)
       : () => undefined,
+    subscribeProfileWritable: listener => {
+      const listeners = ports.profileWritableListeners;
+      if (!listeners || typeof listeners.add !== 'function' || typeof listeners.delete !== 'function') {
+        return () => undefined;
+      }
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     subscribeOwnerStop: listener => typeof ports.ownerBoundary?.onStop === 'function'
       ? ports.ownerBoundary.onStop(listener)
       : () => undefined,
