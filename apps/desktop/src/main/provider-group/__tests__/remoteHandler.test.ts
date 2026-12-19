@@ -44,12 +44,13 @@ import { createGroupContinuityExecutor } from '../continuityExecutor';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 
 vi.mock('@cindy/device-link', async () => {
-  const [protocol, transport, metadata, group, share] = await Promise.all([
+  const [protocol, transport, metadata, group, share, remoteAgent] = await Promise.all([
     import('../../../../../../packages/device-link/src/protocol.js'),
     import('../../../../../../packages/device-link/src/transport.js'),
     import('../../../../../../packages/device-link/src/metadataContinuity.js'),
     import('../../../../../../packages/device-link/src/providerGroup.js'),
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
+    import('../../../../../../packages/device-link/src/remoteAgent.js'),
   ]);
   return {
     CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
@@ -66,6 +67,7 @@ vi.mock('@cindy/device-link', async () => {
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
     isScopedPeer: protocol.isScopedPeer,
     parseProviderSharePeer: protocol.parseProviderSharePeer,
+    parseRemoteAgentGroupCooling: remoteAgent.parseRemoteAgentGroupCooling,
     readProviderMetadataContinuity: metadata.readProviderMetadataContinuity,
     readProviderRunningTurns: group.readProviderRunningTurns,
     readProviderShareGuestRunning: share.readProviderShareGuestRunning,

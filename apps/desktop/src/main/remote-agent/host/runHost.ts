@@ -1,6 +1,7 @@
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
 import { bindHostedAttachmentPreservation } from '../../maker-host/attachmentPreservation.js';
+import { remoteAgentErrorInfo } from '../remoteError.js';
 import { remoteAttachmentPreservation, ATTACHMENT_PRESERVATION_PATH } from '../attachmentPreservation.js';
 import type { GeneratedImageUpstream } from '../../cindy-media/generatedImageJournal';
 import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
@@ -606,13 +607,7 @@ function readRemoteRuntimeAxes(value: unknown): {
   return { effort, fastMode };
 }
 
-export function remoteAgentErrorInfo(error: unknown): RemoteAgentErrorInfo {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const rawCode = (err as unknown as { code?: unknown }).code;
-  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(err.message)?.[1]
-    ?? (typeof rawCode === 'string' && rawCode ? rawCode : 'AGENT_ERROR');
-  return { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
-}
+export { remoteAgentErrorInfo };
 
 function isAccountFailure(failure: RelayRunFailure): boolean {
   const decision = decideProviderGroupFailure(failure, 'run');

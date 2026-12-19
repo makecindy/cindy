@@ -330,3 +330,16 @@ describe('normalizeProviderGroupConfig', () => {
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'bad id')).toBeNull();
   });
 });
+
+it('drops credentials and unrenderable data from remote model cooling hints', () => {
+  const cooling = { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 };
+  const kind = 'unavailable';
+  expect(parseProviderGroupRemotePick({ kind, cooling }, 'anthropic')).toEqual({ kind, cooling });
+  for (const hint of [
+    { ...cooling, resetAtMs: Number.MAX_SAFE_INTEGER },
+    ...['api_key=fixture-value', 'Bearer sample', 'demo\u2028alias', 'demo\u202ealias', 'x{{resetAt}}']
+      .map(model => ({ ...cooling, model })),
+  ]) {
+    expect(parseProviderGroupRemotePick({ kind, cooling: hint }, 'anthropic')).toEqual({ kind });
+  }
+});

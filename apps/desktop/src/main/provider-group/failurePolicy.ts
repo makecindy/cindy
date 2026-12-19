@@ -8,7 +8,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
-import type { ProviderGroupCoolingInfo, ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
+import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
@@ -49,9 +49,6 @@ export const PROVIDER_GROUP_UNAVAILABLE_ERROR =
 const PROVIDER_GROUP_USAGE_LIMIT_MESSAGE =
   '[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached: the available accounts for this model have reached their usage limit';
 
-const PROVIDER_GROUP_COOLING_MESSAGE =
-  '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down';
-
 export class ProviderGroupUsageLimitError extends Error {
   constructor(readonly limit: ProviderGroupUsageLimit) {
     super(PROVIDER_GROUP_USAGE_LIMIT_MESSAGE
@@ -61,7 +58,7 @@ export class ProviderGroupUsageLimitError extends Error {
 
 export class ProviderGroupCoolingError extends Error {
   constructor(readonly cooling: ProviderGroupCoolingInfo) {
-    super(`${PROVIDER_GROUP_COOLING_MESSAGE}\nmodel=${cooling.model}\nresetAtMs=${cooling.resetAtMs}`);
+    super(providerGroupCoolingMessage(cooling));
     this.name = 'ProviderGroupCoolingError';
   }
 }
@@ -92,7 +89,8 @@ export function providerGroupUnavailableError(pick: {
 }): Error {
   if (pick.full) return new Error(PROVIDER_GROUP_FULL_ERROR);
   if (pick.usageLimit) return new ProviderGroupUsageLimitError(pick.usageLimit);
-  if (pick.cooling) return new ProviderGroupCoolingError(pick.cooling);
+  const cooling = readProviderGroupCoolingInfo(pick.cooling);
+  if (cooling) return new ProviderGroupCoolingError(cooling);
   return new Error(PROVIDER_GROUP_UNAVAILABLE_ERROR);
 }
 

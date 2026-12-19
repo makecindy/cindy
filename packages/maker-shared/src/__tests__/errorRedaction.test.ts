@@ -292,3 +292,25 @@ describe('properties from fix history', () => {
     );
   });
 });
+
+it('shows the cooling time without displaying model metadata that contains credentials or control characters', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\u2028alias', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=' + model + '\nresetAtMs=1900000000000',
+      (key, options) => options?.model ?? key,
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupCoolingUntil');
+  }
+});
+
+it('omits expired or unrepresentable reset times without making a reset-only translator fail', () => {
+  for (const reset of [1, Number.MAX_SAFE_INTEGER]) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=team/model-x:preview\nresetAtMs=' + reset,
+      (key, options) => [key, options?.model, options?.resetAt.length].join(' '),
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupModelCooling team/model-x:preview 0');
+  }
+});

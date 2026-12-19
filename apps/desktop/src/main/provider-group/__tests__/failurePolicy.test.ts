@@ -313,3 +313,16 @@ describe('mixedPoolRecoveryDisposition', () => {
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
 });
+
+it('preserves the model and the exact reset time for a local provider group cooling diagnosis', () => {
+  const error = providerGroupUnavailableError({ cooling: { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 } });
+  expect(error.message).toBe('[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=team/model-x:preview\nresetAtMs=1900000000000');
+});
+
+it('omits unsafe cooling metadata from both the error text and the attached object', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\nresetAtMs=1', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const error = providerGroupUnavailableError({ cooling: { model, resetAtMs: 1_900_000_000_000 } });
+    expect(error.message).not.toContain(model);
+    expect(JSON.stringify(error)).not.toContain(model);
+  }
+});

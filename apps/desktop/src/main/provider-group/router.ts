@@ -7,6 +7,7 @@ import type { SubscriptionPoolScheduling } from '../../shared/subscriptionAccoun
 
 import {
   effectiveConcurrencyLimit,
+  readProviderGroupCoolingInfo,
   type ProviderGroupConfig,
   type ProviderGroupCoolingInfo,
   type ProviderGroupMember,
@@ -451,10 +452,12 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
               return until !== null && Number.isFinite(until) && until > now ? [Math.ceil(until)] : [];
             })
           : [];
-        const model = input.model.trim();
+        const cooling = cooled.length > 0
+          ? readProviderGroupCoolingInfo({ model: input.model, resetAtMs: Math.min(...cooled) })
+          : undefined;
         return {
           kind: 'unavailable', resolved,
-          ...(cooled.length > 0 && model ? { cooling: { model, resetAtMs: Math.min(...cooled) } } : {}),
+          ...(cooling ? { cooling } : {}),
         };
       }
       if (input.quotaRebalance) {

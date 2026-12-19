@@ -1483,3 +1483,12 @@ describe('model group failure handling', () => {
     expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
   });
 });
+
+it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', 'authentication failed', 'test/insufficient_quota'])(
+  'does not treat a provider group cooling model label as a separate failure (%s)',
+  (model) => {
+    const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
+    expect(modelGroupFailureScope(failure)).toBe('model');
+    expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);

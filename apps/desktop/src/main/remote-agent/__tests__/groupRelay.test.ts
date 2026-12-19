@@ -12,7 +12,7 @@ import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
 import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import type { ProviderGroupRouter } from '../../provider-group/router';
-import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
+import { decideProviderGroupFailure, providerGroupUnavailableError } from '../../provider-group/failurePolicy';
 
 import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandlers } from '../controller/runClient';
@@ -20,7 +20,7 @@ import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHa
 import { startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
-import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { relayConnId, relayErrorInfoFrom, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
 import { startHostedAfterFastPolicy } from '../host/hostedStartOptions';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
@@ -28,6 +28,7 @@ import { createProviderShareUsageStore } from '../../device-link/providerShareUs
 import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalculation';
 import {
   createRemoteAgentHost,
+  remoteAgentErrorInfo,
   hostSessionIdFor,
   MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
@@ -4611,4 +4612,40 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     await waitFor(() => switchTokenIn(guest.stream) !== undefined);
     await guest.client.close('close', 'navigation');
   });
+});
+
+it('sends cooling as a model failure to older controllers and restores the diagnostic only on a matching envelope', () => {
+  const cooling = { model: 'team/preview-x', resetAtMs: 1_900_000_000_000 };
+  const error = providerGroupUnavailableError({ cooling });
+  for (const serialize of [remoteAgentErrorInfo, relayErrorInfoFrom]) {
+    const info = serialize(error);
+    expect(info.code).toBe('REMOTE_AGENT_MODEL_UNAVAILABLE');
+    expect(info.message).toBe('[REMOTE_AGENT_MODEL_UNAVAILABLE] provider group members for this model are cooling down');
+    expect(info.message).not.toContain(cooling.model);
+    expect(info.providerGroupCooling).toEqual(cooling);
+    const decoded = new RemoteAgentRemoteError(info, 'start');
+    expect(decoded.message).toBe(error.message);
+    expect(decoded.info.code).toBe('REMOTE_AGENT_GROUP_COOLING');
+    expect(serialize(decoded)).toEqual(info);
+    expect(serialize(new Error(info.message)).message).toBe(info.message);
+    const mismatched = { ...info, code: 'REMOTE_AGENT_UNAVAILABLE' };
+    expect(new RemoteAgentRemoteError(mismatched, 'start').info).toEqual(mismatched);
+    const plain = { code: info.code, message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] example' };
+    expect(new RemoteAgentRemoteError(plain).info).toEqual(plain);
+  }
+});
+
+it.each(['quota exceeded', 'unauthorized', 'invalid request'])('keeps %s in the model label out of legacy error classification', model => {
+  const cooling = { model, resetAtMs: 1_900_000_000_000 };
+  const error = providerGroupUnavailableError({ cooling });
+  const info = remoteAgentErrorInfo(new Error(error.message));
+  expect(info.message).not.toContain(model);
+  expect(info.providerGroupCooling).toEqual(cooling);
+  expect(new RemoteAgentRemoteError(info, 'start').message).toBe(error.message);
+  const legacy = { code: info.code, message: info.message, name: info.name };
+  expect(new RemoteAgentRemoteError(legacy).info).toEqual(legacy);
+  const invalid = { ...info, providerGroupCooling: { ...cooling, model: 'api_key=fixture-value' } };
+  expect(new RemoteAgentRemoteError(invalid).message).toBe(info.message);
+  const unrelated = { ...info, message: 'different error' };
+  expect(new RemoteAgentRemoteError(unrelated).message).toBe(unrelated.message);
 });

@@ -764,11 +764,10 @@ export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetA
     + '\nCause: Error: No subscription account is available';
 }
 
-function providerGroupCoolingModel(fallback: string): string | undefined {
-  const match = /(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(fallback)?.[1]?.trim();
-  // eslint-disable-next-line no-control-regex
-  if (!match || /[\u0000-\u001f\u007f]/.test(match)) return undefined;
-  return match;
+export function providerGroupCoolingModel(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 512 || /[\p{C}\p{Zl}\p{Zp}{}]/u.test(value)) return undefined;
+  const model = value.trim();
+  return model && redactSensitiveText(model) === model ? model : undefined;
 }
 
 export function localizeSubscriptionAccountError(
@@ -779,7 +778,7 @@ export function localizeSubscriptionAccountError(
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
     case 'REMOTE_AGENT_GROUP_COOLING': {
-      const model = providerGroupCoolingModel(parsed.fallback);
+      const model = providerGroupCoolingModel(/(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(parsed.fallback)?.[1]);
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
       if (model && resetAt) {
         return translate('chat.subscriptionAccountError.providerGroupModelCoolingUntil', { resetAt, model })
@@ -788,7 +787,7 @@ export function localizeSubscriptionAccountError(
       if (model) {
         return translate(
           'chat.subscriptionAccountError.providerGroupModelCooling',
-          { model } as unknown as { resetAt: string; model?: string },
+          { resetAt: '', model },
         ).replaceAll('{{model}}', () => model);
       }
       if (resetAt) {
