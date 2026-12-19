@@ -1,5 +1,5 @@
 import { createAttachmentUpload } from './attachmentUpload.js';
-import { ATTACHMENT_UPLOAD_FEATURE, TELEGRAM_UPLOAD_FEATURE, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
+import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
@@ -301,6 +301,7 @@ export interface OfficialImProviderAvailability {
   serverSupportsOutbound: boolean;
   serverSupportsOutboundV2: boolean;
   serverSupportsAttachmentUpload?: boolean;
+  attachmentMaxBytes?: number;
   bindings: Array<{
     bindingId: string;
     principalId: string;
@@ -488,13 +489,14 @@ interface NeutralProviderLane {
 }
 
 function connectionUpload(
-  provider: 'slack' | 'telegram' | 'feishu' | 'discord',
+  provider: 'slack' | OfficialImProvider,
   transport: HookTransport,
   current: () => boolean,
   pending: {
     set(id: string, item: { isWrite: boolean; resolve: (v: HookSlackToolResult) => void; timer: NodeJS.Timeout }): void;
     delete(id: string): boolean;
   },
+  maxBytes?: number,
 ) {
   return createAttachmentUpload((requestId, frame) => new Promise(resolve => {
     if (!current() || !transport.sendBinary?.(frame)) {
@@ -507,16 +509,17 @@ function connectionUpload(
     }, 30_000);
     timer.unref?.();
     pending.set(requestId, { isWrite: false, timer, resolve: response => resolve(response.ok ? 'ok' : 'failed') });
-  }), provider);
+  }), provider, maxBytes);
 }
 
 function uploadFor(lane: NeutralProviderLane, transport: HookTransport) {
   const { provider } = lane.config;
-  if (provider !== 'telegram' && provider !== 'feishu' && provider !== 'discord') return;
+  if (provider === 'x') return;
   const features = lane.serverFeatures;
   if (!transport.sendBinary || !features.includes(provider === 'telegram' ? TELEGRAM_UPLOAD_FEATURE : ATTACHMENT_UPLOAD_FEATURE)) return;
   return connectionUpload(provider, transport, () => lane.transport === transport && lane.serverFeatures === features
-    && lane.status === 'connected' && lane.config.isEnabled(), lane.pendingTools);
+    && lane.status === 'connected' && lane.config.isEnabled(), lane.pendingTools,
+    provider === 'discord' && !features.includes(DISCORD_EXTENDED_UPLOAD_FEATURE) ? DISCORD_STANDARD_UPLOAD_LIMIT : undefined);
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
@@ -824,7 +827,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDiscordUrl,
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
-    helloFeatures: [...discordProviderFeatures, ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
+    helloFeatures: [...discordProviderFeatures, ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('discord', enabled);
@@ -903,7 +906,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getWecomUrl,
     notConfiguredError: 'WeCom service endpoint is not configured',
     requiredFeatures: wecomProviderFeatures,
-    helloFeatures: wecomProviderFeatures,
+    helloFeatures: [...wecomProviderFeatures, ATTACHMENT_UPLOAD_FEATURE],
     isEnabled: () => store.get().wecomEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('wecom', enabled);
@@ -954,7 +957,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDingtalkUrl,
     notConfiguredError: 'DingTalk service endpoint is not configured',
     requiredFeatures: dingtalkProviderFeatures,
-    helloFeatures: dingtalkProviderFeatures,
+    helloFeatures: [...dingtalkProviderFeatures, ATTACHMENT_UPLOAD_FEATURE],
     isEnabled: () => store.get().dingtalkEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('dingtalk', enabled);
@@ -3507,6 +3510,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const { attachmentBytes, checkUpload, ...rest } = args;
         const upload = uploadFor(lane, t);
         const legacyLimit = provider === 'discord' ? 8 : 20;
+        if (upload?.maxBytes && attachmentBytes.length > upload.maxBytes) {
+          return fail('FILE_TOO_LARGE', `当前连接仅支持 ${Math.ceil(upload.maxBytes / 1024 ** 2)} MiB 以内的文件。`);
+        }
         if (!upload && attachmentBytes.length > legacyLimit * 1024 * 1024) {
           return fail('SERVER_TOO_OLD', `${lane.config.label} 服务端升级前仅支持 ${legacyLimit} MiB 以内的文件。`);
         }
@@ -3563,6 +3569,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const lane = laneByProvider.get(provider)!;
         const enabled = lane.config.isEnabled();
         const connected = enabled && lane.status === 'connected' && laneCapabilityReady(lane);
+        const upload = connected && lane.transport ? uploadFor(lane, lane.transport) : undefined;
         const bindings = confirmedLaneBindings(lane)
           .filter((b): b is ProviderBindingView & { bindingId: string; principalId: string } =>
             typeof b.bindingId === 'string' && b.bindingId.length > 0 &&
@@ -3580,7 +3587,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           connected,
           bound: enabled && bindings.length > 0,
           serverSupportsOutbound: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND),
-          serverSupportsAttachmentUpload: connected && !!lane.transport && !!uploadFor(lane, lane.transport),
+          serverSupportsAttachmentUpload: !!upload,
+          ...(upload ? { attachmentMaxBytes: upload.maxBytes } : {}),
           serverSupportsOutboundV2: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND_V2),
           bindings,
         };

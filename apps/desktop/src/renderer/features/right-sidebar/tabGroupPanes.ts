@@ -7,17 +7,19 @@ import {
   tabGroupPanelKind,
   type TabGroupId,
 } from '../../../shared/layoutTree';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { createLogger } from '@/lib/logger';
 import { useSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import {
   hasPanelKind,
+  isPanelKindParked,
   registerPanelKind,
   setPanelKindParked,
   unregisterPanelKind,
 } from '@/panels/registry';
-import { useGlobalTabs, type PluginViewTabState } from './globalTabs';
+import { effectivePluginView, useGlobalTabs, type PluginViewTabState } from './globalTabs';
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
@@ -35,6 +37,7 @@ export interface TabGroupPanesInput {
   sessionId: string | null;
   enabled: boolean;
   onChatRoute?: boolean;
+  companionVerificationPending?: boolean;
   remoteHostId: string | null;
   deviceLinkDeviceId?: string | null;
   subagentsAvailable?: boolean;
@@ -82,6 +85,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
     sessionId,
     enabled,
     onChatRoute = true,
+    companionVerificationPending = false,
     remoteHostId,
     deviceLinkDeviceId,
     subagentsAvailable,
@@ -101,16 +105,18 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
-  const { present, globalViewGroups, namedGlobalTabIds, namedRightGlobalTabIds } = useMemo(() => {
+  const { present, globalViewGroups, namedGlobalTabIds, namedRightGlobalTabIds, mainViewGroups } = useMemo(() => {
     const globalViewGroups = new Set<TabGroupId>();
     const namedGlobalTabIds = new Set<string>();
     const namedRightGlobalTabIds = new Set<string>();
+    const mainViewGroups = new Set<TabGroupId>();
     if (!enabled) {
       return {
         present: new Set<EdgeTabGroupId>(),
         globalViewGroups,
         namedGlobalTabIds,
         namedRightGlobalTabIds,
+        mainViewGroups,
       };
     }
     const hidden = Object.keys(poppedOut);
@@ -126,21 +132,30 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
       : [];
     const pinned = projectAvailableTabs(globalTabs, null, availability.global).tabs;
     for (const tab of pinned) {
-      if (!(tab.state as PluginViewTabState | null)?.resourceViewId) continue;
-      const group = tabGroupOf(assignments, tab.id);
-      globalViewGroups.add(group);
-      namedGlobalTabIds.add(tab.id);
-      if (group === 'right') namedRightGlobalTabIds.add(tab.id);
+      const state = tab.state as PluginViewTabState | null;
+      if (state?.resourceViewId) {
+        const group = tabGroupOf(assignments, tab.id);
+        globalViewGroups.add(group);
+        namedGlobalTabIds.add(tab.id);
+        if (group === 'right') namedRightGlobalTabIds.add(tab.id);
+      } else if (companionVerificationPending && state && tab.kind === 'plugin-view') {
+        const ghost = installedGhosts.find(candidate => installedGhostStoragePart(candidate) === state.instanceId);
+        if (ghost?.manifest.mainView && effectivePluginView(state, ghost) === 'main') {
+          mainViewGroups.add(tabGroupOf(assignments, tab.id));
+        }
+      }
     }
     return {
       present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }),
       globalViewGroups,
       namedGlobalTabIds,
       namedRightGlobalTabIds,
+      mainViewGroups,
     };
   }, [
     assignments,
     bucket,
+    companionVerificationPending,
     deviceLinkDeviceId,
     enabled,
     globalTabs,
@@ -178,7 +193,8 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
     const mountedOnChat = mountedOnChatRef.current;
     for (const groupId of EDGE_TAB_GROUP_IDS) {
       const kind = tabGroupPanelKind(groupId);
-      const availableOnRoute = onChatRoute || globalViewGroups.has(groupId);
+      const keepVisible = mainViewGroups.has(groupId) && mountedOnChat.has(groupId) && !isPanelKindParked(kind);
+      const availableOnRoute = onChatRoute || globalViewGroups.has(groupId) || keepVisible;
       if (!present.has(groupId)) mountedOnChat.delete(groupId);
       else if (availableOnRoute) mountedOnChat.add(groupId);
       if (!mountedOnChat.has(groupId)) {
@@ -195,7 +211,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
       setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
       if (!resettingTabGroups) ensurePaneInTree(groupId);
     }
-  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, mainViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
@@ -204,7 +220,10 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
-  const namedGlobalPage = globalViewGroups.has('right');
+  const hasNamedGlobalPage = globalViewGroups.has('right');
+  const retainRightMainViewDuringVerification =
+    companionVerificationPending && mainViewGroups.has('right');
+  const namedGlobalPage = hasNamedGlobalPage || retainRightMainViewDuringVerification;
   const seenNamedGlobalPage = useRef(false);
   const seenNamedRightGlobalTabIds = useRef<Set<string>>(new Set());
   const lostRightNamedTabs = [...seenNamedRightGlobalTabIds.current].filter(
@@ -212,11 +231,11 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
   );
   const relocatedNamedGlobalPage = lostRightNamedTabs.length > 0
     && lostRightNamedTabs.every((id) => namedGlobalTabIds.has(id));
-  const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !namedGlobalPage
+  const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !hasNamedGlobalPage
     && !relocatedNamedGlobalPage;
   useEffect(() => {
-    seenNamedGlobalPage.current = namedGlobalPage;
+    seenNamedGlobalPage.current = hasNamedGlobalPage;
     seenNamedRightGlobalTabIds.current = namedRightGlobalTabIds;
-  }, [namedGlobalPage, namedRightGlobalTabIds]);
+  }, [hasNamedGlobalPage, namedRightGlobalTabIds]);
   return { namedGlobalPage, lastNamedGlobalPageClosed };
 }

@@ -44,6 +44,7 @@ import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNav
 import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export interface BotStartedTask {
   sessionId: string;
@@ -257,13 +258,13 @@ export function useOpenLinkedTask(
     if (canPeekInAttachedPanel && hostSessionId && hostPartner) {
       const targetDeviceId =
         deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;
-      void openBotGlanceTab({
+      void settleUserSidebarOpen(openBotGlanceTab({
         sessionId: hostSessionId,
         bot: hostPartner,
         selectedTaskId: target.sessionId,
         selectedTaskDeviceId: targetDeviceId,
         userInitiated: true,
-      });
+      }));
       return;
     }
     void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));

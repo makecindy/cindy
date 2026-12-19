@@ -61,6 +61,22 @@ export function pauseSchedule(withScheduler: WithScheduler, events: ScheduleOper
   });
 }
 
+export function settleMovedSchedule(
+  withScheduler: WithScheduler, events: ScheduleOperationEvents, scheduleId: string,
+  decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+): Promise<'deleted' | 'paused' | 'kept'> {
+  return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
+    const result = await scheduler.settleMovedSchedule(scheduleId, decide);
+    if (result === 'kept') return result;
+    try {
+      if (result === 'deleted' || await storage.markAllRunsRead(scheduleId) > 0) broadcast({ type: 'read', scheduleId });
+    } catch (readErr) {
+      events.warn(`[task-move] unread refresh failed (non-fatal): ${String(readErr)}`);
+    }
+    return result;
+  });
+}
+
 export function normalizeNullableIntervalMs<T extends { intervalMs?: number | null }>(
   input: T,
 ): Omit<T, 'intervalMs'> & { intervalMs?: number } {
