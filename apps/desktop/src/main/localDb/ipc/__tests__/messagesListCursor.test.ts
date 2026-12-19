@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { setTraceOperationObserver } from '../../../performance-trace/measure';
 import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
 import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
 import { messageCreateToRow } from '../../mapper';
@@ -258,6 +259,36 @@ function insertCostMessage(
 }
 
 describe('local-db:messages:list cursor', () => {
+  it.each([1000, 10000])('traces one shared history page across concurrent and warm reads of %i messages', async count => {
+    const sqlite = createDb();
+    const stages: string[] = [];
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+      const insert = sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        VALUES (?, ?, 's1', 'user', ?, ?)`);
+      sqlite.transaction(() => {
+        for (let i = 0; i < count; i++) insert.run(String(i), String(i), JSON.stringify('private-message-' + i), i);
+      })();
+      registerMessageIpc();
+      const channel = 'local-db:messages:view';
+      const read = () => runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel },
+        () => h.handlers.get(channel)!({}, 's1', { lazyDetails: true }));
+      setTraceOperationObserver(event => stages.push(event.label));
+      const [first, second] = await Promise.all([read(), read()]);
+      expect(JSON.stringify(first)).toContain('private-message-' + (count - 1));
+      expect(second).toEqual(first);
+      expect(await read()).toEqual(first);
+      expect(stages).toEqual([
+        'local-db:messages:import', 'local-db:messages:query',
+        'local-db:messages:images', 'local-db:messages:costs',
+        'local-db:messages:project', 'local-db:messages:hydrate',
+      ]);
+    } finally {
+      setTraceOperationObserver(null);
+      sqlite.close();
+    }
+  });
+
   it('seals a text history page with a bounded batch without losing round costs', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
