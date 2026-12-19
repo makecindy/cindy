@@ -9,7 +9,17 @@ import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActi
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), push: vi.fn(), open: vi.fn(), invoke: vi.fn() }));
 vi.mock('react-native', () => ({ Linking: { openURL: mocks.open } }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: mocks.push }) }));
+const navigation = {
+  focused: true,
+  blur: new Set<() => void>(),
+  isFocused: () => navigation.focused,
+  addListener(event: string, listener: () => void) {
+    if (event !== 'blur') throw new Error(event);
+    navigation.blur.add(listener);
+    return () => { navigation.blur.delete(listener); };
+  },
+};
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: mocks.push }), useNavigation: () => navigation }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, onPress }: { children: string; onPress: () => void }) =>
   createElement('button', { onClick: onPress }, children),
 }));
@@ -62,3 +72,70 @@ it.each(['carrier change', 'content revision', 'account change'] as const)(
     }
   },
 );
+
+function pendingRecognition() {
+  let complete!: (supported: boolean) => void;
+  mocks.get.mockReturnValueOnce(new Promise(resolve => {
+    complete = supported => resolve({ blocks: [{ data: { supported } }] });
+  }));
+  return complete;
+}
+
+function mountLink(table: boolean) {
+  vi.clearAllMocks();
+  setMobileAuthOwner('owner');
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  act(() => root.render(<ChatFilePathContext.Provider value={task}>
+    {table ? <Message revision="first" carrier="table" />
+      : <MailLinkSpan url={url} SpanText={Text} style={undefined}>inline</MailLinkSpan>}
+  </ChatFilePathContext.Provider>));
+  return {
+    press: () => act(() => host.querySelector('button')!.click()),
+    leave() {
+      navigation.focused = false;
+      for (const listener of [...navigation.blur]) listener();
+    },
+    cleanup() {
+      act(() => root.unmount());
+      navigation.focused = true;
+      navigation.blur.clear();
+      setMobileAuthOwner(null);
+    },
+  };
+}
+
+it.each([true, false])('drops both delayed mail destinations after leaving the task (supported=%s)', async supported => {
+  const link = mountLink(supported);
+  try {
+    const complete = pendingRecognition();
+    link.press();
+    link.leave();
+    await act(async () => complete(supported));
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(navigation.blur.size).toBe(0);
+  } finally { link.cleanup(); }
+});
+
+it.each([true, false])('allows a fresh tap on return without the old request unlocking it (table=%s)', async table => {
+  const link = mountLink(table);
+  try {
+    const first = pendingRecognition();
+    link.press();
+    link.leave();
+    navigation.focused = true;
+    const second = pendingRecognition();
+    link.press();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+    await act(async () => first(!table));
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.open).not.toHaveBeenCalled();
+    link.press();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+    await act(async () => second(table));
+    expect(mocks.push).toHaveBeenCalledTimes(table ? 1 : 0);
+    expect(mocks.open).toHaveBeenCalledTimes(table ? 0 : 1);
+    expect(navigation.blur.size).toBe(0);
+  } finally { link.cleanup(); }
+});
