@@ -812,6 +812,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onPluginUiState?: (frame: { document: string; streamId: string; ownerStamp: unknown; epoch: string; updates: unknown[] }) => void;
   readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
@@ -860,6 +861,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    pluginUi: !!input.onPluginUiState,
     wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
       connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
     } : undefined,
@@ -933,6 +935,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'plugin_ui_state') {
+        input.onPluginUiState?.({ document: payload.document, streamId: payload.streamId, ownerStamp: payload.ownerStamp,
+          epoch: payload.epoch, updates: payload.updates });
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {

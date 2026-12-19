@@ -22,6 +22,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -74,6 +75,7 @@ export interface HostPluginPipePorts {
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest'>;
+  nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   handleNotify(id: string, payload: unknown): unknown;
   handleBadge(id: string, payload: unknown): unknown;
   replaceRecommendations(id: string, items: unknown): { ok: boolean; [key: string]: unknown };
@@ -152,7 +154,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       surfaces: {
         card: true,
         mcpApps: true,
-        nativeUi: false,
+        nativeUi: Boolean(ports.nativeUi),
         pick: false,
         form: Boolean(ports.pluginWindowPrompts),
         mobileRelay: true,
@@ -201,7 +203,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
             throwIpcError('PERMISSION_DENIED', 'This Plugin requires a Cindy account.');
           }
         },
-        () => undefined,
+        pluginId => ports.nativeUi?.consumers(pluginId),
       ),
     );
     return trackInFlight(id, run);
@@ -339,6 +341,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if (type === 'ui-state-update' && ports.nativeUi) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return ports.nativeUi.publish(id, payload);
       }
       throw new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected');
     };

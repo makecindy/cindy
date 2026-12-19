@@ -22,6 +22,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -404,6 +405,34 @@ test('Host pauseForDesktop drains in-flight pipe requests, blocks stale pages, a
   assertSlowFsObserved(t);
 });
 
+test('without an original-window subscription the Host runtime pipe never sends control state or reports it as observed', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const pageLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await pageLoaded;
+  const sent: unknown[] = [];
+  const bridge = createGhostPageBridge({
+    ping: () => page.send('ping') as never,
+    send: payload => { sent.push(payload); return page.send('send', payload); },
+  });
+
+  assert.deepEqual(await bridge.api.ping(), { ok: true, id: f.id }, 'the Host ping reports no native UI consumers');
+  const capabilities = await page.send('send', { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, true, 'the Host runtime offers native UI controls to original windows');
+  assert.equal(bridge.api.ui.hasConsumers('status'), false);
+  assert.equal(bridge.api.ui.hasConsumers('status', { sessionId: 'sess-active' }), false);
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' })), { ok: true, observed: false });
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' }), { sessionId: 'sess-active', clientId: 'client-a' }),
+    { ok: true, observed: false });
+  assert.deepEqual(sent, [], 'without a subscriber the SDK sends nothing to the Host');
+  assert.equal(browser.delivered.some(item => item.type === 'ui-consumers'), false, 'no window subscription reaches the Host page');
+
+  assert.deepEqual(await page.send('send', { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    { ok: true, observed: [false] }, 'a raw update without a subscriber is reported unobserved');
+  assert.equal(f.pushes.some(push => /plugin-ui/.test(push.channel)), false, 'nothing is broadcast to windows');
+});
+
 test('Host runtime serves context usage for a pending tool call', async t => {
   const browser = installSandboxSubstitute(t);
   const maintenance = { closed: false, assertAccepting() {} };
@@ -551,6 +580,10 @@ test('createHostPluginPipeCore enforces epoch, context usage, drain timeout, and
   });
 
   assert.deepEqual(await core.ping(ghost), { ok: true, id: 'pipe-unit' });
+  const capabilities = await core.send(ghost, { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, false, 'a pipe without the native UI port declares controls unavailable');
+  await assert.rejects(core.send(ghost, { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    /UNSUPPORTED_CAPABILITY/, 'a pipe without the native UI port refuses control state');
   assert.deepEqual(await core.send(ghost, { type: 'context-usage-request', callId: 'bound-call' }), {
     ok: true,
     status: 'available',

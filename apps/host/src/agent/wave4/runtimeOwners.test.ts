@@ -1578,6 +1578,8 @@ async function thirdFixture(t: TestContext) {
   const entry: Entry = {
     captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
     readGroupDetail: async () => deny(),
+    isHiddenGroup: () => false, hasChatWorkspace: () => false, upgradedRoom: async () => null,
+    firstGroupPage: () => null, watchDepartures: () => () => undefined,
     nativeGroupCommands(grant) {
       return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
         grant.check();
