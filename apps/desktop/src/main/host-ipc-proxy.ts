@@ -597,38 +597,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const instance = explicitInstance ?? instanceId ?? (await attach());
-    if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
-      if ((entry.channel.startsWith('billing:') && entry.access === 'write') ||
-          entry.channel === 'maker:create-session' || entry.channel === 'maker:persist-turn-error-deferred') {
-        document?.signal.throwIfAborted();
-        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
-        throw unsupported(entry);
-      }
-      throw error;
-    });
-    const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
-      args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
     const draftBotCreate = entry.channel === 'local-db:bots:create' &&
       args[0] != null && typeof args[0] === 'object' && !Array.isArray(args[0]) &&
       'creationDraftToken' in args[0] &&
       args[0].creationDraftToken !== undefined && args[0].creationDraftToken !== null && args[0].creationDraftToken !== '';
-    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`);
-      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
-        entry = extended;
-      } else if (piPreRunHook || draftBotCreate) {
-        throw unsupported(extended ?? entry);
-      } else if (entry.access === 'write') {
-        const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
-        if (input && typeof input === 'object' && 'groupDelivery' in input) {
-          if (extended) throw unsupported(extended);
-          throw unsupported(entry);
-        }
-      }
-    }
-    const scope = documentPolicy.documentScope(entry.channel, args);
+    const scope = documentPolicy.documentScope(draftBotCreate ? 'local-db:bots:create:v2' : entry.channel, args);
     const connected = scope === 'connection';
     let stream = connected ? deps.modelConnection?.() : undefined;
     if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
@@ -646,6 +619,33 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const current = deps.readOwner();
       if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(owner, current))
         throw createIpcError('OWNER_CHANGED', 'Window account changed');
+    }
+    const instance = explicitInstance ?? instanceId ?? (await attach());
+    if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
+    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
+      if ((entry.channel.startsWith('billing:') && entry.access === 'write') ||
+          entry.channel === 'maker:create-session' || entry.channel === 'maker:persist-turn-error-deferred') {
+        document?.signal.throwIfAborted();
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        throw unsupported(entry);
+      }
+      throw error;
+    });
+    const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
+      args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
+    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (piPreRunHook || draftBotCreate) {
+        throw unsupported(extended ?? entry);
+      } else if (entry.access === 'write') {
+        const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
+        if (input && typeof input === 'object' && 'groupDelivery' in input) {
+          if (extended) throw unsupported(extended);
+          throw unsupported(entry);
+        }
+      }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
       offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
