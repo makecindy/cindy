@@ -1,4 +1,4 @@
-import { resolveRemoteText } from '@cindy/device-link';
+import { DeviceLinkError, resolveRemoteText } from '@cindy/device-link';
 import { isAccessRevokedRemoteError as isAccessRevokedError } from '@cindy/maker-shared/device-link-contract';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { listRemoteCollection, normalizeRemoteCollectionItems } from '@/device-link/remoteResources';
@@ -44,6 +44,7 @@ export async function readTeammateTasks(input: {
   if (input.publishInitial) {
     input.publishInitial(buildInitialTeammateTaskSessions(input).sessions);
   }
+  const completed = new Map<string, RemoteSession | null>();
   try {
     const links = new Map<string, NonNullable<RemoteSession['companion']>>();
     const cursors = new Set<string>();
@@ -66,16 +67,21 @@ export async function readTeammateTasks(input: {
       cursors.add(cursor);
     } while (current());
     const ids = [...links.keys()].slice(0, limit);
-    const values = await Promise.all(ids.map(id => rows.get(id) ?? readCompanionTask(input.scope, deviceId, id, invoke, current)));
-    if (!current()) return [];
-    values.forEach((value, index) => {
+    await Promise.all(ids.map(async id => {
+      const value = rows.get(id) ?? await readCompanionTask(input.scope, deviceId, id, invoke, current);
       const row = value as RemoteSession | null;
-      if (row && row.id === ids[index] && row.source === 'bot' && matches(row)) rows.set(row.id, { ...row, companion: links.get(row.id)! });
-    });
+      completed.set(id, row && row.id === id && row.source === 'bot' && matches(row)
+        ? { ...row, companion: links.get(id)! } : null);
+    }));
   } catch (error) {
     if (isAccessRevokedError(error)) throw error;
-    for (const row of previous.values()) if (isTeammateTask(row) && matches(row) && !rows.has(row.id)) rows.set(row.id, row);
+    if (!(error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT')) completed.clear();
+    for (const row of previous.values()) {
+      if (!completed.has(row.id) && !rows.has(row.id) && isTeammateTask(row) && matches(row)) rows.set(row.id, row);
+    }
   }
+  if (!current()) return [];
+  for (const row of completed.values()) if (row) rows.set(row.id, row);
   const creators = new Map<string, TaskTeammate>();
   const owners = new Map<string, TaskTeammate>();
   const checked = new Set<string>();
