@@ -2,16 +2,25 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { DOCX_PREVIEW_LIMIT, DOCX_PREVIEW_LIMIT_MB, parseDocxDocument } from '@/lib/docxPreview';
-import { extractIpcError } from '@/utils/ipcError';
+import {
+  DOCX_PREVIEW_LIMIT,
+  DOCX_PREVIEW_LIMIT_MB,
+  isDocxPreviewOversize,
+  parseDocxDocument,
+} from '@/lib/docxPreview';
 import { formatBytes } from './lib/fileMeta';
 import { useDelayedFlag } from './hooks/useDelayedFlag';
+import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import './docx-preview.css';
 
 interface DocxPreviewProps {
   filePath: string;
   size: number;
   mtimeMs: number;
+  workdir?: string;
+  relPath?: string;
+  remote?: boolean;
+  localCopyPath?: string | null;
 }
 
 type PreviewState =
@@ -24,7 +33,7 @@ export function DocxPreview(props: DocxPreviewProps) {
   return <DocxReader key={JSON.stringify(props)} {...props} />;
 }
 
-function DocxReader({ filePath, size }: DocxPreviewProps) {
+function DocxReader({ filePath, size, mtimeMs, workdir, relPath, remote = false, localCopyPath = null }: DocxPreviewProps) {
   const { t } = useTranslation();
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<PreviewState>({ kind: 'loading' });
@@ -44,7 +53,7 @@ function DocxReader({ filePath, size }: DocxPreviewProps) {
       (error: unknown) => {
         if (!cancelled) {
           setState({
-            kind: extractIpcError(error)?.code === 'PRECONDITION_FAILED' ? 'oversize' : 'error',
+            kind: isDocxPreviewOversize(error) ? 'oversize' : 'error',
           });
         }
       },
@@ -55,6 +64,19 @@ function DocxReader({ filePath, size }: DocxPreviewProps) {
   }, [filePath, size, attempt]);
 
   if (state.kind !== 'ready') {
+    if ((state.kind === 'error' || state.kind === 'oversize') && localCopyPath && workdir && relPath) {
+      return (
+        <UnrenderablePlaceholder
+          workdir={workdir}
+          relPath={relPath}
+          size={size}
+          mtimeMs={mtimeMs}
+          remote={remote}
+          oversize={state.kind === 'oversize'}
+          localCopyPath={localCopyPath}
+        />
+      );
+    }
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center text-13 text-[var(--text-secondary)]">
         {state.kind === 'loading' ? (

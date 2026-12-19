@@ -1,14 +1,15 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { Check, Copy, CornerDownRight, FileText, MessageSquare, Plus, Reply, Share, Trash2 } from 'lucide-react-native';
+import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import { stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -240,9 +241,11 @@ export type BotGroupMessageOverlayTarget = {
   shared?: { messageId: string | null; bySelf: boolean };
   onQuote?: () => void;
   onThread?: () => void;
+  onOpenOriginalSession?: () => void;
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
+  onToggleLock?: () => void;
   onDelete?: () => void;
 };
 
@@ -286,7 +289,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const quickReactions = useQuickGroupReactions();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const pane = usePaneViewport();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
   const presentation = useNativeSheetPresentation({ kind: 'sheet-modal', name: 'group-message-menu', visible: !!renderedTarget, awaitDismiss: Platform.OS === 'ios' });
@@ -338,9 +342,9 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage, onDelete } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
-  const copyText = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
+  const copyText = stripBotGroupAttachmentLinks(message.threadShare?.status === 'available' ? message.threadShare.content : message.content);
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const alignRight = align === 'right';
   const shareDisabled = shared?.bySelf ? !shared.messageId : !online;
@@ -371,6 +375,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const actions: Array<{ id: string; label: string; disabled?: boolean; destructive?: boolean; icon: ReactNode; onPress(): void }> = [
     ...(onQuote ? [{ id: 'quote', label: t('message.renderer.reply'), disabled: readOnly, icon: <ChatReplyIcon size={iconSize.md} color={readOnly ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(onQuote) }] : []),
     ...(onThread ? [{ id: 'thread', label: t(message.replyCount === 0 ? 'groupChat.thread.create' : 'groupChat.thread.open'), icon: <MessageSquare size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onThread) }] : []),
+    ...(onOpenOriginalSession ? [{ id: 'openOriginalSession', label: t('groupChat.thread.openOriginalSession'), icon: <ArrowUpRight size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onOpenOriginalSession) }] : []),
     {
       id: 'copy',
       label: t(copyLabel),
@@ -383,19 +388,32 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
+    ...(onToggleLock && !readOnly ? [{
+      id: 'lockTopic',
+      label: t(message.locked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic'),
+      disabled: !online,
+      icon: message.locked
+        ? <Unlock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />
+        : <Lock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />,
+      onPress: runAction(onToggleLock),
+    }] : []),
     ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
   const showQuickBar = canReact && !readOnly;
-  const estimatedHeight = (showQuickBar ? 56 : 0) + actions.length * 44;
+  const quickBarHeight = showQuickBar ? 56 : 0;
+  const estimatedHeight = quickBarHeight + actions.length * 44;
   const minTop = Math.max(insets.top, spacing.xl) + spacing.sm;
-  const maxTop = Math.max(minTop, windowHeight - Math.max(insets.bottom, spacing.xl) - estimatedHeight - spacing.sm);
+  const bottom = windowHeight - Math.max(insets.bottom, spacing.xl) - spacing.sm;
+  const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
     anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
   }
+
+  const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -410,6 +428,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           justifyContent: anchoredTop !== null ? 'flex-start' : 'center',
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
+          paddingLeft: Math.max(0, pane.x) + spacing.lg,
+          paddingRight: Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
@@ -456,23 +476,25 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
             ) : null}
 
             <GlassCard style={styles.actionCard} testID={`botGroup.thread.context.${message.id}`}>
-              {actions.map((action, index) => (
-                <View key={action.id}>
-                  {index > 0 ? <View style={styles.separator} /> : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={action.label}
-                    accessibilityState={{ disabled: !!action.disabled }}
-                    disabled={action.disabled}
-                    onPress={action.onPress}
-                    style={({ pressed }) => [styles.actionRow, action.disabled && styles.actionDisabled, pressed && !action.disabled && styles.pressed]}
-                    testID={`botGroup.thread.context.${message.id}.action.${action.id}`}
-                  >
-                    <View style={styles.actionIconSlot}>{action.icon}</View>
-                    <Text numberOfLines={1} style={[styles.actionLabel, action.destructive && { color: colors.destructive }, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
-                  </Pressable>
-                </View>
-              ))}
+              <ScrollView testID="botGroup.messageMenu.actions" style={{ maxHeight: maxActionHeight }} bounces={false} keyboardShouldPersistTaps="handled">
+                {actions.map((action, index) => (
+                  <View key={action.id}>
+                    {index > 0 ? <View style={styles.separator} /> : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={action.label}
+                      accessibilityState={{ disabled: !!action.disabled }}
+                      disabled={action.disabled}
+                      onPress={action.onPress}
+                      style={({ pressed }) => [styles.actionRow, action.disabled && styles.actionDisabled, pressed && !action.disabled && styles.pressed]}
+                      testID={`botGroup.thread.context.${message.id}.action.${action.id}`}
+                    >
+                      <View style={styles.actionIconSlot}>{action.icon}</View>
+                      <Text numberOfLines={1} style={[styles.actionLabel, action.destructive && { color: colors.destructive }, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
             </GlassCard>
           </Animated.View>
         </View>
@@ -519,7 +541,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   swipeBadgeArmed: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.botUnread, alignItems: 'center', justifyContent: 'center' },
   overlayRoot: { flex: 1 },
   airyScrim: { backgroundColor: colors.overlay },
-  overlayBackdrop: { flex: 1, paddingHorizontal: spacing.lg },
+  overlayBackdrop: { flex: 1 },
   overlayStack: { alignItems: 'flex-start', gap: spacing.sm, maxWidth: '100%' },
   overlayStackRight: { alignItems: 'flex-end' },
   pillRadius: { borderRadius: radius.pill },

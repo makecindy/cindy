@@ -184,22 +184,32 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     expect(sourceRead).not.toHaveBeenCalled();
   });
 
-  it('rejects a fresh-window continuity provider snapshot when live share status fails offline', async () => {
-    invoke.mockImplementation(async (_device, channel) => (
-      channel === 'maker:agent:status'
-        ? Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner offline'))
-        : {
-            providers: [provider({ agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
-            providerContinuity: { stale: false, remainingMs: 12_000 },
-          }
-    ));
+  it.each([true, false])('queues a temporarily offline share only if its continuity snapshot shows a usable source (usable=%s)', async sourceReady => {
+    invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:agent:status' || args.length > 0) {
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] share device offline');
+      }
+      return {
+        providers: [provider({ connected: sourceReady, agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
+        providerContinuity: { stale: false, remainingMs: 12_000 },
+      };
+    });
     const { result } = renderHook(() => useVendorAuthGate());
     await expect(result.current.checkAndConfirm('pi', { deviceId: 'share:b-only' }))
-      .resolves.toEqual({ proceed: false });
-    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      title: 'logic.confirm.remoteModelUnavailableTitle',
-      description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
-    }));
+      .resolves.toEqual({ proceed: sourceReady });
+    expect(invoke.mock.calls).toEqual([
+      ['share:b-only', 'maker:agent:status', ['pi']],
+      ['share:b-only', 'maker:provider:list', []],
+      ['share:b-only', 'maker:provider:list', [{ liveShareCatalog: true }]],
+    ]);
+    if (sourceReady) {
+      expect(confirm).not.toHaveBeenCalled();
+    } else {
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'logic.confirm.remoteModelUnavailableTitle',
+        description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+      }));
+    }
   });
 
   it('blocks a failed host read even when the controller is ready', async () => {

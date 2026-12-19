@@ -12,7 +12,9 @@ const openPayload = { controllerName: 'test', protocolVersion: 1, appVersion: 't
 function pair(options: { connected?: boolean; connectedAt?(id: string): number | null; hostKey?: string; controllerKey?: string;
   connect?(id: string): Promise<boolean>; agentNetPeer?(id: string): 'online' | 'offline' | null; controllerEpoch?(id: string): number;
   reopenLink?(id: string): void; hostInvokeEpoch?(id: string): string | null; controllerLog?: AgentNetSessionLinksOptions['log'];
-  controllerPath?(id: string): 'direct' | 'relay' | null; onRelayStall?(id: string): void; requestTimeoutMs?: number; holdBodies?: boolean } = {}) {
+  controllerPath?(id: string): 'direct' | 'relay' | null; controllerRttMs?(id: string): number | null;
+  onRelayStall?(id: string): void; onDirectStall?(id: string): void; onSuspendWakeDetected?(): void;
+  requestTimeoutMs?: number; holdBodies?: boolean } = {}) {
   const hostKey = options.hostKey ?? 'a-host', controllerKey = options.controllerKey ?? 'b-controller';
   const sessions: Record<'host' | 'controller', SessionPeer | null> = { host: null, controller: null };
   const bytes = { toHost: 0, toController: 0 };
@@ -23,7 +25,8 @@ function pair(options: { connected?: boolean; connectedAt?(id: string): number |
     controller: new AgentNetSessionLinks({ session: (id) => (id === hostKey ? sessions.controller : null), connectionEpoch: options.controllerEpoch ?? (() => 3),
       selfDeviceId: () => 'b-controller', transferCodec: desktopTransferCodec, connectedAt: options.connectedAt, connect: options.connect,
       agentNetPeer: options.agentNetPeer, reopenLink: options.reopenLink, log: options.controllerLog ?? quiet,
-      path: options.controllerPath, onRelayStall: options.onRelayStall, requestTimeoutMs: options.requestTimeoutMs }),
+      path: options.controllerPath, rttMs: options.controllerRttMs, onRelayStall: options.onRelayStall,
+      onDirectStall: options.onDirectStall, onSuspendWakeDetected: options.onSuspendWakeDetected, requestTimeoutMs: options.requestTimeoutMs }),
   };
   const receivers: Record<'host' | 'controller', ((lane: SessionLane, data: Uint8Array) => void) | null> = { host: null, controller: null };
   const bodyReceivers: Record<'host' | 'controller', ((key: number, data: Uint8Array | null) => void) | undefined> = {
@@ -564,16 +567,24 @@ describe('AgentNetSessionLinks', () => {
 
       received.length = 0;
       relay.dropFrames((env) => env.kind === 'invoke-result');
-      const [inFlightErrA, inFlightErrB] = await Promise.all([
-        sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e) => e),
-        sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e) => e),
-      ]);
+      const startReadsWithSameDeadline = () => {
+        const read = () => sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e: unknown) => e);
+        const startedAt = performance.now();
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(startedAt);
+        try {
+          return Promise.all([read(), read()]);
+        } finally {
+          clock.mockRestore();
+        }
+      };
+      const [inFlightErrA, inFlightErrB] = await startReadsWithSameDeadline();
       expect(inFlightErrA).toBeInstanceOf(DeviceLinkError);
       expect(inFlightErrB).toBeInstanceOf(DeviceLinkError);
       expect(inFlightErrA).not.toBeInstanceOf(DeviceLinkUnsentInvokeError);
       expect(inFlightErrA).not.toBe(inFlightErrB);
       expect((inFlightErrA as DeviceLinkError).code).toBe('INVOKE_TIMEOUT');
       expect((inFlightErrA as DeviceLinkError).inFlight).toBe(true);
+      expect(inFlightErrB).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
       expect(received).toEqual(['device-link:local-db:sessions:list:99']);
 
       await expect(
@@ -834,7 +845,7 @@ describe('AgentNetSessionLinks', () => {
       const calls: string[] = [];
       const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
       const first = client.openLink('a-host', openPayload);
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(4_000);
       await expect(first).resolves.toMatchObject({ appVersion: 'dl' });
       const second = client.openLink('a-host', openPayload);
       expect(dials).toHaveLength(2);
@@ -2251,6 +2262,444 @@ describe('AgentNetSessionLinks', () => {
       sessions.host?.dispose('DEVICE_OFFLINE');
       links.host.stop();
       links.controller.stop();
+    }
+  });
+
+  it('suppresses superseded target transport-reset, route-state, and stale link-close for non-scoped peers owned by an Agent-Net session', async () => {
+    const { links, connect } = pair({ connected: false });
+    answerOnSession(links.host);
+    const makeTarget = () => {
+      const frames = new Set<(env: Envelope) => unknown>();
+      const resets = new Set<(change: { deviceId: string; reason: 'transport-timeout' }) => void>();
+      const routes = new Set<(change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void>();
+      const target = {
+        onPresenceChanged: () => () => {},
+        onFrame: (cb: (env: Envelope) => unknown) => { frames.add(cb); return () => frames.delete(cb); },
+        onPeerTransportReset: (cb: (change: { deviceId: string; reason: 'transport-timeout' }) => void) => {
+          resets.add(cb);
+          return () => resets.delete(cb);
+        },
+        onPeerRouteStateChanged: (cb: (change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void) => {
+          routes.add(cb);
+          return () => routes.delete(cb);
+        },
+        onPeerStreamAccepted: () => () => {},
+        onInboundPeerReleased: () => () => {},
+        openLink: vi.fn().mockRejectedValue(new Error('legacy open failed')),
+        isLinkReady: () => false,
+        needsLinkRecovery: () => false,
+        hasPendingRequestsTo: () => false,
+        getReliableSendQueueDepth: () => 0,
+        getPeerLinkGeneration: () => 1,
+        connectionFor: () => target,
+      } as unknown as DeviceLinkClient;
+      return { target, frames, resets, routes };
+    };
+    const controllerMock = makeTarget();
+    const hostMock = makeTarget();
+
+    const controller = routeSessionPeers(controllerMock.target, links.controller);
+    const host = routeSessionPeers(hostMock.target, links.host);
+    const controllerCloses: string[] = [];
+    const hostCloses: string[] = [];
+    const controllerResets: string[] = [];
+    const controllerRoutes: string[] = [];
+    const hostResets: string[] = [];
+    const hostRoutes: string[] = [];
+    controller.onFrame((env) => {
+      if (env.kind === 'link-close') controllerCloses.push(`${env.src}:${(env.payload as { reason?: string })?.reason}`);
+    });
+    host.onFrame((env) => {
+      if (env.kind === 'link-close') hostCloses.push(`${env.src}:${(env.payload as { reason?: string })?.reason}`);
+    });
+    controller.onPeerTransportReset((change) => controllerResets.push(change.deviceId));
+    controller.onPeerRouteStateChanged((change) => controllerRoutes.push(`${change.deviceId}:${change.state}`));
+
+    host.onPeerTransportReset((change) => hostResets.push(change.deviceId));
+    host.onPeerRouteStateChanged((change) => hostRoutes.push(change.deviceId));
+
+    await expect(host.openLink('b-controller', openPayload)).rejects.toThrow('legacy open failed');
+    connect();
+    await expect(controller.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+    expect(links.controller.ownsOutbound('a-host')).toBe(true);
+    expect(links.host.ownsInbound('b-controller')).toBe(true);
+
+    for (const cb of controllerMock.resets) cb({ deviceId: 'a-host', reason: 'transport-timeout' });
+    for (const cb of controllerMock.routes) cb({ deviceId: 'a-host', state: 'offline', connectionEpoch: 1, linkGeneration: 1 });
+    hostRoutes.length = 0;
+    for (const cb of hostMock.resets) cb({ deviceId: 'b-controller', reason: 'transport-timeout' });
+    for (const cb of hostMock.routes) cb({ deviceId: 'b-controller', state: 'offline', connectionEpoch: 1, linkGeneration: 1 });
+    for (const cb of controllerMock.frames) cb({ v: 1, kind: 'link-close', src: 'a-host', payload: { reason: 'transport-timeout' } } as Envelope);
+    for (const cb of hostMock.frames) cb({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'transport-timeout' } } as Envelope);
+    for (const cb of hostMock.frames) cb({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'user' } } as Envelope);
+
+    expect(controllerResets).toEqual([]);
+    expect(controllerRoutes).toEqual([]);
+    expect(controllerCloses).toEqual([]);
+    expect(hostCloses).toEqual([]);
+    expect(hostResets).toEqual([]);
+    expect(hostRoutes).toEqual([]);
+
+    for (const cb of controllerMock.frames) cb({ v: 1, kind: 'link-close', src: 'a-host', payload: { reason: 'revoked' } } as Envelope);
+    expect(controllerCloses).toEqual(['a-host:revoked']);
+
+    for (const cb of controllerMock.resets) cb({ deviceId: 'other-legacy-peer', reason: 'transport-timeout' });
+    expect(controllerResets).toEqual(['other-legacy-peer']);
+  });
+
+  it('preserves real DeviceLinkClient outbound link-close events in bidirectional desktop-to-desktop routing when inbound lives on session', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const sent: Envelope[] = [];
+    const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const cb of handlers.get(event) ?? []) cb(...args);
+    };
+    const target = new DeviceLinkClient({
+      getWsUrl: () => 'ws://bidirectional-test',
+      getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'desktop-a', platform: 'darwin', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: () => ({
+        send(data: string) {
+          const env = JSON.parse(data) as Envelope;
+          sent.push(env);
+          if (env.kind === 'hello') {
+            emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'a-host', userId: 'u1', capabilities: [] },
+            }));
+          }
+        },
+        close() { emit('close', 1000, ''); },
+        terminate() {},
+        on(event: string, cb: (...args: never[]) => void) {
+          handlers.set(event, [...(handlers.get(event) ?? []), cb as (...args: unknown[]) => void]);
+        },
+      }),
+    });
+    const { links, connect } = pair({ connected: false });
+    answerOnSession(links.host);
+    try {
+      target.start();
+      await vi.advanceTimersByTimeAsync(1);
+      emit('open');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(target.getStatus()).toBe('online');
+
+      const hostSideA = routeSessionPeers(target, links.host);
+      const receivedCloses = (closes: string[]) => (env: Envelope) => {
+        if (env.kind === 'link-close') closes.push(`${env.src}:${(env.payload as { reason?: string })?.reason}`);
+      };
+      const seenCloses: string[] = [];
+      const siblingCloses: string[] = [];
+      hostSideA.onFrame(receivedCloses(seenCloses));
+      hostSideA.onFrame(receivedCloses(siblingCloses));
+
+      const outboundOpen = hostSideA.openLink('b-controller', openPayload);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.spyOn(target, 'openLink').mockRejectedValueOnce(new Error('concurrent legacy open failed'));
+      await expect(hostSideA.openLink('b-controller', openPayload)).rejects.toThrow('concurrent legacy open failed');
+      const openFrame = sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'b-controller')!;
+      expect(openFrame).toBeDefined();
+      emit('message', JSON.stringify({
+        v: 1,
+        kind: 'link-accept',
+        id: openFrame.id,
+        src: 'b-controller',
+        payload: { appVersion: 'dl', allowlistHash: 'unit', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT] },
+      }));
+      await expect(outboundOpen).resolves.toMatchObject({ appVersion: 'dl' });
+      expect(target.isLinkReady('b-controller')).toBe(true);
+
+      connect();
+      await expect(links.controller.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+      expect(links.host.ownsInbound('b-controller')).toBe(true);
+      expect(links.host.ownsOutbound('b-controller')).toBe(false);
+
+      emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'transport-timeout' } }));
+      emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'user' } }));
+      expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
+      expect(siblingCloses).toEqual(seenCloses);
+
+      emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'transport-timeout' } }));
+      expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
+
+      emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'user' } }));
+      expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
+      expect(siblingCloses).toEqual(seenCloses);
+    } finally {
+      target.stop();
+      links.host.stop();
+      links.controller.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards a session offline while a legacy open is still in flight', async () => {
+    const { links } = pair();
+    answerOnSession(links.host);
+    const routes = new Set<(change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void>();
+    const target = {
+      onPresenceChanged: () => () => {},
+      onFrame: () => () => {},
+      onPeerTransportReset: () => () => {},
+      onPeerRouteStateChanged: (cb: (change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void) => {
+        routes.add(cb);
+        return () => routes.delete(cb);
+      },
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      openLink: vi.fn(() => new Promise(() => {})),
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      getReliableSendQueueDepth: () => 0,
+      getPeerLinkGeneration: () => 1,
+      connectionFor: () => target,
+    } as unknown as DeviceLinkClient;
+    const client = routeSessionPeers(target, links.host);
+    const states: string[] = [];
+    client.onPeerRouteStateChanged((change) => states.push(change.state));
+    void client.openLink('a-host', openPayload);
+    for (const cb of routes) cb({ deviceId: 'a-host', state: 'offline', connectionEpoch: 1, linkGeneration: 1 });
+    expect(states).toEqual(['offline']);
+  });
+
+  it('gives cold-start relay peers the full relay sessionWait window and does not release early before connectedAt is recorded', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      let resolveDial!: (connected: boolean) => void;
+      const { links, connect } = pair({
+        connected: false,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        controllerPath: () => 'relay',
+        agentNetPeer: () => 'online',
+        connect: () => new Promise<boolean>((resolve) => { resolveDial = resolve; }),
+      });
+      answerOnSession(links.host);
+      const calls: string[] = [];
+      const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
+
+      const opening = client.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(calls).toEqual([]);
+      resolveDial(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toEqual([]);
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(opening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(calls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives cold-start unknown-path peers the full 4s sessionWait window in connectFirst', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let resolveDial!: (connected: boolean) => void;
+      const { links, connect } = pair({
+        connected: false,
+        connectedAt: () => null,
+        controllerPath: () => null,
+        agentNetPeer: () => 'online',
+        connect: () => new Promise<boolean>((resolve) => { resolveDial = resolve; }),
+      });
+      answerOnSession(links.host);
+      const calls: string[] = [];
+      const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
+
+      const opening = client.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(2_200);
+      expect(calls).toEqual([]);
+      resolveDial(true);
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(opening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(calls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports direct stalls on direct invoke timeout and proactively on direct null-rtt stalls', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const directStalls: string[] = [];
+      let currentRtt: number | null = 40;
+      const { links, sessions } = pair({
+        controllerPath: () => 'direct',
+        controllerRttMs: () => currentRtt,
+        onDirectStall: (id) => directStalls.push(id),
+        requestTimeoutMs: 1_000,
+      });
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      });
+      await links.controller.openLink('a-host', openPayload);
+
+      const timedOut = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: [] }, 1_000);
+      const timedOutErr = timedOut.catch((err) => err);
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(await timedOutErr).toBeInstanceOf(DeviceLinkError);
+      expect(directStalls).toEqual(['a-host']);
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      directStalls.length = 0;
+      currentRtt = null;
+      const nullRttReq = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: [] }, 10_000);
+      const nullRttErr = nullRttReq.catch((err) => err);
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(directStalls).toEqual(['a-host']);
+      sessions.controller?.dispose('DEVICE_OFFLINE');
+      links.controller.stop();
+      await nullRttErr;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs stopped cancellations and OS sleep-jump timeouts at debug without triggering stall callbacks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const debugLogs: string[] = [];
+    const warnLogs: string[] = [];
+    const relayStalls: string[] = [];
+    const directStalls: string[] = [];
+    let suspendWakes = 0;
+    try {
+      const { links } = pair({
+        controllerPath: () => 'relay',
+        onRelayStall: (id) => relayStalls.push(id),
+        onDirectStall: (id) => directStalls.push(id),
+        onSuspendWakeDetected: () => { suspendWakes += 1; },
+        controllerLog: {
+          debug: (msg) => debugLogs.push(msg),
+          info: () => {},
+          warn: (msg) => warnLogs.push(msg),
+          error: () => {},
+        },
+      });
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      });
+      await links.controller.openLink('a-host', openPayload);
+
+      const cancelled = links.controller.invoke('a-host', { channel: 'maker:provider:list', args: [] }, 10_000).catch((err) => err);
+      await vi.advanceTimersByTimeAsync(0);
+      links.controller.stop();
+      expect(await cancelled).toBeInstanceOf(DeviceLinkError);
+      expect(warnLogs).toEqual([]);
+      expect(debugLogs.some((m) => m.includes('agent-net session request cancelled'))).toBe(true);
+      expect(relayStalls).toEqual([]);
+      expect(directStalls).toEqual([]);
+
+      debugLogs.length = 0;
+      const pair2 = pair({
+        controllerPath: () => 'relay',
+        onRelayStall: (id) => relayStalls.push(id),
+        onDirectStall: (id) => directStalls.push(id),
+        onSuspendWakeDetected: () => { suspendWakes += 1; },
+        controllerLog: {
+          debug: (msg) => debugLogs.push(msg),
+          info: () => {},
+          warn: (msg) => warnLogs.push(msg),
+          error: () => {},
+        },
+      });
+      pair2.links.host.onFrame((env) => {
+        if (env.kind === 'link-open') pair2.links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      });
+      await pair2.links.controller.openLink('a-host', openPayload);
+      let perfOffset = 0;
+      const origPerfNow = performance.now.bind(performance);
+      const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => origPerfNow() + perfOffset);
+      try {
+        const sleepReq = pair2.links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: [] }, 5_000).catch((err) => err);
+        perfOffset = 120_000;
+        await vi.advanceTimersByTimeAsync(5_100);
+        expect(await sleepReq).toBeInstanceOf(DeviceLinkError);
+        expect(warnLogs).toEqual([]);
+        expect(debugLogs.some((m) => m.includes('expired across suspend'))).toBe(true);
+        expect(suspendWakes).toBe(1);
+        expect(relayStalls).toEqual([]);
+        expect(directStalls).toEqual([]);
+      } finally {
+        perfSpy.mockRestore();
+        pair2.links.controller.stop();
+        pair2.links.host.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retires superseded legacy inbound peer when Agent-Net accepts an inbound link-open', async () => {
+    const { links } = pair();
+    const retireSpy = vi.fn();
+    const target = {
+      ...idleDeviceLink([]),
+      onFrame: () => () => {},
+      onPeerTransportReset: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      retireSupersededInboundPeer: retireSpy,
+    } as unknown as DeviceLinkClient;
+    const hostRouted = routeSessionPeers(target, links.host);
+    hostRouted.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        hostRouted.sendLinkAccept(env.src, env.id, { appVersion: 'host', allowlistHash: 'hash' });
+      }
+    });
+    await expect(links.controller.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+    expect(retireSpy).toHaveBeenCalledExactlyOnceWith('b-controller');
+    links.controller.stop();
+    links.host.stop();
+  });
+
+  it('re-arms the direct null-rtt stall watchdog after inbound pushes and sibling invoke replies while work remains pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const directStalls: string[] = [];
+      const { links, sessions } = pair({
+        controllerPath: () => 'direct',
+        controllerRttMs: () => null,
+        onDirectStall: (id) => directStalls.push(id),
+        requestTimeoutMs: 20_000,
+      });
+      const pendingHostInvokes: Envelope[] = [];
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+        if (env.kind === 'invoke') pendingHostInvokes.push(env);
+      });
+      await links.controller.openLink('a-host', openPayload);
+
+      const firstReq = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: ['first'] }, 20_000);
+      const secondReq = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: ['second'] }, 20_000);
+      const secondErr = secondReq.catch((err) => err);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(directStalls).toEqual([]);
+      links.host.sendPush('b-controller', 'maker:sessions:changed', { seq: 1 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(directStalls).toEqual([]);
+
+      const firstHost = pendingHostInvokes.find((e) => (e.payload as { args?: unknown[] })?.args?.[0] === 'first')!;
+      expect(firstHost).toBeDefined();
+      links.host.sendInvokeResult('b-controller', firstHost.id!, { ok: true, result: 'done' });
+      await expect(firstReq).resolves.toMatchObject({ ok: true, result: 'done' });
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(directStalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(directStalls).toEqual(['a-host']);
+
+      sessions.controller?.dispose('DEVICE_OFFLINE');
+      links.controller.stop();
+      links.host.stop();
+      await secondErr;
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

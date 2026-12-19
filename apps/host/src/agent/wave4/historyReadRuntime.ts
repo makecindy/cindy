@@ -1,0 +1,97 @@
+import type { Maker, Session } from '@cindy/maker-core';
+import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { storedSessionOptions } from '../input-queue.mjs';
+import { bindSessionHistoryTreeSource } from '../presweep/sessionHistoryTreeSource.js';
+
+type HistoryMaker = Pick<Maker, 'getSession' | 'getSessionMeta' | 'closeSession' | 'closeSessionIfCurrent'>;
+type StoredSession = Parameters<typeof storedSessionOptions>[0];
+
+export interface HistoryReadExecutor {
+  restoreSession(id: string, options: ReturnType<typeof storedSessionOptions>, assertCurrent: () => void, observer?: {
+    assertStartCurrent(): void; onCreated(session: Session): void; beforeListen(session: Session): void; afterListen(): void;
+  }): Promise<Session>;
+  closeRuntime(id: string, expected: Session): Promise<'closed' | 'deferred' | 'replaced' | void>;
+  autoResumeHistory(id: string): { setLastAssistantTranscriptUuid(id: string, uuid: string | undefined): void };
+}
+
+export interface HistoryReadRuntimePorts {
+  profile: string;
+  admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
+  readOwner(): HostIpcOwnerStamp | null;
+  isDocumentCurrent(document: string, ctx: HostIpcHandlerContext): boolean;
+  holdGeneration(): number;
+  getMaker(): HistoryMaker | null;
+  executor(): HistoryReadExecutor | null;
+  readSession(id: string): Promise<StoredSession | null | undefined>;
+  contextRecovery(): { resolveHandoffWindow(id: string, route: HandoffRoute): Promise<number | null> } | null;
+}
+
+type HandoffRoute = { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null };
+
+function unsupported(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
+}
+
+export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
+  let bound: { maker: HistoryMaker; executor: HistoryReadExecutor; view: HistoryMaker } | null = null;
+  const starting = new Map<string, Session | null>();
+  function current() {
+    const maker = ports.getMaker(), executor = ports.executor();
+    if (!maker || !executor) return null;
+    if (bound?.maker !== maker || bound.executor !== executor) {
+      bound = { maker, executor, view: {
+        getSession(id) {
+          const live = maker.getSession(id);
+          return live && starting.get(id) === live ? undefined : live;
+        },
+        getSessionMeta: id => maker.getSessionMeta(id),
+        closeSession: () => unsupported(),
+        async closeSessionIfCurrent(session) {
+          const outcome = await executor.closeRuntime(session.id, session);
+          return outcome === 'replaced' ? undefined : outcome;
+        },
+      } };
+    }
+    return bound;
+  }
+  const source = bindSessionHistoryTreeSource({
+    profile: ports.profile,
+    admission: () => ports.admission(),
+    readOwner: () => ports.readOwner(),
+    isDocumentCurrent: (document, ctx) => ports.isDocumentCurrent(document, ctx),
+    holdGeneration: () => ports.holdGeneration(),
+    getMaker: () => current()?.view ?? null,
+    async restoreHistory(id, _purpose, beforeStart) {
+      const pair = current() ?? unsupported();
+      beforeStart();
+      const row = await ports.readSession(id);
+      beforeStart();
+      if (!row || current() !== pair || starting.has(id)) unsupported();
+      starting.set(id, null);
+      try {
+        const session = await pair.executor.restoreSession(id, storedSessionOptions(row), beforeStart, {
+          assertStartCurrent: beforeStart,
+          onCreated(created) { if (starting.get(id) === null) starting.set(id, created); },
+          beforeListen(created) { if (starting.get(id) !== created) unsupported(); },
+          afterListen() {},
+        });
+        if (starting.get(id) !== session) unsupported();
+        return session;
+      } finally {
+        starting.delete(id);
+      }
+    },
+    async resolveHandoffWindow(id, { model, remoteHostId, ...route }) {
+      return model && !remoteHostId ? await ports.contextRecovery()?.resolveHandoffWindow(id, { ...route, model }) ?? null : null;
+    },
+    setLastAssistantTranscriptUuid(id, uuid) {
+      (current() ?? unsupported()).executor.autoResumeHistory(id).setLastAssistantTranscriptUuid(id, uuid);
+    },
+  });
+  return {
+    'maker:get-session-tree': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:get-session-tree'](args, ctx),
+    'maker:rewind:preview': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:rewind:preview'](args, ctx),
+  };
+}

@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "El equipo remoto no responde en este momento, por lo que no se detuvo la tarea en segundo plano. Inténtalo más tarde"
   },
   "renderer": {
+    "sourcePeer": "Del Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un mensaje de Cindy",
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",
     "sourceLocalAppId": "ID de la aplicación: {{id}}",
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es sólo de referencia.",
@@ -259,6 +261,9 @@
     "handoffCoverageComplete": "Se ha transferido todo el historial de la conversación",
     "handoffCoverageCondensed": "Se han condensado los mensajes anteriores. El historial completo sigue disponible.",
     "handoffContentTitle": "Contenido del traspaso",
+    "resumedComplete": "Tarea reanudada con el historial intermedio",
+    "resumedCondensed": "Tarea reanudada con las novedades resumidas",
+    "workLogSize": "Registro de trabajo · {{total}}",
     "sessionResumedPill": "Tarea original reanudada",
     "handoffContentDesc": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
     "handoffContentDescEnglishSource": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
@@ -338,6 +343,24 @@
     "you": "Tú",
     "recentActivity": "Actividad reciente"
   },
+  "svg": {
+    "viewSource": "Ver fuente",
+    "viewImage": "Ver imagen",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "copyFailed": "No se pudo copiar",
+    "viewOriginal": "Ver original",
+    "lossyHint": "Algunos efectos no se muestran. Ver el original.",
+    "unsupported": "No se puede mostrar como imagen",
+    "background": "Fondo",
+    "backgroundLight": "Claro",
+    "backgroundDark": "Oscuro",
+    "backgroundChecker": "Cuadrícula",
+    "fit": "Ajustar a la ventana",
+    "actualSize": "1:1",
+    "download": "Descargar",
+    "downloadFailed": "No se pudo descargar"
+  },
   "actions": {
     "attachmentsPrefix": "Adjuntos: {{names}}",
     "justNow": "Justo ahora",
@@ -355,6 +378,8 @@
     "loadingOriginal": "Cargando imagen original…",
     "sourceMissing": "La imagen de origen ya no está en esta computadora. Vuelve a importar el archivo original.",
     "deviceOffline": "La computadora está desconectada. Vuelve a conectarte y vuelve a intentarlo.",
+    "agentNetUnavailable": "Comprueba que Agent-Net esté activado en el teléfono y en la computadora. Vuelve a conectarlos e inténtalo de nuevo.",
+    "checkAgentNet": "Revisa Agent-Net",
     "cancelAnnotation": "Cancelar anotación",
     "cancel": "Cancelar",
     "undoLastStroke": "Deshacer el último trazo",
@@ -377,18 +402,20 @@
     "annotateImageUnavailable": "Anotar imagen (no disponible)"
   },
   "queue": {
+    "savingLocally": "Guardando…",
     "continueSystemInstruction": "Continuar la tarea inconclusa (instrucción del sistema)",
     "systemInstruction": "Instrucción del sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Reintentar enviar",
     "clearError": "Borrar error",
-    "usageLimitAutoContinueAt": "Continúa automáticamente a las {{time}}",
+    "usageLimitAutoContinueAt": "Reanudación automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuación automática",
     "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
     "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
     "noRetryContent": "No hay contenido disponible para reenviar. Borra el error y vuelve a escribir tu mensaje.",
     "piRestoreTimeoutQueued": "Se agotó el tiempo para que Pi reanudara la tarea. Tu mensaje sigue en la cola, pendiente de envío.",
     "piImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Para un modelo personalizado, habilita “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
+    "modelImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
@@ -408,6 +435,10 @@
     "moveUp": "Mover antes",
     "moveDown": "Mover después",
     "cancelSend": "Cancelar envío",
+    "hold": "Pausar envío",
+    "releaseHold": "Reanudar envío",
+    "held": "En pausa",
+    "heldCount": "{{n}} en pausa · toca «En pausa» debajo del mensaje para reanudar",
     "collapseQueued": "Contraer mensajes en cola",
     "expandRemainingQueued": "Expandir {{n}} más mensajes en cola",
     "collapse": "Contraer",
@@ -479,6 +510,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} alcanzó su límite de uso; continúa en {{to}}",
         "auth": "{{from}} no está autenticado; continúa en {{to}}",
+        "source-unavailable": "{{from}} no está disponible; continúa en {{to}}",
         "unavailable": "No se pudo alcanzar {{from}}; continúa en {{to}}",
         "overload": "{{from}} estaba sobrecargado; continúa en {{to}}",
         "failed": "{{from}} tuvo un problema; continúa en {{to}}"
@@ -543,7 +575,8 @@
       "syntheticHint": "Esta instrucción fue generada por el sistema. Puedes cancelarla, pero no editarla ni enviarla como interjección.",
       "steeringHint": "La interjección se envía al turno actual, por lo que aún no se puede editar ni mover.",
       "editHint": "Este mensaje se está editando y el envío automático desde el escritorio está en pausa.",
-      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar."
+      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar.",
+      "heldSteerDisabled": "Este mensaje está en pausa. Reanúdalo antes de incorporarlo."
     }
   },
   "payloadPresentation": {
@@ -626,6 +659,7 @@
     "sendTextUnavailable": "No se pudo preparar el mensaje para enviarlo.",
     "sendFailed": "El mensaje no fue enviado. Tus entradas todavía están aquí.",
     "playVideo": "Reproducir vídeo",
+    "switchToOriginalVideo": "Vista previa · Reproducir original",
     "downloadVideo": "Descargar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
@@ -739,8 +773,8 @@
       "summaryWithProvider": "Cindy envió tu solicitud tal cual, pero la política de seguridad y contenido de {{provider}} bloqueó la salida. No es una moderación de Cindy ni un bloqueo de complementos locales.",
       "cause1": "El mensaje, un archivo adjunto o el contexto previo activaron las reglas de seguridad del proveedor.",
       "cause2": "Un filtro de seguridad detuvo la respuesta del modelo a mitad de generación.",
-      "action1": "Reintentar exactamente igual suele volver a bloquearse; reformula la solicitud o retira la parte conflictiva antes de reenviar.",
-      "action2": "Si el bloqueo proviene del contexto anterior, inicia una tarea nueva o cambia a otro modelo."
+      "action1": "Usa «Cambiar de modelo y reintentar» para continuar con otro modelo (el mismo modelo suele volver a bloquearse) o reformula la solicitud antes de reenviar.",
+      "action2": "Con el cambio automático de Enrutamiento inteligente activado, los bloqueos de seguridad cambian automáticamente a otro modelo conservando el historial previo."
     },
     "overload": {
       "title": "Por qué el servicio está ocupado",

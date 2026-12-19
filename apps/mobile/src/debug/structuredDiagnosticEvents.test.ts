@@ -1,7 +1,10 @@
+import { classifySyncErrorCode } from './syncErrorCode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
   buildJsErrorDiagnostic,
+  buildLaunchJsCrashDiagnostic,
+  buildNativeCrashDiagnostic,
   buildRemoteDesktopMediaFallbackDiagnostic,
   buildJsStallDiagnostic,
   buildMediaUploadFailureDiagnostic,
@@ -9,10 +12,12 @@ import {
   buildSyncFailureDiagnostic,
   buildTurnConfigDiagnostic,
   recordJsErrorDiagnostic,
+  recordMobileHealth,
   recordMediaUploadFailureDiagnostic,
   recordSyncFailureDiagnostic,
   recordTurnConfigDiagnostic,
   resetSyncDiagnosticThrottle,
+  resetMobileHealthThrottle,
   setStructuredDiagnosticSink,
   SYNC_DIAGNOSTIC_THROTTLE_MS,
 } from './structuredDiagnosticEvents';
@@ -27,6 +32,29 @@ afterEach(() => {
 });
 
 describe('structured diagnostic events', () => {
+  it('retains distinct file templates through sanitization and drops runtime paths', () => {
+    for (const route of ['/', '/(auth)/login', '/settings', '/plugins', '/sessions/new', '/sessions/[sessionId]',
+      '/devices/desktop/[deviceId]', '/resources/[collectionId]', '/resources/[collectionId]/[resourceId]',
+      '/companions/groups/[groupId]', '/companions/direct/[threadId]', '/companions/cloud/[actorId]']) {
+      expect(sanitized(buildJsStallDiagnostic(6000, { route }))?.route).toBe(route);
+    }
+    const stall = sanitized(buildJsStallDiagnostic(6000, { route: '/sessions/alice?token=secret', foregroundElapsedMs: Infinity }));
+    expect(stall?.route).toBe('other');
+    expect(stall?.meta).not.toHaveProperty('foregroundElapsedMs');
+  });
+
+  it('preserves allowlisted mobile reasons and unwraps IPC errors', () => {
+    for (const [error, reason] of [
+      [{ code: 'IPC_ERROR', message: '[IPC_ERROR] [INVOKE_TIMEOUT] /Users/alice' }, 'SYNC_INVOKE_TIMEOUT'],
+      [{ code: 'IPC_ERROR', message: 'alice@example.com' }, 'SYNC_IPC_ERROR'],
+      [{ code: 'DEVICE_UNRESPONSIVE' }, 'SYNC_UNRESPONSIVE'],
+      [{ code: 'PRECONDITION_FAILED' }, 'SYNC_PRECONDITION_FAILED'],
+    ] as const) {
+      expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: classifySyncErrorCode(error) })?.meta).toMatchObject({ reason });
+    }
+    expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
+  });
+
   it('maps render and uncaught JS errors without messages or stacks', () => {
     const render = sanitized(buildJsErrorDiagnostic('render', { name: 'TypeError', line1: 10, column1: 20, line2: 3 }));
     expect(render).toEqual({
@@ -56,6 +84,18 @@ describe('structured diagnostic events', () => {
     for (const expected of ['SYNC_ABORTED', 'SYNC_DEVICE_OFFLINE', 'SYNC_NOT_CONNECTED', 'SYNC_LINK_NOT_OPEN', 'SYNC_AUTH_EXPIRED']) {
       expect(buildSyncFailureDiagnostic({ phase: 'history', errorCode: expected })).toBeNull();
     }
+  });
+
+  it('reports distinct allowlisted reasons in the same phase and throttles repeats', () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_NOT_FOUND' }, 1_000);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_PERMISSION_DENIED' }, 1_000);
+    recordSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_NOT_FOUND' }, 2_000);
+    expect(sink.mock.calls.map(([event]) => sanitized(event))).toMatchObject([
+      { code: 'SYNC_FAILED', meta: { phase: 'pending', reason: 'SYNC_NOT_FOUND' } },
+      { code: 'SYNC_FAILED', meta: { phase: 'pending', reason: 'SYNC_PERMISSION_DENIED' } },
+    ]);
   });
 
   it('rate-limits repeated sync failures per code and phase', () => {
@@ -172,5 +212,105 @@ describe('structured diagnostic events', () => {
     recordSyncFailureDiagnostic({ phase: 'history', errorCode: 'SYNC_ABORTED' });
     recordTurnConfigDiagnostic({ outcome: 'configured' });
     expect(sink).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('only sends bounded mobile health measurements through the existing structured sanitizer', () => {
+  const sink = vi.fn();
+  recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 0);
+  setStructuredDiagnosticSink(sink);
+  const input = { code: 'JS_STALL_BURST' as const, durationMs: 2060.9, stallCount: 3, foregroundElapsedMs: 9000, identity: 'private' };
+  recordMobileHealth(input, 0);
+  recordMobileHealth(input, 1);
+  recordMobileHealth({ code: 'MOBILE_HEAP_HIGH', heapMiBTotal: 1750, foregroundElapsedMs: 10000, messageCacheMiBTotal: 17, evictedCount: 3 }, 1);
+  recordMobileHealth({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 }, 2);
+  recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
+  const events = sink.mock.calls.map(([event]) => sanitized(event));
+  expect(events.map(e => e?.code)).toEqual(['JS_STALL_BURST', 'MOBILE_HEAP_HIGH', 'MOBILE_RECOVERY_SLOW', 'MOBILE_LINK_TIMEOUT']);
+  expect(events[0]?.meta).toMatchObject({ durationMs: 2061, stallCount: 3, foregroundElapsedMs: 9000 });
+  expect(events[1]?.meta).toMatchObject({ heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3 });
+  expect(JSON.stringify(events)).not.toContain('private');
+});
+
+it('does not suppress the first accepted signal after an unavailable queue or account switch', () => {
+  const sink = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const signal = { code: 'MOBILE_LINK_TIMEOUT' as const, durationMs: 12000 };
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth(signal, 1);
+  recordMobileHealth(signal, 2);
+  recordMobileHealth(signal, 3);
+  expect(sink).toHaveBeenCalledTimes(2);
+  resetMobileHealthThrottle();
+  recordMobileHealth(signal, 4);
+  expect(sink).toHaveBeenCalledTimes(3);
+});
+
+it('builds schema-valid structured diagnostics for Android native crashes without leaking detailTrace', () => {
+  const event = sanitized(
+    buildNativeCrashDiagnostic(
+      {
+        id: 'exit:1000:42',
+        source: 'exit_info',
+        timestampMs: 1_750_000_000_000,
+        pid: 42,
+        reason: 'native_crash',
+        status: 11,
+        foreground: true,
+        pssBucket: '512m-1g',
+        exceptionClass: 'java.lang.IllegalStateException',
+        detailTrace: 'PRIVATE_STACK_SHOULD_NOT_ENTER_AUTO_SLS',
+        autoReported: false,
+      },
+      1_750_000_010_000,
+    ),
+  );
+  expect(event).toMatchObject({
+    ts: 1_750_000_000_000,
+    level: 'error',
+    category: 'runtime-error',
+    code: 'NATIVE_PROCESS_CRASH',
+    message: 'android process exit',
+    meta: {
+      source: 'exit_info',
+      reason: 'native_crash',
+      status: 11,
+      foreground: true,
+      sizeBucket: '512m-1g',
+      errorName: 'java.lang.IllegalStateException',
+      fatal: true,
+      handled: false,
+      elapsedMs: 10_000,
+    },
+  });
+  expect(JSON.stringify(event)).not.toContain('PRIVATE_STACK_SHOULD_NOT_ENTER_AUTO_SLS');
+});
+
+it('builds schema-valid structured diagnostics for launch-window JS crashes', () => {
+  const uncaught = sanitized(
+    buildLaunchJsCrashDiagnostic(
+      {
+        id: 'launch-js:1:uncaught:TypeError:1:42',
+        timestampMs: 1_750_000_000_000,
+        kind: 'uncaught',
+        name: 'TypeError',
+        line1: 1,
+        column1: 42,
+        autoReported: false,
+      },
+      1_750_000_005_000,
+    ),
+  );
+  expect(uncaught).toMatchObject({
+    category: 'runtime-error',
+    code: 'JS_LAUNCH_UNCAUGHT_ERROR',
+    meta: {
+      errorName: 'TypeError',
+      line: 1,
+      column: 42,
+      stage: 'launch',
+      fatal: true,
+      handled: false,
+      elapsedMs: 5_000,
+    },
   });
 });

@@ -100,7 +100,11 @@
     "removeTitle": "去題名",
     "managersOnlyTopicNotice": "今唯群主與管事可開新題，君可入舊題共議。",
     "newTopic": "新啟一題",
-    "closeNewTopic": "斂此撰框"
+    "closeNewTopic": "斂此撰框",
+    "slowmodeActive": "緩言之制：每 {{duration}} 許發一言",
+    "slowmodeTopicActive": "緩言之制：每 {{duration}} 許立一新題",
+    "slowmodeCooldown": "緩言之制 · 尚候 {{duration}} 可發",
+    "slowmodeTopicCooldown": "緩言之制 · 尚候 {{duration}} 可立新題"
   },
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
@@ -378,6 +382,8 @@
       "saving": "方存…",
       "saveFailed": "告知之設未能存，請再試。"
     },
+    "botReplyInThread": "機器人於話題中答",
+    "botReplyInThreadHint": "啟之，群中 Cindy 與同伴皆於原言下作答。已有話題如故。",
     "topicModeSection": "話題之制",
     "topicMode": "話題之制",
     "topicModeHint": "既啟，群首以新題陳列，諸議各歸其題，不復同步至群首。",
@@ -387,7 +393,18 @@
     "topicPostPermission": "孰可開新題",
     "topicPostPermissionAll": "諸成員皆可",
     "topicPostPermissionManagers": "唯群主與管事",
-    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。"
+    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。",
+    "slowmodeSection": "緩言之制",
+    "slowmodeOff": "關閉",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分",
+    "slowmodeHours": "{{count}} 時",
+    "messageSlowmode": "發言間隔",
+    "messageSlowmodeHint": "限常員連發之最小間隔；群主、執事與同伴不在此限。",
+    "topicPostSlowmode": "立新題間隔",
+    "topicPostSlowmodeHint": "限常員立新題及題內答覆之最小間隔；群主、執事與同伴不在此限。",
+    "topicReplySlowmode": "題內答覆間隔",
+    "topicReplySlowmodeHint": "限常員題內連答之最小間隔；群主、執事與同伴不在此限。"
   },
   "errors": {
     "memberLimit": "一群議須同伴 2–6 位",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "今唯群主與管事可開新題。",
     "threadShareForbidden": "話題之制下不可同步回覆至群首。",
     "topicRootDeleted": "原題已刪，不可續議。",
-    "messageDeleteForbidden": "君無權刪此言。"
+    "messageDeleteForbidden": "君無權刪此言。",
+    "slowmodeLimited": "今行緩言之制，候期滿乃可復發。",
+    "topicLocked": "此題已封，不可復答。",
+    "topicLockForbidden": "唯群主與執事可封啟話題。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群議",
-    "dissolveNote": "解散之後不可復原。眾成員皆不能遣訊，方行之事將止，邀請亦失效。成員仍可觀其原有權存取之舊訊。",
+    "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
     "hide": "自吾錄中移除",
     "hideNote": "自君諸器之錄中移除此群議。不改成員關係，不刪舊訊，不止方行之事，亦不涉他成員。",
     "leave": "退出群議",
@@ -456,7 +476,9 @@
     "unavailable": "今之伺服器或機尚不支援此舉。",
     "dissolved": "群議已散，仍可觀有權存取之舊訊。",
     "failed": "所為未竟，請再試。",
-    "lastOwner": "請先讓渡群主或解散群議，然後退出。"
+    "lastOwner": "請先讓渡群主或解散群議，然後退出。",
+    "leaveAndDissolve": "退出並解散群議",
+    "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
   },
   "thread": {
     "openFailed": "話題不能開啟，請再試。",
@@ -550,11 +572,20 @@
     "deleteMessageBody": "既刪不可復，群中諸人皆不復見。",
     "deleteTopicTitle": "欲刪此題乎？",
     "deleteTopicMessage": "原題既刪不可復，舊議唯留唯讀。",
-    "deleteMessageConfirm": "刪除"
+    "deleteMessageConfirm": "刪除",
+    "lockTopic": "封此話題",
+    "unlockTopic": "啟此話題",
+    "lockTopicFailed": "封啟話題未果。",
+    "chatModeSwitchedToTopic": "自此始用話題之式",
+    "chatModeSwitchedToStandard": "自此復歸常談",
+    "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
+    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談",
+    "openOriginalSession": "覽原敘"
   },
   "mask": {
     "toolAccess": "工具之權柄",
     "catchup": {
+      "mentionedYou": "提及君",
       "title": "@ 吾之訊",
       "me": "吾",
       "markAll": "盡標已讀",
@@ -736,7 +767,14 @@
     "saveFailed": "未能存之，請再試。",
     "authorizeTitle": "授此群使用 {{name}} 之工具與資料乎？",
     "toolsHint": "此群成員可用同伴現有之工具與私人資料，結果全群可見。原有操作核准仍有效；撤回將止方行之請求，已行之操作不可撤銷。",
-    "yourTeammate": "君之同伴"
+    "yourTeammate": "君之同伴",
+    "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+    "transferLeaveTitle": "讓渡群主並退出",
+    "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+    "transferLeaveLabel": "將群主讓渡予",
+    "transferLeaveConfirm": "讓渡並退出",
+    "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+    "hideQuiet": "僅自吾錄隱去"
   },
   "invitation": {
     "join": "入群議",
@@ -797,20 +835,21 @@
     "loadReactorsFailed": "暫不可見應者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "復語未遂",
     "one": "{{name}} 未克作復",
     "oneAnonymous": "一語未復",
-    "many_one": "{{count}} 語未復",
-    "many_other": "{{count}} 語未復",
-    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
-    "dismissAll": "盡釋"
+    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
   },
   "topicCard": {
     "replyTopic": "續議此題",
     "expand": "展閱",
-    "collapse": "收卷"
+    "collapse": "收卷",
+    "lockedBadge": "已封",
+    "viewTopic": "觀此話題"
   }
 }

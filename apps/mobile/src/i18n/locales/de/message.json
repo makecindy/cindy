@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
   },
   "renderer": {
+    "sourcePeer": "Von Cindy von {{name}}",
+    "sourcePeerUnnamed": "Eine Cindy-Nachricht",
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
     "sourceLocalAppId": "App-ID: {{id}}",
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
@@ -259,6 +261,9 @@
     "handoffCoverageComplete": "Vollständiger Chatverlauf übernommen",
     "handoffCoverageCondensed": "Ältere Nachrichten wurden verdichtet. Der vollständige Chatverlauf bleibt verfügbar.",
     "handoffContentTitle": "Inhalt der Übergabe",
+    "resumedComplete": "Aufgabe mit Zwischenverlauf fortgesetzt",
+    "resumedCondensed": "Aufgabe mit gekürztem Zwischenverlauf fortgesetzt",
+    "workLogSize": "Arbeitsprotokoll · {{total}}",
     "sessionResumedPill": "Ursprüngliche Aufgabe fortgesetzt",
     "handoffContentDesc": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
     "handoffContentDescEnglishSource": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
@@ -338,6 +343,24 @@
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
   },
+  "svg": {
+    "viewSource": "Quelltext anzeigen",
+    "viewImage": "Bild anzeigen",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "copyFailed": "Kopieren fehlgeschlagen",
+    "viewOriginal": "Original anzeigen",
+    "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+    "unsupported": "Kann nicht als Bild angezeigt werden",
+    "background": "Hintergrund",
+    "backgroundLight": "Hell",
+    "backgroundDark": "Dunkel",
+    "backgroundChecker": "Schachbrett",
+    "fit": "An Fenster anpassen",
+    "actualSize": "1:1",
+    "download": "Herunterladen",
+    "downloadFailed": "Herunterladen fehlgeschlagen"
+  },
   "actions": {
     "attachmentsPrefix": "Anhänge: {{names}}",
     "justNow": "Gerade eben",
@@ -355,6 +378,8 @@
     "loadingOriginal": "Originalbild wird geladen…",
     "sourceMissing": "Das Quellbild fehlt auf diesem Computer. Importiere die Originaldatei erneut.",
     "deviceOffline": "Der Computer ist nicht verbunden. Verbinde ihn erneut und versuche es noch einmal.",
+    "agentNetUnavailable": "Prüfe, ob Agent-Net auf deinem Smartphone und Computer aktiviert ist. Verbinde beide erneut und versuche es noch einmal.",
+    "checkAgentNet": "Agent-Net prüfen",
     "cancelAnnotation": "Anmerkungen abbrechen",
     "cancel": "Abbrechen",
     "undoLastStroke": "Letzten Strich rückgängig machen",
@@ -377,18 +402,20 @@
     "annotateImageUnavailable": "Bild kommentieren (nicht verfügbar)"
   },
   "queue": {
+    "savingLocally": "Wird gespeichert…",
     "continueSystemInstruction": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
     "systemInstruction": "Systemanweisung",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Erneut senden",
     "clearError": "Fehler zurücksetzen",
-    "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
+    "usageLimitAutoContinueAt": "Automatische Fortsetzung · {{time}}",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
     "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
     "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piRestoreTimeoutQueued": "Pi konnte die Aufgabe nicht rechtzeitig fortsetzen. Deine Nachricht wurde noch nicht gesendet und steht weiterhin in der Warteschlange.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
+    "modelImageInputUnsupported": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
     "aborting": "Wird gestoppt; Nachrichten in der Warteschlange bleiben hier",
@@ -408,6 +435,10 @@
     "moveUp": "Nach vorne verschieben",
     "moveDown": "Nach hinten verschieben",
     "cancelSend": "Senden abbrechen",
+    "hold": "Senden pausieren",
+    "releaseHold": "Senden fortsetzen",
+    "held": "Pausiert",
+    "heldCount": "{{n}} pausiert · zum Fortsetzen unter der Nachricht auf „Pausiert“ tippen",
     "collapseQueued": "Nachrichten in der Warteschlange einklappen",
     "expandRemainingQueued": "{{n}} weitere Nachrichten in der Warteschlange ausklappen",
     "collapse": "Einklappen",
@@ -478,6 +509,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} hat das Nutzungslimit erreicht; mit {{to}} fortgesetzt",
         "auth": "{{from}} ist abgemeldet; mit {{to}} fortgesetzt",
+        "source-unavailable": "{{from}} ist nicht verfügbar; mit {{to}} fortgesetzt",
         "unavailable": "{{from}} nicht erreichbar; mit {{to}} fortgesetzt",
         "overload": "{{from}} war überlastet; mit {{to}} fortgesetzt",
         "failed": "Bei {{from}} ist ein Problem aufgetreten; mit {{to}} fortgesetzt"
@@ -542,7 +574,8 @@
       "syntheticHint": "Diese Anweisung wurde vom System erstellt. Du kannst sie abbrechen, aber nicht bearbeiten oder als Einschub senden.",
       "steeringHint": "Der Einschub wird an die aktuelle Runde gesendet und kann daher noch nicht bearbeitet oder verschoben werden.",
       "editHint": "Diese Nachricht wird bearbeitet und das automatische Senden am Desktop ist pausiert.",
-      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden."
+      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden.",
+      "heldSteerDisabled": "Diese Nachricht ist pausiert. Setze sie fort, bevor du sie einbringst."
     }
   },
   "payloadPresentation": {
@@ -624,6 +657,7 @@
     "sendTextUnavailable": "Die Nachricht konnte nicht zum Senden vorbereitet werden.",
     "sendFailed": "Die Nachricht wurde nicht gesendet. Deine Eingaben sind noch da.",
     "playVideo": "Video abspielen",
+    "switchToOriginalVideo": "Vorschau · Original abspielen",
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
@@ -737,8 +771,8 @@
       "summaryWithProvider": "Cindy hat deine Anfrage unverändert gesendet, aber die integrierte Sicherheits- oder Inhaltsrichtlinie von {{provider}} hat die Ausgabe blockiert. Dies ist weder eine Moderation durch Cindy noch eine lokale Plugin-Sperre.",
       "cause1": "Eingabe, Anhang oder vorheriger Gesprächsverlauf haben die Sicherheitsprüfung des Anbieters ausgelöst.",
       "cause2": "Ein Ausgabefilter hat die Antwort des Modells während der Erstellung gestoppt.",
-      "action1": "Ein identischer Neuversuch wird meist erneut blockiert; formuliere die Anfrage um oder entferne den auslösenden Abschnitt.",
-      "action2": "Falls früherer Kontext die Sperre auslöst, starte eine neue Aufgabe oder wechsle zu einem anderen Modell."
+      "action1": "Nutze „Modell wechseln & wiederholen“, um mit einem anderen Modell fortzufahren (dasselbe Modell blockiert meist erneut), oder formuliere deine Anfrage um.",
+      "action2": "Bei aktiviertem automatischem Wechsel in Smartes Routing wird bei Sicherheitsblockaden automatisch auf ein anderes Modell gewechselt und der bisherige Verlauf behalten."
     },
     "overload": {
       "title": "Warum der Dienst ausgelastet ist",

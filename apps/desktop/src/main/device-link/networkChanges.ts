@@ -2,23 +2,35 @@ import { networkInterfaces } from 'node:os';
 
 export interface WatchNetworkChangesOptions {
   readProxy?: () => Promise<string | null | undefined>;
+  onTunnelAddressesChanged?: () => void;
 }
 
 const IGNORED_INTERFACE = /^(?:awdl|llw|anpi|anri)\d+$/i;
+const ULA_TUNNEL_INTERFACE = /^utun\d+$/i;
 
 function isLinkLocalAddress(address: string): boolean {
   const lower = address.toLowerCase();
   return lower.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/.test(lower);
 }
 
+function isIpv6UniqueLocalAddress(address: string): boolean {
+  return /^f[cd][0-9a-f]{2}:/i.test(address);
+}
+
 export const NETWORK_POLL_ACTIVE_MS = 5_000;
 export const NETWORK_POLL_STEADY_MS = 10_000;
 export const NETWORK_POLL_STABLE_THRESHOLD = 3;
 
+interface InterfaceSnapshot {
+  routes: string;
+  tunnelAddresses: string;
+}
+
 interface WatcherEntry {
   onChange: () => void;
   readProxy?: () => Promise<string | null | undefined>;
-  previous: string | undefined;
+  onTunnelAddressesChanged?: () => void;
+  previous: InterfaceSnapshot | undefined;
   previousProxy: string | undefined;
   readingProxy: boolean;
   stopped: boolean;
@@ -33,17 +45,21 @@ let sharedStablePolls = 0;
 let sharedChangedSinceLastSchedule = false;
 let sharedPolling = false;
 
-function readInterfaceSnapshot(): string {
-  return JSON.stringify(
-    Object.entries(networkInterfaces())
-      .filter(([name]) => !IGNORED_INTERFACE.test(name))
-      .flatMap(([name, addresses]) =>
-        (addresses ?? [])
-          .filter((address) => !address.internal && !isLinkLocalAddress(address.address))
-          .map((address) => `${name}:${address.family}:${address.address}`),
-      )
-      .sort(),
-  );
+function readInterfaceSnapshot(): InterfaceSnapshot {
+  const routes: string[] = [];
+  const tunnelAddresses = new Set<string>();
+  for (const [name, addresses] of Object.entries(networkInterfaces())) {
+    if (IGNORED_INTERFACE.test(name)) continue;
+    for (const address of addresses ?? []) {
+      if (address.internal || isLinkLocalAddress(address.address)) continue;
+      if (ULA_TUNNEL_INTERFACE.test(name) && isIpv6UniqueLocalAddress(address.address)) {
+        tunnelAddresses.add(address.address);
+      } else {
+        routes.push(`${name}:${address.family}:${address.address}`);
+      }
+    }
+  }
+  return { routes: JSON.stringify(routes.sort()), tunnelAddresses: JSON.stringify([...tunnelAddresses].sort()) };
 }
 
 function notifyWatcher(entry: WatcherEntry, seq: number): void {
@@ -112,21 +128,21 @@ function runSharedPoll(): void {
   sharedChangedSinceLastSchedule = false;
   try {
     const seq = ++sharedPollSeq;
-    let next: string | undefined;
-    let snapshotRead = false;
+    let next: InterfaceSnapshot | undefined;
     try {
       next = readInterfaceSnapshot();
-      snapshotRead = true;
     } catch {
     }
     for (const entry of [...activeWatchers]) {
       if (entry.stopped) continue;
-      if (snapshotRead && next !== undefined) {
-        const changed = entry.previous !== undefined && entry.previous !== next;
+      if (next) {
+        const previous = entry.previous;
         entry.previous = next;
-        if (changed) {
+        if (previous && previous.routes !== next.routes) {
           anyChanged = true;
           notifyWatcher(entry, seq);
+        } else if (previous && previous.tunnelAddresses !== next.tunnelAddresses) {
+          try { entry.onTunnelAddressesChanged?.(); } catch {}
         }
       }
       pollWatcherProxy(entry, seq, false);
@@ -159,6 +175,7 @@ export function watchNetworkChanges(onChange: () => void, options?: WatchNetwork
   const entry: WatcherEntry = {
     onChange,
     readProxy: options?.readProxy,
+    onTunnelAddressesChanged: options?.onTunnelAddressesChanged,
     previous: undefined,
     previousProxy: undefined,
     readingProxy: false,

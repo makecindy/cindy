@@ -130,7 +130,7 @@ export interface RemotePluginManagementDeps {
     approval: string,
     assertCurrent: () => void,
   ): Promise<void>;
-  uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
+  uninstall(id: string, approval: string, assertCurrent: () => void, fingerprint?: string): Promise<void>;
   advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
@@ -159,6 +159,20 @@ const str = (v: unknown, max = 256): string =>
   typeof v === 'string' && v.length > 0 && v.length <= max ? v : invalid();
 const approval = (v: unknown): string =>
   isGhostInstallApprovalToken(v) ? (v as string) : invalid();
+const damagedApproval = /^invalid:([a-f0-9]{64})$/;
+function parseInstalledApproval(value: unknown): { approval: string; fingerprint?: string } {
+  const match = typeof value === 'string' ? damagedApproval.exec(value) : null;
+  return match ? { approval: 'invalid', fingerprint: match[1] } : { approval: approval(value) };
+}
+function projectedApprovalToken(ghost: InstalledGhost): string {
+  return ghost.approval.state === 'invalid' && ghost.approval.fingerprint
+    ? 'invalid:' + ghost.approval.fingerprint : ghostInstallApprovalToken(ghost.approval);
+}
+function approvalMatches(ghost: InstalledGhost, expected: { approval: string; fingerprint?: string }): boolean {
+  return expected.fingerprint !== undefined
+    ? projectedApprovalToken(ghost) === 'invalid:' + expected.fingerprint
+    : ghostInstallApprovalToken(ghost.approval) === expected.approval;
+}
 const unavailableMarket: PluginMarketSnapshot = {
   items: [],
   unavailableReason: 'UNSUPPORTED_CAPABILITY',
@@ -174,7 +188,9 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
     namespace: g.namespace,
     namespaceState: g.namespaceState,
     enabled: g.enabled,
-    approval: g.approval,
+    approval: g.approval.state === 'invalid'
+      ? { state: 'invalid', ...(g.approval.fingerprint ? { fingerprint: g.approval.fingerprint } : {}) }
+      : g.approval,
     trust: g.trust,
     installationSource: g.installationSource,
     iconDataUrl: g.iconDataUrl,
@@ -201,6 +217,9 @@ export class RemotePluginManagement {
   constructor(private readonly deps: RemotePluginManagementDeps) {}
   private listForRead() {
     return this.deps.listForRead?.() ?? this.deps.list();
+  }
+  activeCount(): number {
+    return this.inFlight.size;
   }
   async drain(): Promise<void> {
     await Promise.allSettled(this.inFlight);
@@ -411,6 +430,7 @@ export class RemotePluginManagement {
       if (!current()) return unavailable();
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
+        ...(this.deps.ui ? { composerPetConsent: true } : {}),
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
@@ -472,7 +492,7 @@ export class RemotePluginManagement {
       return result({
         version: 1,
         ghosts: projectedGhosts,
-        ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
+        ...(this.deps.ui ? { uiCapabilityApproval: true, composerPetConsent: true } : {}),
         market,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
@@ -645,7 +665,8 @@ export class RemotePluginManagement {
     if (installSource !== undefined && (
       kind !== 'install' || !market?.installSource || !isPluginMarketInstallEntry(installSource)
     )) return invalid();
-    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
+    const petConsent = input.uiConsentVersion === 2 && !!this.deps.ui && ['install', 'install-file', 'install-share'].includes(kind);
+    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1 && !petConsent) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
     const projectRevision =
@@ -671,14 +692,13 @@ export class RemotePluginManagement {
         return unavailable();
       return result(previous.receipt);
     }
-    const installedApproval =
-      input.expectedInstalledApproval === undefined
-        ? undefined
-        : approval(input.expectedInstalledApproval);
+    const installedExpectation = input.expectedInstalledApproval === undefined
+      ? undefined : parseInstalledApproval(input.expectedInstalledApproval);
+    const installedApproval = installedExpectation?.approval;
     let ghost: InstalledGhost | undefined;
     if (target) {
       ghost = this.find(target);
-      if (installedApproval !== ghostInstallApprovalToken(ghost.approval)) return unavailable();
+      if (!installedExpectation || !approvalMatches(ghost, installedExpectation)) return unavailable();
     } else if (!agentUninstall && !['install', 'install-file', 'install-share'].includes(kind)) return invalid();
     const pluginId = kind === 'install' ? str(input.pluginId, 1024) : undefined;
     const releaseId = kind === 'install' ? str(input.expectedReleaseId, 1024) : undefined;
@@ -710,7 +730,7 @@ export class RemotePluginManagement {
     this.operations.set(id, op);
     const assertCurrent = () => {
       this.assertScope(op);
-      if (target && ghostInstallApprovalToken(this.find(target).approval) !== installedApproval)
+      if (target && (!installedExpectation || !approvalMatches(this.find(target), installedExpectation)))
         return unavailable();
     };
     const prompt: GhostInstallConsentPrompt = (facts) => {
@@ -731,7 +751,8 @@ export class RemotePluginManagement {
         };
       });
     };
-    prompt.uiCapabilityApproval = input.uiConsentVersion === 1;
+    prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
+    prompt.composerPetApproval = petConsent;
     const work = (async () => {
       try {
         assertCurrent();
@@ -850,7 +871,7 @@ export class RemotePluginManagement {
             }
             break;
           case 'uninstall':
-            await this.deps.uninstall(target!, installedApproval!, assertCurrent);
+            await this.deps.uninstall(target!, installedApproval!, assertCurrent, installedExpectation?.fingerprint);
             break;
         }
         op.receipt = { operationId: id, phase: 'succeeded' };

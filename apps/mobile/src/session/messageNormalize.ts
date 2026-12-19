@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -39,6 +40,7 @@ import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker
 import {
   answeredAsyncQuestionRequestId,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -77,7 +79,7 @@ import {
   buildOrcaDispatchCard,
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
-import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isMobileImPlatform, orcaAutoBridgeBatchCount } from '@/session/messageSourceLabels';
 import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
@@ -149,12 +151,15 @@ export interface NormalizedRemoteMessage {
   turnTotalTokens?: number;
   errorReason?: string;
   errorProviderId?: string;
+  actionRequired?: AcpActionRequiredDetails;
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   orcaCard?: OrcaCollabCard;
   agentSender?: MessageSender;
   askUserCard?: {
     requestId?: string;
     classification: AskUserCardClassification;
+    status: 'answered' | 'expired';
+    answerImageCount?: number;
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   botStartedTasks?: readonly MobileBotStartedTask[];
@@ -191,7 +196,9 @@ export interface NormalizedAutomationOrigin {
 }
 
 export interface NormalizedHookSource {
-  im: MobileImPlatform;
+  im: string;
+  platformName?: string;
+  senderName?: string;
   channelName?: string;
   userText: string;
   userTextContent: boolean;
@@ -434,15 +441,16 @@ export function normalizeRemoteMessages(
         readString(message.agentMeta?.errorProviderId)?.trim() ||
         undefined;
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
+      const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        describeAgentAuthError(rawText) ??
+        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
           rawText,
           c?.outputLimit,
           c?.reconnectHandoff,
-          errorProviderId ? { providerId: errorProviderId } : undefined,
+          { providerId: errorProviderId, actionRequired },
         );
       const errText = guidance ?? localizeUnclassifiedAgentError(rawText, options.sessionSource);
       result.push({
@@ -455,6 +463,7 @@ export function normalizeRemoteMessages(
         rawError: rawText,
         ...(errorReason ? { errorReason } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(actionRequired ? { actionRequired } : {}),
         ...(!guidance ? { errorSummaryKey: unclassifiedAgentErrorI18nKey(rawText, options.sessionSource) } : {}),
         align: 'agent',
         createdAt: message.createdAt,
@@ -619,7 +628,9 @@ export function normalizeRemoteMessages(
       });
       continue;
     }
-    const userContent = message.role === 'user' ? parseUserContent(message.content) : null;
+    const userContent = message.role === 'user'
+      ? parseUserContent(codexImportUserContentForDisplay(message.clientId, message.content))
+      : null;
     if (userContent && isSyntheticTriggerText(userContent.text)) {
       const handoffRecord = parseInputHandoffEndRecord(userContent.text);
       if (handoffRecord) {
@@ -998,6 +1009,9 @@ function normalizeAskUser(
     askUserCard: {
       ...(requestId ? { requestId } : {}),
       classification,
+      status: effectiveStatus,
+      ...(effectiveStatus === 'answered' && Array.isArray(content.images)
+        ? { answerImageCount: readImageAttachments(content.images).length } : {}),
     },
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,
@@ -1241,11 +1255,19 @@ function readPluginRelayHookSource(
   rawBody: string,
   pastedTextRanges: Array<{ start: number; end: number }> | undefined,
 ): { hookSource: NormalizedHookSource; body: string } | undefined {
-  const relay = readMessageSourcePlugin(message.agentMeta)?.relay;
-  if (!relay || !isMobileImPlatform(relay.platform)) return undefined;
+  const plugin = readMessageSourcePlugin(message.agentMeta);
+  const relay = plugin?.relay;
+  if (!relay) return undefined;
   const { text } = splitPluginMessage(rawBody, pastedTextRanges);
   return {
-    hookSource: { im: relay.platform, userText: text.slice(0, 20_000), userTextContent: true },
+    hookSource: {
+      im: relay.platform,
+      ...(plugin?.name ? { platformName: plugin.name } : {}),
+      ...(!relay.sender.isOwner ? { senderName: relay.sender.name } : {}),
+      ...(relay.chatName ? { channelName: relay.chatName } : {}),
+      userText: text.slice(0, 20_000),
+      userTextContent: true,
+    },
     body: text,
   };
 }

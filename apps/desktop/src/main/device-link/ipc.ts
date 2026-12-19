@@ -1,9 +1,12 @@
+import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
 import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePluginSettingsDirectory, answerRemotePluginSettingsModelPicker } from '../cindy-brain/remotePluginSettingsController.js';
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
+import { closeRemotePluginPreview, openRemotePluginPreview } from '../cindy-brain/remotePluginPreview.js';
+import { REMOTE_PLUGIN_PREVIEW_CLOSE, REMOTE_PLUGIN_PREVIEW_OPEN } from '../../shared/remotePluginPreview.js';
 import {
   decodeModelSpeedPayload,
   confirmRemoteSessionDeletion,
@@ -103,6 +106,7 @@ import {
   getUntrustedTransportDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
+  confirmMemberSettings,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
   setRemoteTerminalEnabled,
@@ -133,6 +137,7 @@ import {
   getDeviceLinkPeerLinks,
   captureRemoteControlTargetAccess,
   readDesktopWolPeerLinkIdentity,
+  requestRemoteControlConsent,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -232,7 +237,7 @@ export interface DeviceLinkIpcDeps {
   getState(): DeviceLinkState;
   getPeerLinks(): DeviceLinkPeerLinksSnapshot;
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
-  setEnabled(enabled: boolean): Promise<void>;
+  setEnabled(enabled: boolean): Promise<void | string>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
@@ -257,8 +262,8 @@ export interface DeviceLinkIpcDeps {
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   disconnectAll(): void;
-  revoke(deviceId: string): Promise<void>;
-  restore(deviceId: string): Promise<void>;
+  revoke(deviceId: string): Promise<void | string>;
+  restore(deviceId: string): Promise<void | string>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
   clearDeviceResponsiveness?(deviceId: string): void;
   broadcast(channel: string, payload: unknown): void;
@@ -341,7 +346,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     },
     rejoin: rejoinThisDevice,
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
-    openLink: (deviceId: string) => openRemoteLink(deviceId),
+    openLink: (deviceId: string) => openRemoteLink(deviceId, { explicit: true }),
     closeLink: closeRemoteLink,
     getCloseEpoch: getRemoteLinkCloseEpoch,
     replaceDeviceIdentity: () => replaceDeviceIdentityAndRestart(),
@@ -457,12 +462,12 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
 export async function handleSetEnabled(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
-): Promise<{ remoteControlEnabled: boolean }> {
+): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> {
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  await deps.setEnabled(enabled);
-  return { remoteControlEnabled: enabled };
+  const id = await deps.setEnabled(enabled);
+  return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
 export async function handleSetRemoteTerminalEnabled(
@@ -1106,23 +1111,23 @@ export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
 export async function handleRevoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.revoke(deviceId);
-  return { ok: true };
+  const id = await deps.revoke(deviceId);
+  return id ? { ok: false, pending: true, confirmationId: id } : { ok: true };
 }
 
 export async function handleRestore(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.restore(deviceId);
-  return { ok: true };
+  const id = await deps.restore(deviceId);
+  return id ? { ok: false, pending: true, confirmationId: id } : { ok: true };
 }
 
 export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
@@ -2229,7 +2234,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     }
     let navigated = false;
     const invalidate = () => { navigated = true; };
-    event.sender.on('did-start-navigation', invalidate);
+    const offNavigation = onWebContentsEvent(event.sender, 'did-start-navigation', invalidate);
     const current = () => {
       peerCurrent();
       assertTrustedAppRendererEvent(event);
@@ -2272,7 +2277,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       }, operationId);
     } finally {
       skillConfirmations.delete(event.sender.id);
-      event.sender.removeListener('did-start-navigation', invalidate);
+      offNavigation();
     }
   });
   ipcMain.handle('device-link:pick-plugin-package', async (event, raw: unknown) => {
@@ -2344,6 +2349,25 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       throwIpcError('PRECONDITION_FAILED', 'Remote plugin settings unavailable');
     }
   });
+  ipcMain.handle(REMOTE_PLUGIN_PREVIEW_OPEN, async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    requireDeviceLinkCapability();
+    const oauth = localOauthDeps(event);
+    try {
+      return await openRemotePluginPreview({
+        owner: oauth.owner,
+        assertTarget: oauth.assertTarget,
+        invoke: deps.invoke,
+        expiredPage: () => ({ title: t('chat.ghostPreview.remoteExpiredTitle'), body: t('chat.ghostPreview.remoteExpiredBody') }),
+      }, raw);
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Remote plugin preview unavailable');
+    }
+  });
+  ipcMain.handle(REMOTE_PLUGIN_PREVIEW_CLOSE, (event, url: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return closeRemotePluginPreview(requireString(url, 'url'));
+  });
   ipcMain.handle(REMOTE_PLUGIN_SETTINGS_CLOSE, (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
     closeRemotePluginSettings(event.sender, id);
@@ -2391,8 +2415,12 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       return handler(...args);
     };
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, () => handleGetState(deps));
-  ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown) => {
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown, id?: unknown) => {
     assertTrustedAppRendererEvent(e);
+    if (enabled === 'confirm-published') {
+      requireDeviceLinkCapability();
+      return confirmMemberSettings(id).then(status => ({ pending: Boolean(status) }));
+    }
     return gated(handleSetEnabled)(deps, enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {
@@ -2493,7 +2521,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const windowId = sender.id;
     if (destroyedAttached.has(windowId)) return;
     destroyedAttached.add(windowId);
-    sender.once('destroyed', () => {
+    onceWebContentsEvent(sender, 'destroyed', () => {
       destroyedAttached.delete(windowId);
       optionalReadProbeFence?.clearWindow(windowId);
       for (const { deviceId, topics } of recordWindowGone(windowId)) {
@@ -2580,11 +2608,13 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         },
       };
       const unsubscribe = onAppSessionInvalidated(cancel);
-      e.sender.on('destroyed', cancel);
       const onNavigation = (_event: unknown, _url: string, inPlace: boolean, isMainFrame: boolean) => {
         if (isMainFrame && !inPlace) cancel();
       };
-      e.sender.on('did-start-navigation', onNavigation);
+      const dispose = subscribeWebContentsEvents(e.sender,
+        ['destroyed', cancel],
+        ['did-start-navigation', onNavigation],
+      );
       return withSourceFileAccessRecovery({
         assertCurrent,
         signal: transfer.signal,
@@ -2602,8 +2632,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         },
       }, () => handleInvoke(guardedDeps, p.deviceId, p.channel, p.args, p.scheduling)).finally(() => {
         unsubscribe();
-        e.sender.removeListener('destroyed', cancel);
-        e.sender.removeListener('did-start-navigation', onNavigation);
+        dispose();
       });
     }
     return handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args, p.scheduling);
@@ -2801,4 +2830,21 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const p = (payload ?? {}) as { deviceId?: unknown; trusted?: unknown };
     return handleSetWolTrustedProxy(p.deviceId, p.trusted);
   });
+  ipcMain.handle(
+    DEVICE_LINK_INVOKE.REQUEST_REMOTE_CONTROL_CONSENT,
+    async (e, deviceId: unknown, purpose: unknown) => {
+      assertTrustedAppRendererEvent(e);
+      requireDeviceLinkCapability();
+      const targetDeviceId = requireString(deviceId, 'deviceId').trim();
+      const reason = requireString(purpose, 'purpose').trim();
+      if (!targetDeviceId || targetDeviceId.length > 200) {
+        throwIpcError('INVALID_PARAMS', 'deviceId is invalid');
+      }
+      if (!reason || reason.length > 500) {
+        throwIpcError('INVALID_PARAMS', 'purpose is invalid');
+      }
+      if (isAppSessionBoundaryPending()) return 'unavailable' as const;
+      return requestRemoteControlConsent(targetDeviceId, reason);
+    },
+  );
 }

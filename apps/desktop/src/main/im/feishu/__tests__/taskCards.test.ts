@@ -245,14 +245,33 @@ it('preserves only official permission failures from a matching card result', as
   }
 });
 
-it('reports a personal app permission hint only on a confirmed CardKit refusal', async () => {
+it('reports only the scopes returned on a confirmed CardKit or message send refusal', async () => {
   const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
-  for (const [state, missing, mapped] of [[{}, true, true], [{}, false, false], [{ entityId: 'entity' }, true, false]] as const) {
-    const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingCardWritePermission: missing });
+  for (const [state, missingPermissions] of [
+    [{}, ['cardkit:card:write']],
+    [{}, []],
+    [{ entityId: 'entity' }, ['im:message:send_as_bot']],
+  ] as const) {
+    const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingPermissions });
     const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error) }, { chatId: 'room' },
       state, req, async () => {}, () => {}, [], 1);
-    if (mapped) await expect(operation).rejects.toThrow('CARD_PERMISSION_MISSING_PERSONAL_APP');
-    else await expect(operation).rejects.toBe(error);
+    await expect(operation).rejects.toMatchObject({ message: 'CARD_PERMISSION_MISSING_PERSONAL_APP', permissions: missingPermissions });
+  }
+});
+
+it('uses the app that received the CardKit refusal and omits identity if the binding changes', async () => {
+  const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
+  const app = { appId: 'cli_0123456789abcdef', service: 'lark' as const };
+  const error = new FeishuApiError({ code: 99991672, msg: 'https://untrusted.example', missingPermissions: ['cardkit:card:write', 'im:chat:readonly'] });
+  for (const current of [app, { ...app, appId: 'cli_abcdef0123456789' }]) {
+    const linkApp = vi.fn().mockReturnValueOnce(app).mockReturnValue(current);
+    const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error), getCardSetupApp: linkApp },
+      { chatId: 'room' }, {}, req, async () => {}, () => {}, [], 1);
+    await expect(operation).rejects.toMatchObject({
+      message: 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+      appId: current === app ? app.appId : undefined,
+      service: current === app ? 'lark' : undefined,
+    });
   }
 });
 
@@ -337,66 +356,4 @@ it('retains the exact update for replay after an ambiguous official response', a
   await expect(operateTaskCard('task', run, { ...update, operationId: 'other' })).rejects.toThrow('CARD_OPERATION_PENDING');
   reason = undefined;
   await expect(operateTaskCard('task', run, update)).resolves.toMatchObject({ revision: 2 });
-});
-
-it('normalizes whitelisted session button URLs before CardKit validation and still rejects disallowed links', async () => {
-  const { im, send } = personalTransport();
-  let shareBaseUrl: () => string | null = () => 'https://share.cindy.com.cn';
-  Object.assign(im, { getShareBaseUrl: () => shareBaseUrl() });
-  const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId };
-  const detach = attachPersonalCards(im, undefined);
-  const run = async (withScope: boolean, input: CardInput) => {
-    const release = withScope ? beginChannelToolScope({ ...ctx, scope: { channel: 'feishu', im,
-      chatKind: 'direct', chatId: 'oc_target', laneUserId: 'ou_owner', threadId: '', triggerMessageId: 'message',
-      botId: 'app', respondent: 'ou_owner', requesterIsOwner: true, companion: false } }) : undefined;
-    try { return await runFeishuCard(input, ctx); }
-    finally { release?.(); }
-  };
-  try {
-    const created = await run(true, {
-      op: 'create',
-      operationId: 'session-link-button',
-      card: {
-        markdown: '查看 [任务](cindy://session/abc?device=mac-1)',
-        links: [{ label: '打开会话', url: 'cindy://session/abc?device=mac-1' }],
-      },
-    });
-    expect(created.revision).toBe(1);
-    expect(JSON.stringify(send.mock.calls[0]?.[0]?.data)).toContain(
-      'https://share.cindy.com.cn/open#session/abc?device=mac-1',
-    );
-
-    const updated = await run(false, {
-      op: 'update',
-      operationId: 'session-link-button-update',
-      cardId: created.cardId,
-      revision: 2,
-      card: {
-        links: [{ label: '定位消息', url: 'xdt-maker://session/abc?message=m1' }],
-      },
-    });
-    expect(updated.revision).toBe(2);
-    expect(JSON.stringify(send.mock.calls.at(-1)?.[0]?.data)).toContain(
-      'https://share.cindy.com.cn/open#session/abc?message=m1',
-    );
-
-    send.mockClear();
-    await expect(run(true, {
-      op: 'create',
-      operationId: 'disallowed-cindy-link',
-      card: { links: [{ label: '设置', url: 'cindy://settings/im-bot' }] },
-    })).rejects.toThrow('INVALID_CARD');
-    await expect(run(true, {
-      op: 'create',
-      operationId: 'disallowed-js-link',
-      card: { links: [{ label: '恶意', url: 'javascript:alert(1)' }] },
-    })).rejects.toThrow('INVALID_CARD');
-    shareBaseUrl = () => null;
-    await expect(run(true, {
-      op: 'create',
-      operationId: 'no-share-base-link',
-      card: { links: [{ label: '打开会话', url: 'cindy://session/abc' }] },
-    })).rejects.toThrow('INVALID_CARD');
-    expect(send).not.toHaveBeenCalled();
-  } finally { detach(); }
 });

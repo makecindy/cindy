@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
+import { findHostIpcEntry, hostIpcFingerprint, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { buildUserProvider } from '@cindy/model-providers';
+import * as schema from '../../../../desktop/src/main/localDb/schema.js';
+import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { setCustomProviders } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { createHostIpcRoute } from '../../ipc-route.mjs';
+import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
+import { hostOutbound } from '../../outbound.mjs';
+import { createProviderFetchSources } from './providerFetchSources.js';
+import { providerCustomFamily } from '../../assembly/provider-custom.js';
+import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
+import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
+import type { HostAssemblyContext } from '../../assembly/context.js';
+
+type CaptureDocument = Parameters<typeof createProviderFetchSources>[0]['document'];
+
+async function fixture(t: TestContext, writable = false, captureDocument?: CaptureDocument) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-fetch-')));
+  configureUserDataDir(root);
+  const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
+  const db = new Database(join(root, 'providers.db'));
+  if (writable) db.exec('CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, runtimes TEXT NOT NULL, '
+    + 'auth TEXT, sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');
+  else db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'owner');
+  const requests: IncomingMessage[] = [];
+  let handler = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url?.endsWith('/chat/completions')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
+    } else {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'model' }], content: [{ type: 'text', text: 'ok' }] }));
+    }
+  };
+  const server = createServer((req, res) => { requests.push(req); handler(req, res); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  setCustomProviders([buildUserProvider({ id: 'fixture', name: 'Fixture', auth: { method: 'apiKey' },
+    runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } } })]);
+  let owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {} };
+  const makeCaller = (abort = new AbortController()): HostIpcHandlerContext => ({
+    caller: 'local', callerDocument: 'fixture-doc', owner: { ...owner }, signal: abort.signal,
+    assertCallerAuthorized() { if (!state.authorized) throw Error('caller revoked'); },
+  });
+  db.exec('CREATE TABLE tokens (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const readToken = (id: string) =>
+    (db.prepare('SELECT value FROM tokens WHERE id=?').get(id) as { value: string } | undefined)?.value ?? null;
+  const sources = createProviderFetchSources({
+    authority: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => state.boundary, profileHoldGeneration: () => state.hold,
+      assertWritable() { if (state.held) throw Error('profile held'); } },
+    admission: () => lease,
+    document: captureDocument ?? (() => {
+      const identity = state.document;
+      return { identity, assertCurrent() { if (identity !== state.document) throw Error('document retired'); } };
+    }),
+    oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
+      return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
+    }, remove: () => assert.fail() },
+    readHeaders: () => ({ 'x-saved': 'yes' }), readKey: () => 'fixture-token',
+    outbound: (input, init, check) => hostOutbound.outboundFetch(input, init, () => { state.beforeDispatch(); check!(); }),
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    setCustomProviders([]);
+    clearCurrentDbClient(client);
+    db.close();
+    occupancy.release();
+    await rm(root, { recursive: true, force: true });
+  });
+  return { url, requests, sources, state, makeCaller, db,
+    respond(fn: typeof handler) { handler = fn; },
+    switchOwner() { owner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 }; },
+    release: () => occupancy.release(),
+    spec: { baseUrl: url, agent: 'codex' as const, authMethod: 'apiKey' as const, apiKey: 'fixture-token' } };
+}
+
+test('provider detection forwards Codex credentials and limits headers to authorized probes', async t => {
+  const f = await fixture(t);
+  const result = await f.sources.detect(f.makeCaller(), { ...f.spec, requestId: 'detect', headers: { 'X-Test': 'context' } });
+  assert.ok(result.catalog?.ok);
+  assert.ok(f.requests.some(r => r.url?.startsWith('/v1/models') && r.headers.authorization === 'Bearer fixture-token'));
+  assert.ok(f.requests.some(r => r.url === '/v1/model/info' && r.headers['x-test'] === 'context'));
+  assert.ok(f.requests.some(r => r.url === '/lmstudio-greeting' && !r.headers.authorization));
+});
+
+test('saved listings use the saved endpoint and consume a receipt only for the original SQLite revision', async t => {
+  const f = await fixture(t);
+  const list = () => f.sources.modelsFetch(f.makeCaller(), { ...f.spec, baseUrl: f.url + '/bad', savedProviderId: 'fixture' });
+  const old = (await list()).listingReceipt;
+  assert.ok(old);
+  assert.ok(f.requests.every(r => !r.url?.includes('/bad') && r.headers['x-saved'] === 'yes'));
+  f.db.prepare("UPDATE custom_providers SET name='replacement'").run();
+  assert.throws(() => f.sources.consumeListingReceipt(f.makeCaller(), old, 'fixture', 'codex'));
+  const fresh = (await list()).listingReceipt!;
+  f.sources.consumeListingReceipt(f.makeCaller(), fresh, 'fixture', 'codex');
+  assert.throws(() => f.sources.consumeListingReceipt(f.makeCaller(), fresh, 'fixture', 'codex'));
+});
+
+test('connection checks exercise compatible wire protocols and refuse SDK-owned transports before sending', async t => {
+  const f = await fixture(t);
+  for (const wireProtocol of ['openai-chat', 'anthropic-messages', 'openai-responses', 'google-generative-ai'] as const) {
+    const count = f.requests.length;
+    const result = await f.sources.testConnection(f.makeCaller(), { kind: 'adhoc', spec: { ...f.spec, modelId: 'model', wireProtocol } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(f.requests.length, count + 1);
+    assert.equal(f.requests[count]!.method, 'POST');
+  }
+  for (const api of ['google-vertex', 'bedrock-converse-stream'] as const) {
+    const count = f.requests.length;
+    await assert.rejects(f.sources.testConnection(f.makeCaller(), { kind: 'adhoc', spec: { ...f.spec, modelId: 'model', api } }), /native SDK/);
+    setCustomProviders([buildUserProvider({ id: 'fixture', name: 'Native', auth: { method: 'oauth',
+      oauth: { authorizeUrl: f.url + '/authorize', tokenUrl: f.url + '/token', clientId: 'test', scopes: 'models' } },
+      runtimes: { pi: { baseUrl: f.url, models: [{ id: 'model', name: 'Model', piApi: api }] } } })]);
+    f.db.prepare('INSERT OR REPLACE INTO tokens VALUES (?,?)').run('fixture',
+      JSON.stringify({ access_token: 'expired', expires_at: 1, refresh_token: 'fixture-refresh' }));
+    await assert.rejects(f.sources.testConnection(f.makeCaller(), { kind: 'saved', providerId: 'fixture', agent: 'pi' }), /native SDK/);
+    assert.equal(f.requests.length, count);
+  }
+});
+
+test('only the current listing can be delivered and cancellation cannot take the successor result', async t => {
+  const f = await fixture(t);
+  const first = Promise.withResolvers<void>();
+  let n = 0;
+  f.respond((_req, res) => {
+    if (++n === 1 || n === 3) { (n === 1 ? first : third).resolve(); return; }
+    res.setHeader('content-type', 'application/json');
+    res.end('{"data":[{"id":"next"}]}');
+  });
+  const third = Promise.withResolvers<void>();
+  const listing = f.sources.modelsFetch(f.makeCaller(), f.spec);
+  await first.promise;
+  const rejected = assert.rejects(listing);
+  const successor = await f.sources.modelsFetch(f.makeCaller(), f.spec);
+  await rejected;
+  assert.equal(successor.models?.[0]?.id, 'next');
+  const input = { kind: 'adhoc' as const, spec: { ...f.spec, modelId: 'model' }, requestId: 'old' };
+  const pending = f.sources.testConnection(f.makeCaller(), input);
+  await third.promise;
+  const cancelled = assert.rejects(pending);
+  await f.sources.testConnection(f.makeCaller(), { kind: 'cancel', requestId: 'old' });
+  await cancelled;
+  assert.equal((await f.sources.testConnection(f.makeCaller(), { ...input, requestId: 'new' })).ok, true);
+  assert.equal(n, 4);
+});
+
+test('dispatch rechecks hold and delivery keeps only the original account, lease, document and caller', async t => {
+  const f = await fixture(t);
+  f.state.beforeDispatch = () => { f.state.hold++; };
+  await assert.rejects(f.sources.modelsFetch(f.makeCaller(), f.spec));
+  assert.equal(f.requests.length, 0);
+  f.state.beforeDispatch = () => {};
+  for (const phase of ['hold', 'abort', 'document', 'caller', 'account', 'lease']) {
+    const abort = new AbortController();
+    const call = f.makeCaller(abort);
+    f.state.held = false;
+    f.state.authorized = true;
+    f.respond((_req, res) => {
+      if (phase === 'hold') { f.state.hold++; f.state.held = true; }
+      if (phase === 'abort') abort.abort();
+      if (phase === 'document') f.state.document = {};
+      if (phase === 'caller') f.state.authorized = false;
+      if (phase === 'account') f.switchOwner();
+      if (phase === 'lease') f.release();
+      res.setHeader('content-type', 'application/json');
+      res.end('{"data":[{"id":"model"}]}');
+    });
+    const result = f.sources.modelsFetch(call, f.spec);
+    if (phase === 'hold') assert.equal((await result).ok, true);
+    else await assert.rejects(result, phase);
+  }
+  assert.equal(f.requests.length, 6);
+});
+
+test('saved OAuth model discovery refreshes through the guarded transport and preserves a replacement login', async t => {
+  const f = await fixture(t);
+  const original = JSON.stringify({ access_token: 'old', expires_at: 1, refresh_token: 'refresh' });
+  f.db.prepare('INSERT INTO tokens VALUES (?,?)').run('fixture', original);
+  setCustomProviders([buildUserProvider({ id: 'fixture', name: 'Fixture', auth: { method: 'oauth',
+    oauth: { authorizeUrl: f.url + '/authorize', tokenUrl: f.url + '/token', clientId: 'test', scopes: 'models' } },
+    runtimes: { codex: { baseUrl: f.url, models: [{ id: 'model', name: 'Model' }] } } })]);
+  let replace = false;
+  f.respond((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/token') {
+      if (replace) f.db.prepare("UPDATE tokens SET value='replacement'").run();
+      res.end(JSON.stringify({ access_token: 'renewed', expires_in: 3600 }));
+    } else {
+      assert.equal(req.headers.authorization, 'Bearer renewed');
+      res.end('{"data":[{"id":"model"}]}');
+    }
+  });
+  const list = () => f.sources.modelsFetch(f.makeCaller(), { ...f.spec, savedProviderId: 'fixture', authMethod: 'oauth' });
+  assert.ok((await list()).listingReceipt);
+  assert.deepEqual(f.requests.map(r => r.method), ['POST', 'GET']);
+  f.db.prepare('UPDATE tokens SET value=?').run(original);
+  replace = true;
+  await assert.rejects(list());
+  assert.deepEqual(f.requests.map(r => r.method), ['POST', 'GET', 'POST']);
+  assert.deepEqual(f.db.prepare('SELECT value FROM tokens').get(), { value: 'replacement' });
+});
+
+async function refreshFixture(t: TestContext, captureDocument?: CaptureDocument) {
+  const fixtureState = await fixture(t, true, captureDocument);
+  const { sources, url } = fixtureState;
+  const initial = { id: 'fixture', name: 'Fixture', runtimes: { codex: { baseUrl: url, models: [{ id: 'manual', name: 'Manual' }] } } };
+  await createCustomProvider(initial);
+  const handlers = providerCustomFamily.bind({
+    providerDocument: () => ({ diagnostics: sources }),
+    assertWritable() {},
+    providerCustom: {
+      providerSettingsQueues: createProviderSettingsQueues(),
+      providerCustom: {
+        getConfig: () => ({
+          customProviderHeaders: { splitCustomProviderHeaders: (config: unknown) => ({ config, headers: {} }) },
+          publicViewsReadOnly: () => [], list: async () => [],
+          mutationSecrets: { readHeaders: () => null, readKey: () => null },
+        }),
+        codexHostChange: () => ({
+          listBusyLocalSessionIds: () => ['busy'],
+          prepare: async () => ({ async finalize() {}, cancel() {} }),
+        }),
+        hasProviderGroup: () => false,
+      },
+      withAvailabilityPolicyMutation: async (_id: string, run: () => unknown) => run(),
+      broadcastProviderChanged() {}, broadcastReferenceModelPricingChanged() {},
+      isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0,
+    },
+  } as unknown as HostAssemblyContext);
+  const update = handlers['maker:provider:custom:update'];
+  return { ...fixtureState, update, initial, read: () => getCustomProvider('fixture') };
+}
+
+test('persists a Host listing only for the document that discovered the models', async t => {
+  const { sources, makeCaller, spec, update, initial, read, respond } = await refreshFixture(t, caller => {
+    const identity = getHostDocumentLifetime(caller);
+    return { identity, assertCurrent: () => identity.throwIfAborted() };
+  });
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const updateEntry = findHostIpcEntry('maker:provider:custom:update')!;
+  const owner = makeCaller().owner;
+  const connection = new AbortController();
+  t.after(() => connection.abort());
+  const stream = {
+    id: 'fixture-stream', signal: connection.signal,
+    registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }),
+  };
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry, updateEntry], readOwnerStamp: () => owner, assertWritable() {},
+    bindings: {
+      [fetchEntry.channel]: ([input], caller) => sources.modelsFetch(caller, input as typeof spec),
+      [updateEntry.channel]: update,
+    },
+  });
+  const call = (document: string, channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => connection.signal.throwIfAborted(),
+    headers: { 'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': document,
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!) },
+    body: { ...body, owner },
+  });
+  const open = async (document: string) => {
+    const reply = await call(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+    assert.equal(reply.status, 200);
+    return reply.body.result;
+  };
+  const document = 'provider-settings';
+  const ticket = await open(document);
+  const otherDocument = 'other-settings';
+  const otherTicket = await open(otherDocument);
+  const list = async () => {
+    const reply = await call(document, fetchEntry.channel, {
+      args: [{ ...spec, savedProviderId: initial.id }], documentTicket: ticket,
+    });
+    assert.equal(reply.status, 200);
+    const result = reply.body.result as Awaited<ReturnType<typeof sources.modelsFetch>>;
+    assert.ok(result.listingReceipt);
+    return result.listingReceipt;
+  };
+  const save = (args: unknown[]) => call(document, updateEntry.channel, { args, documentTicket: ticket });
+  assert.deepEqual((await call(document, updateEntry.channel, {
+    args: [{ ...initial, name: 'Renamed' }, {}, { listingReceipts: {} }],
+  })).body, { ok: true, result: { ok: true } });
+  assert.equal((await read())?.name, 'Renamed');
+
+  respond((_req, res) => res.end(JSON.stringify({ data: [{ id: 'upstream' }] })));
+  const config = structuredClone({ ...initial, name: 'Renamed' });
+  const models = [...config.runtimes.codex.models, { id: 'upstream', name: 'Upstream', discoveredMetadata: {}, listedUpstream: true }];
+  config.runtimes.codex.models = models;
+  const args = [config, {}, { listingReceipts: { codex: await list() } }];
+  assert.equal((await call(document, updateEntry.channel, { args })).status, 403);
+  assert.equal((await call(otherDocument, updateEntry.channel, { args, documentTicket: otherTicket })).status, 409);
+  assert.deepEqual((await save(args)).body, { ok: true, result: { ok: true } });
+  assert.deepEqual((await read())?.runtimes.codex?.models.filter(model => model.listedUpstream).map(model => model.id), ['upstream']);
+  assert.equal((await save(args)).status, 409);
+  for (const missing of [true, false]) {
+    const id = missing ? 'replacement' : 'upstream';
+    respond((_req, res) => res.end(JSON.stringify({ data: [{ id }] })));
+    const refreshed = structuredClone(config);
+    refreshed.runtimes.codex.models = models.map(model => model.id === 'upstream' && missing
+      ? { ...model, missingUpstream: true } : model);
+    assert.deepEqual((await save([refreshed, {}, { listingReceipts: { codex: await list() } }])).body,
+      { ok: true, result: { ok: true } });
+    const stored = (await read())?.runtimes.codex?.models;
+    assert.deepEqual(stored?.map(model => model.id), ['manual', 'upstream']);
+    assert.deepEqual(stored?.filter(model => model.missingUpstream).map(model => model.id), missing ? ['upstream'] : []);
+  }
+});
+
+test('a newer listing supersedes an older response before the settings write', async t => {
+  const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
+  const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+  const older = await list();
+  const newer = await list();
+  assert.ok(older.listingReceipt && newer.listingReceipt);
+  const save = (receipt: string) => update([initial, {}, { listingReceipts: { codex: receipt } }], makeCaller());
+  const before = await read();
+  await assert.rejects(async () => save(older.listingReceipt!));
+  assert.deepEqual(await read(), before);
+  await save(newer.listingReceipt);
+});
+
+test('a pending Codex reload confirmation permits one confirmed save with the same listing', async t => {
+  const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
+  const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+  assert.ok(result.listingReceipt);
+  const config = structuredClone(initial);
+  Object.assign(config.runtimes.codex, { supportsImageGeneration: true, wireProtocol: 'openai-responses' });
+  const options = { source: 'manual-settings', listingReceipts: { codex: result.listingReceipt } };
+  const before = await read();
+  assert.deepEqual(await update([config, {}, options], makeCaller()), {
+    ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1,
+  });
+  assert.deepEqual(await read(), before);
+  const confirm = async () => update([config, {}, { ...options, codexImageGenerationRestartPolicy: 'interrupt' }], makeCaller());
+  await confirm();
+  assert.equal((await read())?.runtimes.codex?.supportsImageGeneration, true);
+  await assert.rejects(confirm);
+});

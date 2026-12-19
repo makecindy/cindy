@@ -52,14 +52,14 @@ export async function writeFetchIdentity(
 }
 
 export async function readFetchIdentity(
-  repoDir: string,
+  repoDir: string, expectedRevision?: string,
 ): Promise<{ repository: string | null; sourceId: string | null; keyId: string | null } | null> {
   const read = await readPrivateFile(recordPath(repoDir));
   if (typeof read === 'string') return null;
   try {
     const value = JSON.parse(read.text) as Record<string, unknown>;
     if (!value || typeof value !== 'object' || value.version !== FETCH_IDENTITY_VERSION) return null;
-    if (typeof value.revision !== 'string' || !value.revision) return null;
+    if (typeof value.revision !== 'string' || !value.revision || (expectedRevision && value.revision !== expectedRevision)) return null;
     const repository = typeof value.repository === 'string' && value.repository.length <= 256 &&
       PLUGIN_MARKET_SOURCE_REPOSITORY_PATTERN.test(value.repository) ? value.repository : null;
     const keyId = typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) ? value.keyId : null;

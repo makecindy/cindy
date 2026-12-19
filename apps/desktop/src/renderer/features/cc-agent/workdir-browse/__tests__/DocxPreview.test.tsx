@@ -7,7 +7,11 @@ vi.mock('@/lib/docxPreview', async (load) => ({
   ...(await load<typeof import('@/lib/docxPreview')>()),
   parseDocxDocument: parse,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+import { DocxPreviewCapacityError } from '@/lib/docxPreview';
 import { DocxPreview } from '../DocxPreview';
 
 afterEach(() => {
@@ -48,5 +52,30 @@ describe('DocxPreview', () => {
     parse.mockResolvedValueOnce({ html: '<p>Recovered document</p>', size: 20 });
     fireEvent.click(screen.getByRole('button', { name: 'attachmentPreview.retry' }));
     expect(await screen.findByText('Recovered document')).toBeTruthy();
+  });
+
+  it('reports parser capacity failures as oversize instead of a retryable read error', async () => {
+    parse.mockRejectedValueOnce(new DocxPreviewCapacityError());
+    render(<DocxPreview filePath="/dense.docx" size={20} mtimeMs={1} />);
+    expect(await screen.findByText('chat.textLightbox.oversizeBody')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps system open actions for cached remote copies when preview fails or is oversize', async () => {
+    parse.mockRejectedValueOnce(new DocxPreviewCapacityError());
+    render(
+      <DocxPreview
+        filePath="/cache/copy.docx"
+        size={20}
+        mtimeMs={1}
+        workdir="/remote/work"
+        relPath="copy.docx"
+        remote
+        localCopyPath="/cache/copy.docx"
+      />,
+    );
+    expect(await screen.findByText('ccAgent.workdirBrowse.unrenderable.cachedLocally')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'ccAgent.workdirBrowse.unrenderable.openInSystem' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'ccAgent.workdirBrowse.unrenderable.revealFolder' })).toBeTruthy();
   });
 });

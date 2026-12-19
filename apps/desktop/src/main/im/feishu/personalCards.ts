@@ -1,4 +1,4 @@
-import { submitScheduledCard } from './scheduledCardTurn.js';
+import { activeScheduledCardDelivery, submitScheduledCard } from './scheduledCardTurn.js';
 import { personalScheduleChannel } from './scheduledPersonal.js';
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
 import { decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
@@ -28,7 +28,7 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
     const card = renderFeishuCard(row.card, row.cardId, row.revision, false, row.submissions.filter(s => s.once).map(s => s.action),
-      { text: '已提交', i18n: { en_us: 'Submitted' } }, im.getShareBaseUrl?.() ?? null);
+      { text: '已提交', i18n: { en_us: 'Submitted' } });
     await im.callApi({ method: 'PUT', path: '/open-apis/cardkit/v1/cards/' + encodeURIComponent(row.entityId!), data: {
       card: { type: 'card_json', data: JSON.stringify(card) }, ...row.statusPatch,
     } });
@@ -87,7 +87,7 @@ export function scheduledPersonalChannel(sessionId: string) {
     generation ??= bindingId(im, binding.id, true);
     if (!generation) throw new Error('CARD_CONNECTION_UNAVAILABLE');
     return personalScheduleChannel(im, { channel: 'personal', scopeId, respondent, ownerOpenId: respondent,
-      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent);
+      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent, sessionId);
   };
 }
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
@@ -105,6 +105,12 @@ export async function sendPersonalCardReply(row: CardRecord, text: string, clien
         uuid: createHash('sha256').update(clientId + '/' + part++).digest('hex').slice(0, 32) } });
   }
 }
+export function hasScheduledCardDelivery(session: FeishuBotHostSession): boolean {
+  if (!session.sessionId || !session.sessionInstanceId) return false;
+  const instance = readImRuntimePorts().maker().getSession(session.sessionId);
+  return !!instance && instance.instanceId === session.sessionInstanceId && !!activeScheduledCardDelivery(instance);
+}
+
 export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
   const instance = readImRuntimePorts().maker().getSession(session.sessionId);
@@ -123,7 +129,10 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
   };
   live();
   if (!scope) {
-    if (input.op === 'create') throw new Error('CARD_SCOPE_UNAVAILABLE');
+    if (input.op === 'create') {
+      const cause = instance?.getCurrentTurnOrigin?.()?.kind === 'scheduler' ? 'NO_SCHEDULED_FEISHU_TARGET' : undefined;
+      throw new Error('CARD_SCOPE_UNAVAILABLE', { cause });
+    }
     const row = await readOwnedTaskCard(session.sessionId, input.cardId ?? '');
     live();
     if (row.route.channel === 'official') {
@@ -140,7 +149,6 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
           bindingId(im, c.id) !== row.route.bindingId) throw new Error('CARD_ROUTE_CHANGED');
     };
     return operateTaskCard(session.sessionId, { route: row.route, requestId: row.requestId, assertCurrent: check,
-      shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
       apply: (state, req, save) => applyCardKit(im, { chatId: row.chatId! }, state, req, save, check,
         state.submissions.filter(s => s.once).map(s => s.action), state.sequence) }, input);
   }
@@ -160,7 +168,6 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
   const route = { channel: 'personal' as const, scopeId, respondent, ownerOpenId: ownerId, bindingId: grant,
     companion, group: scope.chatKind === 'group', conversation: scope.laneUserId };
   return operateTaskCard(session.sessionId, { route, requestId: scope.inputClientId ?? session.sessionId, assertCurrent,
-    shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
     groupMemberOpenId: scope.chatKind === 'group' && !scope.requesterIsOwner ? respondent : undefined,
     apply: (state, req, save) => applyCardKit(im, { chatId: scope.chatId,
       ...(scope.threadId ? { replyTo: scope.triggerMessageId, thread: true } : {}) },

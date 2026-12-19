@@ -1,3 +1,4 @@
+import type { MarketRouteChange } from '../plugin-market/ledger.js';
 import { navIconMotion } from './navIconStatic.js';
 import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
 import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
@@ -126,6 +127,8 @@ import {
   collectRootInstallCensusCandidates,
   PluginInstanceRegistryService,
 } from './pluginInstanceRegistryService.js';
+import { LedgerBusy } from '../plugin-market/ledgerWriteLock.js';
+import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import {
   assertManagedPluginParentSync,
   type ApprovedPluginSkillSnapshot,
@@ -140,12 +143,13 @@ import {
   GhostInstallReceiptStore,
   hashApprovedSkillContent,
   isValidGhostSourceStateArchiveId,
+  matchesUninstallApproval,
   readLegacyInstallTrust,
   type GhostInstallReceipt,
   type GhostInstallReceiptReadResult,
   type GhostPendingMutation,
 } from './ghostInstallReceipt.js';
-import { parseInstalledGhostManifest } from '../installedGhostManifest.js';
+import { parseInstalledGhostManifest, readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import { pluginDeclaresCapability, type PluginTaskCapability } from './taskCapability.js';
 import {
@@ -280,10 +284,17 @@ export interface GhostManagerLogger {
   error?(message: string, meta?: Record<string, unknown>): void;
 }
 
+function declaredReceiptManifest(receipt: GhostInstallReceipt): GhostManifest {
+  return receipt.declaredDownloadHosts
+    ? { ...receipt.manifest, network: { ...receipt.manifest.network, hosts: receipt.declaredDownloadHosts } }
+    : receipt.manifest;
+}
+
 export interface ApprovedGhostInstallEvidence {
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
   packageSha256: string | null;
   approvedManifest: GhostManifest;
+  declaredDownloadHosts?: readonly string[];
   legacyMigrated: boolean;
 }
 
@@ -432,7 +443,7 @@ export type UninstallResult = { ok: true } | { rejection: UninstallRejection };
 export interface GhostUninstallOptions {
   notify?: boolean;
   assertCurrent?: () => void;
-  confirmedPackage?: { approval: string; assertCurrent(): void };
+  confirmedPackage?: { approval: string; fingerprint?: string; assertCurrent(): void };
   cleanupPrivateState?: true;
   recordBuiltinTombstone?: boolean;
 }
@@ -626,6 +637,7 @@ export interface GhostExclusiveMutation {
     sourceDir: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -633,7 +645,7 @@ export interface GhostExclusiveMutation {
   approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean>;
   removeInstallApproval(id: string): Promise<boolean>;
   uninstall(id: string, options?: GhostUninstallOptions): Promise<UninstallResult>;
@@ -689,6 +701,7 @@ export class GhostManager {
     contentRoot: string;
     stateRoot: string;
   } | null = null;
+  private readonly contendedUninstalls = new Map<string, string>();
   private readonly untrustedApprovals = new Set<string>();
   private readonly recoveryBlockedApprovalNamespaces = new Set<string>();
   private readonly pendingRecoverySideEffects = new Set<Promise<void>>();
@@ -763,6 +776,31 @@ export class GhostManager {
         await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
       }
     }
+  }
+
+  private archiveHandlers?: {
+    captureArchiveAdmission(): () => void;
+    settleMarketReplacement(relId: string, change: MarketRouteChange, revision: string, check: () => void): void;
+    onArchiveSourceState(from: string, to: string, check?: () => void): Promise<void>;
+    onCommittedSourceArchive(id: string, check?: () => void): Promise<void>;
+  };
+  configureSourceArchive(handlers: NonNullable<GhostManager['archiveHandlers']>) {
+    this.archiveHandlers = handlers;
+  }
+  private settleMarketReplacement(id: string, change: MarketRouteChange, receipt: GhostInstallReceipt, check?: () => void) {
+    if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+    if (change.next) {
+      const snapshot = readInstalledGhostManifestSnapshot(this.contentPath(id), MAX_GHOST_MANIFEST_BYTES);
+      if (!snapshot.ok || snapshot.snapshot.rawManifestSha256 !== change.next.rawManifestSha256 ||
+          change.next.version !== receipt.manifest.version) throw new Error('Market receipt or manifest changed');
+    }
+    this.archiveHandlers.settleMarketReplacement(id, change, receipt.revision, check ?? this.archiveHandlers.captureArchiveAdmission());
+  }
+  private moveSourceState(from: string, to: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onArchiveSourceState(from, to, check) : this.options.onArchiveSourceState!(from, to);
+  }
+  private settleSourceArchive(id: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onCommittedSourceArchive(id, check) : this.options.onCommittedSourceArchive?.(id);
   }
 
   constructor(private readonly options: GhostManagerOptions) {
@@ -1058,6 +1096,12 @@ export class GhostManager {
       }
     }
     return { kind: 'ok', instanceKey, relId };
+  }
+
+  plannedForgeInstanceKey(ghostId: string, namespace: string | null): string | null {
+    this.ensureCurrentOwnerContextSync();
+    const placement = this.planInstancePlacement(this.syncInstanceRegistry(), ghostId, namespace, 'agent-forge');
+    return placement.kind === 'ok' ? placement.instanceKey : null;
   }
 
   bareLibraryOffer(ghostId: string, namespace: string | null): 'available' | 'in-use' | 'unavailable' {
@@ -1527,36 +1571,77 @@ export class GhostManager {
       if (marker.kind === 'update' && marker.simulatorPreviousRelId) {
         this.untrustedApprovals.add(this.isolationKey(marker.simulatorPreviousRelId));
       }
+      if (marker.kind !== 'uninstall' && marker.marketRouteChange && !this.archiveHandlers) {
+        recoveryHeuristicsBlocked = true;
+        continue;
+      }
       try {
         if (marker.kind === 'uninstall') {
+          using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
+          if (JSON.stringify(markerResult) !== JSON.stringify(this.receiptStore.readPendingMutationSync(id))) {
+            this.contendedUninstalls.set(this.isolationKey(id), id);
+            continue;
+          }
           const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
           const packageDir = trashDir || finalDir;
           const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
+          const current = this.receiptStore.readForRecovery(id, undefined, true);
+          const isLegacyJournal = marker.approval === undefined;
           const removePackage = () => {
-            if (this.recoveryEntryKind(packageDir) === 'directory') fs.rmSync(packageDir, { recursive: true, force: true });
+            const target = isLegacyJournal ? trashDir : packageDir;
+            if (target && this.recoveryEntryKind(target) === 'directory') {
+              fs.rmSync(target, { recursive: true, force: true });
+            }
           };
-          if (replacementPresent()) {
+          if (isLegacyJournal ? this.recoveryEntryKind(finalDir) !== 'missing' || current.state !== 'missing' :
+              !matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) {
+            blockedMutationIds.add(id);
+            this.contendedUninstalls.set(this.isolationKey(id), id);
+            continue;
+          }
+          if (replacementPresent() && !isLegacyJournal) {
             removePackage();
             this.receiptStore.clearPendingMutationSync(id);
+            this.contendedUninstalls.delete(this.isolationKey(id));
             this.untrustedApprovals.delete(this.isolationKey(id));
             continue;
           }
-          const fromPart = this.prepareInterruptedUninstall(id, marker);
-          this.receiptStore.removeSync(id);
-          if (fromPart !== undefined) {
+          const revokeCorrupt = current.state === 'invalid';
+          const fromPart = revokeCorrupt ? undefined : this.prepareInterruptedUninstall(id, marker);
+          if (current.state === 'approved') this.receiptStore.removeSync(id);
+          if (revokeCorrupt || fromPart !== undefined) {
             const recoveryKey = this.isolationKey(id);
             if (!this.pendingMutationRecoveries.has(recoveryKey)) {
               const recoveryOwner = this.currentOwnerContextKey();
               this.pendingMutationRecoveries.add(recoveryKey);
-              const recovery = this.runExclusiveMutation(async () => {
+              const recovery = this.runExclusiveMutation(() => this.withInstallApprovalLock(id, async () => {
                 if (this.currentOwnerContextKey() !== recoveryOwner ||
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
-                const assertNoReplacement = () => {
-                  if (replacementPresent()) throw new Error('plugin installation replaced during uninstall recovery');
+                const assertPackage = () => {
+                  if (replacementPresent() ||
+                      (isLegacyJournal && this.recoveryEntryKind(finalDir) !== 'missing')) {
+                    throw new Error('plugin installation replaced during uninstall recovery');
+                  }
                 };
-                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart, assertNoReplacement);
+                assertPackage();
+                let recoveryPart = fromPart;
+                if (revokeCorrupt) {
+                  if (!matchesUninstallApproval(this.receiptStore.readForRecovery(id, undefined, true),
+                    marker.approval, marker.approvalFingerprint)) throw new Error('uninstall approval changed');
+                  recoveryPart = this.prepareInterruptedUninstall(id, marker);
+                  await this.receiptStore.remove(id, marker.approval, marker.approvalFingerprint);
+                }
+                const assertNoReplacement = () => {
+                  assertPackage();
+                  if (this.receiptStore.readForRecovery(id, undefined, true).state !== 'missing') {
+                    throw new Error('uninstall approval changed');
+                  }
+                };
+                assertNoReplacement();
+                const cleanupComplete = recoveryPart === undefined ||
+                  await this.cleanupUninstallSourceState(id, recoveryPart, assertNoReplacement);
                 assertNoReplacement();
                 removePackage();
                 if (!cleanupComplete) {
@@ -1564,7 +1649,7 @@ export class GhostManager {
                   return;
                 }
                 this.completeInterruptedUninstall(id);
-              }).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
+              })).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
                 id, error: error instanceof Error ? error.message : String(error),
               }));
               this.pendingRecoverySideEffects.add(recovery);
@@ -1591,6 +1676,12 @@ export class GhostManager {
             );
             continue;
           }
+          if (marker.marketRouteChange) {
+            if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+            this.archiveHandlers.captureArchiveAdmission()();
+            if (approval.state === 'approved' && approval.receipt.revision === marker.receiptRevision &&
+                approval.receipt.packageSha256 !== marker.packageSha256) throw new Error('Market receipt digest changed');
+          }
           if (marker.kind === 'install') {
             const finalKind = this.recoveryEntryKind(finalDir);
             const receiptCommitted =
@@ -1602,6 +1693,7 @@ export class GhostManager {
             if (receiptCommitted && finalKind !== 'directory') {
               throw new Error('committed install receipt has no published directory');
             }
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (committed && marker.clearBuiltinTombstone) {
               if (!this.options.clearBuiltinTombstone) {
                 throw new Error('builtin install recovery has no tombstone clearer');
@@ -1625,6 +1717,7 @@ export class GhostManager {
                   (marker.oldPackageSha256 !== undefined
                     ? marker.oldPackageSha256 !== marker.packageSha256
                     : marker.phase === 'published'));
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (marker.simulatorPreviousRelId) {
               const previousId = marker.simulatorPreviousRelId;
               const previousDir = this.contentPath(previousId);
@@ -1659,7 +1752,7 @@ export class GhostManager {
               continue;
             }
             if (marker.sourceStateArchiveId !== undefined) {
-              if (!this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
+              if (!this.archiveHandlers && !this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
               if (backupKind !== 'directory' && backupKind !== 'missing') {
                 throw new Error('managed update backup is not a real directory');
               }
@@ -1679,10 +1772,12 @@ export class GhostManager {
                 const recoveryOwner = this.currentOwnerContextKey();
                 const fromPart = this.storageKeyForContent(id);
                 const archivePart = marker.sourceStateArchiveId;
+                const admission = this.archiveHandlers?.captureArchiveAdmission();
                 this.pendingMutationRecoveries.add(recoveryKey);
                 const recovery = this.runExclusiveMutation(async () => {
                   let expectedMarker = marker;
                   const assertRecoveryCurrent = () => {
+                    admission?.();
                     if (this.currentOwnerContextKey() !== recoveryOwner) {
                       throw new Error('source archive recovery owner changed');
                     }
@@ -1695,13 +1790,13 @@ export class GhostManager {
                     }
                   };
                   assertRecoveryCurrent();
-                  await this.options.onArchiveSourceState!(
-                    committed ? fromPart : archivePart, committed ? archivePart : fromPart,
+                  await this.moveSourceState(
+                    committed ? fromPart : archivePart, committed ? archivePart : fromPart, assertRecoveryCurrent,
                   );
                   assertRecoveryCurrent();
                   if (committed) {
-                    if (this.options.onCommittedSourceArchive) {
-                      await this.options.onCommittedSourceArchive(archivePart);
+                    if (this.archiveHandlers || this.options.onCommittedSourceArchive) {
+                      await this.settleSourceArchive(archivePart, assertRecoveryCurrent);
                       assertRecoveryCurrent();
                     }
                     if (this.recoveryEntryKind(backupPath) === 'directory') {
@@ -1774,6 +1869,7 @@ export class GhostManager {
         this.receiptStore.clearPendingMutationSync(id);
         this.untrustedApprovals.delete(this.isolationKey(id));
       } catch (err) {
+        if (marker.kind === 'uninstall' && err instanceof LedgerBusy) this.contendedUninstalls.set(this.isolationKey(id), id);
         blockedMutationIds.add(id);
         recoveryHeuristicsBlocked = true;
         (this.options.log?.error ?? this.options.log?.warn)?.call(
@@ -1788,6 +1884,25 @@ export class GhostManager {
       }
     }
 
+    for (const [key, id] of this.contendedUninstalls) {
+      if (key !== this.isolationKey(id) || pendingScan.blocked) continue;
+      try {
+        using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
+        if (!this.isRealDirChildRel(id)) continue;
+        const journal = this.receiptStore.readPendingMutationSync(id);
+        const receipt = this.receiptStore.read(id);
+        if (receipt.state !== 'approved') continue;
+        if (journal.state !== 'missing' && !(journal.state === 'valid' && journal.mutation.kind === 'uninstall' &&
+            journal.mutation.approval !== approvalTokenFor(receipt))) continue;
+        const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
+        const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
+        const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, declaredReceiptManifest(receipt.receipt)) ||
+            approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
+        this.untrustedApprovals.delete(key);
+        this.contendedUninstalls.delete(key);
+      } catch { continue; }
+    }
     if (recoveryHeuristicsBlocked) return;
 
     let entries: fs.Dirent[];
@@ -1961,6 +2076,10 @@ export class GhostManager {
     return [this.contentRootDir(), this.receiptStore.rootDir()];
   }
 
+  withInstallApprovalLock<T>(relId: string, run: () => Promise<T>): Promise<T> {
+    return withApprovalLock(this.receiptStore.rootDir(), relId, run);
+  }
+
   approvalStateRoot(): string {
     return this.receiptStore.rootDir();
   }
@@ -2038,6 +2157,34 @@ export class GhostManager {
     return effectiveInstallOrigin(approval.receipt);
   }
 
+  pendingLegacyForgeUpdateTarget(ghostId: string): { ghost: InstalledGhost; packageSha256: string } | null {
+    this.ensureCurrentOwnerContextSync();
+    if (!isValidGhostId(ghostId) || this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.syncInstanceRegistry();
+    const matches = Object.values(registry.instances).filter((entry) => entry.active && entry.ghostId === ghostId);
+    const record = matches.length === 1 ? matches[0] : undefined;
+    if (!record || record.namespaceState !== 'pending' || record.contentRelId !== ghostId ||
+        record.instanceKey !== ghostId || record.source !== 'agent-forge') return null;
+    const receipt = this.readApprovedInstallReceipt(ghostId, record.receiptRevision ?? undefined);
+    if (!receipt || receipt.id !== ghostId || hasDeliveryNamespace(receipt) ||
+        receipt.installOrigin !== 'agent-forge' || !receipt.packageSha256 ||
+        record.packageSha256 !== receipt.packageSha256 || record.receiptRevision !== receipt.revision) return null;
+    const ghost = this.findInstalledInstance(record.instanceKey);
+    if (!ghost || ghost.builtin || ghost.namespaceState !== 'pending' || hasDeliveryNamespace(ghost)) return null;
+    try {
+      const file = resolveGhostContentPathSync(ghost.dir, GHOST_MANIFEST_FILE, { expect: 'file', label: 'legacy Forge manifest' });
+      const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES, {
+        containWithin: fs.realpathSync(ghost.dir),
+      });
+      if (!bytes) return null;
+      const parsed = parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+      if (!parsed.ok || !isDeepStrictEqual(parsed.manifest, receipt.manifest)) return null;
+    } catch {
+      return null;
+    }
+    return { ghost, packageSha256: receipt.packageSha256 };
+  }
+
   readApprovedInstallReceipt(id: string, expectedRevision?: string): GhostInstallReceipt | null {
     this.ensureCurrentOwnerContextSync();
     const relId = this.approvalRelIdFor(id);
@@ -2067,6 +2214,7 @@ export class GhostManager {
       packageSha256:
         packageSha256 && /^[a-f0-9]{64}$/.test(packageSha256) ? packageSha256 : null,
       approvedManifest: approval.receipt.manifest,
+      ...(approval.receipt.declaredDownloadHosts ? { declaredDownloadHosts: approval.receipt.declaredDownloadHosts } : {}),
       ...(approval.receipt.simulatorMarketRelease ? { simulatorMarketRelease: approval.receipt.simulatorMarketRelease } : {}),
       legacyMigrated: Boolean(
         migration
@@ -2505,10 +2653,12 @@ export class GhostManager {
     ids: readonly string[],
     options: {
       includePending?: boolean;
+      assertCurrent?: () => void;
       expectedApprovalProjectionSha256ById: Readonly<Record<string, string>>;
     },
   ): Promise<{ migrated: string[]; failed: string[]; pending?: string[] }> {
     return this.runExclusiveMutation(async () => {
+      options.assertCurrent?.();
       const out = { migrated: [] as string[], failed: [] as string[] };
       const retryIds: string[] = [];
       const root = this.contentRootDir();
@@ -2544,10 +2694,11 @@ export class GhostManager {
             }
             return merged;
           })(),
-        });
+        }, options.assertCurrent);
         for (const id of queuedIds) pendingForRetry.add(id);
       }
       for (const id of workIds) {
+        options.assertCurrent?.();
         const approval = this.receiptStore.readForRecovery(id);
         if (approval.state === 'approved') {
           pendingForRetry.delete(id);
@@ -2582,13 +2733,14 @@ export class GhostManager {
           }
           if (
             await this.backfillLegacyApproval(targetDir, id, {
-              expectedApprovalProjectionSha256,
+              expectedApprovalProjectionSha256, assertCurrent: options.assertCurrent,
             })
           ) {
             out.migrated.push(id);
           }
           pendingForRetry.delete(id);
         } catch (err) {
+          options.assertCurrent?.();
           if (isTransientBackfillError(err)) {
             retryIds.push(id);
             pendingForRetry.add(id);
@@ -2639,7 +2791,7 @@ export class GhostManager {
                 })(),
               }
             : {}),
-        });
+        }, options.assertCurrent);
       }
       if (out.migrated.length > 0) this.options.onChanged?.(this.list());
       const pending = [...new Set(retryIds)].sort();
@@ -2650,7 +2802,7 @@ export class GhostManager {
   private async backfillLegacyApproval(
     dir: string,
     id: string,
-    options: { expectedApprovalProjectionSha256?: string } = {},
+    options: { expectedApprovalProjectionSha256?: string; assertCurrent?: () => void } = {},
   ): Promise<boolean> {
     const { projection, sha256 } = await readLegacyGhostApprovalProjection(dir, id);
     if (
@@ -2669,7 +2821,7 @@ export class GhostManager {
         skillContentSha256: projection.skillContentSha256,
         ...(projection.iconDataUrl !== undefined ? { iconDataUrl: projection.iconDataUrl } : {}),
       }),
-      { skillSourceDir: dir, relId: id },
+      { skillSourceDir: dir, relId: id, assertCurrent: options.assertCurrent },
     );
     this.options.log?.info('legacy ghost approval migrated', {
       id,
@@ -2894,7 +3046,7 @@ export class GhostManager {
     }
   }
 
-  isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+  isReadOnlyRosterTargetCurrent(target: InstalledGhost, allowDisabled = false): boolean {
     return this.withResolvedReadRootsSync(() => {
       const relId = installedGhostPhysicalRelId(target);
       const identity = parsePluginInstallRelId(relId);
@@ -2903,7 +3055,8 @@ export class GhostManager {
       if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
       const approval = this.readApproval(relId);
       if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
-        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+        || (!allowDisabled && !this.effectiveEnabled(dir, approval.receipt.enabled))
+        || findFeatureRetirement(approval.receipt.manifest)) return false;
 
       const read = this.instanceRegistryStore().read();
       let record: PluginInstanceRecord | null = null;
@@ -3353,7 +3506,10 @@ export class GhostManager {
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
           ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
+          ...(receipt.declaredDownloadHosts ? { deferredDownloadHosts: receipt.declaredDownloadHosts
+            .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
+          ...(receipt.approvedComposerPet ? { approvedComposerPet: receipt.approvedComposerPet } : {}),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
@@ -3422,7 +3578,8 @@ export class GhostManager {
         dir,
         ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
-        approval: { state: approvalResult.state },
+        approval: approvalResult.state === 'invalid' && approvalResult.fingerprint
+          ? { state: 'invalid', fingerprint: approvalResult.fingerprint } : { state: approvalResult.state },
         ...(retired ? { retirement: { id: retired.id, eligible: false, unread: false } } : {}),
         trust: {
           level: 'unverified',
@@ -4254,7 +4411,9 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4267,6 +4426,8 @@ export class GhostManager {
       pluginId?: string | null;
       namespace?: string | null;
       reclaimLegacyBareInstance?: boolean;
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ) {
@@ -4287,7 +4448,9 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4300,6 +4463,8 @@ export class GhostManager {
       pluginId?: string | null;
       namespace?: string | null;
       reclaimLegacyBareInstance?: boolean;
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
@@ -4348,13 +4513,22 @@ export class GhostManager {
     }
     const instanceKey = placement.instanceKey;
     const relId = placement.relId;
-    const pending = this.receiptStore.readPendingMutationSync(relId);
-    if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
-      if (this.isRealDirChildRel(relId)) return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
-      if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) {
-        return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    const recoveryResult = await this.withInstallApprovalLock(relId, async () => {
+      opts?.assertMutationCurrent?.();
+      const pending = this.receiptStore.readPendingMutationSync(relId);
+      if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
+        if (this.isRealDirChildRel(relId)) return 'startup-pending';
+        if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) return 'cleanup-pending';
+      } else if (pending.state !== 'missing') {
+        return 'io';
       }
-    } else if (pending.state !== 'missing') {
+      return 'proceed';
+    });
+    if (recoveryResult === 'startup-pending') return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
+    if (recoveryResult === 'cleanup-pending') {
+      return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    }
+    if (recoveryResult === 'io') {
       return { rejection: { code: 'io', reason: '意识正在恢复，请稍后重试' } };
     }
     if (findInstalledGhostByIdentity(preflight.ghosts, identity)) {
@@ -4406,11 +4580,13 @@ export class GhostManager {
           : MAX_BASIC_UNCOMPRESSED_BYTES,
         trust,
       });
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'install',
         packageSha256,
         receiptRevision,
         ...(clearBuiltinTombstoneOnCommit ? { clearBuiltinTombstone: true } : {}),
+        ...(opts?.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
       try {
@@ -4454,7 +4630,9 @@ export class GhostManager {
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
           approvedByokModelRelay: opts?.approvedByokModelRelay,
+          deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
+          approvedComposerPet: opts?.approvedComposerPet,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4471,7 +4649,7 @@ export class GhostManager {
           ...(opts?.installOrigin ? { installOrigin: opts.installOrigin } : {}),
           ...this.persistedNamespaceFields(opts ?? {}, null),
         });
-        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId, assertCurrent: opts?.assertMutationCurrent });
         let tombstoneClearPending = false;
         if (clearBuiltinTombstoneOnCommit) {
           try {
@@ -4490,6 +4668,7 @@ export class GhostManager {
         }
         if (!tombstoneClearPending) {
           try {
+            if (opts?.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
             await this.receiptStore.clearPendingMutation(relId);
             this.untrustedApprovals.delete(this.isolationKey(relId));
           } catch {
@@ -4571,7 +4750,9 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4584,9 +4765,12 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
+      marketRouteChange?: MarketRouteChange;
       withCredentialMutation?: <T>(operation: () => Promise<T>) => Promise<T>;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
       onPackagePlaced?: () => void;
     },
@@ -4610,7 +4794,9 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4623,8 +4809,11 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
+      marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
       onPackagePlaced?: () => void;
     },
@@ -4686,9 +4875,18 @@ export class GhostManager {
     }
     const fromPart = selectedInstance?.instanceKey ?? this.storageKeyForContent(relId);
     const archiveId = opts.sourceStateArchiveId;
+    if (opts.expectedLegacyForgePackageSha256 !== undefined) {
+      const target = this.pendingLegacyForgeUpdateTarget(manifest.id);
+      if (!target || target.packageSha256 !== opts.expectedLegacyForgePackageSha256 ||
+          ghostInstallApprovalToken(target.ghost.approval) !== opts.expectedInstalledApproval ||
+          hasDeliveryNamespace(opts) || opts.installOrigin !== 'agent-forge' || archiveId !== undefined ||
+          this.contentPath(relId) !== target.ghost.dir) {
+        return { rejection: { code: 'state-changed', reason: '旧 Forge 插件实例或来源已变化，请重新检查' } };
+      }
+    }
     if (archiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(archiveId) || archiveId === fromPart ||
-          !this.options.onArchiveSourceState)) {
+          !this.archiveHandlers && !this.options.onArchiveSourceState)) {
       return { rejection: { code: 'io', reason: 'source state archive identity or callback unavailable' } };
     }
     const finalDir = this.contentPath(relId);
@@ -4785,6 +4983,7 @@ export class GhostManager {
 
     const receiptRevision = crypto.randomUUID();
     try {
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4793,6 +4992,7 @@ export class GhostManager {
         phase: 'prepared',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -4814,8 +5014,9 @@ export class GhostManager {
       } catch {
       }
     };
+    const publishTogether = Boolean(opts.marketRouteChange && opts.assertMutationCurrent);
     try {
-      await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       await clearUpdateQuarantineAfterRollback();
@@ -4823,7 +5024,7 @@ export class GhostManager {
         rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
       };
     }
-    await this.receiptStore
+    if (!publishTogether) await this.receiptStore
       .writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4832,6 +5033,7 @@ export class GhostManager {
         phase: 'backed-up',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -4847,7 +5049,7 @@ export class GhostManager {
         );
       });
     try {
-      await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       let rolledBack = true;
       await this.renameManagedDir(backupDir, sourceDir, 'update rollback', manifest.id).catch((rollbackErr) => {
@@ -4881,7 +5083,7 @@ export class GhostManager {
     try {
       if (archiveId !== undefined) {
         archiveAttempted = true;
-        await this.options.onArchiveSourceState!(fromPart, archiveId);
+        await this.moveSourceState(fromPart, archiveId, opts.assertMutationCurrent);
         archiveCompleted = true;
       }
       packageCommitPreparation = opts.beforePackageCommit?.() ?? undefined;
@@ -4911,11 +5113,14 @@ export class GhostManager {
           ...(opts.approvedCindyModelActions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedCindyModelActions ?? [] : []),
         ],
+        approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
+          ? approvalResult.receipt.approvedComposerPet : undefined),
         approvedFileOpenerExtensions: [
           ...(opts.approvedFileOpenerExtensions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        deferredDownloadHosts: opts.deferredDownloadHosts,
         approvedByokModelRelay: [
           ...(opts.approvedByokModelRelay ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedByokModelRelay ?? [] : []),
@@ -4947,12 +5152,24 @@ export class GhostManager {
           ? { legacyFirstPartyEligible: true } : {}),
         ...this.persistedNamespaceFields(opts, approvalResult.state === 'approved' ? approvalResult.receipt : null),
       });
-      await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+      await this.receiptStore.write(receipt, {
+        skillSourceDir: publishTogether ? stagingDir : finalDir, relId, assertCurrent: opts.assertMutationCurrent,
+        publishWithPackage: publishTogether ? publishReceipt => {
+          if (approvalTokenFor(this.receiptStore.read(sourceRelId)) !== opts.expectedInstalledApproval)
+            throw new Error('Plugin approval changed before publication');
+          fs.renameSync(sourceDir, backupDir);
+          try {
+            fs.renameSync(stagingDir, finalDir);
+            try { publishReceipt(); }
+            catch (error) { fs.renameSync(finalDir, stagingDir); throw error; }
+          } catch (error) { fs.renameSync(backupDir, sourceDir); throw error; }
+        } : undefined,
+      });
     } catch (err) {
       let archiveRestored = !archiveAttempted;
       if (archiveCompleted && archiveId !== undefined) {
         try {
-          await this.options.onArchiveSourceState!(archiveId, fromPart);
+          await this.moveSourceState(archiveId, fromPart, opts.assertMutationCurrent);
           const pending = this.receiptStore.readPendingMutationSync(relId);
           if (pending.state !== 'valid' || pending.mutation.kind !== 'update') {
             throw new Error('source archive rollback journal unavailable');
@@ -4986,7 +5203,10 @@ export class GhostManager {
         }
       }
       let directoryRolledBack = false;
-      if (sideEffectRolledBack) {
+      if (publishTogether) {
+        directoryRolledBack = this.recoveryEntryKind(backupDir) === 'missing';
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      } else if (sideEffectRolledBack) {
         directoryRolledBack = true;
         await fs.promises.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
         await this.renameManagedDir(backupDir, sourceDir, 'update receipt rollback', manifest.id).catch((rollbackErr) => {
@@ -5021,8 +5241,9 @@ export class GhostManager {
       };
     }
     try {
-      if (archiveId !== undefined && this.options.onCommittedSourceArchive) {
-        await this.options.onCommittedSourceArchive(archiveId);
+      if (opts.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
+      if (archiveId !== undefined && (this.archiveHandlers || this.options.onCommittedSourceArchive)) {
+        await this.settleSourceArchive(archiveId, opts.assertMutationCurrent);
       }
       if (previousRelId) await this.receiptStore.remove(previousRelId);
       await this.receiptStore.clearPendingMutation(relId);
@@ -5071,6 +5292,7 @@ export class GhostManager {
     sourceDirInput: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -5117,12 +5339,14 @@ export class GhostManager {
         );
       }
       if (finalKind === 'missing') {
+        options.assertCurrent?.();
         await this.receiptStore.writePendingMutation(relId, { kind: 'install', packageSha256 });
         this.untrustedApprovals.add(this.isolationKey(relId));
-        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id);
+        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id, options.assertCurrent);
         return;
       }
 
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5130,14 +5354,16 @@ export class GhostManager {
         phase: 'prepared',
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
-      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id);
+      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
         backupDirName: path.basename(backupDir),
         phase: 'backed-up',
       });
-      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id);
+      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5175,7 +5401,7 @@ export class GhostManager {
   async approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     return this.runExclusiveMutation((mutation) =>
       mutation.approveTrustedBundledInstall(manifest, markerEnabled, options),
@@ -5185,7 +5411,7 @@ export class GhostManager {
   private async approveTrustedBundledInstallUnlocked(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     if (this.options.isTrustedBundledId?.(manifest.id) !== true) {
       throw new Error(
@@ -5279,7 +5505,7 @@ export class GhostManager {
         await options.beforeChange?.();
         await this.receiptStore.write(
           { ...current.receipt, enabled },
-          { skillSourceDir: sourceDir, relId },
+          { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
         );
         await this.finishTrustedBundledPublish(relId, pendingPublish);
         this.untrustedApprovals.delete(this.isolationKey(relId));
@@ -5309,6 +5535,7 @@ export class GhostManager {
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        approvedComposerPet: current.state === 'approved' ? current.receipt.approvedComposerPet : undefined,
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
@@ -5319,7 +5546,7 @@ export class GhostManager {
         ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
         namespace: null,
       }),
-      { skillSourceDir: sourceDir, relId },
+      { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
     );
     await this.finishTrustedBundledPublish(relId, pendingPublish);
     this.untrustedApprovals.delete(this.isolationKey(relId));
@@ -5349,9 +5576,9 @@ export class GhostManager {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string, fingerprint?: string): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id, expectedApproval);
+      await this.receiptStore.remove(id, expectedApproval, fingerprint);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
@@ -5457,6 +5684,7 @@ export class GhostManager {
   private completeInterruptedUninstall(relId: string): void {
     this.forgetPendingNamespaceMigration(relId);
     this.receiptStore.clearPendingMutationSync(relId);
+    this.contendedUninstalls.delete(this.isolationKey(relId));
     this.untrustedApprovals.delete(this.isolationKey(relId));
   }
 
@@ -5486,10 +5714,12 @@ export class GhostManager {
     };
     try {
       assertCurrent();
+      const current = this.receiptStore.readForRecovery(relId, undefined, true);
+      if (!matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) return false;
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      await this.receiptStore.remove(relId, marker.trashId ? approvalTokenFor(this.receiptStore.read(relId)) : undefined);
+      if (current.state !== 'missing') await this.receiptStore.remove(relId, marker.approval, marker.approvalFingerprint);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
@@ -5548,6 +5778,19 @@ export class GhostManager {
     }
     const confirmed = options.confirmedPackage;
     const relId = confirmed ? id : this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
+    const owner = this.currentOwnerContextKey();
+    return this.withInstallApprovalLock(relId, async () => {
+      if (this.currentOwnerContextKey() !== owner) {
+        return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
+      }
+      return this.uninstallWithApprovalLock(relId, identity, options);
+    });
+  }
+
+  private async uninstallWithApprovalLock(
+    relId: string, identity: PluginLogicalIdentity, options: GhostUninstallOptions,
+  ): Promise<UninstallResult> {
+    const confirmed = options.confirmedPackage;
     const dir = this.contentPath(relId);
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const existingUninstall = pending.state === 'valid' && pending.mutation.kind === 'uninstall'
@@ -5570,33 +5813,48 @@ export class GhostManager {
       (this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '');
     options.assertCurrent?.();
     const previouslyQuarantined = this.untrustedApprovals.has(this.isolationKey(relId));
+    const changed = { rejection: { code: 'approval-required' as const, reason: 'The confirmed plugin installation changed' } };
+    const observed = this.receiptStore.readForRecovery(relId, undefined, true);
+    if (observed.state === 'unreadable' || (existingUninstall && existingUninstall.approval === undefined)) return changed;
+    const approval = existingUninstall?.approval ?? confirmed?.approval ??
+      (observed.state === 'missing' ? 'legacy-unapproved' : approvalTokenFor(observed));
+    const fingerprint = existingUninstall ? existingUninstall.approvalFingerprint : confirmed ? confirmed.fingerprint :
+      observed.state === 'invalid' ? observed.fingerprint : undefined;
+    if (approval === 'invalid' && fingerprint === undefined) return changed;
+    const allowMissingReceipt = Boolean(existingUninstall) || approval === 'legacy-unapproved';
+    const currentMatches = () => matchesUninstallApproval(
+      this.receiptStore.readForRecovery(relId, undefined, true), approval, fingerprint, allowMissingReceipt);
+    if (!matchesUninstallApproval(observed, approval, fingerprint, allowMissingReceipt)) return changed;
     const trashId = confirmed && crypto.randomUUID();
     const trashDir = trashId && uninstallTrashPath(dir, trashId);
     if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
       await this.receiptStore.writePendingMutation(relId, {
-        kind: 'uninstall',
+        kind: 'uninstall', approval,
+        ...(fingerprint !== undefined ? { approvalFingerprint: fingerprint } : {}),
         ...(builtinTombstone ? { builtinTombstone: true } : {}),
         ...(cleanupPrivateState ? { privateStateStoragePart: fromPart } : {}),
         ...(trashId ? { trashId } : {}),
       });
     }
-    if (confirmed && trashDir) {
-      let detached = false;
+    const abandonClaim = async () => {
+      if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+    };
+    try {
+      confirmed?.assertCurrent();
+    } catch {
+      await abandonClaim();
+      return changed;
+    }
+    if (!this.isRealDirChildRel(relId) || !currentMatches()) {
+      await abandonClaim();
+      return changed;
+    }
+    if (trashDir) {
       try {
-        if (!this.isRealDirChildRel(relId) || approvalTokenFor(this.readApproval(relId)) !== confirmed.approval) {
-          return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
-        }
-        confirmed.assertCurrent();
-        try {
-          fs.renameSync(dir, trashDir);
-          detached = true;
-        } catch (error) {
-          return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
-        }
-      } finally {
-        if (!detached) await this.receiptStore.clearPendingMutation(relId).catch(error => {
-          this.options.log?.warn('could not clear uncommitted plugin removal', { id: relId, code: ghostUninstallStorageErrorCode(error) });
-        });
+        fs.renameSync(dir, trashDir);
+      } catch (error) {
+        if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+        return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
       }
     }
     this.untrustedApprovals.add(this.isolationKey(relId));
@@ -5623,7 +5881,13 @@ export class GhostManager {
         };
       }
     }
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, confirmed?.approval);
+    const approvalRemoved = existingUninstall && observed.state === 'missing'
+      ? true : await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
+    if (!approvalRemoved && (approval === 'invalid' || !currentMatches())) {
+      if (!trashDir) return { rejection: { code: 'io', reason: 'Plugin approval cleanup did not finish' } };
+      if (options.notify !== false) this.notifyRosterChanged();
+      return { ok: true };
+    }
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
     const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;

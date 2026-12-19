@@ -12,6 +12,7 @@ import {
   type BalancePool,
   type MixedBalanceInput,
 } from '@/session/mobileMixedBalance';
+import { collectSharedQuotaAccounts } from '@/session/mobileSharedQuota';
 import type { HostModelGroupsPayload } from '@/session/sourceRouteProviders';
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -30,9 +31,11 @@ function build(
   pools: Record<string, BalancePool>,
   readings: Record<string, number> = {},
   localProviderIds: string[] = [],
+  extra: Pick<MixedBalanceInput, 'sharedQuotaAccounts' | 'model'> = {},
 ) {
   const input: MixedBalanceInput = {
     payload,
+    ...extra,
     localProviderIds,
     poolOf: (deviceId, providerId) => pools[`${deviceId ?? ''}/${providerId}`],
     routeLeftOf: (deviceId, providerId, accountId, modelId) => readings[routeQuotaReadingKey(deviceId, providerId, accountId, modelId)] ?? null,
@@ -49,6 +52,40 @@ const payloadOf = (extra: Partial<HostModelGroupsPayload>): HostModelGroupsPaylo
   ({ groups: [], sourceRoutes: [], expandedRoutes: [], ...extra });
 
 describe('手机上的混合余额', () => {
+  it.each([undefined, { id: 'gpt-6' }])('按匿名账号合并 OpenAI 共享额度，跳过关闭和过期的来源（%j）', (model) => {
+    const shared = { providerId: 'openai', agentDeviceId: SHARE };
+    const account = (remainingPercent: number, resetsAt = NOW + HOUR) => ({
+      state: 'ready', windows: [{ kind: 'week', remainingPercent, resetsAt }],
+    });
+    const sharedQuotaAccounts = collectSharedQuotaAccounts({ sharedQuotaAccounts: {
+      [SHARE]: [...Array.from({ length: 5 }, () => account(98)), account(0, NOW), { ...account(0), state: 'offline' }],
+      'share:off': [account(0)],
+    } });
+    const balances = build(payloadOf({ sourceRoutes: [{ id: 'all', name: 'OpenAI', sources: [
+      { providerId: 'openai' }, shared, shared, { ...shared, agentDeviceId: 'share:off', off: true },
+    ] }] }), {
+      '/openai': { accounts: [5, 20, 30, 40].map((left, index) => ({ id: String(index), left })) },
+    }, { [routeQuotaReadingKey(SHARE, 'openai')]: 0 }, [], { model, sharedQuotaAccounts });
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))).toMatchObject({
+      left: 65, pool: { measuredMemberCount: 9 }, expiring: [],
+    });
+  });
+
+  it('同一分享在多模型路由里只算一次通用额度，独立窗口按模型匹配', () => {
+    const sharedQuotaAccounts = collectSharedQuotaAccounts({ sharedQuotaAccounts: {
+      [SHARE]: [{ state: 'ready', windows: [
+        { kind: 'week', remainingPercent: 80, resetsAt: null, models: ['a', 'b'] },
+        { kind: 'week', remainingPercent: 10, resetsAt: null, models: ['c'] },
+        { kind: 'week', remainingPercent: 0, resetsAt: null, models: ['other'] },
+      ] }],
+    } });
+    const candidates = ['a', 'b', 'c'].map((model) => ({
+      agentKind: 'codex' as const, providerId: 'openai', agentDeviceId: SHARE, model,
+    }));
+    const balances = build(payloadOf({ userRoutes: [{ id: 'daily', name: 'Daily', candidates }] }), {}, {}, [], { sharedQuotaAccounts });
+    expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({ left: 45, pool: { measuredMemberCount: 2 } });
+  });
+
   it('按 Codex 档位给独立连接的 Pro 和通用连接的 Plus 加权', () => {
     const codexUsage = (usedPercent: number) => ({ codex: { buckets: {
       codex: { primary: { usedPercent, windowMinutes: 10_080, resetsAt: seconds(NOW + 96 * HOUR) } },
@@ -60,7 +97,7 @@ describe('手机上的混合余额', () => {
       ['/'.concat(standalone)]: { accounts: [{ id: 'pro', plan: 'Pro', usage: codexUsage(100) }] },
       '/openai': { accounts: [{ id: 'plus', plan: 'Plus', usage: codexUsage(0) }] },
     });
-    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(9);
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(5);
   });
 
   it.each([false, true])('独立的 Spark 桶单独算，同用通用桶的两行只算一次（反序：%s）', (reverse) => {

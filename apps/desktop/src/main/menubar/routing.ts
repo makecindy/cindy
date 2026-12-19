@@ -28,6 +28,7 @@ import {
 } from '../../shared/menubarQuota.js';
 import {
   MODEL_GROUP_AUTO_PREFIX,
+  type ModelGroupAgentKind,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -43,6 +44,7 @@ export interface MenubarRouteModelRef {
 
 export interface MenubarRouteMemberInput {
   providerId: string;
+  agentKind?: ModelGroupAgentKind;
   agentDeviceId?: string;
   accountId?: string;
   name: string;
@@ -188,7 +190,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
   const modelRef = (id: string): MenubarRouteModelRef => ({ id, name: catalog.modelName(id) ?? formatModelShort(id) });
   const member = (
     source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>,
-    extra: Pick<MenubarRouteMemberInput, 'models' | 'partial'> = {},
+    extra: Pick<MenubarRouteMemberInput, 'agentKind' | 'models' | 'partial'> = {},
   ): MenubarRouteMemberInput => ({
     providerId: source.providerId,
     ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -257,7 +259,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
           model,
           name: nameOf(candidate.providerId, candidate.agentDeviceId),
           logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
-          members: [member(candidate, { models: [model] })],
+          members: [member(candidate, { agentKind: candidate.agentKind, models: [model] })],
         };
       }
       const merged = candidate.merged;
@@ -270,6 +272,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
         name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId, candidate.agentDeviceId),
         logoSvg: mergedLogos.get(merged.id) ?? autoMergedRouteLogo(merged.id) ?? logoOf(candidate.providerId, candidate.agentDeviceId),
         members: child?.candidates.filter((item) => !item.off).map((item) => member(item, {
+          agentKind: item.agentKind,
           models: [modelRef(item.model)],
           ...(isMergedRouteLendingCandidate(ownerSources, item) ? { partial: true } : {}),
         })) ?? [],
@@ -292,6 +295,7 @@ export interface MenubarRoutingHost {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
+    sharedPoolMembers?: QuotaPoolMemberInput[];
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
     detailGroupId?: string;
   };
@@ -358,7 +362,7 @@ function levelOf(remaining: number): MenubarLevel {
   return level === 'crit' ? 'error' : level;
 }
 
-function poolAccountId(source: MenubarSourceInput): string | null {
+export function poolAccountId(source: MenubarSourceInput): string | null {
   if (source.kind !== 'subscription' || !source.pooled) return null;
   const local = source.device ? source.id.slice(`remote:${source.device.id}:`.length) : source.id;
   const marker = local.lastIndexOf(':account:');
@@ -427,6 +431,16 @@ export function antigravityGeminiModels(
   return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
 }
 
+export function quotaOverview(routing: MenubarRouting | undefined) {
+  const scopes = routing?.scopes.flatMap(({ id, label, nodeIds }) => {
+    const nodes = nodeIds.map(key => routing.nodes[key]!).filter(node => node.cell.fill !== null);
+    return nodes.some(node => node.cell.kind === 'subscription') ? [{ id, label, nodes }] : [];
+  }) ?? [];
+  const selected = routing?.defaultScope === 'all' ? undefined
+    : scopes.find(scope => scope.id === routing?.defaultScope) ?? scopes[0];
+  return { scopes, selected };
+}
+
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));
@@ -465,6 +479,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       backed,
       shortWindowBlocked,
       poolMember,
+      sharedPoolMembers,
       cycleExpiring,
       detailGroupId: readDetailGroupId,
     } = host.read(source, models);
@@ -526,8 +541,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
-    const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    const poolMembers = poolMember ? [poolMember] : [];
+    const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
+      ?? (value !== null && source.kind === 'subscription' ? [source.id] : []));
+    const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };

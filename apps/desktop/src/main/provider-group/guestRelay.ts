@@ -35,9 +35,10 @@ function errorText(error: unknown): string {
 export async function planGroupReplacement(
   relay: RemoteAgentGroupRelayDeps | undefined,
   input: Pick<Parameters<RemoteAgentGroupRelayDeps['plan']>[0], 'kind' | 'providerId' | 'model' | 'exclude' | 'reserve'>,
-  { controller, isCurrent, sameDevice }: {
+  { controller, isCurrent, sameDevice, beforeOtherMembers }: {
     controller: string; isCurrent(): boolean;
     sameDevice?: { member: GroupRelayMember; canSwitchAccount(): Promise<boolean> };
+    beforeOtherMembers?(): boolean;
   },
 ): Promise<GroupRelayPlan | null> {
   if (!relay || !isCurrent()) return null;
@@ -63,7 +64,7 @@ export async function planGroupReplacement(
       if (keepIfCurrent(candidate, candidate?.kind === 'member' && sameRelayMember(candidate, sameDevice.member))) return candidate;
     }
   }
-  if (!isCurrent()) return null;
+  if (!isCurrent() || beforeOtherMembers?.() === false) return null;
   const candidate = await relay.plan({ ...input, reshareKey }).catch(() => null);
   return keepIfCurrent(candidate) ? candidate : null;
 }
@@ -173,8 +174,17 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       }
       if (pick.kind === 'none') return null;
       if (pick.kind === 'unavailable') {
-        const { full, usageLimit } = pick;
-        return { kind: 'unavailable', ...(full || capacitySkipped ? { full: true as const } : {}), usageLimit };
+        const { full, usageLimit, cooling } = pick;
+        return {
+          kind: 'unavailable',
+          ...(full || capacitySkipped
+            ? { full: true as const }
+            : usageLimit
+              ? { usageLimit }
+              : cooling
+                ? { cooling }
+                : {}),
+        };
       }
       const { member } = pick;
       if (member.kind === 'local' || !member.agentDeviceId) return { kind: 'local', ...(load ? { load } : {}) };

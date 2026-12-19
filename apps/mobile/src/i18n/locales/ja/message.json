@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
   },
   "renderer": {
+    "sourcePeer": "{{name}} さんの Cindy から",
+    "sourcePeerUnnamed": "Cindy メッセージ",
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
@@ -259,6 +261,9 @@
     "handoffCoverageComplete": "チャット履歴をすべて引き継ぎました",
     "handoffCoverageCondensed": "以前のメッセージを圧縮しました。元のチャット履歴はそのまま残っています。",
     "handoffContentTitle": "引き継ぎ内容",
+    "resumedComplete": "元のタスクを再開し、その間の記録を追加しました",
+    "resumedCondensed": "元のタスクを再開し、その間の記録を圧縮しました",
+    "workLogSize": "作業記録 · {{total}} 件",
     "sessionResumedPill": "元のタスクを再開しました",
     "handoffContentDesc": "引き継ぎ内容——切り替え時に新しいエンジンへ送るコンテキスト要約（チャット履歴には含まれず、ここでのみ表示）",
     "handoffContentDescEnglishSource": "引き継ぎ内容——切り替え時に新しいエンジンへ送るコンテキスト要約。原文は英語（チャット履歴には含まれず、ここでのみ表示）",
@@ -338,6 +343,24 @@
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"
   },
+  "svg": {
+    "viewSource": "ソースを表示",
+    "viewImage": "画像を表示",
+    "copy": "コピー",
+    "copied": "コピー済み",
+    "copyFailed": "コピーできませんでした",
+    "viewOriginal": "元の画像を表示",
+    "lossyHint": "一部の効果は表示されていません。元の画像で確認できます",
+    "unsupported": "画像として表示できません",
+    "background": "背景",
+    "backgroundLight": "ライト",
+    "backgroundDark": "ダーク",
+    "backgroundChecker": "市松模様",
+    "fit": "ウインドウに合わせる",
+    "actualSize": "1:1",
+    "download": "ダウンロード",
+    "downloadFailed": "ダウンロードできませんでした"
+  },
   "actions": {
     "attachmentsPrefix": "添付ファイル：{{names}}",
     "justNow": "たった今",
@@ -355,6 +378,8 @@
     "loadingOriginal": "元の画像を読み込み中…",
     "sourceMissing": "このコンピューターに元の画像がありません。元のファイルを再度インポートしてください。",
     "deviceOffline": "コンピューターが未接続です。再接続してからお試しください。",
+    "agentNetUnavailable": "スマートフォンとパソコンの両方で Agent-Net がオンになっていることを確認し、再接続してからもう一度お試しください。",
+    "checkAgentNet": "Agent-Net の設定を確認",
     "cancelAnnotation": "注釈をキャンセル",
     "cancel": "キャンセル",
     "undoLastStroke": "直前の描画を取り消す",
@@ -377,6 +402,7 @@
     "annotateImageUnavailable": "画像に注釈（現在利用不可）"
   },
   "queue": {
+    "savingLocally": "保存中…",
     "continueSystemInstruction": "未完了のタスクを続行(システム指令)",
     "systemInstruction": "システム指令",
     "withSource": "{{source}}：{{message}}",
@@ -389,6 +415,7 @@
     "noRetryContent": "再送信できる内容がありません。エラーをクリアして、もう一度入力してください。",
     "piRestoreTimeoutQueued": "Pi でのタスクの再開がタイムアウトしました。メッセージは未送信のままキューに残っています。",
     "piImageInputUnsupported": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
+    "modelImageInputUnsupported": "現在のモデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えるか、モデル設定で「画像入力に対応」を有効にして再試行してください。",
     "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
     "credentialSwitchWait": "他の Codex タスクの終了を待っています。終了後に自動で送信します",
     "aborting": "停止中です。キュー内のメッセージはここに保持されます",
@@ -408,6 +435,10 @@
     "moveUp": "1つ前へ",
     "moveDown": "1つ後ろへ",
     "cancelSend": "送信をキャンセル",
+    "hold": "送信を一時停止",
+    "releaseHold": "送信を再開",
+    "held": "一時停止中",
+    "heldCount": "{{n}} 件が一時停止中・メッセージ下の「一時停止中」から再開できます",
     "collapseQueued": "キュー内メッセージを折りたたむ",
     "expandRemainingQueued": "残り {{n}} 件のキュー内メッセージを展開",
     "collapse": "折りたたむ",
@@ -483,6 +514,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
         "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+        "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
         "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
         "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
         "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"
@@ -542,7 +574,8 @@
       "syntheticHint": "システムが自動生成した指令です。キャンセルはできますが、編集や割り込み送信はできません。",
       "steeringHint": "現在のターンに割り込みを送信中のため、まだ編集や移動はできません。",
       "editHint": "このメッセージは編集中で、デスクトップの自動送信は一時停止しています。",
-      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。"
+      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。",
+      "heldSteerDisabled": "このメッセージは一時停止中です。割り込む前に再開してください。"
     }
   },
   "payloadPresentation": {
@@ -624,6 +657,7 @@
     "sendTextUnavailable": "送信するメッセージを作成できませんでした。",
     "sendFailed": "メッセージを送信できませんでした。入力内容は保持されています。",
     "playVideo": "動画を再生",
+    "switchToOriginalVideo": "プレビュー中・元の画質で再生",
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
@@ -737,8 +771,8 @@
       "summaryWithProvider": "Cindy はリクエストをそのまま送信しましたが、{{provider}} 内蔵の安全・コンテンツポリシーにより出力がブロックされました。Cindy の検閲やローカルプラグインによる制限ではありません。",
       "cause1": "プロンプト、添付ファイル、またはこれまでの文脈がプロバイダーの安全審査に該当しました。",
       "cause2": "生成途中で出力安全フィルターが働き、応答が中断されました。",
-      "action1": "同じ内容のまま再試行しても再度ブロックされることが多いため、表現を見直すか該当部分を除いて再送信してください。",
-      "action2": "過去の文脈が原因の場合は、新しいタスクを作成するか別のモデルに切り替えてください。"
+      "action1": "「モデルを切り替えて再試行」から別のモデルで続行するか（同じモデルでは再度ブロックされることが多いため）、表現を調整して再送信してください。",
+      "action2": "自動切替が有効なスマートルーティングでは、安全ブロック時にこれまでの会話履歴を保ったまま自動で別のモデルへ切り替えて再試行します。"
     },
     "overload": {
       "title": "サービス混雑が表示される理由",

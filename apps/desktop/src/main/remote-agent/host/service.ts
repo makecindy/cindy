@@ -1,9 +1,16 @@
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
-import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
+import {
+  assertMemberBudget,
+  assertMemberTokenLimit,
+  memberBudgetAllows,
+  memberBudgetDenial,
+} from '../../device-link/providerShareBudgetRuntime.js';
+import { hasActiveMemberBudgetRestriction } from '../../../shared/providerShareBudget.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
+import { decisionsNativeFirst, unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
 import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
@@ -1032,6 +1039,11 @@ export function installRemoteAgentHost(options: {
         return isPluginEngineOfferedRemotely(providerId)
           && (model === undefined || remoteModelAccess.allows(providerId, model));
       },
+      assertBudget: (providerId, controller) => {
+        if (!isProviderSharePeer(controller)) return;
+        const access = ownedProviderShareGuestAccess(controller);
+        if (access?.providerId === providerId) assertMemberTokenLimit(providerId, access.memberId);
+      },
       start: (input) => options.getMaker().startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND,
         hostedStartOptions(input)),
     },
@@ -1067,7 +1079,7 @@ export function installRemoteAgentHost(options: {
           if (delegatedProviderShareGuestAccess(controller)) return true;
           const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
           const rule = remoteModelAccess.read(providerId, access?.memberId);
-          return rule.models !== null || rule.providerModels !== null || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+          return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
         } catch { return true; }
       },
       resolve: async (kind, model, providerId, controller, sessionId, context) => {
@@ -1181,18 +1193,14 @@ export function installRemoteAgentHost(options: {
         if (!group) return listHostedDecisionModels({ isGuest: true, guestProviderId: access.providerId, isAllowed });
         const reshareKey = reshareKeyForGuest(controller);
         const relay = relayKeyFor(controller);
-        const seen = new Set<string>();
-        const merged: RemoteHostedDecisionModel[] = [];
+        const merged = new Map<string, RemoteHostedDecisionModel>();
         const addModel = (model: RemoteHostedDecisionModel) => {
-          if (seen.has(model.id) || !isAllowed(access.providerId, model.id)) return;
-          seen.add(model.id);
-          merged.push({
-            id: model.id,
-            providerId: access.providerId,
-            name: model.modelName,
-            modelName: model.modelName,
-            subscription: model.subscription,
-          });
+          if (!isAllowed(access.providerId, model.id)) return;
+          const key = unprefixDecisionModelId(model.id);
+          const previous = merged.get(key);
+          if (previous && (decisionsNativeFirst(previous, model) < 0
+            || (previous.execution_mode === model.execution_mode && (previous.id === key || model.id !== key)))) return;
+          merged.set(key, { ...model, providerId: access.providerId, name: model.modelName });
         };
         const memberResults = await Promise.all(group.members.map(async member => {
           if (member.paused) return [] as RemoteHostedDecisionModel[];
@@ -1226,14 +1234,16 @@ export function installRemoteAgentHost(options: {
         for (const list of memberResults) {
           for (const model of list) addModel(model);
         }
-        return merged;
+        return [...merged.values()].sort(decisionsNativeFirst);
       },
-      supportsLocalModel: (providerId, model) => listHostedDecisionModels({
+      supportsLocalModel: (providerId, model, executionMode) => listHostedDecisionModels({
         isGuest: true,
         guestProviderId: providerId,
         isAllowed: () => true,
-      }).some(item => item.id === model),
-      run: (request, assertAllowed, signal, onUsage) => runHostedDecision({ ...request, assertAllowed, signal, onUsage }),
+      }).some(item => unprefixDecisionModelId(item.id) === unprefixDecisionModelId(model)
+        && (!executionMode || item.execution_mode === executionMode)),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedDecision({ ...request, assertAllowed, signal, onUsage, ownComputer }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);

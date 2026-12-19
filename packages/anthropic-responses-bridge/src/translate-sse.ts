@@ -13,6 +13,7 @@ interface BlockState {
   opened: boolean;
   argsSent?: number;
   pending?: string;
+  refusals?: Map<number, string>;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -22,6 +23,8 @@ function asRecord(v: unknown): Record<string, unknown> {
 const DEFERRABLE_TYPES = new Set([
   'response.output_item.added',
   'response.output_text.delta',
+  'response.refusal.delta',
+  'response.refusal.done',
   'response.reasoning_summary_text.delta',
   'response.function_call_arguments.delta',
   'response.output_item.done',
@@ -113,6 +116,11 @@ export class SseTranslator {
         this.onTextDelta(e, out);
         break;
       }
+      case 'response.refusal.delta':
+      case 'response.refusal.done': {
+        this.onRefusal(e, out);
+        break;
+      }
       case 'response.reasoning_summary_text.delta': {
         this.onReasoningSummaryDelta(e, out);
         break;
@@ -176,13 +184,9 @@ export class SseTranslator {
         const content = Array.isArray(item.content) ? item.content : [];
         for (const partValue of content) {
           const part = asRecord(partValue);
-          if (part.type === 'output_text' && typeof part.text === 'string') {
-            out.push(...this.push({
-              type: 'response.output_text.delta',
-              output_index: outputIndex,
-              delta: part.text,
-            }));
-          }
+          if (part.type !== 'output_text' && part.type !== 'refusal') continue;
+          const delta = part.type === 'refusal' ? part.refusal : part.text;
+          out.push(...this.push({ type: 'response.output_text.delta', output_index: outputIndex, delta }));
         }
       } else if (itemType === 'reasoning') {
         const summary = Array.isArray(item.summary) ? item.summary : [];
@@ -283,6 +287,23 @@ export class SseTranslator {
         },
       });
     }
+  }
+
+  private onRefusal(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
+    if (typeof e.output_index !== 'number') return;
+    const st = this.blocks.get(e.output_index);
+    if (st?.kind !== 'message') return;
+    const index = typeof e.content_index === 'number' ? e.content_index : 0;
+    const done = e.type === 'response.refusal.done';
+    const text = done ? e.refusal : e.delta;
+    if (typeof text !== 'string' || !text) return;
+    const refusals = st.refusals ??= new Map<number, string>();
+    const sent = refusals.get(index) ?? '';
+    if (done && !text.startsWith(sent)) return;
+    const delta = done ? text.slice(sent.length) : text;
+    if (!delta) return;
+    refusals.set(index, sent + delta);
+    this.onTextDelta({ output_index: e.output_index, delta }, out);
   }
 
   private onTextDelta(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {

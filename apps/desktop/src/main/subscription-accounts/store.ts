@@ -1,3 +1,4 @@
+import { taskAccountRestore, type OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,8 @@ import {
   getActiveAppSession,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { isDeepStrictEqual } from 'node:util';
+import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   DEFAULT_SUBSCRIPTION_ACCOUNT,
@@ -264,16 +266,81 @@ export function readBoundClaudeConfigDir(sdkSessionId: string): string | undefin
     ? accountDirectory('anthropic', binding.accountId, 'history')
     : undefined;
 }
+const routedChanges = new Map<string, symbol>();
+
+function invalidateRoutedChange(key: string) {
+  if (key.startsWith('task:')) routedChanges.delete(key);
+}
+
+export async function replaceTaskAccountBinding(
+  sessionId: string,
+  target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
+  assertCurrent: () => void,
+): Promise<() => Promise<void>> {
+  const task = `task:${sessionId}`;
+  const keys = [task, `openai:${task}`, `anthropic:${task}`];
+  const select = (bindings: PoolFile['bindings']) =>
+    Object.fromEntries(keys.filter(key => Object.hasOwn(bindings, key)).map(key => [key, bindings[key]]));
+  const owner = activeOwnerScopeKey();
+  const check = () => {
+    assertCurrent();
+    if (owner !== activeOwnerScopeKey()) throw new OverrideSettingsError('SCOPE_CHANGED');
+  };
+  check();
+  store.invalidateIfChanged();
+  const previous = structuredClone(select(store.read().bindings));
+  const next = target ? { ...target } : undefined;
+  const nextKey = next && `${next.providerId}:${task}`;
+  if (next && (!accountIdValid(next.accountId) || !nextKey || nextKey.length > 256 || !keys.includes(nextKey))) {
+    throw new OverrideSettingsError('UNREADABLE');
+  }
+  const ticket = Symbol();
+  const published = await store.updateAtomic(({ value }) => {
+    check();
+    if (!isDeepStrictEqual(select(value.bindings), previous)) throw new OverrideSettingsError('CONFLICT');
+    invalidateRoutedChange(task);
+    if (!next && !Object.keys(previous).length) return null;
+    const bindings = { ...value.bindings };
+    for (const key of keys) delete bindings[key];
+    if (next && nextKey) bindings[nextKey] = next;
+    routedChanges.set(task, ticket);
+    if (routedChanges.size > 4096) routedChanges.delete(routedChanges.keys().next().value!);
+    return { bindings };
+  }, { assertWritable: check });
+  let restored = !next && !Object.keys(previous).length;
+  return async () => {
+    if (restored) return;
+    await store.updateAtomic(({ value, isCustomized }) => {
+      check();
+      if (restored) return null;
+      const replacedDeletion = !next && value.bindings !== published.bindings &&
+        (isCustomized || Object.keys(published.bindings).length !== 0);
+      if (replacedDeletion || routedChanges.get(task) !== ticket ||
+          keys.some(key => value.bindings[key] !== published.bindings[key])) throw new OverrideSettingsError('CONFLICT');
+      const bindings = { ...value.bindings };
+      for (const key of keys) delete bindings[key];
+      return { bindings: { ...bindings, ...previous } };
+    }, { assertWritable: check });
+    restored = true;
+    if (routedChanges.get(task) === ticket) routedChanges.delete(task);
+  };
+}
 export async function writeAccountBindings(
   keys: string[],
   providerId: SubscriptionProvider,
   accountId: string,
   via?: string,
   assertCurrent?: () => void,
+  onReplaced?: OnTaskAccountReplaced,
 ): Promise<void> {
   const through = via && via !== providerId ? { via } : {};
+  let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
     assertCurrent?.();
+    keys.forEach(invalidateRoutedChange);
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, `${providerId}:${keys[0]}`, accountId, through.via, assertCurrent);
+    }
     return {
       bindings: {
         ...value.bindings,
@@ -282,5 +349,31 @@ export async function writeAccountBindings(
         ),
       },
     };
-  });
+  }, { assertWritable: assertCurrent });
+  if (restore) onReplaced?.(restore);
+}
+
+export async function deleteAccountBindings(
+  keys: string[],
+  providerId: SubscriptionProvider,
+  assertCurrent?: () => void,
+): Promise<void> {
+  await store.updateAtomic(({ value }) => {
+    assertCurrent?.();
+    const bindings = { ...value.bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      invalidateRoutedChange(key);
+      const scoped = `${providerId}:${key}`;
+      if (Object.hasOwn(bindings, scoped)) {
+        delete bindings[scoped];
+        changed = true;
+      }
+      if (Object.hasOwn(bindings, key) && bindings[key]?.providerId === providerId) {
+        delete bindings[key];
+        changed = true;
+      }
+    }
+    return changed ? { bindings } : null;
+  }, { assertWritable: assertCurrent });
 }

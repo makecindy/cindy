@@ -114,18 +114,29 @@ export function useFileContent(
   deviceId: string | null = null,
   visible = true,
 ): UseFileContentReturn {
-  const [state, setState] = useState<FileContentState>({
-    workdir: '',
-    relPath: null,
-    content: { kind: 'empty' },
+  const contentCacheScope = fileContentScope(workdir, remoteHostId, deviceId);
+  const [state, setState] = useState<FileContentState>(() => {
+    if (visible && workdir && relPath) {
+      const cached = getCachedFileContent(contentCacheScope, relPath);
+      if (cached) return { workdir, relPath, content: cached };
+    }
+    return {
+      workdir: '',
+      relPath: null,
+      content: { kind: 'empty' },
+    };
   });
   const stateRef = useRef(state);
   stateRef.current = state;
   const [refreshTick, setRefreshTick] = useState(0);
   const readEpoch = useRef(0);
-  const [awaitingVerification, setAwaitingVerification] = useState(false);
-
-  const contentCacheScope = fileContentScope(workdir, remoteHostId, deviceId);
+  const [awaitingVerification, setAwaitingVerification] = useState(() => {
+    if (visible && workdir && relPath) {
+      const cached = getCachedFileContent(contentCacheScope, relPath);
+      if (cached) return cached.kind !== 'text' || cached.truncated;
+    }
+    return false;
+  });
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const lastReadScope = useRef<string | null>(null);
@@ -508,6 +519,10 @@ export function useFileContent(
   );
 
   let content = getVisibleFileContentState(state, workdir, relPath);
+  if (content.kind === 'loading' && visible && workdir && relPath) {
+    const cached = getCachedFileContent(contentCacheScope, relPath);
+    if (cached) content = cached;
+  }
   if (visible && transfer?.scope === contentCacheScope && transfer.relPath === relPath
       && transfer.progress.requestId === transferObserver.current?.requestId) {
     content = content.kind === 'cached' ? { ...content, progress: transfer.progress } : transfer.progress;

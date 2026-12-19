@@ -1,4 +1,4 @@
-vi.mock('../../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects' }));
+vi.mock('../../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }) }));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -122,8 +122,9 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 11,
+      settingsVersion: 12,
       creationRoot: '/Projects',
+      creationRootSource: 'default',
       directories: {},
       platform: process.platform,
       ownerStamp: h.ownerStamp,
@@ -131,7 +132,7 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.mutedProjects = ['local:C:/Repo'];
     expect(await readHostProjectAliasesSnapshot()).toMatchObject({
       mutedProjects: ['local:C:/Repo'],
-      settingsVersion: 11,
+      settingsVersion: 12,
     });
   });
 

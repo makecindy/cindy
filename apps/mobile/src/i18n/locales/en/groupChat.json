@@ -100,7 +100,11 @@
     "removeTitle": "Remove title",
     "managersOnlyTopicNotice": "Only the group owner and admins can start new topics. Open an existing topic to reply.",
     "newTopic": "New topic",
-    "closeNewTopic": "Close topic composer"
+    "closeNewTopic": "Close topic composer",
+    "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+    "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+    "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+    "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
   },
   "timeline": {
     "newMessages_one": "{{count}} new message",
@@ -378,6 +382,8 @@
     "allowMemberMentionAllHint": "When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
     "allowMentionAllBots": "Allow @all buddies",
     "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent.",
+    "botReplyInThread": "Bot replies in threads",
+    "botReplyInThreadHint": "Group Cindy and buddies reply in a thread under the original message. Existing threads stay as they are.",
     "topicModeSection": "Topic Mode",
     "topicMode": "Topic Mode",
     "topicModeHint": "Organizes the group feed into topics. Replies stay inside each topic and cannot be shared back to the main feed.",
@@ -387,7 +393,18 @@
     "topicPostPermission": "Who can start new topics",
     "topicPostPermissionAll": "Everyone",
     "topicPostPermissionManagers": "Group owner and admins only",
-    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote."
+    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote.",
+    "slowmodeSection": "Slowmode",
+    "slowmodeOff": "Off",
+    "slowmodeSeconds": "{{count}}s",
+    "slowmodeMinutes": "{{count}}m",
+    "slowmodeHours": "{{count}}h",
+    "messageSlowmode": "Message slowmode",
+    "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+    "topicPostSlowmode": "New topic slowmode",
+    "topicPostSlowmodeHint": "Minimum wait between new topics and replies for members. Group owners, admins, and buddies are exempt.",
+    "topicReplySlowmode": "Topic reply slowmode",
+    "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
   },
   "errors": {
     "memberLimit": "A group chat needs 2–6 buddies",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "Only the group owner and admins can start new topics.",
     "threadShareForbidden": "Sharing replies to the main feed is unavailable in Topic Mode.",
     "topicRootDeleted": "This topic was deleted and no longer accepts replies.",
-    "messageDeleteForbidden": "You do not have permission to delete this message."
+    "messageDeleteForbidden": "You do not have permission to delete this message.",
+    "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+    "topicLocked": "This topic is locked and no longer accepts replies.",
+    "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
   },
   "followUp": {
     "next": "Plan · Next step",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissolve group",
-    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
+    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, invitations will expire, and the group will be removed from your list. History remains available in Hidden group chats or search.",
     "hide": "Remove from my list",
     "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
     "leave": "Leave group",
@@ -456,7 +476,9 @@
     "unavailable": "The current server or computer does not support this action yet.",
     "dissolved": "This group has been dissolved. You can still read the available history.",
     "failed": "Could not complete this action. Try again.",
-    "lastOwner": "Transfer ownership or dissolve this group before leaving."
+    "lastOwner": "Transfer ownership or dissolve this group before leaving.",
+    "leaveAndDissolve": "Leave and dissolve group",
+    "leaveAndDissolveNote": "No other members remain in this group. Leaving will dissolve it and remove it from your list. History remains available in Hidden group chats or search."
   },
   "thread": {
     "openFailed": "Could not open this thread. Try again.",
@@ -550,11 +572,20 @@
     "deleteMessageBody": "This message will be permanently removed for everyone in the group.",
     "deleteTopicTitle": "Delete this topic?",
     "deleteTopicMessage": "The original topic will be permanently removed. Existing replies remain read-only.",
-    "deleteMessageConfirm": "Delete"
+    "deleteMessageConfirm": "Delete",
+    "lockTopic": "Lock topic",
+    "unlockTopic": "Unlock topic",
+    "lockTopicFailed": "Could not update topic lock status.",
+    "chatModeSwitchedToTopic": "Topic mode starts here",
+    "chatModeSwitchedToStandard": "Standard chat resumes here",
+    "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+    "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat",
+    "openOriginalSession": "View original conversation"
   },
   "mask": {
     "toolAccess": "Tool access",
     "catchup": {
+      "mentionedYou": "Mentioned you",
       "title": "Mentions of me",
       "me": "Me",
       "markAll": "Mark all as read",
@@ -736,7 +767,14 @@
     "saveFailed": "Couldn't save. Try again.",
     "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
     "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
-    "yourTeammate": "Your buddy"
+    "yourTeammate": "Your buddy",
+    "leaveAndDissolveHint": "No other members remain; dissolves and removes from your list",
+    "transferLeaveTitle": "Transfer ownership and leave",
+    "transferLeaveDescription": "Choose a new group owner to take over before you leave. Your buddies will also leave this group.",
+    "transferLeaveLabel": "New group owner",
+    "transferLeaveConfirm": "Transfer and leave",
+    "transferLeaveRowHint": "Pick a new group owner and leave in one step",
+    "hideQuiet": "Hide from my list only"
   },
   "invitation": {
     "join": "Join group",
@@ -797,20 +835,21 @@
     "loadReactorsFailed": "Could not load who reacted",
     "unknownMember": "Member",
     "you": "You",
-    "formerMember": "Former member"
+    "formerMember": "Former member",
+    "remaining_one": "and {{count}} more person",
+    "remaining_other": "and {{count}} more people"
   },
   "failureHint": {
     "title": "Buddy failed to reply",
     "one": "{{name}} couldn’t reply",
     "oneAnonymous": "Buddy couldn’t reply",
-    "many_one": "{{count}} failed reply",
-    "many_other": "{{count}} failed replies",
-    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-    "dismissAll": "Clear all"
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply"
   },
   "topicCard": {
     "replyTopic": "Reply to topic",
     "expand": "Expand",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "lockedBadge": "Locked",
+    "viewTopic": "View topic"
   }
 }

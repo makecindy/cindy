@@ -2,13 +2,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
 import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
-import { installPeerUpload } from '@/device-link/peerFileRegistry';
+import { installPeerStreamTransport, installPeerUpload } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import {
   deleteMobileAttachmentUpload,
   discardMobileUploadedAttachment,
@@ -719,6 +720,28 @@ describe('mobileAttachmentUpload', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('persists the new native attempt before switching to the accelerate URL', async () => {
+    const ids: string[] = [];
+    const startUpload = vi.fn(async ({ transferId }: { transferId: string }) => {
+      expect(transferId).toBe(ids.at(-1));
+      return { transferId, status: ids.length === 1 ? 503 : 200 };
+    });
+    const acknowledgeUpload = vi.fn(async () => {});
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload, acknowledgeUpload } });
+    try {
+      await putMobileAttachmentUploadFromFile('https://oss.example/primary', 'file:///photo.png', 'image/png', {}, {
+        accelerateUrl: 'https://oss.example/accelerate',
+        onTransferAttempt: async id => { ids.push(id); },
+      });
+      expect(new Set(ids).size).toBe(2);
+      expect(startUpload).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: 'https://oss.example/primary', transferId: ids[0] }));
+      expect(startUpload).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: 'https://oss.example/accelerate', transferId: ids[1] }));
+      expect(acknowledgeUpload.mock.calls).toEqual([[ids[0]]]);
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
+  });
+
   it('propagates external cancellation without retrying', async () => {
     const outer = new AbortController();
     const uploadFile = vi.fn((_url: string, _fileUri: string, _headers: Record<string, string>, opts?: { signal?: AbortSignal }) =>
@@ -1390,4 +1413,311 @@ describe('OSS upload parallelization and accelerate route memory', () => {
     expect(bodyFetch).not.toHaveBeenCalled();
     expect(deletedKeys).toEqual([bodyKey]);
   });
+});
+
+describe('Agent-Net LAN direct encrypted upload', () => {
+  it('prefers encrypted LAN direct peer upload over cloud OSS when Agent-Net direct stream is active', async () => {
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/should-not-use', sha256: 'b'.repeat(64) }));
+    const onProgress = vi.fn();
+    const peer = vi.fn(async (_device, _uri, metadata, _signal, progress) => {
+      progress?.(metadata.size, metadata.size);
+      return buildPeerAttachmentRef({ ...metadata, ticket: '11111111-1111-4111-8111-111111111111' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan',
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      device => device === 'host-lan' ? 'direct' : null,
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'lan-photo.png', size: 4, mimeType: 'image/png' },
+        'file:///lan-photo.png',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          onProgress,
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      );
+      expect(peer).toHaveBeenCalledOnce();
+      expect(peer).toHaveBeenCalledWith(
+        'host-lan',
+        'file:///lan-photo.png',
+        expect.objectContaining({ size: 4, mimeType: 'image/png', originalName: 'lan-photo.png' }),
+        undefined,
+        onProgress,
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
+      );
+      expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe('11111111-1111-4111-8111-111111111111');
+      expect(onProgress).toHaveBeenCalledWith(4, 4);
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each([
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, true],
+    ['relay', 0, 'AGENT_NET_NETWORK_ERROR', 4, true],
+    ['relay', 403, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['relay', 0, 'AGENT_NET_OWNER_CHANGED', 4, false],
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 256 * 1024 + 1, false],
+    ['offline', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['shared', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+  ] as const)('limits encrypted session fallback after a cloud failure (%s, %i, %s, %i)', async (mode, status, code, size, fallback) => {
+    const deviceId = mode === 'shared' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+    const legacy = vi.fn();
+    const failure = Object.assign(new Error(code), { status, code });
+    const peer = vi.fn(async (_device, _uri, metadata) =>
+      buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => mode === 'offline' ? null : 'relay');
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId, token: null, deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk } },
+      );
+      if (fallback) {
+        expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+        expect(peer).toHaveBeenCalledWith(deviceId, expect.any(String), expect.anything(), undefined, undefined,
+          { requireAgentNetStream: true, assertCurrent: expect.any(Function) });
+      } else {
+        await expect(pending).rejects.toBe(failure);
+        expect(peer).not.toHaveBeenCalled();
+      }
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['direct', 'relay'] as const)('does not retry the same failed direct path and releases the file before changing to %s', async path => {
+    let route: 'direct' | 'relay' = 'direct';
+    let handles = 0;
+    const openFile = vi.fn(() => {
+      handles++;
+      return { offset: 0, readBytes: async () => new Uint8Array(4), close: () => { handles--; } };
+    });
+    const failure = Object.assign(new Error('offline'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    const peer = vi.fn(async (_device, _uri, metadata) => {
+      expect(handles).toBe(0);
+      if (route === 'direct') return null;
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async options => { await options.read(0, 4); route = path; throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => route);
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size: 4, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId: 'host', token: null, deps: { snapshotFile: async uri => ({ uri, size: 4 }), openFile } },
+      );
+      if (path === 'relay') expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+      else await expect(pending).rejects.toBe(failure);
+      expect(peer).toHaveBeenCalledTimes(path === 'relay' ? 2 : 1);
+      expect(openFile).toHaveBeenCalledTimes(2);
+      expect(handles).toBe(0);
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['relay', 'null', 'shared-task'] as const)(
+    'skips peer upload and uses encrypted cloud OSS when mode is %s',
+    async (mode) => {
+      const deviceId = mode === 'shared-task' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+      const legacy = vi.fn();
+      const peer = vi.fn(async (_device, _uri, metadata) =>
+        buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+      const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/cloud-path', sha256: 'c'.repeat(64) }));
+      const offMedia = installMobileAgentNetMedia({
+        available: device => device === deviceId,
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      });
+      const offStream = installPeerStreamTransport(
+        device => device === deviceId,
+        () => (mode === 'relay' ? 'relay' : mode === 'null' ? null : 'direct'),
+      );
+      const offPeer = installPeerUpload(peer);
+      try {
+        const attachment = await uploadMobileAttachmentFromFile(
+          { name: 'doc.txt', size: 4, mimeType: 'text/plain' },
+          'file:///doc.txt',
+          {
+            deviceId,
+            ...(mode === 'shared-task' ? { sharedTaskId: 'unit-shared-task' } : {}),
+            token: 'unit-unused-token',
+            deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+          },
+        );
+        expect(peer).not.toHaveBeenCalled();
+        expect(cloudUpload).toHaveBeenCalledOnce();
+        expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/cloud-path');
+        expect(legacy).not.toHaveBeenCalled();
+      } finally {
+        offPeer();
+        offStream();
+        offMedia();
+      }
+    },
+  );
+
+  it('falls back to encrypted cloud OSS without touching legacy OSS when direct encrypted peer returns null', async () => {
+    const legacy = vi.fn();
+    const peer = vi.fn(async () => null);
+    const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/fallback-cloud', sha256: 'd'.repeat(64) }));
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan',
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      () => 'direct',
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'note.txt', size: 4, mimeType: 'text/plain' },
+        'file:///note.txt',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      );
+      expect(peer).toHaveBeenCalledOnce();
+      expect(peer).toHaveBeenCalledWith(
+        'host-lan',
+        'file:///note.txt',
+        expect.objectContaining({ size: 4, mimeType: 'text/plain', originalName: 'note.txt' }),
+        undefined,
+        undefined,
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
+      );
+      expect(cloudUpload).toHaveBeenCalledOnce();
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/fallback-cloud');
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it('rejects rather than falling back to legacy OSS if encrypted backend disappears after direct peer declines', async () => {
+    let available = true;
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn();
+    const peer = vi.fn(async () => {
+      available = false;
+      return null;
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan' && available,
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      () => 'direct',
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      await expect(uploadMobileAttachmentFromFile(
+        { name: 'secret.txt', size: 4, mimeType: 'text/plain' },
+        'file:///secret.txt',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      )).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(peer).toHaveBeenCalledOnce();
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['cancelled', 'signal-aborted', 'owner-changed', 'relay-changed'] as const)(
+    'aborts immediately without cloud fallback when direct encrypted peer stops due to %s',
+    async (cause) => {
+      const legacy = vi.fn();
+      const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/unexpected', sha256: 'e'.repeat(64) }));
+      const abort = new AbortController();
+      const peer = vi.fn(async () => {
+        if (cause === 'cancelled') throw new Error('FILE_PEER_CANCELLED');
+        if (cause === 'signal-aborted') {
+          abort.abort();
+          return null;
+        }
+        if (cause === 'owner-changed') {
+          setMobileAuthOwner('bob');
+          return null;
+        }
+        setActiveSelfHostedRelay({
+          relayId: 'relay-next',
+          name: 'Relay Next',
+          baseUrl: 'https://relay.example',
+          credential: null,
+          signing: null,
+        });
+        return null;
+      });
+      const offMedia = installMobileAgentNetMedia({
+        available: device => device === 'host-lan',
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      });
+      const offStream = installPeerStreamTransport(
+        device => device === 'host-lan',
+        () => 'direct',
+      );
+      const offPeer = installPeerUpload(peer);
+      try {
+        await expect(uploadMobileAttachmentFromFile(
+          { name: 'abort.txt', size: 4, mimeType: 'text/plain' },
+          'file:///abort.txt',
+          {
+            deviceId: 'host-lan',
+            token: 'unit-unused-token',
+            signal: abort.signal,
+            deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+          },
+        )).rejects.toThrow(cause === 'cancelled' ? 'FILE_PEER_CANCELLED' : 'AGENT_NET_OWNER_CHANGED');
+        expect(peer).toHaveBeenCalledOnce();
+        expect(cloudUpload).not.toHaveBeenCalled();
+        expect(legacy).not.toHaveBeenCalled();
+      } finally {
+        offPeer();
+        offStream();
+        offMedia();
+      }
+    },
+  );
 });

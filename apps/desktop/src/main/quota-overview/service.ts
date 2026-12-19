@@ -1,3 +1,4 @@
+import { installNativeQuotas } from '../host-window-adapters/providerQuota.desktop.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import { PLUGIN_USAGE_READ_INTERVAL_MS, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type {
@@ -208,6 +209,15 @@ export class QuotaOverviewService {
     return this.currentSettings;
   }
 
+  cachedBalance(): MenubarBalanceReading | null {
+    return this.balance && !isAppSessionBoundaryPending() && this.balance.accountKey === this.balanceAccountKey()
+      ? this.balance.reading : null;
+  }
+
+  cachedSharedQuota(shareId: string) {
+    return sharedQuotaScope() ? this.sharedReader?.cachedQuota(shareId) ?? null : null;
+  }
+
   latest(): QuotaOverviewBuild | null {
     return this.currentBuild();
   }
@@ -334,6 +344,7 @@ export class QuotaOverviewService {
   }
 
   rebuildLocalQuotaView(): void {
+    this.accountsRevision += 1;
     this.scheduleRebuild(0);
   }
 
@@ -1120,3 +1131,5 @@ function shouldFallbackToLegacyBalance(error: unknown): boolean {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+installNativeQuotas(() => getQuotaOverviewService().rebuildLocalQuotaView());

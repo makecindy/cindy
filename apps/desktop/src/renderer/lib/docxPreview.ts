@@ -1,10 +1,25 @@
 import DOMPurify from 'dompurify';
+import { extractIpcError } from '../utils/ipcError';
 
 export const DOCX_PREVIEW_LIMIT_MB = 10;
 export const DOCX_PREVIEW_LIMIT = DOCX_PREVIEW_LIMIT_MB * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 20 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 2048;
 const MAX_OUTPUT_CHARACTERS = 2_000_000;
+
+export class DocxPreviewCapacityError extends Error {
+  readonly code = 'DOCX_PREVIEW_CAPACITY';
+
+  constructor(message = 'DOCX output exceeds preview capacity') {
+    super(message);
+    this.name = 'DocxPreviewCapacityError';
+  }
+}
+
+export function isDocxPreviewOversize(error: unknown): boolean {
+  return error instanceof DocxPreviewCapacityError ||
+    extractIpcError(error)?.code === 'PRECONDITION_FAILED';
+}
 
 export function isDocxPreviewSupported(filePath: string): boolean {
   const name = filePath.slice(Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\')) + 1);
@@ -25,7 +40,7 @@ async function boundedDocxBytes(bytes: Uint8Array): Promise<Uint8Array> {
       Object.hasOwn(entries, file.name) ||
       (file.originalSize ?? 0) > MAX_EXPANDED_BYTES
     ) {
-      throw new Error('DOCX archive exceeds preview capacity');
+      throw new DocxPreviewCapacityError('DOCX archive exceeds preview capacity');
     }
     entries[file.name] = new Uint8Array();
     pending++;
@@ -33,7 +48,7 @@ async function boundedDocxBytes(bytes: Uint8Array): Promise<Uint8Array> {
     file.ondata = (error, data, final) => {
       if (error) throw error;
       total += data.length;
-      if (total > MAX_EXPANDED_BYTES) throw new Error('DOCX archive exceeds preview capacity');
+      if (total > MAX_EXPANDED_BYTES) throw new DocxPreviewCapacityError('DOCX archive exceeds preview capacity');
       chunks.push(data);
       if (final) {
         const entry = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
@@ -57,7 +72,7 @@ async function boundedDocxBytes(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 export function sanitizeDocxHtml(html: string): string {
-  if (html.length > MAX_OUTPUT_CHARACTERS) throw new Error('DOCX output exceeds preview capacity');
+  if (html.length > MAX_OUTPUT_CHARACTERS) throw new DocxPreviewCapacityError();
   const fragment = DOMPurify.sanitize(html, {
     ALLOWED_TAGS: [
       'p', 'div', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -82,7 +97,7 @@ export function sanitizeDocxHtml(html: string): string {
 
 export async function parseDocxDocument(filePath: string): Promise<{ html: string; size: number }> {
   const read = await window.electronAPI.readFileBytes({ filePath, maxSize: DOCX_PREVIEW_LIMIT });
-  if (read.bytes.length > DOCX_PREVIEW_LIMIT) throw new Error('DOCX file exceeds preview capacity');
+  if (read.bytes.length > DOCX_PREVIEW_LIMIT) throw new DocxPreviewCapacityError('DOCX file exceeds preview capacity');
   const bytes = await boundedDocxBytes(read.bytes);
   const mammoth = (await import('mammoth/mammoth.browser')).default;
   let imageCharacters = 0;
@@ -93,11 +108,11 @@ export async function parseDocxDocument(filePath: string): Promise<{ html: strin
       convertImage: mammoth.images.imgElement(async (image) => {
         const data = await image.read('base64');
         imageCharacters += data.length;
-        if (imageCharacters > MAX_OUTPUT_CHARACTERS) throw new Error('DOCX output exceeds preview capacity');
+        if (imageCharacters > MAX_OUTPUT_CHARACTERS) throw new DocxPreviewCapacityError();
         return { src: 'data:' + image.contentType + ';base64,' + data };
       }),
     },
   );
-  if (imageCharacters > MAX_OUTPUT_CHARACTERS) throw new Error('DOCX output exceeds preview capacity');
+  if (imageCharacters > MAX_OUTPUT_CHARACTERS) throw new DocxPreviewCapacityError();
   return { html: sanitizeDocxHtml(value), size: read.size };
 }

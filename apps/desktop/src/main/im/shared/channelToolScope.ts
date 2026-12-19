@@ -22,6 +22,7 @@ export interface TelegramToolScope {
   requesterIsOwner: boolean;
   triggerMessageId: string;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export type FeishuToolTransport = Pick<
@@ -29,6 +30,7 @@ export type FeishuToolTransport = Pick<
   | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
+  | 'getCardSetupApp'
   | 'getOwnerOpenId'
   | 'sendText'
   | 'sendMarkdownText'
@@ -44,9 +46,7 @@ export type FeishuToolTransport = Pick<
   | 'unpinMessage'
   | 'recallMessage'
   | 'callApi'
-> & {
-  getShareBaseUrl?: () => string | null;
-};
+> & Partial<Pick<FeishuIM, 'resolveGroupTopicReplyAnchor'>>;
 
 export interface FeishuToolScope {
   respondent?: string;
@@ -61,6 +61,7 @@ export interface FeishuToolScope {
   triggerMessageId: string;
   parentMessageId?: string;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export interface LaneTurnScope {
@@ -71,23 +72,25 @@ export interface LaneTurnScope {
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
 export interface HookTurnScope {
   channel: 'hook';
-  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk';
   botId: string;
   laneUserId: string;
   chatId: string;
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   companion: boolean;
+  assertCurrent?: () => void;
 }
 
-export type LaneTurnScopeChannel = Exclude<LaneTurnScope['channel'], 'telegram'>;
+export type LaneTurnScopeChannel = Exclude<LaneTurnScope['channel'], 'telegram' | 'x'>;
 
 export function isLaneTurnScopeChannel(channel: string): channel is LaneTurnScopeChannel {
-  return channel === 'wecom' || channel === 'dingtalk' || channel === 'discord' || channel === 'wechat' || channel === 'x';
+  return channel === 'wecom' || channel === 'dingtalk' || channel === 'discord' || channel === 'wechat';
 }
 
 export interface IMessageToolScope {

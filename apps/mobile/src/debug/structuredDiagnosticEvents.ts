@@ -6,23 +6,28 @@ import {
   type StructuredDiagnosticEventInput,
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { RuntimeHealthSignal } from './jsStallWatchdog';
+import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
+import { isSyncErrorCode } from './syncErrorCode';
 import { JS_ERROR_NAMES } from './diagnosticEvents';
 
-export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => void;
+export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
 
 let sink: StructuredDiagnosticSink | null = null;
 
 export function setStructuredDiagnosticSink(next: StructuredDiagnosticSink | null): void {
+  if (sink !== next) resetMobileHealthThrottle();
   sink = next;
 }
 
-function emit(build: () => StructuredDiagnosticEventInput | null): void {
+function emit(build: () => StructuredDiagnosticEventInput | null): boolean {
   const current = sink;
-  if (!current) return;
+  if (!current) return false;
   try {
     const input = build();
-    if (input) current(input);
+    return input !== null && current(input) !== false;
   } catch {
+    return false;
   }
 }
 
@@ -69,6 +74,63 @@ export function recordJsErrorDiagnostic(
   emit(() => buildJsErrorDiagnostic(kind, fields));
 }
 
+const NATIVE_CRASH_CODE_BY_REASON: Record<NativeCrashReason, string> = {
+  java_crash: 'NATIVE_JAVA_CRASH',
+  native_crash: 'NATIVE_PROCESS_CRASH',
+  anr: 'NATIVE_ANR',
+  low_memory: 'NATIVE_LOW_MEMORY',
+  excessive_resource: 'NATIVE_EXCESSIVE_RESOURCE',
+  init_failure: 'NATIVE_INIT_FAILURE',
+  signaled: 'NATIVE_SIGNALED',
+};
+
+export function buildNativeCrashDiagnostic(
+  record: NativeCrashRecord,
+  now?: number,
+): StructuredDiagnosticEventInput {
+  return {
+    ts: record.timestampMs,
+    level: 'error',
+    category: 'runtime-error',
+    code: NATIVE_CRASH_CODE_BY_REASON[record.reason],
+    message: 'android process exit',
+    meta: compactMeta({
+      source: record.source,
+      reason: record.reason,
+      status: boundedCount(record.status),
+      foreground: record.foreground,
+      sizeBucket: record.pssBucket,
+      errorName: record.exceptionClass,
+      fatal: true,
+      handled: false,
+      elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
+    }),
+  };
+}
+
+export function buildLaunchJsCrashDiagnostic(
+  record: LaunchJsCrashRecord,
+  now?: number,
+): StructuredDiagnosticEventInput {
+  const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
+  return {
+    ts: record.timestampMs,
+    level: 'error',
+    category: record.kind === 'render' ? 'react-error' : 'runtime-error',
+    code: record.kind === 'render' ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_LAUNCH_UNCAUGHT_ERROR',
+    message: record.kind === 'render' ? 'launch render error' : 'launch uncaught error',
+    meta: compactMeta({
+      errorName: name,
+      line: boundedCount(record.line1),
+      column: boundedCount(record.column1),
+      stage: 'launch',
+      fatal: true,
+      handled: false,
+      elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
+    }),
+  };
+}
+
 export interface SyncFailureDiagnosticInput {
   phase: string;
   errorCode?: string;
@@ -79,7 +141,6 @@ export interface SyncFailureDiagnosticInput {
 }
 
 const SYNC_PHASES = new Set(['subscription', 'history', 'pending', 'projection', 'goal']);
-const MOBILE_SYNC_CODE_RE = /^SYNC_[A-Z_]{1,40}$/;
 const EXPECTED_SYNC_STATES = new Set([
   'SYNC_ABORTED',
   'SYNC_DEVICE_OFFLINE',
@@ -89,7 +150,7 @@ const EXPECTED_SYNC_STATES = new Set([
 ]);
 
 export function buildSyncFailureDiagnostic(input: SyncFailureDiagnosticInput): StructuredDiagnosticEventInput | null {
-  const mobileCode = typeof input.errorCode === 'string' && MOBILE_SYNC_CODE_RE.test(input.errorCode)
+  const mobileCode = isSyncErrorCode(input.errorCode)
     ? input.errorCode
     : 'SYNC_FAILED';
   if (EXPECTED_SYNC_STATES.has(mobileCode)) return null;
@@ -118,7 +179,8 @@ export function recordSyncFailureDiagnostic(input: SyncFailureDiagnosticInput, n
   emit(() => {
     const event = buildSyncFailureDiagnostic(input);
     if (!event) return null;
-    const key = `${String(event.code)}:${String((event.meta as Record<string, unknown>).phase)}`;
+    const { phase, reason } = event.meta as StructuredDiagnosticMeta;
+    const key = `${String(event.code)}:${String(phase)}:${String(reason)}`;
     const last = syncThrottle.get(key);
     if (last !== undefined && now - last >= 0 && now - last < SYNC_DIAGNOSTIC_THROTTLE_MS) return null;
     syncThrottle.delete(key);
@@ -280,17 +342,65 @@ export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): voi
   emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
 }
 
-export function buildJsStallDiagnostic(stalledMs: number): StructuredDiagnosticEventInput {
+const MOBILE_ROUTES = new Set([
+  '/', '/(auth)/login', '/settings', '/plugins', '/sessions/new', '/sessions/[sessionId]',
+  '/devices/desktop/[deviceId]', '/resources/[collectionId]', '/resources/[collectionId]/[resourceId]',
+  '/companions/groups/[groupId]', '/companions/direct/[threadId]', '/companions/cloud/[actorId]',
+]);
+
+export function mobileDiagnosticRoute(route: string): string {
+  return MOBILE_ROUTES.has(route) ? route : 'other';
+}
+
+export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: string | null; foregroundElapsedMs?: number }): StructuredDiagnosticEventInput {
   return {
     level: 'warn',
     category: 'runtime-error',
     code: 'JS_STALL_SEVERE',
     message: 'js thread stalled',
+    ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
     meta: compactMeta({
       durationMs: boundedCount(stalledMs),
+      foregroundElapsedMs: boundedCount(context?.foregroundElapsedMs),
       appState: 'active',
     }),
   };
+}
+
+type MobileHealthSignal = RuntimeHealthSignal
+  | { code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number; evictedCount: number }
+  | { code: 'MOBILE_RECOVERY_SLOW' | 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+
+const healthThrottle = new Map<string, number>();
+
+export function resetMobileHealthThrottle(): void {
+  healthThrottle.clear();
+}
+
+export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now()): void {
+  const { code } = signal;
+  const last = healthThrottle.get(code);
+  if (last !== undefined && now >= last && now - last < 60_000) return;
+  const accepted = emit(() => {
+    const sync = code === 'MOBILE_RECOVERY_SLOW' || code === 'MOBILE_LINK_TIMEOUT';
+    return {
+      level: 'warn',
+      category: sync ? 'sync-error' : 'runtime-error',
+      code,
+      message: code === 'MOBILE_VIDEO_START_SLOW' ? 'video start delayed'
+        : sync ? 'foreground sync delayed' : 'foreground runtime pressure',
+      meta: compactMeta({
+        appState: 'active',
+        durationMs: 'durationMs' in signal ? boundedCount(signal.durationMs) : undefined,
+        foregroundElapsedMs: 'foregroundElapsedMs' in signal ? boundedCount(signal.foregroundElapsedMs) : undefined,
+        heapMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.heapMiBTotal) : undefined,
+        messageCacheMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.messageCacheMiBTotal) : undefined,
+        evictedCount: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.evictedCount) : undefined,
+        stallCount: code === 'JS_STALL_BURST' ? boundedCount(signal.stallCount) : undefined,
+      }),
+    };
+  });
+  if (accepted) healthThrottle.set(code, now);
 }
 
 export function recordJsStallDiagnostic(stalledMs: number): void {

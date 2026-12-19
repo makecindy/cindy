@@ -1,11 +1,12 @@
+import { readOnlyGitExec, readOnlyStatusArgs } from '../worktree/readOnlyGit.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WorkerProjectProbe } from '../git-context/sessionDirResolver.js';
 import { createLogger } from '../logger.js';
-import { gitExec } from '../worktree/gitExec.js';
+import { GitExecError, gitExec } from '../worktree/gitExec.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import * as WorktreeManager from '../worktree/WorktreeManager.js';
-import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, qualifyWorkerRemoteSource, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
 
 const log = createLogger('orca-worker-project');
 const stripEol = (value: string) => value.replace(/[\r\n]+$/, '');
@@ -14,6 +15,8 @@ const identity = (value: string) => (process.platform === 'win32' ? value.toLowe
 export async function probeWorkerProject(
   directory: string,
   details = true,
+  assertCurrent?: () => void,
+  readOnly = false,
 ): Promise<WorkerProjectProbe> {
   const result: WorkerProjectProbe = {
     directory,
@@ -35,8 +38,10 @@ export async function probeWorkerProject(
   }
   if (!result.exists) return result;
   try {
+    const runGit = readOnly ? readOnlyGitExec : gitExec;
     const options = { timeoutMs: 5000 };
-    const { stdout } = await gitExec(
+    assertCurrent?.();
+    const { stdout } = await runGit(
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'],
       directory,
       options,
@@ -46,7 +51,8 @@ export async function probeWorkerProject(
     result.commonDir = await fs.realpath(common);
     result.isWorktree = identity(await fs.realpath(gitDir)) !== identity(result.commonDir);
     if (result.isWorktree) result.worktreeName = path.basename(root);
-    const { stdout: list } = await gitExec(
+    assertCurrent?.();
+    const { stdout: list } = await runGit(
       ['worktree', 'list', '--porcelain', '-z'],
       directory,
       options,
@@ -54,8 +60,11 @@ export async function probeWorkerProject(
     const first = list.split('\0').find((line) => line.startsWith('worktree '));
     result.baseRepo = first ? first.slice(9) : root;
     if (!details) return result;
-    const { stdout: status } = await gitExec(
-      ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
+    assertCurrent?.();
+    const statusArgs = readOnly ? await readOnlyStatusArgs(directory, options) : ['status'];
+    assertCurrent?.();
+    const { stdout: status } = await runGit(
+      [...statusArgs, '--porcelain=v2', '--branch', '--untracked-files=normal'],
       directory,
       options,
     );
@@ -94,8 +103,10 @@ function validateWorktreeSource(sourceBranch: string | undefined): void {
   }
 }
 
-function qualifyWorkerRemoteSource(source: string): string {
-  return source.startsWith('origin/') ? `refs/remotes/${source}` : source;
+export class WorkerWorktreeSourceMissing extends Error {
+  constructor() {
+    super(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
+  }
 }
 
 export async function resolveWorkerWorktreeSourceSelection(
@@ -164,7 +175,10 @@ export async function resolveWorkerWorktreeSourceSelection(
         directory,
         { timeoutMs: 5000 },
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted) {
+        throw new WorkerWorktreeSourceMissing();
+      }
       throw new Error(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
     }
   }

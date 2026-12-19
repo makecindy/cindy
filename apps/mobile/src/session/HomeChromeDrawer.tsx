@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -52,6 +52,13 @@ import {
 } from "@/theme/tokens";
 
 import { PluginMenuUnreadDot } from '@/plugins/PluginMenuUnreadDot';
+import type { TestFlightUpdateTarget } from '@/update/testFlightUpdate';
+import {
+  shouldShowTestFlightDrawerCard,
+  useTestFlightUpdateState,
+} from '@/update/testFlightUpdateStore';
+import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
+import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
@@ -71,6 +78,7 @@ export function HomeChromeDrawer({
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
+  onOpenTestFlightUpdate,
   onLogout,
   hasRunningTasks = false,
   loggingOut = false,
@@ -88,6 +96,7 @@ export function HomeChromeDrawer({
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
+  onOpenTestFlightUpdate?(target: TestFlightUpdateTarget): void;
   onLogout(): void;
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
@@ -114,7 +123,8 @@ export function HomeChromeDrawer({
   );
 
   const [mounted, setMounted] = useState(open);
-  const [panelReady, setPanelReady] = useState(false);
+  if (open && !mounted) setMounted(true);
+  const panelReady = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const progress = useSharedValue(0);
@@ -126,7 +136,7 @@ export function HomeChromeDrawer({
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     setMounted(false);
-    setPanelReady(false);
+    panelReady.current = false;
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -148,13 +158,7 @@ export function HomeChromeDrawer({
     return () => clearTimeout(timer);
   }, [open]);
 
-  useEffect(() => {
-    if (open && !mounted) {
-      setMounted(true);
-      return;
-    }
-    if (!mounted) return;
-    if (open && !panelReady) return;
+  const animatePanel = useCallback(() => {
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
@@ -181,7 +185,17 @@ export function HomeChromeDrawer({
           },
         );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, open, progress, reduceMotion, targetOpen]);
+
+  useLayoutEffect(() => {
+    if (mounted && (!open || panelReady.current)) animatePanel();
+  }, [animatePanel, mounted, open]);
+
+  const handlePanelLayout = useCallback(() => {
+    if (panelReady.current) return;
+    panelReady.current = true;
+    if (openRef.current) animatePanel();
+  }, [animatePanel]);
 
   const requestClose = useCallback(() => {
     if (openRef.current) {
@@ -263,6 +277,13 @@ export function HomeChromeDrawer({
   const openSettingsImmediately = useCallback(() => {
     onOpenSettings();
   }, [onOpenSettings]);
+  const handleOpenTestFlightUpdate = useCallback(
+    (target: TestFlightUpdateTarget) => {
+      onOpenTestFlightUpdate?.(target);
+    },
+    [onOpenTestFlightUpdate],
+  );
+  const showTestFlightCard = shouldShowTestFlightDrawerCard(useTestFlightUpdateState());
 
   const accountName = user?.name.trim() || user?.email?.trim() || t('settings.header.notSignedIn');
   const isOrg = user?.membershipKind === 'org';
@@ -301,7 +322,7 @@ export function HomeChromeDrawer({
             panelStyle,
           ]}
           testID="home.chromeMenu.panel"
-          onLayout={() => setPanelReady(true)}
+          onLayout={handlePanelLayout}
         >
           <View style={[styles.panelContent, {
             paddingBottom: insets.bottom,
@@ -395,6 +416,7 @@ export function HomeChromeDrawer({
               <Text numberOfLines={1} style={styles.menuLabel}>
                 {t("devices.list.menu.settings")}
               </Text>
+              <TestFlightSettingsUpdateDot />
             </Pressable>
 
             <Pressable
@@ -435,7 +457,12 @@ export function HomeChromeDrawer({
                 </>
               )}
             </Pressable>
-            {footer ? <View style={{ marginTop: 'auto', padding: spacing.lg }}>{footer}</View> : null}
+            {showTestFlightCard || footer ? (
+              <View style={styles.footerStack}>
+                <TestFlightUpdateDrawerCard onOpen={handleOpenTestFlightUpdate} />
+                {footer}
+              </View>
+            ) : null}
             </ScrollView>
           </View>
         </Animated.View>
@@ -574,6 +601,11 @@ const makeStyles = (colors: ThemeColors) =>
     },
     dangerMenuLabel: {
       color: colors.destructive,
+    },
+    footerStack: {
+      gap: spacing.sm,
+      marginTop: 'auto',
+      padding: spacing.lg,
     },
     pressed: mobileInteractionStyles.pressed,
   });

@@ -82,6 +82,7 @@ export interface BrowserExtensionClientInfo {
   protocolVersion: string;
   connected: boolean;
   trusted: boolean;
+  authenticationPending?: boolean;
   identitySupported: boolean;
   nativeBindingRequired: boolean;
   origin: string;
@@ -140,6 +141,7 @@ interface Client {
   version: string;
   installedVersion: string | null;
   seen: number;
+  handshakeStartedAt: number;
   publicKey: string | null;
   authenticated: boolean;
   provenFamily?: Client['browser'];
@@ -227,6 +229,7 @@ const WS_CLIENT_MAX = 32;
 const WS_PING_INTERVAL_DEFAULT_MS = 15_000;
 const WS_PONG_TIMEOUT_DEFAULT_MS = 35_000;
 const WS_AUTH_TIMEOUT_DEFAULT_MS = 5_000;
+const AUTOMATIC_HANDSHAKE_GRACE_MS = 5_000;
 const TASK_ID_MAX = 256;
 const OPEN_TASK_TTL_MS = 10 * 60 * 1000;
 const CLIENT_TASK_ID_MAX = 64;
@@ -385,6 +388,14 @@ export class BrowserExtensionBridge {
   }
 
   private publicClient(c: Client): BrowserExtensionClientInfo {
+    const bound = this.boundCredential(c);
+    const nativeBindingRequired = this.official(c) && !bound;
+    const withinHandshakeGrace = this.now() - c.handshakeStartedAt < AUTOMATIC_HANDSHAKE_GRACE_MS;
+    const canAutoAuthenticate =
+      this.pins.some((p) => this.sameIdentity(p, c)) ||
+      (this.official(c) && !!this.options.nativeToken);
+    const awaitingInitialKey = !c.publicKey && canAutoAuthenticate && withinHandshakeGrace;
+    const awaitingNativeBind = nativeBindingRequired && !!this.options.nativeToken && withinHandshakeGrace;
     return {
       id: c.id,
       browser: c.browser,
@@ -392,8 +403,11 @@ export class BrowserExtensionBridge {
       protocolVersion: c.version,
       connected: this.sessionReady(c) && this.live(c) && this.compatible(c.version),
       trusted: this.sessionReady(c),
+      authenticationPending:
+        c.version === BROWSER_EXTENSION_WIRE_VERSION &&
+        (awaitingInitialKey || (!!c.publicKey && ((bound && !c.authenticated) || awaitingNativeBind))),
       identitySupported: this.approved(c),
-      nativeBindingRequired: this.official(c) && !this.boundCredential(c),
+      nativeBindingRequired,
       origin: c.origin,
       extensionId: c.extensionId,
       ...(c.publicKey ? { publicKey: c.publicKey } : {}),
@@ -744,6 +758,7 @@ export class BrowserExtensionBridge {
           version: '',
           installedVersion,
           seen: this.now(),
+          handshakeStartedAt: this.now(),
           publicKey: null,
           authenticated: false,
           challenge: null,
@@ -751,6 +766,7 @@ export class BrowserExtensionBridge {
           trusted: false,
         };
       }
+      if (!this.live(client)) client.handshakeStartedAt = this.now();
       if (this.clients.has(clientId)) this.observeConnection(client);
       client.browser = family ?? client.browser;
       client.version = String(this.header(req, 'x-my-browser-version') || '').slice(0, 30);
@@ -766,6 +782,7 @@ export class BrowserExtensionBridge {
       client.installedVersion = installedVersion;
       client.seen = this.now();
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
+        client.handshakeStartedAt = client.seen;
         this.closeClientSocket(client.id, 4409, 'SESSION_CHANGED');
         this.clientTaskIds.delete(client.id);
         client.publicKey = publicKey;
@@ -1605,6 +1622,10 @@ export class BrowserExtensionBridge {
 
   private updatePaused = false;
   private readonly activeActions = new Set<Promise<BrowserExtensionJobResult>>();
+
+  activeOperationCount(): number {
+    return this.jobs.size + this.activeActions.size;
+  }
 
   pauseForUpdate(): { settled: Promise<unknown>; release: () => void } {
     this.updatePaused = true;

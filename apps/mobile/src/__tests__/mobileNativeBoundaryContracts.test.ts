@@ -266,6 +266,24 @@ describe('mobile native boundary contracts', () => {
     expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
     expect(expoUiPatch).toContain('transaction.animation = nil');
 
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
     const incomingShare = readFileSync(
       resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
       'utf8',
@@ -336,6 +354,9 @@ describe('mobile native boundary contracts', () => {
     );
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
@@ -350,6 +371,7 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
@@ -453,7 +475,9 @@ describe('mobile native boundary contracts', () => {
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
+    const statuses: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ComposerActivityStatus') statuses.push(node);
       if (ts.isJsxElement(node)) {
         const id = node.openingElement.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID') as ts.JsxAttribute | undefined;
         if (id?.initializer && ts.isStringLiteral(id.initializer)) elements.set(id.initializer.text, node);
@@ -466,9 +490,16 @@ describe('mobile native boundary contracts', () => {
     expect(layer.parent).toBe(viewport);
     expect(layer.openingElement.getText(source)).toContain('ref={bottomOverlayRef}');
     expect(viewport.openingElement.getText(source)).toContain('pointerEvents="box-none"');
-    for (const component of ['SessionComposerPalette', 'ComposerActivityStatus', 'SessionComposerInput']) {
-      expect(viewport.getText(source)).toContain('<' + component);
-    }
+    expect(statuses).toHaveLength(1);
+    expect(ts.findAncestor(statuses[0], ts.isVariableDeclaration)?.name.getText(source)).toBe('renderActivity');
+    const bottom = layer.getText(source);
+    expect(bottom).toContain('<SessionComposerPalette');
+    expect(bottom).toContain('{renderActivity(false)}');
+    expect(bottom).toMatch(/<SessionComposerInput\b[^>]*\brenderActivity=\{splitComposer \? renderActivity : undefined\}/);
+    const header = elements.get('session.composerHeader')!;
+    expect(ts.findAncestor(header, ts.isFunctionDeclaration)?.name?.text).toBe('SessionComposerInput');
+    expect(header.getText(source)).toContain('{renderActivity(');
+    expect(header.getText(source)).toContain('<ComposerPrButton');
   });
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');
@@ -509,6 +540,23 @@ describe('persistent native history ownership', () => {
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
+  it('mounts plugin shortcut overlays above the resident message surface and composer', () => {
+    const raw = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const source = ts.createSourceFile('session.tsx', raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const overlays: ts.JsxExpression[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isJsxExpression(node) && node.expression?.getText(source) === 'taskPlugins.overlay') overlays.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(overlays).toHaveLength(1);
+    const parent = overlays[0]!.parent;
+    expect(ts.isJsxElement(parent)).toBe(true);
+    if (!ts.isJsxElement(parent)) return;
+    expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
+    expect(parent.openingElement.attributes.properties).toHaveLength(0);
+    expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
+  });
   it('keeps the persistent sidebar on the shared list below its native host', () => {
     const home = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
     expect(home).toContain('{residentList.enabled ? (');
@@ -539,5 +587,25 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
   });
 });

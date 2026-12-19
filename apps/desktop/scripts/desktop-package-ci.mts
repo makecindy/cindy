@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 import {
   artifactBaseName, artifactRelDir, debianArch, isCiArtifactVersion, packagedDesktopLayout,
 } from './ci/package-lib.mjs';
+import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 
-export const DESKTOP_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64'] as const;
+export const DESKTOP_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'] as const;
 export const DESKTOP_PACKAGE_INDEX = 'desktop-package-index.json';
 const REGIONS = ['cn', 'global'];
 const SIGNING: Record<string, Record<string, unknown>> = {
@@ -35,8 +36,15 @@ export type DesktopPackageIndex = DesktopPackageBuild & {
 
 const desktopRoot = fileURLToPath(new URL('..', import.meta.url));
 const readJson = async <T,>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
-const run = (cmd: string, args: string[], cwd: string, env = process.env) =>
-  execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+const run = (cmd: string, args: string[], cwd: string, env = process.env) => {
+  try {
+    execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+  } catch (error) {
+    const failed = error as { status?: number | null; signal?: string | null; code?: string };
+    const detail = failed.code ?? (failed.signal ? `signal ${failed.signal}` : `exit ${failed.status ?? 'unknown'}`);
+    throw new Error(`${path.basename(cmd)} failed (${detail})`);
+  }
+};
 
 function diagnoseMacPackage(pid: number) {
   const diagnose = (command: string, args: string[]) => {
@@ -174,7 +182,7 @@ export async function archiveDesktopPackage(options: DesktopPackageBuild & {
   const archive = `${name}.tar.gz`;
   await rename(packagedDir, path.join(parent, name));
   const flags = process.platform === 'linux' ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : [];
-  run('tar', [...flags, '-czf', archive, name], parent);
+  run(tarExecutable(), [...flags, '-czf', archive, name], parent);
   await copyFile(path.join(parent, archive), path.join(output, archive));
   await rm(path.join(parent, archive));
   const index: DesktopPackageIndex = {
@@ -191,6 +199,11 @@ export async function archiveDesktopPackage(options: DesktopPackageBuild & {
 
 export async function verifyDesktopPackage(output: string, temporary: string, expected: { commit: string; target: string }) {
   const index = await readJson<DesktopPackageIndex>(path.join(output, DESKTOP_PACKAGE_INDEX));
+  return verifyDesktopPackageIndex(output, temporary, expected, index);
+}
+
+export async function verifyDesktopPackageIndex(output: string, temporary: string, expected: { commit: string; target: string },
+  index: DesktopPackageIndex) {
   assert.equal(index.schemaVersion, 1, 'Desktop package index schema');
   assert.equal(index.commit, expected.commit, 'Desktop package commit');
   assert.equal(index.target, expected.target, 'Desktop package target');
@@ -211,7 +224,7 @@ export async function verifyDesktopPackage(output: string, temporary: string, ex
   const layout = packagedDesktopLayout(index.platform, index.appName);
   assert.deepEqual(index.entry, { root: name, ...layout }, 'Desktop package entry');
   const unpacked = await mkdtemp(path.join(temporary, 'desktop package '));
-  run('tar', ['-xzf', path.join(output, index.archive.file)], unpacked);
+  run(tarExecutable(), ['-xzf', path.join(output, index.archive.file)], unpacked);
   const entries = await readdir(unpacked, { withFileTypes: true });
   assert.ok(entries.length === 1 && entries[0].name === name && entries[0].isDirectory(), `Archive must contain only ${name}/`);
   const root = path.join(unpacked, name);

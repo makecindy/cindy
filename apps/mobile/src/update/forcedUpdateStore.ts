@@ -6,6 +6,8 @@ export interface ForcedUpdateTarget {
   installUrl: string;
   itmsUrl: string;
   releaseNotes?: string;
+  source?: 'bundle' | 'testflight';
+  buildNumber?: string;
 }
 
 let forcedTarget: ForcedUpdateTarget | null = null;
@@ -28,7 +30,9 @@ function isSameTarget(a: ForcedUpdateTarget | null, b: ForcedUpdateTarget | null
     && a.runtimeVersion === b.runtimeVersion
     && a.installUrl === b.installUrl
     && a.itmsUrl === b.itmsUrl
-    && a.releaseNotes === b.releaseNotes;
+    && a.releaseNotes === b.releaseNotes
+    && a.source === b.source
+    && a.buildNumber === b.buildNumber;
 }
 
 export function enterForcedUpdate(target: ForcedUpdateTarget, expectedRevision?: number): void {

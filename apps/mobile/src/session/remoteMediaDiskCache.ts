@@ -30,7 +30,7 @@ export interface RemoteMediaDiskCacheHit {
 }
 
 export interface RemoteMediaDiskCache {
-  protect(sourceUrl: string): () => void;
+  protect(sourceUrl: string, expectedUri?: string): () => void;
   lookup(sourceUrl: string, version?: string): Promise<RemoteMediaDiskCacheHit | null>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
   remove(sourceUrl: string): Promise<void>;
@@ -40,7 +40,7 @@ export interface RemoteMediaDiskCache {
 
 const DEFAULT_MAX_BYTES = Infinity;
 const INDEX_VERSION = 1;
-const protectedFiles = new Map<string, number>();
+const protectedFiles = new Map<string, { count: number; retired?: () => void }>();
 
 interface IndexEntry {
   name: string;
@@ -66,26 +66,41 @@ export function createRemoteMediaDiskCache(
   let initPromise: Promise<void> | null = null;
   const downloading = new Map<string, { downloadUrl: string; task: Promise<boolean> }>();
 
-  async function init(): Promise<void> {
-    initPromise ??= (async () => {
+  function init(): Promise<void> {
+    return initPromise ??= (async () => {
       await io.ensureDir();
-      const text = await io.readIndexText().catch(() => null);
+      const text = await io.readIndexText();
       entries = new Map(Object.entries(parseIndex(text)));
       const known = new Set([...entries.values()].map((entry) => entry.name));
       const files = await Promise.resolve(io.listFiles()).catch(() => [] as string[]);
       for (const name of files) {
-        if (known.has(name)) continue;
+        if (known.has(name) || protectedFiles.has(io.fileUri(name))) continue;
         await Promise.resolve(io.deleteFile(name)).catch(() => undefined);
       }
-    })();
-    try { await initPromise; }
-    catch (error) { entries = null; initPromise = null; throw error; }
+    })().catch(error => {
+      entries = null;
+      initPromise = null;
+      throw error;
+    });
+  }
+
+  function tryInit(): Promise<boolean> {
+    return init().then(() => true, () => false);
   }
 
   async function persistIndex(): Promise<void> {
     if (!entries) return;
     const shape: IndexShape = { version: INDEX_VERSION, entries: Object.fromEntries(entries) };
     await io.writeIndexText(JSON.stringify(shape));
+  }
+
+  async function retire(name: string) {
+    const lease = protectedFiles.get(io.fileUri(name));
+    const remove = async () => {
+      try { await io.deleteFile(name); } catch {}
+    };
+    if (lease) lease.retired = () => { void remove(); };
+    else await remove();
   }
 
   async function commitWrittenFile(
@@ -111,9 +126,9 @@ export function createRemoteMediaDiskCache(
       }
       return false;
     }
-    if (prev && prev.name !== name) {
-      await Promise.resolve(io.deleteFile(prev.name)).catch(() => undefined);
-    }
+    if (prev && prev.name !== name) await retire(prev.name);
+    const lease = protectedFiles.get(io.fileUri(name));
+    if (lease) lease.retired = undefined;
     entries.set(key, { name, mimeType, size, lastUsedAt: now(), ...(version ? { version } : {}) });
     await evictOverBudget();
     await persistIndex().catch(() => undefined);
@@ -136,7 +151,7 @@ export function createRemoteMediaDiskCache(
   }
 
   async function prune(requiredBytes = 0, protectedSourceUrl?: string): Promise<boolean> {
-    await init();
+    if (!await tryInit()) return false;
     const protectedKey = protectedSourceUrl === undefined ? undefined : cacheKeyOf(protectedSourceUrl);
     const enough = () => !options.availableBytes ||
       options.availableBytes() >= requiredBytes + (options.reserveBytes ?? 0);
@@ -156,18 +171,22 @@ export function createRemoteMediaDiskCache(
   }
 
   return {
-    protect(sourceUrl) {
+    protect(sourceUrl, expectedUri) {
       const entry = entries?.get(cacheKeyOf(sourceUrl));
+      if (expectedUri && (!entry || io.fileUri(entry.name) !== expectedUri)) throw new Error('MEDIA_SOURCE_CHANGED');
       if (!entry) return () => undefined;
       const uri = io.fileUri(entry.name);
-      protectedFiles.set(uri, (protectedFiles.get(uri) ?? 0) + 1);
+      const lease = protectedFiles.get(uri) ?? { count: 0 };
+      lease.count++;
+      protectedFiles.set(uri, lease);
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        const count = protectedFiles.get(uri) ?? 0;
-        if (count <= 1) protectedFiles.delete(uri);
-        else protectedFiles.set(uri, count - 1);
+        if (--lease.count === 0) {
+          protectedFiles.delete(uri);
+          lease.retired?.();
+        }
       };
     },
     prune,
@@ -178,12 +197,12 @@ export function createRemoteMediaDiskCache(
       const entry = entries?.get(key);
       if (!entry) return;
       entries!.delete(key);
-      await Promise.resolve(io.deleteFile(entry.name)).catch(() => undefined);
+      await retire(entry.name);
       await persistIndex().catch(() => undefined);
     },
     async lookup(sourceUrl, version) {
       if (version !== undefined && !validFileVersion(version)) return null;
-      await init();
+      if (!await tryInit()) return null;
       const key = cacheKeyOf(sourceUrl);
       const entry = entries?.get(key);
       if (!entry) return null;
@@ -204,7 +223,7 @@ export function createRemoteMediaDiskCache(
 
     async store(sourceUrl, downloadUrl, mimeType, expectedSize, version) {
       if (version !== undefined && !validFileVersion(version)) return false;
-      await init();
+      if (!await tryInit()) return false;
       if (expectedSize !== undefined && expectedSize > maxBytes) return false;
       if (options.availableBytes && !(await prune(expectedSize ?? 0, sourceUrl))) return false;
       const key = cacheKeyOf(sourceUrl);
@@ -230,7 +249,7 @@ export function createRemoteMediaDiskCache(
 
     async storeBytes(sourceUrl, base64, mimeType) {
       if (!io.writeFileBase64 || !base64) return false;
-      await init();
+      if (!await tryInit()) return false;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();

@@ -18,7 +18,10 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
     expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
-    expect(remove).toContain("await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain("const cancellation = { cancelRequested: true, state: 'confirming' } as const");
+    expect(remove).toContain('await mobileDurableOutbox.update(latest, cancellation)');
+    expect(remove).toContain("error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()");
+    expect(remove).toContain('await mobileDurableOutbox.update(current, cancellation)');
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -26,7 +29,8 @@ describe('mobile optimistic composer while session is not ready', () => {
     const send = source.slice(source.indexOf('  async function send(options:'));
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
-    expect(source).toContain('reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([');
+    const recovery = source.match(/void reconcileMobileOutboxDrafts[^\n]*/)?.[0];
+    expect(recovery).toBe("void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([");
   });
 
   it('keeps the composer out of the read-only slot while gating remote controls separately', () => {
@@ -112,7 +116,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(bridge).toContain('isCreationHeld: isDurableOutboxCreationHeld');
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
     expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
-    expect(bridge).toContain('if (!session?.workingDir)');
+    expect(bridge).toContain("if (!session?.workingDir && r.creation?.draft.workspaceKind !== 'dialogue')");
     expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState])');
   });
 
@@ -254,10 +258,16 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('separates the interrupted metadata fence from the full read-ack sync gate', () => {
     const source = readSource(SCREEN);
+    const metadataReadStart = source.indexOf('const fetchSessionMetadata = () => {');
+    const metadataReadEnd = source.indexOf('const storedMessagesAtStart =', metadataReadStart);
+    expect(metadataReadStart).toBeGreaterThan(-1);
+    expect(metadataReadEnd).toBeGreaterThan(metadataReadStart);
+    const metadataRead = source.slice(metadataReadStart, metadataReadEnd);
 
     expect(source).toContain('const [sessionMetadataSyncedKey, setSessionMetadataSyncedKey]');
-    expect(source).toContain('const fetchSessionMetadata = () => runConnectionScopedSessionMetadataRead(');
-    expect(source).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
+    expect(metadataRead).toContain('const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);');
+    expect(metadataRead).toContain('return runConnectionScopedSessionMetadataRead(');
+    expect(metadataRead).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
     expect(source).toContain(
       'sessionMetadataSyncedForConnection: sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`',
     );
@@ -269,7 +279,7 @@ describe('mobile optimistic composer while session is not ready', () => {
 
     expect(source).toContain('const recoverCapturedDraftForScopeExit = () => {');
     expect(source).toContain('restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);');
-    expect(source).toContain('const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(');
+    expect(source).toContain('? await hydrateComposerMessageReferenceBodies(documentAtSend, resolvePastedSessionLinkLabel)');
     expect(source).toContain('if (!sendScopeStillAlive()) {\n      recoverCapturedDraftForScopeExit();');
     expect(source).toContain('await waitForPastePlaceholdersSettled();\n          if (!sendScopeStillAlive()) {');
     expect(source).toContain('const { failedCount } = independent ? { failedCount: 0 } : await waitForPendingUploads();\n      if (!sendScopeStillAlive()) {');
@@ -289,17 +299,17 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('copies attachment bytes before committing the ownership handoff', () => {
     const source = readSource(SCREEN);
-    const handoffStart = source.indexOf('const handoff = independent ? null : await beginOutboxAttachmentHandoff();');
+    const handoffStart = source.indexOf('const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;');
     expect(handoffStart).toBeGreaterThan(-1);
     const branch = source.slice(handoffStart);
     expect(branch).toContain('const pendingSources = handoff ? await handoff.prepare() : [];');
     expect(branch).toContain('const readyAttachments = independent ? [] : [...attachmentsRef.current];');
-    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', 'await mobileDurableOutbox.add(record)', 'handoff?.release(true)']) {
+    const commit = 'await mobileDurableOutbox.add(saved, () => handoff.release(true, {';
+    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', commit]) {
       expect(branch.indexOf(step)).toBeGreaterThan(-1);
     }
     expect(branch.indexOf('await handoff.prepare()')).toBeLessThan(branch.indexOf('await retainOutboxFile'));
-    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf('await mobileDurableOutbox.add(record)'));
-    expect(branch.indexOf('await mobileDurableOutbox.add(record)')).toBeLessThan(branch.indexOf('handoff?.release(true)'));
+    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf(commit));
     expect(branch).toContain('handoff?.release(committed)');
   });
 

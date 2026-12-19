@@ -79,6 +79,18 @@ describe('remote decisions request', () => {
     expect(parseRemoteAgentCaps({ ...caps, decisions: true }).decisions).toBe(true);
     expect(parseRemoteAgentCaps({ ...caps, decisions: 'true' }).decisions).toBeUndefined();
   });
+
+  it('preserves the optional native request flag with 400 questions and bounded image material', () => {
+    const questions = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`q${index}`, { type: 'noul', instructions: 'Check' }]));
+    const state = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(100_000) } }];
+    expect(parseRemoteAgentRequest({ ...start, executionMode: 'native', questions, state }))
+      .toEqual({ ...start, executionMode: 'native', questions, state });
+    expect(() => parseRemoteAgentRequest({ ...start, questions })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', questions: { ...questions, extra: start.questions.q } }))
+      .toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', state: '图'.repeat(300_000) }))
+      .toThrow('REMOTE_AGENT_INVALID');
+  });
 });
 
 it('preserves optional direct-switch generations and accepts legacy requests', () => {
@@ -466,6 +478,27 @@ describe('remote agent channel', () => {
       .toThrow('REMOTE_AGENT_INVALID');
   });
 
+  it('keeps only bounded cooling details for model failures from newer hosts', () => {
+    const code = 'REMOTE_AGENT_MODEL_UNAVAILABLE';
+    const model = 'test/model';
+    const message = 'model temporarily unavailable';
+    const resetAtMs = 1_900_000_000_000;
+    const read = (providerGroupCooling: unknown, failureCode = code) => {
+      const error = { code: failureCode, message, providerGroupCooling };
+      const result = parseRemoteAgentStreamItem(JSON.stringify({ t: 'start-failed', error }));
+      if (result?.t !== 'start-failed') throw new Error('expected a startup failure');
+      return result.error;
+    };
+    expect(read({ model, resetAtMs, extra: 'discard' })).toEqual({ code, message, providerGroupCooling: { model, resetAtMs } });
+    for (const invalid of [
+      undefined, null, [], { model: {}, resetAtMs }, { model: '   ', resetAtMs },
+      { model: 'x'.repeat(513), resetAtMs }, { model: 'x\nmodel=y', resetAtMs },
+      { model, resetAtMs: '12' }, { model, resetAtMs: 0 }, { model, resetAtMs: 1.1 },
+      { model, resetAtMs: Number.MAX_SAFE_INTEGER },
+    ]) expect(read(invalid)).toEqual({ code, message });
+    expect(read({ model, resetAtMs }, 'OTHER')).toEqual({ code: 'OTHER', message });
+  });
+
   it('validates host replies and read results', () => {
     expect(parseRemoteAgentReply({ type: 'http', status: 200, headers: [], body: 'YQ==' })).toEqual({ type: 'http', status: 200, headers: [], body: 'YQ==' });
     expect(() => parseRemoteAgentReply({ type: 'http', status: 42, headers: [] })).toThrow();
@@ -505,6 +538,9 @@ it('negotiates native-history transfer without making mutations retryable on old
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryBackup).toBeUndefined();
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: true }).nativeHistoryBackup).toBe(true);
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: 'yes' }).nativeHistoryBackup).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryClaudeAccountCheck).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: true }).nativeHistoryClaudeAccountCheck).toBe(true);
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: 'yes' }).nativeHistoryClaudeAccountCheck).toBeUndefined();
   const request = { op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId: runId } };
   expect(parseRemoteAgentRequest({ ...request, workingDir: '/owner' })).toEqual(request);
   expect(() => parseRemoteAgentRequest({ ...request, sessionId: '../task' })).toThrow('REMOTE_AGENT_INVALID');

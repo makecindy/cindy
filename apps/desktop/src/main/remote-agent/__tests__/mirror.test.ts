@@ -237,6 +237,25 @@ describe('shadowAliases', () => {
     expect(aliases.map((alias) => alias.to)).toEqual(['/Users/me/proj', '/Users/me', '/Users']);
     expect(aliases.at(-1)?.from).toBe('C:/runs/fs/Users');
   });
+
+  it('never aliases filesystem roots as virtual ancestors even for depth-1 workspaces', () => {
+    const mirrorRoot = '/Users/host/Library/Application Support/Cindy/remote-agent/workspaces/c/s/fs';
+    const suffix = ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')].join('/');
+    const shadowDir = `${mirrorRoot}/${suffix}`;
+    const winDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\dst-guide-tool', []);
+    expect(winDepth1.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth1).toContainEqual({ from: shadowDir, to: 'C:\\dst-guide-tool' });
+
+    const winDepth2 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, 'C:\\Projects\\dst-guide-tool', []);
+    expect(winDepth2.some((alias) => /^[A-Za-z]:[\\/]?$/.test(alias.to))).toBe(false);
+    expect(winDepth2).toContainEqual({ from: path.posix.dirname(shadowDir), to: 'C:\\Projects' });
+
+    const posixDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '/dst-guide-tool', []);
+    expect(posixDepth1.some((alias) => alias.to === '/')).toBe(false);
+
+    const uncDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '\\\\server\\share\\proj', []);
+    expect(uncDepth1.some((alias) => /^\\\\server\\share\\?$/i.test(alias.to))).toBe(false);
+  });
 });
 
 describe('collectAncestorInstructionFiles', () => {
@@ -746,6 +765,59 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
+  it('never reuses a removed directory path when reopening a task with fewer extra directories', async () => {
+    const project = path.join(root, 'Main Project');
+    const first = path.join(root, 'Demo Project');
+    const second = path.join(root, 'Demo Project Copy');
+    const file = 'report draft.txt';
+    fs.mkdirSync(project);
+    write(path.join(first, file), 'first');
+    write(path.join(second, file), 'second');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const open = async (extraDirs: string[]) => {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'task-1', workingDir: project, extraDirs, model: 'claude-opus', permissionMode: 'default',
+      }, {
+        invoke: async (args) => host.handle('controller-1', args[0]),
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+      await handle.close({ reason: 'navigation' });
+      const input = inputs.at(-1)!;
+      const workspace = new ExecutorWorkspace({ workingDir: project, extraDirs });
+      workspace.setAliases(shadowAliases({ ...input, virtualWorkspace: true }, project, [], { extraDirs, writableDirs: [] }));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      return workspace;
+    };
+    try {
+      const before = await open([first, second]);
+      const removed = before.toAgentPath(path.join(first, file));
+      const retained = before.toAgentPath(path.join(second, file));
+      const after = await open([second]);
+      expect(() => after.resolve(removed)).toThrow(/virtual workspace root/);
+      const legacy = path.join(inputs[0].mirrorRoot, 'additional', 'dir-0', file);
+      expect(() => after.resolve(legacy)).toThrow(/virtual workspace root/);
+      expect(after.resolve(retained)).toBe(path.join(second, file));
+      expect(after.toAgentPath(path.join(second, file))).toBe(retained);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');
     fs.mkdirSync(project, { recursive: true });
@@ -813,7 +885,10 @@ describe('shadow on the other computer', () => {
     });
     expect(input.personalInstructions).toBe('personal instructions');
     expect(input.extraDirs?.[0]).toBe(path.join(input.shadowDir, 'src'));
-    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-1'));
+    const external = path.join(root, 'external');
+    const key = process.platform === 'win32' ? external.toLowerCase() : external;
+    const directoryId = createHash('sha256').update(key).digest('hex').slice(0, 24);
+    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-v2-' + directoryId));
     expect(input.writableDirs?.[0]).toBe(input.extraDirs?.[1]);
     expect(input.workspace.homeDir).toBe(os.homedir());
     expect(input.options.userPrompt).toBe(`Please inspect ${path.join(input.shadowDir, 'src', 'index.ts')}.`);
@@ -919,7 +994,7 @@ describe('shadow on the other computer', () => {
     const mappedCaseVariants = process.platform === 'win32' ? [
       path.join(input.mirrorRoot, 'HOME'),
       path.join(input.mirrorRoot, 'TMP'),
-      path.join(input.mirrorRoot, 'ADDITIONAL', 'dir-0'),
+      path.join(input.mirrorRoot, 'ADDITIONAL', path.basename(input.extraDirs![0]).toUpperCase()),
     ] : [];
     for (const target of mappedCaseVariants) expect(fs.existsSync(mapped.resolve(target))).toBe(true);
     const cases = [
@@ -968,6 +1043,124 @@ describe('shadow on the other computer', () => {
       expect(fs.existsSync(mapped.localPathFromAgent(path.join(parent, '.git', 'HEAD'))!)).toBe(true);
       expect(fs.readFileSync(path.join(root, '.bashrc'), 'utf8')).toContain('TASK_SHELL_CONFIG');
     } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it('re-arms manifest batching during hosted send turns and records link progress for synthetic replies', async () => {
+    const project = path.join(root, 'turn-batch-project');
+    fs.mkdirSync(path.join(project, '.agents', 'skills', 's1'), { recursive: true });
+    let hostInput!: HostedStartInput;
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    let sendEntered!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { sendEntered = resolve; });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
+    let clock = 10_000;
+    const host = createRemoteAgentHost({
+      now: () => clock,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInput = input;
+        return {
+          ...idleHandle(input),
+          async send() {
+            sendEntered();
+            await sendGate;
+          },
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host-turn-batch'),
+    });
+    const forwarded: Array<{ runId: string; connId: string; rpc: { id: string | number; method: string; params?: { path?: string } } }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'turn-batch-session',
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ runId: string; data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; connId?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.connId && item.data) {
+              forwarded.push({ runId: run.runId, connId: item.connId, rpc: JSON.parse(item.data) });
+            }
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const ws = new WebSocket(`${hostInput.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, {
+      headers: { authorization: `Bearer ${hostInput.tunnel.token}` },
+    });
+    const replies = new Map<number, { error?: { code?: number } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    let pushSeq = 1;
+    const pushReply = async (runId: string, connId: string, id: string | number) => {
+      await host.handle('controller-1', {
+        op: 'push',
+        runId,
+        seq: pushSeq++,
+        frames: [{ connId, kind: 'message', data: JSON.stringify({ id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }) }],
+      });
+    };
+    try {
+      const skillDir = path.join(hostInput.shadowDir, '.agents', 'skills', 's1');
+      const primaryUri = pathToFileURL(path.join(skillDir, '.codex-plugin', 'plugin.json')).href;
+      const siblingUri = pathToFileURL(path.join(skillDir, '.claude-plugin', 'plugin.json')).href;
+      const sendPromise = handle.send({ type: 'user', content: 'start turn' });
+      await sendStarted;
+      ws.send(JSON.stringify({ id: 1, method: 'fs/getMetadata', params: { path: primaryUri, sandbox: null } }));
+      await vi.waitFor(() => {
+        expect(forwarded.some((item) => typeof item.rpc.id === 'string' && item.rpc.id.startsWith('cindy-startup-') && item.rpc.params?.path === siblingUri)).toBe(true);
+      });
+      const siblingForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === siblingUri)!;
+      const primaryForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === primaryUri)!;
+      const activityBefore = hostInput.tunnel.linkActivity?.().lastActivityAt ?? 0;
+      clock += 5_000;
+      await pushReply(siblingForward.runId, siblingForward.connId, siblingForward.rpc.id);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBe(clock);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBeGreaterThan(activityBefore);
+      expect(replies.has(1)).toBe(false);
+      await pushReply(primaryForward.runId, primaryForward.connId, primaryForward.rpc.id);
+      await vi.waitFor(() => expect(replies.get(1)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      ws.send(JSON.stringify({ id: 2, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(replies.get(2)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      releaseSend();
+      await sendPromise;
+      ws.send(JSON.stringify({ id: 3, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(forwarded.some((item) => item.rpc.id === 3)).toBe(true));
+    } finally {
+      releaseSend();
       ws.close();
       await handle.close({ reason: 'navigation' });
       host.dispose();

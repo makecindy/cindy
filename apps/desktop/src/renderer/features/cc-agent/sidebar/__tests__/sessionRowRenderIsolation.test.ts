@@ -13,13 +13,28 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import ts from 'typescript';
 
 import type { Session } from '@/lib/ccAgent.types';
 import { cindyMakeState } from '@/lib/cindyMakeState';
 import type { CindyMakeGlobalState, MakeDoctorReport } from '../../../../../shared/cindyMakeDoctor';
-import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  addSessionAttention,
+  clearSessionAttention,
+  getSessionAttentionKind,
+  isManualUnreadHeld,
+  markSessionUnread,
+  registerActiveViewedSession,
+  releaseManualUnreadHold,
+} from '@/lib/sessionAttentionStore';
+import {
+  getRemoteSessionActivity,
+  removeRemoteSessionActivityEntry,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
+import { unreadSuccessScheduleRunIds } from '../../lib/automationSidebarGrouping';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
+import { resolveSidebarSessionClickAction } from '@/lib/sidebarNewWindowActivation';
 
 const renderCounts = new Map<string, number>();
 const sessionStatusIconSource = readFileSync(
@@ -265,7 +280,7 @@ describe('SessionItem — memo 包裹', () => {
     expect(source).not.toMatch(/useSessionAttentionKinds\s*\(/);
     expect(source).not.toMatch(/useSessionAttentionSnapshot\s*\(/);
     expect(source).not.toMatch(/useSessionAttentionUrgencySet\s*\(/);
-    expect(source).toMatch(/useSessionAttentionKind\s*\(\s*session\.id\s*\)/);
+    expect(source).toMatch(/useSessionAttentionKind\s*\(\s*session\.id(?:\s*,\s*session\.deviceLinkDeviceId)?\s*\)/);
   });
 });
 
@@ -610,5 +625,223 @@ describe('父层 — 行级 handler 的引用稳定性', () => {
     expect(source).toMatch(
       /const runningSessionIds = useMemo\(\s*\(\)\s*=>\s*deriveRunningSet\(statusMap\),\s*\[statusMap\]\s*\)/,
     );
+  });
+});
+
+describe('SessionItem — 双设备同 ID 行点击隔离', () => {
+  it('点击设备 B 或本机同 ID 行仅清除对应设备的未读与自动化运行，且不误清设备 A', async () => {
+    const sidebarPath = resolve(__dirname, '..', '..', 'CCAgentSidebarUpper.tsx');
+    const sidebarFile = ts.createSourceFile(
+      'CCAgentSidebarUpper.tsx',
+      readFileSync(sidebarPath, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const expanded = sidebarFile.statements.find(
+      (statement): statement is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(statement) && statement.name?.text === 'ExpandedView',
+    )!;
+    const findDecl = (name: string) =>
+      expanded.body!.statements.find(
+        (statement) =>
+          ts.isVariableStatement(statement) &&
+          statement.declarationList.declarations.some(
+            (decl) => ts.isIdentifier(decl.name) && decl.name.text === name,
+          ),
+      )!;
+    const markRunsStatement = findDecl('markAutomationSessionRunsRead');
+    const clickStatement = findDecl('handleSessionClick');
+    const clickCode = ts.transpileModule(
+      `${markRunsStatement.getText(sidebarFile)}\n${clickStatement.getText(sidebarFile).replaceAll('import.meta', 'importMeta')}\nreturn handleSessionClick;`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+
+    const deviceASession = {
+      ...makeSession('shared'),
+      title: 'Device A shared task',
+      deviceLinkDeviceId: 'dev-a',
+      deviceLinkConnectionStatus: 'connected' as const,
+    } as Session;
+    const deviceBSession = {
+      ...makeSession('shared'),
+      title: 'Device B shared task',
+      deviceLinkDeviceId: 'dev-b',
+      deviceLinkConnectionStatus: 'connected' as const,
+    } as Session;
+    const localSession = {
+      ...makeSession('shared'),
+      title: 'Local shared task',
+    } as Session;
+
+    const remoteSchedulesByDevice = new Map([
+      ['dev-a', new Map([['shared', { unreadRunIds: ['dev-a-run'], unreadFailedRunIds: [] }]])],
+      ['dev-b', new Map([['shared', { unreadRunIds: ['dev-b-run'], unreadFailedRunIds: [] }]])],
+    ]);
+    const scheduleSessionIndex = new Map([
+      ['shared', { unreadRunIds: ['local-run'], unreadFailedRunIds: [] }],
+    ]);
+    const markScheduleRunsReadAndSync = vi.fn(async () => ({
+      processed: [],
+      failed: [],
+      refreshResult: 'ok',
+    }));
+    const pinSessionOrigin = vi.fn();
+    const navigate = vi.fn();
+    const clearSystemAttention = vi.fn();
+    const resolveSessionRoute = vi.fn(async (id: string) => `/cc-agent/${id}`);
+    const bindings = {
+      useStableCallback: <T,>(fn: T) => fn,
+      resolveSidebarSessionClickAction,
+      selectedSessionIdsRef: { current: new Set<string>() },
+      selectionAnchorSessionIdRef: { current: null as string | null },
+      sidebarScrollRef: { current: null },
+      getVisibleSidebarSessionIds: () => [],
+      setSelectedSessionIds: vi.fn(),
+      setSelectionAnchorSessionId: vi.fn(),
+      sessionsByIdRef: { current: new Map<string, Session>([['shared', deviceASession]]) },
+      isRemoteSessionWriteBlocked: () => false,
+      toast: { warning: vi.fn() },
+      t: (key: string) => key,
+      openTargetInNewWindow: vi.fn(),
+      urgentSetRef: { current: new Set<string>() },
+      attentionKindsRef: { current: new Map<string, string>() },
+      holdSidebarViewedPriority: vi.fn(),
+      sidebarPriorityContext: (ctx: unknown) => ctx,
+      runningSessionIdsRef: { current: new Set<string>() },
+      sidebarNotificationsRef: { current: new Set<string>() },
+      remoteWaitingRowsRef: { current: new Set<string>() },
+      getRemoteSessionActivity: () => undefined,
+      releaseManualUnreadHold,
+      clearNotification: (sessionId: string, deviceId?: string | null) => {
+        if (deviceId) clearSessionAttention(sessionId, { deviceId });
+        else clearSessionAttention(sessionId);
+      },
+      scheduleSessionIndex,
+      unreadSuccessScheduleRunIds,
+      markScheduleRunsReadAndSync,
+      getSessionDeviceId: () => 'dev-a',
+      clearSystemSessionAttention: clearSystemAttention,
+      activeSessionIdRef: { current: 'shared' as string | undefined },
+      viewedSessionDeviceIdRef: { current: 'dev-a' as string | undefined },
+      remoteProjectsStore: {
+        pinSessionOrigin,
+        getSessionScheduleInfo: (sessionId: string, origin?: string | null) => {
+          const resolvedDevice = origin === undefined ? 'dev-a' : origin;
+          if (!resolvedDevice) return undefined;
+          return remoteSchedulesByDevice.get(resolvedDevice)?.get(sessionId);
+        },
+      },
+      resolveSessionRoute,
+      navigate,
+      importMeta: { env: { DEV: false } },
+      perfLog: { debug: vi.fn() },
+    };
+    const handleSessionClick = new Function(
+      ...Object.keys(bindings),
+      clickCode,
+    )(...Object.values(bindings)) as (id: string, modifiers?: unknown) => Promise<void>;
+
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const leaveDevA = registerActiveViewedSession('shared', 'dev-a');
+    try {
+      expect(markSessionUnread('shared', { deviceId: 'dev-a' })).toBe(true);
+      expect(markSessionUnread('shared', { deviceId: 'dev-b' })).toBe(true);
+      expect(markSessionUnread('shared')).toBe(true);
+      expect(isManualUnreadHeld('shared', 'dev-a')).toBe(true);
+
+      const { container } = render(
+        createElement(SessionAttentionUrgencyProvider, {
+          urgentSessionIds: new Set<string>(),
+          children: createElement(
+            Fragment,
+            null,
+            createElement(SessionItem, {
+              key: 'dev-a:shared',
+              session: deviceASession,
+              isActive: true,
+              isRunning: false,
+              hasAttentionNotification: false,
+              onClick: (id, modifiers) => {
+                void handleSessionClick(id, modifiers);
+              },
+              onAction: noop,
+              onRename: noop,
+              onTogglePin: noop,
+            }),
+            createElement(SessionItem, {
+              key: 'dev-b:shared',
+              session: deviceBSession,
+              isActive: false,
+              isRunning: false,
+              hasAttentionNotification: false,
+              onClick: (id, modifiers) => {
+                void handleSessionClick(id, modifiers);
+              },
+              onAction: noop,
+              onRename: noop,
+              onTogglePin: noop,
+            }),
+            createElement(SessionItem, {
+              key: 'local:shared',
+              session: localSession,
+              isActive: false,
+              isRunning: false,
+              hasAttentionNotification: true,
+              onClick: (id, modifiers) => {
+                void handleSessionClick(id, modifiers);
+              },
+              onAction: noop,
+              onRename: noop,
+              onTogglePin: noop,
+            }),
+          ),
+        }),
+      );
+
+      const rows = container.querySelectorAll('[data-sidebar-session-row="true"]');
+      expect(rows).toHaveLength(3);
+      expect(rows[0]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
+      expect(rows[1]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
+
+      await act(async () => {
+        fireEvent.click(rows[1]!);
+        await Promise.resolve();
+      });
+
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.phase).toBe('completed');
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.attention).toBe(true);
+      expect(isManualUnreadHeld('shared', 'dev-a')).toBe(true);
+      expect(rows[0]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
+
+      expect(getRemoteSessionActivity('shared', 'dev-b')).toBeUndefined();
+      expect(rows[1]?.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+      expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(1);
+      expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['dev-b-run'], 'dev-b');
+      expect(clearSystemAttention).toHaveBeenCalledWith('shared', 'passive', 'dev-b');
+      expect(pinSessionOrigin).toHaveBeenCalledWith('dev-b', 'shared');
+      expect(resolveSessionRoute).toHaveBeenCalledWith('shared', deviceBSession, { remote: true });
+      expect(navigate).toHaveBeenCalledWith('/cc-agent/shared?device=dev-b');
+
+      await act(async () => {
+        fireEvent.click(rows[2]!);
+        await Promise.resolve();
+      });
+
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.phase).toBe('completed');
+      expect(getSessionAttentionKind('shared')).toBeUndefined();
+      expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(2);
+      expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['local-run'], undefined);
+      expect(navigate).toHaveBeenLastCalledWith('/cc-agent/shared');
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      leaveDevA();
+      clearSessionAttention('shared', { intent: 'explicit' });
+      clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-a' });
+      clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-b' });
+      removeRemoteSessionActivityEntry('shared', 'dev-a');
+      removeRemoteSessionActivityEntry('shared', 'dev-b');
+    }
   });
 });

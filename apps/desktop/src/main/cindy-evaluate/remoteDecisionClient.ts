@@ -1,20 +1,22 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { REMOTE_AGENT_KINDS, remoteAgentErrorCode, type RemoteAgentKind, type RemoteAgentRequest } from '@cindy/device-link';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
+import type { DecisionModelExecution, NativeDecisionUsage } from '../../shared/decisionModels.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import type { RemoteDecisionOutcome, RemoteDecisionUsage } from './remoteDecisionJobs.js';
+import { OPENAI_DECISION_EXECUTION, SIMULATED_DECISION_EXECUTION } from './decisionModelExecution.js';
 
 type DecisionsRequest = Extract<RemoteAgentRequest, { op: 'decisions' }>;
 export type RemoteDecisionStart = Extract<DecisionsRequest, { action: 'start' }>;
 type Invoke = (request: DecisionsRequest) => Promise<unknown>;
 
-export interface RemoteHostedDecisionModel {
+export type RemoteHostedDecisionModel = DecisionModelExecution & {
   id: string;
   providerId: string;
   name: string;
   modelName: string;
   subscription: boolean;
-}
+};
 
 const POLL_INTERVAL_MS = 250;
 const MAX_REMOTE_MODELS = 200;
@@ -45,6 +47,25 @@ function nonNegativeInt(value: unknown): number {
 
 function nonNegativeNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function parseNativeUsage(raw: unknown): NativeDecisionUsage | undefined {
+  if (!isRecord(raw) || raw.output_tokens !== 0 || !Number.isSafeInteger(raw.input_tokens)) return undefined;
+  const input = nonNegativeInt(raw.input_tokens);
+  const cached = nonNegativeInt(raw.cached_tokens);
+  const writes = nonNegativeInt(raw.cache_write_tokens);
+  if (raw.input_tokens !== input || cached + writes > input) return undefined;
+  return { input_tokens: input, output_tokens: 0, cached_tokens: cached, cache_write_tokens: writes };
+}
+
+function parseExecution(raw: Record<string, unknown>): DecisionModelExecution {
+  const caps = raw.capabilities;
+  if (raw.execution_mode !== 'native' || !isRecord(caps)
+    || typeof caps.images !== 'boolean' || typeof caps.box !== 'boolean'
+    || !Number.isSafeInteger(caps.max_questions)) return SIMULATED_DECISION_EXECUTION;
+  const max = nonNegativeInt(caps.max_questions);
+  if (max === 0 || max > OPENAI_DECISION_EXECUTION.capabilities.max_questions) return SIMULATED_DECISION_EXECUTION;
+  return { execution_mode: 'native', capabilities: { images: caps.images, box: caps.box, max_questions: max } };
 }
 
 function parseRemoteDecisionUsage(raw: unknown): RemoteDecisionUsage | undefined {
@@ -94,7 +115,7 @@ export async function listRemoteHostedDecisions(
     if (!id || !providerId) continue;
     const modelName = cleanText(raw.modelName, 200) || cleanText(raw.name, 200) || id;
     const name = cleanText(raw.name, 200) || modelName;
-    models.push({ id, providerId, name, modelName, subscription: raw.subscription === true });
+    models.push({ id, providerId, name, modelName, subscription: raw.subscription === true, ...parseExecution(raw) });
   }
   return models;
 }
@@ -168,7 +189,9 @@ export async function runRemoteHostedDecision(
         const model = cleanText(reply.model, 512) || request.model;
         const providerId = cleanText(reply.providerId, 512) || request.providerId;
         const usage = emitUsage(reply.usage);
-        return { ok: true, model, providerId, answers: reply.answers, ...(usage ? { usage } : {}) };
+        const nativeUsage = parseNativeUsage(reply.nativeUsage);
+        return { ok: true, model, providerId, answers: reply.answers,
+          ...(usage ? { usage } : {}), ...(nativeUsage ? { nativeUsage } : {}) };
       }
       if (reply.state === 'failed') {
         const errorCode = cleanText(reply.errorCode, 64) || 'UPSTREAM_UNAVAILABLE';

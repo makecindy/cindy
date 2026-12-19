@@ -33,6 +33,17 @@ describe('historical schedule failure notice', () => {
     expect(info?.latestFailedRun).toBeUndefined();
     expect(info?.hasUnreadFailedRun).toBe(false);
   });
+  it('keeps quiet hook failures out of the task notice without treating them as recovery', () => {
+    const base = { sessionId: 's', scheduleId: 'a', status: 'failed' as const, errorMsg: 'pre-run hook failed: gh: HTTP 504' };
+    const quiet = { ...base, id: 'quiet', firedAt: 2, preRunHookResult: { decision: 'block', transientQuiet: true } };
+    const info = buildSessionScheduleIndex([], new Map([['a', [quiet]]])).get('s');
+    expect(info?.latestFailedRun).toBeUndefined();
+    expect(info?.unreadCount).toBe(0);
+    expect(info?.latestRunAt).toBe(2);
+    const escalated = { ...base, id: 'escalated', firedAt: 1, readAt: 1, preRunHookResult: { decision: 'block' } };
+    expect(buildSessionScheduleIndex([], new Map([['a', [quiet, escalated]]])).get('s')?.latestFailedRun?.runId)
+      .toBe('escalated');
+  });
   it('recovers only the same schedule, regardless of input order, and preserves new failures', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'old-a', scheduleId: 'a', status: 'failed', firedAt: 1 },
@@ -485,5 +496,111 @@ describe('historical schedule failure notice', () => {
         'en',
       ),
     ).toBeNull();
+  });
+
+  it.each([
+    ['single PR merged end', 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412'],
+    ['multi-PR merged end', 'All followed PRs merged; follow-up ended: https://github.com/makecindy/cindy/pull/1 https://github.com/makecindy/cindy/pull/2'],
+  ])('clears prior precheck failures when %s finishes without recovering execution failures', (_label, endedText) => {
+    const precheckFailure: RemoteScheduleRun = {
+      id: 'precheck-fail',
+      scheduleId: 'pr-follow',
+      sessionId: 'sess-pr',
+      status: 'failed',
+      firedAt: 100,
+      finishedAt: 101,
+      errorMsg: 'pre-run hook failed: spawn /bin/sh ENOENT',
+      preRunHookResult: { decision: 'block' },
+    };
+    const rateLimitFailure: RemoteScheduleRun = {
+      id: 'rate-limit-fail',
+      scheduleId: 'pr-follow',
+      sessionId: 'sess-pr',
+      status: 'failed',
+      firedAt: 110,
+      finishedAt: 111,
+      preRunHookResult: { decision: 'block', stderr: 'GitHub API rate limit exceeded' },
+    };
+    const unboundRestart: RemoteScheduleRun = {
+      id: 'pre-session-restart',
+      scheduleId: 'pr-follow',
+      status: 'interrupted',
+      firedAt: 115,
+      errorMsg: 'app restarted',
+      costAttribution: 'unavailable',
+    };
+    const executionFailure: RemoteScheduleRun = {
+      id: 'execution-fail',
+      scheduleId: 'pr-follow',
+      sessionId: 'sess-pr',
+      status: 'failed',
+      firedAt: 90,
+      finishedAt: 95,
+      errorMsg: '[MODEL_SELECTION_UNAVAILABLE] the saved model is no longer offered by its execution computer',
+    };
+    const spoofedHookSkip: RemoteScheduleRun = {
+      id: 'spoofed-hook-skip',
+      scheduleId: 'pr-follow',
+      status: 'skipped',
+      firedAt: 150,
+      resultText: endedText,
+      preRunHookResult: { decision: 'skip' },
+    };
+    const hostRefusalSkip: RemoteScheduleRun = {
+      id: 'host-refusal-skip',
+      scheduleId: 'pr-follow',
+      status: 'skipped',
+      firedAt: 160,
+      resultText: endedText,
+      preRunHookResult: { decision: 'skip', automationHost: { hostOnly: true } },
+    };
+
+    const onlyPrechecks = [precheckFailure, rateLimitFailure, unboundRestart, spoofedHookSkip, hostRefusalSkip];
+    expect([...activeScheduleFailures(onlyPrechecks)]).toEqual([
+      'precheck-fail',
+      'rate-limit-fail',
+      'pre-session-restart',
+    ]);
+
+    const endedRun: RemoteScheduleRun = {
+      id: 'pr-ended',
+      scheduleId: 'pr-follow',
+      status: 'skipped',
+      firedAt: 200,
+      finishedAt: 201,
+      resultText: endedText,
+    };
+    expect([...activeScheduleFailures([...onlyPrechecks, endedRun])]).toEqual([]);
+
+    const verifiedHostOnlyEndedRun: RemoteScheduleRun = {
+      id: 'pr-ended-host-only',
+      scheduleId: 'pr-follow',
+      status: 'skipped',
+      firedAt: 200,
+      finishedAt: 201,
+      resultText: endedText,
+      preRunHookResult: { decision: 'run', automationHost: { hostOnly: true } },
+    };
+    expect([...activeScheduleFailures([...onlyPrechecks, verifiedHostOnlyEndedRun])]).toEqual([]);
+
+    const scheduleInfo = buildSessionScheduleIndex(
+      [{ id: 'pr-follow', name: 'PR #17412', status: 'expired', targetSessionId: 'sess-pr' }],
+      new Map([['pr-follow', [precheckFailure, rateLimitFailure, endedRun]]]),
+    ).get('sess-pr');
+    expect(scheduleInfo?.latestFailedRun).toBeUndefined();
+    expect(scheduleInfo?.hasUnreadFailedRun).toBe(false);
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: scheduleInfo?.latestFailedRun ?? null })).toBe(false);
+
+    expect([...activeScheduleFailures([executionFailure, precheckFailure, endedRun])]).toEqual(['execution-fail']);
+
+    const manualAfterEnd: RemoteScheduleRun = {
+      id: 'manual-fail-after-end',
+      scheduleId: 'pr-follow',
+      sessionId: 'sess-pr',
+      status: 'failed',
+      firedAt: 300,
+      preRunHookResult: { decision: 'block' },
+    };
+    expect([...activeScheduleFailures([precheckFailure, endedRun, manualAfterEnd])]).toEqual(['manual-fail-after-end']);
   });
 });

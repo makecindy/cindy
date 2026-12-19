@@ -1,3 +1,4 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   ChartNoAxesColumn,
   ChevronRight,
@@ -54,6 +55,7 @@ import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import {
   isPluginEngineProviderIdShape,
+  isSwitchableAccountIdentity,
   isUnusedDefaultAccount,
   type SubscriptionAccountCommand,
   type SubscriptionAccountView,
@@ -272,10 +274,11 @@ export function SubscriptionAccountsSection({
         cache?.set(providerId, next);
         setView(next);
         setFailed(false);
+        const refreshedAccount = manual?.refreshUsageAccountId ? next.accounts.find(account => account.id === manual.refreshUsageAccountId) : undefined;
         if (retryStatus && next.accounts.some(account =>
           (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
           onError?.('subscriptionAccounts.unavailable');
-        } else if (manual?.refreshUsageAccountId && !hasPluginQuotaReading(next.accounts.find(account => account.id === manual.refreshUsageAccountId), Date.now())) {
+        } else if (manual?.refreshUsageAccountId && !refreshedAccount?.usageRefreshTimedOut && !hasPluginQuotaReading(refreshedAccount, Date.now())) {
           onError?.('providerShare.insights.usageUnavailable');
         }
       }
@@ -667,11 +670,30 @@ export function SubscriptionAccountsSection({
                 const expiryDetail = expiryKnown ? t('subscriptionAccounts.loginExpiryDetail', {
                   date: formatDate(expiresAt),
                 }) : expiryText;
-                const signIn = () => void signInFields(t('subscriptionAccounts.loginAccountAria', { name })).then((fields) => {
+                const switchTo = plugin && isAntigravityProviderId(providerId) && account.authIssue === 'account-mismatch'
+                  && isSwitchableAccountIdentity(identity) && isSwitchableAccountIdentity(account.signedInIdentity)
+                  && identity.toLowerCase() !== account.signedInIdentity.toLowerCase()
+                  ? account.signedInIdentity : undefined;
+                const signIn = async () => {
+                  if (switchTo) {
+                    const accepted = await confirm({
+                      title: t('subscriptionAccounts.switchAccount'),
+                      description: t('subscriptionAccounts.switchAccountDetail', { previous: identity, current: switchTo }),
+                      textClassName: '[overflow-wrap:anywhere]',
+                      confirmText: t('subscriptionAccounts.useSignedIn'),
+                      autoFocusConfirm: false,
+                    });
+                    if (accepted) void run({
+                      action: 'accept-sign-in', providerId, accountId: account.id,
+                      previousIdentity: identity, signedInIdentity: switchTo,
+                    });
+                    return;
+                  }
+                  const fields = await signInFields(t('subscriptionAccounts.loginAccountAria', { name }));
                   if (fields) void run({
                     action: 'login', providerId, accountId: account.id, loginKey: crypto.randomUUID(), ...fields,
                   });
-                });
+                };
                 const identityOnly = plugin && pluginMethods.length === 0;
                 const resetScope = account.codexResetProviderId ?? codexResetScope(account.id);
                 const resetNode = !plugin && kind === 'openai' && connected && !account.apiKey ? (
@@ -681,9 +703,15 @@ export function SubscriptionAccountsSection({
                   connected && !account.apiKey && account.capacity?.length ? (
                     <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
                   ) : null;
+                const quotaPending = refreshing && retrying.current?.refreshUsageAccountId === account.id;
+                const quotaTimedOut = account.usageRefreshTimedOut && !quotaPending;
+                const canRefreshQuota = !statusReadOnly && view?.pluginEngine?.canRefreshUsage
+                  && account.status !== 'signed-out' && !account.authIssue;
                 const usageNode =
                   usage ? (
-                    <QuotaHoverCard variant="embedded" hideIdentity account={usage}>
+                    <QuotaHoverCard variant="embedded" hideIdentity account={usage}
+                      updatedAtLabel={(quotaTimedOut || quotaPending) && usage.updatedAt
+                        ? t('providerShare.insights.updated', { time: formatDate(usage.updatedAt) }) : undefined}>
                       {capacityNode}
                       {resetNode}
                     </QuotaHoverCard>
@@ -760,10 +788,10 @@ export function SubscriptionAccountsSection({
                                 tone="quiet"
                                 size="sm"
                                 disabled={busy || account.running > 0}
-                                aria-label={t('subscriptionAccounts.loginAccountAria', { name })}
+                                aria-label={switchTo ? t('subscriptionAccounts.switchAccount') : t('subscriptionAccounts.loginAccountAria', { name })}
                                 onClick={signIn}
                               >
-                                {t('subscriptionAccounts.loginAgain')}
+                                {t(switchTo ? 'subscriptionAccounts.switchAccount' : 'subscriptionAccounts.loginAgain')}
                               </Button>
                             )}
                             {account.authIssue === 'verification-required' && account.verificationUrl && (
@@ -782,14 +810,6 @@ export function SubscriptionAccountsSection({
                                   {t('subscriptionAccounts.verifyAccount')}
                                 </Button>
                               </Tip>
-                            )}
-                            {!statusReadOnly && view?.pluginEngine?.canRefreshUsage && !hasPluginQuotaReading(account, summaryNow)
-                              && account.status !== 'signed-out' && !account.authIssue && (
-                              <Button data-settings-search-action="Refresh remaining usage for this subscription account" variant="secondary" tone="quiet" size="sm"
-                                loading={refreshing && retrying.current?.refreshUsageAccountId === account.id} disabled={refreshing || busy}
-                                onClick={() => void retry({ refreshUsageAccountId: account.id })}>
-                                {t('subscriptionAccounts.refreshUsage')}
-                              </Button>
                             )}
                             {!statusReadOnly && account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
@@ -918,7 +938,8 @@ export function SubscriptionAccountsSection({
                             >
                               <LogIn size={18} className="mr-2.5" />
                               {t(
-                                account.status === 'ready' || account.status === 'limited'
+                                switchTo ? 'subscriptionAccounts.switchAccount'
+                                  : account.status === 'ready' || account.status === 'limited'
                                   ? 'subscriptionAccounts.loginAgain'
                                   : 'subscriptionAccounts.login',
                               )}
@@ -990,6 +1011,17 @@ export function SubscriptionAccountsSection({
                           : check.blocked && check.result.billingCode ? t('openAiAccountGroup.billingPaused') : t(openAiGroupFailureKey(check.result.code))}
                       </p>,
                     ] : [])}
+                    {canRefreshQuota && (quotaPending || quotaTimedOut || !hasPluginQuotaReading(account, summaryNow)) && (
+                      <div className="mt-2 flex items-center gap-2 text-12 text-[var(--text-secondary)] [@container(min-width:440px)]:ml-7">
+                        <span role="status">{quotaPending ? t('subscriptionAccounts.readingUsage')
+                          : quotaTimedOut ? t('subscriptionAccounts.usageTimedOut') : null}</span>
+                        <Button data-settings-search-action="Refresh remaining usage for this subscription account" variant="secondary" tone="quiet" size="sm"
+                          loading={quotaPending} disabled={refreshing || busy}
+                          onClick={() => void retry({ refreshUsageAccountId: account.id })}>
+                          {t(quotaTimedOut ? 'commonUi.retry' : 'subscriptionAccounts.refreshUsage')}
+                        </Button>
+                      </div>
+                    )}
                     {usageNode && (
                       <div
                         data-testid="subscription-account-usage"

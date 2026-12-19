@@ -138,6 +138,56 @@ describe("long dictation sentence boundaries", () => {
 });
 
 describe("pause refinement", () => {
+  it("starts at the later quiet deadline between watchdog ticks and clears it on cancel", async () => {
+    const h = setup();
+    await h.controller.start();
+    await vi.advanceTimersByTimeAsync(225);
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(1150);
+    h.controller.appendAudio(new Int16Array(160).fill(512).buffer);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.refine).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.controller.cancel();
+    await h.controller.start();
+    await vi.advanceTimersByTimeAsync(225);
+    h.say("第二句。");
+    await vi.advanceTimersByTimeAsync(1800);
+    await h.controller.cancel();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(h.refine).toHaveBeenCalledOnce();
+  });
+
+  it("drops a prepared stop result on cancel and never reuses it in the next run", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("原文");
+    h.controller.prepareStopRefinement();
+    h.controller.prepareStopRefinement();
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.controller.cancel();
+    await h.controller.start();
+    h.say("原文");
+    await h.finish(0, "过期结果");
+    expect(h.applied).not.toHaveBeenCalled();
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledTimes(2);
+    await h.finish(1, "新结果");
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), "新结果");
+  });
+
+  it("reserves the last request when preparing a stable draft during capture shutdown", async () => {
+    const h = setup(true, { refineRequestBudget: () => ({ sessionKey: "one", limit: 1 }) });
+    await h.controller.start();
+    h.say("原文");
+    h.controller.prepareStopRefinement();
+    expect(h.refine).not.toHaveBeenCalled();
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.finish(0, "最终结果");
+  });
+
   it("refines one sentence after two seconds and publishes immediately while still listening", async () => {
     const h = setup();
     await h.controller.start();
@@ -594,5 +644,37 @@ describe("refine request limit", () => {
     expect(h.requests).toHaveLength(1);
     expect(h.submitted.mock.calls[0][1].basedOnText ?? h.submitted.mock.calls[0][0]).toBe(raw);
     expect(h.applied).toHaveBeenCalledWith(expect.anything(), h.requests[0].text.replace("超长", "长") + tail);
+  });
+
+  it("keeps partial and stable draft sources after a pause refinement preview is active", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.finish(0, "第一句话。");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。",
+      expect.objectContaining({ basedOnText: "第一句。" }),
+      "refinement",
+    );
+
+    h.say("第一句。第二", "partial");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二",
+      expect.objectContaining({ basedOnText: "第一句。第二" }),
+      "partial",
+    );
+    h.say("第一句。第二句。", "stable");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二句。",
+      expect.objectContaining({ basedOnText: "第一句。第二句。" }),
+      "stable",
+    );
+
+    const draftEvents = h.events.filter((e) => e.type === "draft_changed");
+    expect(draftEvents.filter((e) => e.source === "refinement")).toHaveLength(1);
+    expect(draftEvents.at(-2)).toMatchObject({ source: "partial", reason: "asr_partial" });
+    expect(draftEvents.at(-1)).toMatchObject({ source: "stable", reason: "asr_stable" });
+    await h.controller.cancel();
   });
 });

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
+import * as openBotGlanceTabModule from '@/features/right-sidebar/lib/openBotGlanceTab';
+import type { RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { _resetStore, getBucket } from '@/features/right-sidebar/store';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -30,6 +33,7 @@ vi.mock('react-i18next', () => ({
       options && 'count' in options ? `${key}:${String(options.count)}` : key,
     i18n: { language: 'en' },
   }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { info: h.toastInfo, error: h.toastError } }));
@@ -53,6 +57,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDe
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: h.sessions }) }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => h.remoteSessions,
+  getSessionDeviceId: (id: string) => h.remoteSessions.find(task => task.id === id)?.deviceLinkDeviceId,
   remoteProjectsStore: { getSessionDeviceId: (id: string) => h.remoteSessions.find(task => task.id === id)?.deviceLinkDeviceId,
     getDeviceSessions: () => h.remoteSessions, pinSessionOrigin: h.pin },
 }));
@@ -194,5 +199,105 @@ describe('BotGlanceButton', () => {
     expect(rows()).toEqual(['PR title 4', 'file-3.pdf', 'PR title 2', 'file-1.pdf']);
     fireEvent.click(screen.getByText('bots.glance.showLess'));
     expect(rows()).toHaveLength(3);
+  });
+
+  it('ensures an overview glance tab when switching partners with an open right sidebar, and skips when collapsed', async () => {
+    const ensureSpy = vi.spyOn(openBotGlanceTabModule, 'ensureBotGlanceOverviewTab').mockResolvedValue(null);
+    try {
+      let collapsed = true;
+      let detached = false;
+      const listeners = new Set<() => void>();
+      const host: RightSidebarHostBridge = {
+        isCollapsed: () => collapsed,
+        subscribeCollapsed: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        isDetached: () => detached,
+        getVisibleTabId: () => null,
+        subscribeVisibleTab: () => () => undefined,
+        setAvailable: () => undefined,
+        setSessionId: () => undefined,
+        setWorkdir: () => undefined,
+      };
+      const partnerA: BotChatIdentity = { id: 'bot-a', name: 'Partner A', sessionId: 'chat-a' };
+      const partnerB: BotChatIdentity = { id: 'bot-b', name: 'Partner B', sessionId: 'chat-b' };
+
+      const view = render(<BotGlanceButton bot={partnerA} cloudHome={false} rightSidebarHost={host} />);
+      expect(ensureSpy).not.toHaveBeenCalled();
+
+      collapsed = false;
+      act(() => {
+        listeners.forEach((listener) => listener());
+      });
+      view.rerender(<BotGlanceButton bot={partnerA} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'chat-a',
+        bot: partnerA,
+      }));
+
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledTimes(2));
+      expect(ensureSpy).toHaveBeenLastCalledWith({
+        sessionId: 'chat-b',
+        bot: partnerB,
+      });
+
+      detached = true;
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      detached = false;
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledTimes(3));
+    } finally {
+      ensureSpy.mockRestore();
+    }
+  });
+
+  it('tells the user to close tabs when the glance button is clicked in a task already at the tab limit', async () => {
+    const ensureSpy = vi.spyOn(openBotGlanceTabModule, 'ensureBotGlanceOverviewTab').mockResolvedValue(null);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const rows = Array.from({ length: 20 }, (_, position) => ({
+      id: `tab-${position}`, sessionId: 's1', kind: 'terminal', position, state: null,
+    }));
+    const upsert = vi.fn(async () => undefined);
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...(window as unknown as { electronAPI: Record<string, unknown> }).electronAPI,
+      localDb: {
+        bots: { workbench: { followScopes: async () => h.scopes } },
+        rightSidebarTabs: {
+          list: async () => ({ tabs: rows, activeTabId: 'tab-0', persistable: true }),
+          upsert,
+          setActive: vi.fn(async () => undefined),
+        },
+      },
+    };
+    const host: RightSidebarHostBridge = {
+      isCollapsed: () => true,
+      isDetached: () => false,
+      getVisibleTabId: () => null,
+      subscribeVisibleTab: () => () => undefined,
+      setAvailable: () => undefined,
+      setSessionId: () => undefined,
+      setWorkdir: () => undefined,
+    };
+    const { i18n } = await import('@/i18n');
+    try {
+      render(<BotGlanceButton bot={bot} cloudHome={false} rightSidebarHost={host} />);
+      for (let click = 0; click < 3; click += 1) {
+        fireEvent.click(screen.getByTestId('bot-glance-button'));
+      }
+      await waitFor(() => expect(h.toastError).toHaveBeenCalledTimes(3));
+      expect(h.toastError).toHaveBeenCalledWith(i18n.t('ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(getBucket('s1').tabs).toHaveLength(20);
+      expect(getBucket('s1').tabs.some((tab) => tab.kind === 'bot-glance')).toBe(false);
+      expect(upsert).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      ensureSpy.mockRestore();
+      _resetStore();
+    }
   });
 });

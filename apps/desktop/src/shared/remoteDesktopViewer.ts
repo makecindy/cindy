@@ -1,5 +1,6 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
 import type {
+  ClipboardSyncIntent,
   DesktopVideoIceConfig,
   RemoteDesktopConnectionRoute,
   RemoteDesktopRequest,
@@ -10,6 +11,7 @@ export const REMOTE_VIEWER = {
   STATE: 'remote-desktop-viewer:state',
   REQUEST: 'remote-desktop-viewer:request',
   ICE: 'remote-desktop-viewer:ice',
+  LINK: 'remote-desktop-viewer:link',
   CLIPBOARD: 'remote-desktop-viewer:clipboard',
   CLOSE: 'remote-desktop-viewer:close',
   CLOSE_REQUESTED: 'remote-desktop-viewer:close-requested',
@@ -111,8 +113,8 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
   privacyScreen: true,
   hostMute: false,
-  clipboardSync: false,
-  lockOnExit: true,
+  clipboardSync: true,
+  lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
 };
@@ -121,10 +123,13 @@ export interface RemoteViewerSafety {
   notice: string | null;
   clipboardNoticeVersion?: number;
   clipboardProgress: number | null;
+  fileProgress?: number;
+  filePaused?: number;
+  filePausedDirect?: true;
 }
 export type RememberedViewerResolution =
   | { kind: 'mode'; modeId: string; width: number; height: number }
-  | { kind: 'fit'; width: number; height: number };
+  | { kind: 'fit' | 'fixed'; width: number; height: number };
 
 export function parseRememberedViewerResolution(value: unknown): RememberedViewerResolution | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -141,8 +146,8 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     v.modeId.length <= 256
   )
     return { kind: 'mode', modeId: v.modeId, width, height };
-  return v.kind === 'fit' && width <= 2560 && height <= 2560
-    ? { kind: 'fit', width, height }
+  return (v.kind === 'fit' || v.kind === 'fixed') && width <= 2560 && height <= 2560
+    ? { kind: v.kind, width, height }
     : null;
 }
 
@@ -178,6 +183,11 @@ export interface RemoteDesktopViewerApi {
     mediaAttempt?: string,
   ): Promise<unknown>;
   ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
+  linkDirect?(generation: number): Promise<boolean>;
+  files?(generation: number, action: 'copy' | 'paste' | 'download' | 'cancel' | 'resume' | {
+    files: File[];
+    point: { x: number; y: number };
+  }): Promise<boolean | 'cancelled' | 'paused' | 'downloaded'>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;
@@ -194,7 +204,7 @@ export interface RemoteDesktopViewerApi {
     patch?: Partial<RemoteViewerPreferences>,
   ): Promise<RemoteViewerPreferences>;
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
-  clipboardSync?(generation: number): Promise<RemoteViewerSafety>;
+  clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
   channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
   resolution?(

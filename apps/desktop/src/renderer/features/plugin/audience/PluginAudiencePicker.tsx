@@ -9,18 +9,20 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
-  isAudienceEmail,
   type AuthorDepartment,
   type Colleague,
   type PluginAuthorRendererApi,
 } from '../../../../shared/pluginAuthor';
 import {
+  audienceEmailCandidate,
   childDepartments,
   departmentAncestors,
   departmentParentName,
   departmentPath,
   draftItemCount,
   indexDepartments,
+  isDepartmentCovered,
+  isMemberCovered,
   memberDetail,
   memberLabel,
   removeRole,
@@ -29,7 +31,7 @@ import {
   toggleMember,
   type AudienceDraft,
   type AudienceMember,
-} from './audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
 
 const copy = 'settings.ghosts.audience.picker';
 const SEARCH_DEBOUNCE_MS = 200;
@@ -150,10 +152,10 @@ export function PluginAudiencePicker({
   };
 
   const selected = new Set(draft.departmentIds);
-  const covered = (id: string) => departmentAncestors(id, byId).some((parent) => selected.has(parent));
+  const covered = (id: string) => isDepartmentCovered(id, selected, byId);
   const pickedMember = (id: string) => draft.members.some((member) => member.membershipId === id);
   const memberCovered = (member: AudienceMember) =>
-    Boolean(member.department && (selected.has(member.department.id) || covered(member.department.id)));
+    isMemberCovered(member, selected, byId);
   const count = draftItemCount(draft);
 
   const includedTag = <span className="shrink-0 text-12 text-[var(--text-tertiary)]">{t(`${copy}.included`)}</span>;
@@ -258,8 +260,7 @@ export function PluginAudiencePicker({
       );
     }
     const lower = keyword.toLowerCase();
-    const emailCandidate = isAudienceEmail(keyword) && (found !== null || searchFailed) &&
-      !found?.some((member) => member.email?.toLowerCase() === lower) ? lower : null;
+    const emailCandidate = audienceEmailCandidate(keyword, found, searchFailed);
     const matchedDepartments = (departments ?? []).filter((department) => department.name.toLowerCase().includes(lower));
     return (
       <>

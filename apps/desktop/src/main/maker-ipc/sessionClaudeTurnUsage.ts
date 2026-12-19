@@ -3,7 +3,7 @@ import '../usage/referenceModelPricing.js';
 import '../usage/usageHistory.js';
 import { isOpenAiSubscriptionProviderId } from '../maker-host/codex-account-auth.desktop.js';
 import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
-import { recordSessionTurnSpend } from '../sessionSpendBroadcaster.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from '../sessionSpendBroadcaster.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { recordModelMismatchOnMessage } from '../modelMismatchBroadcaster.js';
 import { triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
@@ -32,6 +32,7 @@ bindTurnUsagePorts({
   triggerXaiSubscriptionUsageRefresh: (...args) => triggerXaiSubscriptionUsageRefresh(...args),
   rebroadcastTodaySpend: (...args) => rebroadcastTodaySpend(...args),
   recordModelTurnUsage: (...args) => recordModelTurnUsage(...args),
+  recordSessionTurnTokens: (...args) => recordSessionTurnTokens(...args),
   recordTurnSpend: (...args) => recordTurnSpend(...args),
   broadcastSchedulerChanged: (...args) => broadcastSchedulerChanged(...args),
 });

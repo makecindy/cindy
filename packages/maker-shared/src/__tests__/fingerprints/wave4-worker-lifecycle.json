@@ -1,0 +1,19 @@
+{
+  "git-review:discard-all": "a513b68704200c41",
+  "git-review:discard-file": "98af1d6c311da842",
+  "git-review:discard-hunk": "527fe0e82f8238e2",
+  "git-review:push": "4f670361e708dcbc",
+  "maker:schedule:generate-pre-run-hook": "30ecccc02876992b",
+  "maker:schedule:generate-pre-run-hook:v2": "16c86bb1b89ae0f0",
+  "maker:schedule:test-pre-run-hook": "c635d93607a71fdb",
+  "maker:session:disable-orca": "a1edfc75b21d551f",
+  "maker:set-extra-dirs": "85d21d47a574b47a",
+  "maker:worker-permission-preference": "1bdd4dda71295c81",
+  "maker:worker-roles:apply": "da0aa84a29177686",
+  "maker:worker-roles:get": "aa2f1a7d0c16d05d",
+  "maker:worker:acknowledge-done": "87d6c018bdc2cf1d",
+  "maker:worker:archive": "ce961974964944ac",
+  "maker:worker:create": "ec381d7f1b2dc961",
+  "maker:worker:dispatch-ui-assignment": "f3f51baedc2cc921",
+  "process-monitor:terminate-agent": "9d027e5d3a0cb4d1"
+}

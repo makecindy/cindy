@@ -20,6 +20,7 @@ export interface SessionUsageResetDeps {
   readRemoteProviders(deviceId: string): Promise<ProviderView[]>;
   readLocalLimit(route: SessionUsageRoute, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null | undefined>;
   readRemoteLimit(route: SessionUsageRoute & { providerId: string; agentDeviceId: string }, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null>;
+  readPoolReset?(route: SessionUsageRoute & { providerId: string | null }, family: NativeSubscriptionAuth): Promise<number | null>;
   unavailable(error: unknown): void;
 }
 
@@ -66,15 +67,32 @@ export async function resolveSessionUsageReset(
   const fromError = readTurnUsageResetAt(signals, deps.now(), {
     localTimeZoneTrusted: !route.remoteHostId && !route.agentDeviceId,
   });
-  if (fromError !== null && signals.usageResetAt !== undefined) return fromError;
-  try {
-    const limit = route.remoteHostId ? null : route.agentDeviceId
-      ? providerId ? await deps.readRemoteLimit({ ...route, providerId, agentDeviceId: route.agentDeviceId }, family) : null
-      : await deps.readLocalLimit({ ...route, providerId }, family);
-    if (scope !== deps.scopeKey()) return null;
-    if (limit?.limited && limit.resetAtMs !== null) return limit.resetAtMs;
-  } catch (error) {
-    deps.unavailable(error);
+  let boundReset: number | null;
+  if (fromError !== null && signals.usageResetAt !== undefined) {
+    boundReset = fromError;
+  } else {
+    boundReset = fromError;
+    try {
+      const limit = route.remoteHostId ? null : route.agentDeviceId
+        ? providerId ? await deps.readRemoteLimit({ ...route, providerId, agentDeviceId: route.agentDeviceId }, family) : null
+        : await deps.readLocalLimit({ ...route, providerId }, family);
+      if (scope !== deps.scopeKey()) return null;
+      if (limit?.limited && limit.resetAtMs !== null) boundReset = limit.resetAtMs;
+    } catch (error) {
+      deps.unavailable(error);
+    }
   }
-  return scope === deps.scopeKey() ? fromError : null;
+  if (scope !== deps.scopeKey()) return null;
+  if (deps.readPoolReset && !route.remoteHostId) {
+    try {
+      const poolReset = await deps.readPoolReset({ ...route, providerId }, family);
+      if (scope !== deps.scopeKey()) return null;
+      if (typeof poolReset === 'number' && Number.isFinite(poolReset) && poolReset > deps.now()) {
+        return boundReset === null ? poolReset : Math.min(boundReset, poolReset);
+      }
+    } catch (error) {
+      deps.unavailable(error);
+    }
+  }
+  return scope === deps.scopeKey() ? boundReset : null;
 }

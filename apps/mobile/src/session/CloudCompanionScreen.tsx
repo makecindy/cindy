@@ -1,15 +1,17 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
-import { companionWallpaperKey, isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Stack, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
+import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { chatHttpsUrl } from '@/chat/chatServerClient';
 import {
@@ -19,9 +21,11 @@ import {
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { toDeviceListItems } from '@/device-link/devices';
 import { cachedBotItem } from '@/device-link/remoteResourceCache';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useRemoteDeviceDirectory, useRemoteDeviceIdentity } from './remoteSessionStore';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
@@ -32,6 +36,7 @@ import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
+import { InlinePreviewCovered } from './messageHistoryActivity';
 import { ImageLightbox } from './ImageLightbox';
 import { lightboxImagesForPayload } from './messageGallery';
 import type { MessagePayload } from './messagePayload';
@@ -96,9 +101,19 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     try { return actor?.avatar ? chatHttpsUrl(actor.avatar) : null; } catch { return null; }
   }, [actor?.avatar]);
 
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map([[deviceId, deviceName]]));
-  const deviceLabel = (id: string | null) => (id && names.get(id)) || t('devices.cloudCompanion.unknownDevice');
-  const homeName = currentHome === deviceId ? deviceName || deviceLabel(currentHome) : deviceLabel(currentHome);
+  const directorySnapshot = useRemoteDeviceDirectory();
+  const identityDevices = useRemoteDeviceIdentity();
+  const [pickerDeviceNames, setPickerDeviceNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const deviceLabel = (id: string | null) => {
+    if (!id) return t('devices.cloudCompanion.unknownDevice');
+    const resolved = knownMobileDeviceName(id, undefined, directorySnapshot?.devices)
+      ?? knownMobileDeviceName(id, pickerDeviceNames.get(id))
+      ?? knownMobileDeviceName(id, undefined, identityDevices)
+      ?? (id === deviceId ? knownMobileDeviceName(deviceId, deviceName) : undefined)
+      ?? knownMobileDeviceName(id, home.deviceNames?.get(id));
+    return resolved || t('devices.cloudCompanion.unknownDevice');
+  };
+  const homeName = deviceLabel(currentHome);
   const homeOffline = t('devices.cloudCompanion.homeOffline', { device: homeName });
 
   const [candidates, setCandidates] = useState<CloudSwitchCandidate[]>([]);
@@ -108,6 +123,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const pendingChoice = useRef<CloudSwitchCandidate | null>(null);
   const [switching, setSwitching] = useState<CloudSwitchState>({ phase: 'idle' });
   const switchingRef = useRef(switching); switchingRef.current = switching;
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [keepLocalProject, setKeepLocalProject] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(false);
+  const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ messageId: string; id: string; nonce: number } | null>(null);
+  const deleteInFlight = useRef(false);
+  const deletedPendingNotice = useRef<string | null>(null);
+  const clearCompanionWallpaper = useClearCompanionWallpaper();
   const mounted = useRef(true);
   const rosterVersionRef = useRef(rosterVersion);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -117,14 +140,41 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     pendingChoice.current = null;
     setCandidates([]);
     setPickerRosterVersion(null);
-    setNames(new Map([[deviceId, deviceName]]));
-  }, [deviceId, deviceName, rosterVersion]);
+    setPickerDeviceNames(new Map());
+  }, [rosterVersion]);
 
   const openPicker = () => {
     if (picker) return;
     setCandidates([]);
     setPickerStatus('loading');
     setPickerRosterVersion(rosterVersion);
+  };
+
+  const openDeleteSheet = () => {
+    if (deleteInFlight.current) return;
+    setKeepLocalProject(false);
+    setDeleteError(false);
+    setDeleteOpen(true);
+  };
+
+  const confirmDelete = async () => {
+    if (deleteInFlight.current) return;
+    deleteInFlight.current = true;
+    setDeleting(true);
+    setDeleteError(false);
+    const wallpaperKey = companionWallpaperKey(botId, deviceId, true);
+    try {
+      await home.deleteCompanion(actorId, { keepLocalProject });
+      if (!mounted.current) return;
+      void clearCompanionWallpaper(wallpaperKey).catch(() => undefined);
+      deletedPendingNotice.current = t('devices.companionProfile.deleteSucceeded');
+      setDeleteOpen(false);
+    } catch {
+      if (mounted.current) setDeleteError(true);
+    } finally {
+      deleteInFlight.current = false;
+      if (mounted.current) setDeleting(false);
+    }
   };
 
   useEffect(() => {
@@ -138,8 +188,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         const response = await readDeviceList({ fresh });
         if (run !== request) return;
         const rows = toDeviceListItems(response.devices, Date.now(), revoked);
-        const names = new Map([[deviceId, deviceName], ...rows.map(row => [row.device.deviceId, row.device.name] as const)]);
-        setNames(previous => previous.size === names.size && [...names].every(([id, name]) => previous.get(id) === name) ? previous : names);
+        const nextNames = new Map<string, string>();
+        for (const row of rows) {
+          const known = knownMobileDeviceName(row.device.deviceId, row.device.name);
+          if (known) nextNames.set(row.device.deviceId, known);
+        }
+        setPickerDeviceNames(previous => previous.size === nextNames.size && [...nextNames].every(([id, value]) => previous.get(id) === value) ? previous : nextNames);
         const next = cloudSwitchCandidates(rows, currentHome);
         setCandidates(previous => reuseJsonSnapshot(previous, next));
         setPickerStatus(next.length ? 'ready' : 'noTargets');
@@ -158,7 +212,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     const initialState = getEffectiveAppState();
     if (initialState !== 'background' && initialState !== 'inactive') void refresh(true);
     return () => { request++; clearTimeout(timer); subscription.remove(); };
-  }, [connectionEpoch, currentHome, deviceId, deviceName, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
+  }, [connectionEpoch, currentHome, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
 
   const moveTo = async (target: CloudSwitchCandidate) => {
     setSwitching({ phase: 'requesting', target });
@@ -291,9 +345,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       </View>
       {messages.length === 0 ? <Text style={styles.centerText} testID="cloudCompanion.empty">{t('devices.cloudCompanion.empty')}</Text> : null}
       {messages.map((message, index) => {
+        const inlineAttachmentIds = message.attachments.length ? new Set(message.attachments.map(item => item.id)) : undefined;
+        const openInlineAttachment = inlineAttachmentIds
+          ? (attachmentId: string) => setAttachmentOpenRequest(prev => ({ messageId: message.id, id: attachmentId, nonce: (prev?.nonce ?? 0) + 1 }))
+          : undefined;
         const attachments = message.attachments.length
           ? <BotGroupMessageAttachments messageId={message.id} attachments={message.attachments} align={message.fromCompanion ? 'left' : 'right'}
-            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false} /> : null;
+            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false}
+            openRequest={attachmentOpenRequest?.messageId === message.id ? attachmentOpenRequest : null} /> : null;
         if (!message.fromCompanion) return <View key={message.id} style={styles.userRow} testID="cloudCompanion.message.user">
           <View style={styles.userColumn}>
             {message.text ? <View style={[
@@ -311,8 +370,10 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
           <View style={styles.replyColumn}>
             {!message.text ? null : hasRichAnswer(message.text)
-              ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
-              : <BotGroupMarkdownText content={message.text} />}
+              ? <InlinePreviewCovered.Provider value={!!openMedia}><MarkdownBody renderRichAnswers publicMediaOnly
+                  groupExternalLinks="interactive" inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment}
+                  markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} /></InlinePreviewCovered.Provider>
+              : <BotGroupMarkdownText content={message.text} richContent inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment} />}
             {attachments}
           </View>
         </View>;
@@ -340,7 +401,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       {waiting ? null : <CompanionCardActions>
         {switching.phase === 'timeout' ? <CompanionCardButton label={t('devices.resources.retry')} testID="cloudCompanion.retryWait"
           onPress={() => setSwitching({ phase: 'waiting', target: switching.target, since: Date.now() })} /> : null}
-        <CompanionCardButton primary busy={switching.phase === 'requesting'} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
+        <CompanionCardButton destructive disabled={switching.phase === 'requesting' || deleting} label={t('devices.cloudCompanion.deleteAction')} testID="cloudCompanion.delete"
+          onPress={openDeleteSheet} />
+        <CompanionCardButton primary busy={switching.phase === 'requesting'} disabled={deleting} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
           onPress={openPicker} />
       </CompanionCardActions>}
     </View>
@@ -361,6 +424,55 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       {visibleCandidates.map(candidate => <CompanionSettingsRow key={candidate.deviceId} icon={null} label={candidate.name}
         testID={`cloudCompanion.picker.${candidate.deviceId}`}
         onPress={() => { pendingChoice.current = candidate; setPickerRosterVersion(null); }} />)}
+    </CompanionSheet>
+    <CompanionSheet visible={deleteOpen} title={t('devices.cloudCompanion.deleteTitle', { name })} testID="cloudCompanion.deleteSheet"
+      preventDismiss={deleting}
+      onClose={() => { if (!deleting) setDeleteOpen(false); }}
+      onClosed={() => {
+        const notice = deletedPendingNotice.current;
+        deletedPendingNotice.current = null;
+        if (notice) {
+          backToTaskList();
+          Alert.alert(notice);
+        }
+      }}>
+      <View style={styles.deleteContent}>
+        <Text style={styles.deleteBody}>
+          {t(
+            keepLocalProject
+              ? 'devices.cloudCompanion.deleteDescriptionKeepProject'
+              : 'devices.cloudCompanion.deleteDescriptionPurge',
+            { name },
+          )}
+        </Text>
+        <View style={styles.deleteOptionRow}>
+          <Text style={styles.deleteOptionLabel}>{t('devices.companionProfile.keepLocalProject')}</Text>
+          <NativeSwitch
+            accessibilityLabel={t('devices.companionProfile.keepLocalProject')}
+            value={keepLocalProject}
+            disabled={deleting}
+            onValueChange={setKeepLocalProject}
+            seedColor={colors.inputCaret}
+          />
+        </View>
+        {deleteError ? (
+          <Text accessibilityRole="alert" style={styles.deleteError} testID="cloudCompanion.deleteError">
+            {t('devices.companionProfile.deleteFailed')}
+          </Text>
+        ) : null}
+        <MainWindowActionButton action={{
+          label: t('devices.cloudCompanion.deleteConfirm'),
+          busy: deleting,
+          disabled: deleting,
+          tone: 'danger',
+          onPress: () => void confirmDelete(),
+        }} />
+        <MainWindowActionButton action={{
+          label: t('devices.common.cancel'),
+          disabled: deleting,
+          onPress: () => setDeleteOpen(false),
+        }} />
+      </View>
     </CompanionSheet>
   </SafeAreaView>;
 }
@@ -394,4 +506,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   footer: { marginHorizontal: spacing.lg, marginTop: spacing.xs, marginBottom: spacing.sm, minHeight: 44, justifyContent: 'center',
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radius.pill, backgroundColor: colors.surfaceChip },
   footerText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
+  deleteContent: { gap: spacing.md, paddingBottom: spacing.sm },
+  deleteBody: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+  deleteOptionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 48, borderRadius: radius.container,
+    backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
+  deleteOptionLabel: { flex: 1, color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+  deleteError: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
 });

@@ -44,10 +44,22 @@ export default {
     } else await group.check.call(this, page, ui);
     const subject = page.locator('[data-ui-page-subject]');
     const timeline = page.getByTestId('bot-group-timeline');
-    const journal = page.locator('[data-teammate-process]');
-    if (await journal.count()) {
-      const toggle = journal.first().locator(':scope > button');
+    const { data } = this.cases[ui.case];
+    const work = page.getByTestId('bot-group-work');
+    const expandable = page.locator('[data-teammate-process]:not([data-expandable="false"])');
+    if (data.workRemote && data.workState) await expandable.first().waitFor();
+    const firstHasNoDetails = data.workNoStart || ['queued', 'unknown'].includes(data.workState);
+    for (const [index, row] of (await work.all()).entries()) {
+      const processRow = row.locator('[data-teammate-process]');
+      assert.equal(await processRow.count(), 1, 'Each execution has a process row');
+      const isStatic = Boolean(data.threadWork || (index === 0 && firstHasNoDetails));
+      assert.equal(await processRow.getAttribute('data-expandable') === 'false', isStatic, 'Only work without details has a static process row');
+      assert.equal(await processRow.locator(':scope > button').count(), isStatic ? 0 : 1, 'Only expandable rows have a disclosure button');
+    }
+    if (await expandable.count()) {
+      const toggle = expandable.first().locator(':scope > button');
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'Process details are open for the narrow layout checks');
     }
     for (const width of [540, 400]) {
       await subject.evaluate((el, width) => {

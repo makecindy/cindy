@@ -23,6 +23,7 @@ export type SharedGuestTurnSend = (options: Partial<SessionSendOptions>) => Prom
 interface GuestTurn {
   session: SharedGuestTurnSession;
   generation: number;
+  holders: Set<symbol>;
   release(): void;
 }
 
@@ -47,29 +48,45 @@ function composeSend(outer: Partial<SessionSendOptions>, inner: Partial<SessionS
 
 export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
+  const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
+
+  function settle(entry: GuestTurn) {
+    if (currentGeneration(entry.session) === entry.generation) endedTurns.set(entry.session, entry.generation);
+    entry.release();
+  }
 
   function isActive(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
     const entry = turns.get(sessionId);
     if (!entry) return false;
     if (isTurnStale(entry)) {
-      entry.release();
+      settle(entry);
       return false;
     }
     return true;
   }
 
+  function hold(entry: GuestTurn): () => void {
+    const token = Symbol();
+    entry.holders.add(token);
+    return () => {
+      if (entry.holders.delete(token) && entry.holders.size === 0) entry.release();
+    };
+  }
+
   function mark(session: SharedGuestTurnSession): () => void {
     const generation = currentGeneration(session);
     const existing = turns.get(session.id);
-    if (existing && existing.session === session && existing.generation === generation && !isTurnStale(existing)) return () => {};
+    if (existing && existing.session === session && existing.generation === generation && !isTurnStale(existing)) return hold(existing);
     existing?.release();
     let unsubscribe = () => {};
     let unsubscribeStatus = () => {};
     const entry: GuestTurn = {
       session,
       generation,
+      holders: new Set(),
       release: () => {
+        entry.holders.clear();
         unsubscribe();
         unsubscribe = () => {};
         unsubscribeStatus();
@@ -90,7 +107,7 @@ export function createSharedGuestTurnRegistry() {
           && !event.agentMeta?.parentUuid
           && (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event))
         ) {
-          entry.release();
+          settle(entry);
         }
       });
     }
@@ -99,7 +116,7 @@ export function createSharedGuestTurnRegistry() {
         if (status === 'closed' || status === 'error') entry.release();
       });
     }
-    return entry.release;
+    return hold(entry);
   }
 
   async function track(session: SharedGuestTurnSession, send: SharedGuestTurnSend): Promise<SessionSendResult> {
@@ -118,7 +135,17 @@ export function createSharedGuestTurnRegistry() {
     }
   }
 
-  return { isActive, mark, track };
+  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+    const active = turns.get(session.id);
+    const wasGuest = (active?.session === session && active.generation === endedGeneration)
+      || endedTurns.get(session) === endedGeneration;
+    if (!wasGuest) return undefined;
+    return () => {
+      mark(session);
+    };
+  }
+
+  return { isActive, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
@@ -129,6 +156,10 @@ export function isSharedGuestTurnActive(sessionId: string | undefined): boolean 
 
 export function withSharedGuestTurn(session: SharedGuestTurnSession, send: SharedGuestTurnSend): SharedGuestTurnSend {
   return (outer) => guestTurns.track(session, (inner) => send(composeSend(outer, inner)));
+}
+
+export function continueSharedGuestTurn(session: SharedGuestTurnSession, endedGeneration: number) {
+  return guestTurns.continuation(session, endedGeneration);
 }
 
 export function markSharedGuestSteer(session: SharedGuestTurnSession): () => void {

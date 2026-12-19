@@ -1,5 +1,6 @@
-import type {
-  NormalizedAttachment,
+import type { FilePeerVideoCompat } from '@cindy/device-link';
+import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import type { NormalizedAttachment,
   NormalizedRemoteMessage,
   NormalizedToolDiff,
   NormalizedToolMedia,
@@ -46,6 +47,7 @@ import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 export type AudioAttachmentPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 export type MessagePayload = SharedMessagePayload<NormalizedToolDiff, NormalizedToolMedia> & {
+  galleryMedia?: readonly NormalizedToolMedia[];
   galleryImageKey?: string;
   galleryImageSlot?: number;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
@@ -63,6 +65,7 @@ export async function resolveAttachmentPreviewSource(
   resolve: ResolveRemoteMediaFn | undefined,
   signal: AbortSignal,
   forceRefresh = false,
+  videoCompat?: FilePeerVideoCompat,
 ) {
   const audio = payload.kind === 'media' && payload.media.kind === 'audio';
   if (payload.kind === 'media' && (audio
@@ -73,12 +76,18 @@ export async function resolveAttachmentPreviewSource(
   if (!resolve) throw new Error('MEDIA_SOURCE_MISSING');
   const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
   const url = toRemoteAttachmentUrl(source);
-  const kind = audio ? 'audio' : 'file';
-  return resolve({ kind, url, previewable: false }, {
-    front: true,
-    signal,
-    ...(forceRefresh ? { forceRefresh: true } : {}),
-  });
+  const video = payload.kind === 'media'
+    ? payload.media.kind === 'video'
+    : attachmentPreviewKind(payload.title) === 'video' || attachmentPreviewKind(previewSourceName(url, '')) === 'video';
+  const kind = audio ? 'audio' : video ? 'video' : 'file';
+  return resolve(
+    { kind, url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+    {
+      front: true,
+      signal,
+      ...(forceRefresh ? { forceRefresh: true } : {}),
+    },
+  );
 }
 
 export {

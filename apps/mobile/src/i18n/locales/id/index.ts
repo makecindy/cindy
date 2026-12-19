@@ -25,8 +25,9 @@ import settings from './settings.json';
 import shared from './shared.json';
 import startup from './startup.json';
 import update from './update.json';
+import onboarding from './onboarding.json';
 
-export default {
+export const common = {
   mcpApps,
   plugins,
   taskTags,
@@ -53,4 +54,7 @@ export default {
   shared,
   startup,
   update,
+  onboarding,
 } as const;
+
+export default common;

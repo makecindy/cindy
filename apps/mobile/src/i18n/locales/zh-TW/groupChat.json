@@ -100,7 +100,11 @@
     "removeTitle": "移除標題",
     "managersOnlyTopicNotice": "目前僅群主和管理員可發起新話題，你可以開啟既有話題參與討論。",
     "newTopic": "新增話題",
-    "closeNewTopic": "收合發文框"
+    "closeNewTopic": "收合發文框",
+    "slowmodeActive": "慢速模式：每 {{duration}} 1 則",
+    "slowmodeTopicActive": "慢速模式：每 {{duration}} 可發 1 個新話題",
+    "slowmodeCooldown": "慢速模式 · 還需 {{duration}} 可發言",
+    "slowmodeTopicCooldown": "慢速模式 · 還需 {{duration}} 可發新話題"
   },
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
@@ -378,6 +382,8 @@
     "allowMemberMentionAllHint": "開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
     "allowMentionAllBots": "允許 @所有夥伴",
     "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。",
+    "botReplyInThread": "機器人在話題中回覆",
+    "botReplyInThreadHint": "開啟後，群組 Cindy 和夥伴會在原訊息下回覆。既有話題內的對話不變。",
     "topicModeSection": "話題模式",
     "topicMode": "話題模式",
     "topicModeHint": "開啟後，群組首頁按新話題排列，回覆留在各自話題內，不支援將話題回覆同步到群組首頁。",
@@ -387,7 +393,18 @@
     "topicPostPermission": "誰可以發起新話題",
     "topicPostPermissionAll": "所有成員",
     "topicPostPermissionManagers": "僅群主和管理員",
-    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。"
+    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。",
+    "slowmodeSection": "慢速模式",
+    "slowmodeOff": "關閉",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分鐘",
+    "slowmodeHours": "{{count}} 小時",
+    "messageSlowmode": "發言間隔",
+    "messageSlowmodeHint": "限制一般成員連續發言的最小間隔；群主、管理員與夥伴不受限制。",
+    "topicPostSlowmode": "發新話題間隔",
+    "topicPostSlowmodeHint": "限制一般成員發新話題與話題內回覆的最小間隔；群主、管理員與夥伴不受限制。",
+    "topicReplySlowmode": "話題內回覆間隔",
+    "topicReplySlowmodeHint": "限制一般成員在話題內連續回覆的最小間隔；群主、管理員與夥伴不受限制。"
   },
   "errors": {
     "memberLimit": "一個群聊需要 2–6 位夥伴",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "目前僅群主和管理員可以發起新話題。",
     "threadShareForbidden": "話題模式下不支援將話題回覆同步到群組首頁。",
     "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
-    "messageDeleteForbidden": "你沒有權限刪除這則訊息。"
+    "messageDeleteForbidden": "你沒有權限刪除這則訊息。",
+    "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再發送。",
+    "topicLocked": "此話題已鎖定，無法繼續回覆。",
+    "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群聊",
-    "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
+    "dissolveNote": "解散後無法復原。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效，且群聊將自動從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。",
     "hide": "從我的列表移除",
     "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
     "leave": "退出群聊",
@@ -456,7 +476,9 @@
     "unavailable": "目前伺服器或電腦尚不支援此操作。",
     "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
     "failed": "操作未完成，請重試。",
-    "lastOwner": "請先轉讓群主或解散群聊，再退出。"
+    "lastOwner": "請先轉讓群主或解散群聊，再退出。",
+    "leaveAndDissolve": "退出並解散群聊",
+    "leaveAndDissolveNote": "群裡沒有其他成員，退出後將直接解散此群聊並從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。"
   },
   "thread": {
     "openFailed": "無法開啟話題，請重試。",
@@ -550,11 +572,20 @@
     "deleteMessageBody": "刪除後無法復原，群組內所有成員都不會再看到這則訊息。",
     "deleteTopicTitle": "刪除這個話題？",
     "deleteTopicMessage": "原話題將被刪除且無法復原，既有回覆將保留為唯讀紀錄。",
-    "deleteMessageConfirm": "刪除"
+    "deleteMessageConfirm": "刪除",
+    "lockTopic": "鎖定話題",
+    "unlockTopic": "解鎖話題",
+    "lockTopicFailed": "更新話題鎖定狀態失敗。",
+    "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
+    "chatModeSwitchedToStandard": "從這裡恢復一般對話",
+    "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
+    "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話",
+    "openOriginalSession": "查看原對話"
   },
   "mask": {
     "toolAccess": "工具權限",
     "catchup": {
+      "mentionedYou": "提到你",
       "title": "@ 我的訊息",
       "me": "我",
       "markAll": "全部標為已讀",
@@ -736,7 +767,14 @@
     "saveFailed": "沒能儲存，請再試一次。",
     "authorizeTitle": "授權本群使用 {{name}} 的工具與資料？",
     "toolsHint": "本群成員可使用夥伴現有的工具與私人資料，結果對全群可見。原有操作核准仍有效；撤回會停止進行中的請求，已執行的操作無法撤銷。",
-    "yourTeammate": "你的夥伴"
+    "yourTeammate": "你的夥伴",
+    "leaveAndDissolveHint": "群裡沒有其他成員，退出後將直接解散並從列表移出",
+    "transferLeaveTitle": "轉讓群主並退出",
+    "transferLeaveDescription": "選擇一位新群主接管群聊，確認後將完成轉讓並退出；你的夥伴也會一併離開。",
+    "transferLeaveLabel": "將群主轉交給",
+    "transferLeaveConfirm": "轉讓並退出",
+    "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
+    "hideQuiet": "僅從我的列表隱藏"
   },
   "invitation": {
     "join": "加入群聊",
@@ -797,20 +835,21 @@
     "loadReactorsFailed": "暫時看不到回應成員",
     "unknownMember": "群成員",
     "you": "你",
-    "formerMember": "已退出"
+    "formerMember": "已退出",
+    "remaining_one": "及另外 {{count}} 人",
+    "remaining_other": "及另外 {{count}} 人"
   },
   "failureHint": {
     "title": "回覆失敗",
     "one": "{{name}} 回覆失敗",
     "oneAnonymous": "1 則回覆失敗",
-    "many_one": "{{count}} 則回覆失敗",
-    "many_other": "{{count}} 則回覆失敗",
-    "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
-    "dismissAll": "全部清除"
+    "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆"
   },
   "topicCard": {
     "replyTopic": "回覆話題",
     "expand": "展開",
-    "collapse": "收合"
+    "collapse": "收合",
+    "lockedBadge": "已鎖定",
+    "viewTopic": "查看話題"
   }
 }

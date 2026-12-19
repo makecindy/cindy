@@ -363,10 +363,13 @@ describe('Shared create project picker', () => {
     );
     const localCreate = goal.indexOf('const newSession = await createSession({');
     const localWorktree = goal.indexOf('await prepareLocalGoalWorktree({', localCreate);
-    const localSetGoal = goal.indexOf('await window.electronAPI.maker.setGoal(', localWorktree);
+    const localGoalRequest = goal.indexOf('const setGoal = () => window.electronAPI.maker.setGoal(', localWorktree);
+    const localSetGoal = goal.indexOf('await setGoal();', localGoalRequest);
     expect(localCreate).toBeGreaterThan(-1);
     expect(localWorktree).toBeGreaterThan(localCreate);
-    expect(localSetGoal).toBeGreaterThan(localWorktree);
+    expect(localGoalRequest).toBeGreaterThan(localWorktree);
+    expect(localSetGoal).toBeGreaterThan(localGoalRequest);
+    expect(goal.indexOf('goalAccepted = true;', localSetGoal)).toBeGreaterThan(localSetGoal);
 
     const remoteWorktree = goal.indexOf("invokeRemote('worktree:create'");
     const remoteClaim = goal.indexOf('createRemoteSessionWithPrecreatedWorktree({', remoteWorktree);
@@ -635,7 +638,7 @@ describe('Shared create project picker', () => {
 
   it('announces the selected device in the switcher aria-label', () => {
     expect(deviceSwitcherPillSource).toContain(
-      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${label}`;",
+      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;",
     );
     expect(deviceSwitcherPillSource).toContain('aria-label={triggerLabel}');
   });
@@ -863,7 +866,12 @@ describe('Shared create project picker', () => {
   it('sizes the device popover to its content with an upper bound, truncating long names', () => {
     expect(deviceSwitcherPillSource).toContain('w-auto min-w-[200px] max-w-[320px]');
     expect(deviceSwitcherPillSource).toContain('flex min-w-0 flex-1 flex-col items-start');
-    expect(deviceSwitcherPillSource).toContain('min-w-0 truncate text-sm font-medium');
+    expect({
+      rendersDeviceLabel: deviceSwitcherPillSource.includes('<DeviceInstanceLabel name={name}'),
+      truncatesDeviceName: readSource('features', 'remote-device', 'DeviceInstanceLabel.tsx').includes(
+        '<span className="truncate">{name}</span>',
+      ),
+    }).toEqual({ rendersDeviceLabel: true, truncatesDeviceName: true });
   });
 
   it('routes post-create mirror refresh through the non-throwing shared helper', () => {
@@ -1366,8 +1374,10 @@ describe('New Maker 草稿的 wire model id 口径', () => {
     const carryCalls =
       newMakerDraftRouteSource.match(/carryDraftFavoriteAnchorToSession\(/g) ?? [];
     expect(carryCalls.length).toBe(6);
+    expect(newMakerDraftRouteSource).toContain('const sshVendor = normalizeDbAgentKind(sshPreference.agentKind)');
+    expect(newMakerDraftRouteSource).toMatch(/createSession\(\{\s*agentKind: sshVendor,\s*workingDir: target.path,/);
     expect(newMakerDraftRouteSource).toContain(
-      'carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId)',
+      'carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId)',
     );
     expect(
       (newMakerDraftRouteSource.match(
