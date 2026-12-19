@@ -473,6 +473,56 @@ describe('FindInPageBar', () => {
     expect(screen.getByText('1/3')).toBeTruthy();
   });
 
+  it('keeps the active page match when new matches appear before it', async () => {
+    const page = document.createElement('main');
+    const current = document.createElement('p');
+    current.textContent = 'current foo';
+    page.append('first foo', current);
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: 'foo' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByText('2/2')).toBeTruthy();
+    expect(getHighlight(ACTIVE_HIGHLIGHT_NAME)?.ranges[0].startContainer).toBe(current.firstChild);
+
+    page.prepend('earlier foo');
+
+    await waitFor(() => expect(screen.getByText('3/3')).toBeTruthy());
+    expect(getHighlight(ACTIVE_HIGHLIGHT_NAME)?.ranges[0].startContainer).toBe(current.firstChild);
+  });
+
+  it('navigates from the same page match when content changes before the rescan', async () => {
+    const page = document.createElement('main');
+    const earlier = document.createElement('p');
+    earlier.textContent = 'earlier foo';
+    const current = document.createElement('p');
+    current.textContent = 'current foo';
+    page.append('first foo', current);
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: 'foo' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByText('2/2')).toBeTruthy();
+
+    page.prepend(earlier);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(screen.getByText('1/3')).toBeTruthy();
+    expect(getHighlight(ACTIVE_HIGHLIGHT_NAME)?.ranges[0].startContainer).toBe(earlier.firstChild);
+  });
+
+  it('starts a newly edited query at the first page match', async () => {
+    const page = document.createElement('main');
+    page.textContent = 'foo Foo';
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: 'foo' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByText('2/2')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'Foo' } });
+
+    expect(screen.getByText('1/2')).toBeTruthy();
+    expect(getHighlight(ACTIVE_HIGHLIGHT_NAME)?.ranges[0].startOffset).toBe(0);
+  });
+
   it('refreshes stale ranges before navigating after page text changes', async () => {
     const page = document.createElement('main');
     page.textContent = 'foo';
