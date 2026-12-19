@@ -50,7 +50,7 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const groups = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  const groups = ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
   assert.ok(groups.every(files => files.length > 0));
   for (const files of groups) {
     const heavyReviews = files.filter(file => /\/private-review-(cards|run|settlement)\.test\.ts$/.test(file));
