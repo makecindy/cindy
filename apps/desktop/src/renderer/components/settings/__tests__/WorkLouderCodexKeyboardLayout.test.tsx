@@ -237,6 +237,36 @@ describe('WorkLouderCodexKeyboardLayout — Creator Micro 2', () => {
     expect(screen.queryByRole('button', { name: /^FAST/ })).toBeNull();
   });
 
+  it('draws an Open buddy key with a distinct ring marker, unavailable cue, and no lettering', () => {
+    const settings = createWorkLouderCodexDefaultSettings();
+    settings.layout.taskKeys = ['AG05'];
+    settings.layout.slots.AG00 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot_1' } };
+    settings.layout.slots.AG01 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot_gone' } };
+    const { container } = render(
+      <WorkLouderCodexKeyboardLayout
+        layout={settings.layout}
+        agentSlots={agentSlots(['最近任务'])}
+        labels={LABELS}
+        hintFor={(slot) =>
+          slot === 'AG01'
+            ? { legend: 'AG01', name: '伙伴不可用', unavailable: true }
+            : { legend: slot }
+        }
+        onEditKeycap={vi.fn()}
+      />,
+    );
+
+    const botKey = screen.getByRole('button', { name: /^AG00/ });
+    const unavailableKey = screen.getByRole('button', { name: /^AG01/ });
+    const taskKey = screen.getByRole('button', { name: /^AG05/ });
+    expect(botKey.className).toContain('bg-[var(--wl-agent-cap)]');
+    expect(botKey.querySelector('[data-key-role="bot"]')).toBeTruthy();
+    expect(taskKey.querySelector('[data-key-role="task"]')).toBeTruthy();
+    expect(unavailableKey.querySelector('[data-key-unavailable="true"]')).toBeTruthy();
+    expect(botKey.querySelector('svg')).toBeNull();
+    expect(container.textContent).toBe('');
+  });
+
   it('draws a promoted command key as a task slot and a demoted agent key as a blank cap', () => {
     const settings = createWorkLouderCodexDefaultSettings('creator-micro-2');
     settings.layout.taskKeys = ['ACT06', 'AG01', 'AG02', 'AG03', 'AG04', 'AG05'];

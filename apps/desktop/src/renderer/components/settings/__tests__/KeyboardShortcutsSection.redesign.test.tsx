@@ -122,6 +122,14 @@ vi.mock('@/hooks/useXboxGamepad', async () => {
   };
 });
 
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotsMirror: () => [],
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => [],
+}));
+
 import { KeyboardShortcutsSection } from '../KeyboardShortcutsSection';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
 import { requestShortcutRecording } from '@/lib/shortcutRecordingRequest';
