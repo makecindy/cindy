@@ -1166,4 +1166,42 @@ describe('BrowserTabBody hidden audio', () => {
     });
     expect(webview.muted).toBe(true);
   });
+
+  it('mutes a parked guest that attaches after unmount and retries restoring on readiness', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+
+    webview.attached = false;
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(true);
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('only mutes when the last visible host leaves and respects a minimized remount', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const previous = render(renderBrowserTab(browserState.url));
+    const current = render(renderBrowserTab(browserState.url));
+    previous.unmount();
+    expect(webview.muted).toBe(false);
+    current.unmount();
+    expect(webview.muted).toBe(true);
+
+    vi.stubGlobal('__cindyWindowHidden', true);
+    try {
+      render(renderBrowserTab(browserState.url));
+      expect(webview.muted).toBe(true);
+      act(() => emitWindowHidden(false));
+      expect(webview.muted).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

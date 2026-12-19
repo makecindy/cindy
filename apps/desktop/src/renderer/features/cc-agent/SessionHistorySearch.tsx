@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { SearchInput } from '@/components/ui/search-input';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import { createHistoryPreviewCache } from './lib/sessionHistoryPreview';
 import { searchSessionHistory, type SessionHistoryHit } from './lib/sessionHistorySearch';
 
 export function SessionHistorySearch({
@@ -24,6 +25,7 @@ export function SessionHistorySearch({
   const [hits, setHits] = useState<SessionHistoryHit[]>([]);
   const [status, setStatus] = useState<'searching' | 'done' | 'failed'>('done');
   const opener = useRef<HTMLElement | null>(null);
+  const previewText = useMemo(() => (open ? createHistoryPreviewCache() : undefined), [open, sessionId]);
 
   useEffect(() => {
     const element = host.current;
@@ -49,6 +51,7 @@ export function SessionHistorySearch({
         for await (const page of searchSessionHistory(sessionId, query.trim(), controller.signal, {
           botConversation,
           fromMsInclusive,
+          previewText,
         })) {
           if (!controller.signal.aborted) setHits((previous) => previous.concat(page));
         }
@@ -61,7 +64,7 @@ export function SessionHistorySearch({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sessionId, query, open, historyRevision, botConversation, fromMsInclusive]);
+  }, [sessionId, query, open, historyRevision, botConversation, fromMsInclusive, previewText]);
 
   function close() {
     setOpen(false);

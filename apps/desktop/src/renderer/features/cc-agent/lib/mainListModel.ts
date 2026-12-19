@@ -152,9 +152,13 @@ export function sessionRecencyMs(
   return Math.max(persisted, liveRunningAt);
 }
 
-export function sessionPriorityRecencyMs(session: Session, ctx: MainListPriorityContext): number {
+export function sessionPriorityRecencyMs(
+  session: Session,
+  ctx: MainListPriorityContext,
+  rank = sessionPriorityRank(session, ctx),
+): number {
   const recency = sessionRecencyMs(session, ctx);
-  if (sessionPriorityRank(session, ctx) !== LIVE_TASK_PRIORITY.rest) {
+  if (rank !== LIVE_TASK_PRIORITY.rest) {
     return recency;
   }
   const viewedAt = ctx.recentlyViewedAtMs?.get(session.id) ?? 0;
@@ -190,40 +194,34 @@ function entryTimeMs(
   return max;
 }
 
-function sessionGroupPriorityRecencyMs(
-  sessions: readonly Session[],
-  ctx: MainListPriorityContext,
-): number {
-  let max = 0;
-  for (const s of sessions) {
-    const ms = sessionPriorityRecencyMs(s, ctx);
-    if (ms > max) max = ms;
-  }
-  return max;
+interface PriorityKey {
+  rank: number;
+  time: number;
 }
 
-function sessionGroupPriorityRank(
-  sessions: readonly Session[],
-  ctx: MainListPriorityContext,
-): number {
-  let min: number = LIVE_TASK_PRIORITY.rest;
-  for (const s of sessions) {
-    const rank = sessionPriorityRank(s, ctx);
-    if (rank < min) min = rank;
-    if (min === LIVE_TASK_PRIORITY.waiting) break;
-  }
-  return min;
+function comparePriorityKeys(a: PriorityKey, b: PriorityKey): number {
+  return a.rank - b.rank || b.time - a.time;
 }
 
-export function compareSessionGroupsByPriority(
-  a: readonly Session[],
-  b: readonly Session[],
+export function createGroupPriorityComparator<T>(
+  sessionsFor: (group: T) => readonly Session[],
   ctx: MainListPriorityContext,
-): number {
-  return (
-    sessionGroupPriorityRank(a, ctx) - sessionGroupPriorityRank(b, ctx) ||
-    sessionGroupPriorityRecencyMs(b, ctx) - sessionGroupPriorityRecencyMs(a, ctx)
-  );
+): (a: T, b: T) => number {
+  const keys = new Map<T, PriorityKey>();
+  const keyFor = (group: T): PriorityKey => {
+    const cached = keys.get(group);
+    if (cached) return cached;
+    const key: PriorityKey = { rank: LIVE_TASK_PRIORITY.rest, time: 0 };
+    for (const session of sessionsFor(group)) {
+      const rank = sessionPriorityRank(session, ctx);
+      const time = sessionPriorityRecencyMs(session, ctx, rank);
+      if (rank < key.rank) key.rank = rank;
+      if (time > key.time) key.time = time;
+    }
+    keys.set(group, key);
+    return key;
+  };
+  return (a, b) => comparePriorityKeys(keyFor(a), keyFor(b));
 }
 
 export function sortSessionsForMainList(
@@ -232,13 +230,14 @@ export function sortSessionsForMainList(
   ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
 ): Session[] {
   if (sortBy === 'priority') {
+    if (sessions.length < 2) return sessions.slice();
     return sessions
-      .slice()
-      .sort(
-        (a, b) =>
-          sessionPriorityRank(a, ctx) - sessionPriorityRank(b, ctx) ||
-          sessionPriorityRecencyMs(b, ctx) - sessionPriorityRecencyMs(a, ctx),
-      );
+      .map((session) => {
+        const rank = sessionPriorityRank(session, ctx);
+        return { session, rank, time: sessionPriorityRecencyMs(session, ctx, rank) };
+      })
+      .sort(comparePriorityKeys)
+      .map(({ session }) => session);
   }
   if (sortBy === 'created') {
     return sessions
@@ -585,11 +584,7 @@ function createEntryComparator(
   ctx: MainListPriorityContext,
 ): (a: MainListEntry, b: MainListEntry) => number {
   if (sortBy === 'priority') {
-    return (a, b) => compareSessionGroupsByPriority(
-      getMainListEntrySessions(a),
-      getMainListEntrySessions(b),
-      ctx,
-    );
+    return createGroupPriorityComparator(getMainListEntrySessions, ctx);
   }
   const times = new Map<MainListEntry, number>();
   const timeFor = (entry: MainListEntry) => {
