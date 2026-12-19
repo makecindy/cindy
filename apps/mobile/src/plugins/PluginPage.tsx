@@ -82,7 +82,7 @@ export function PluginPage({
   pluginId: string;
   surface: PluginPageSurface;
   visible?: boolean;
-  registerBack?(handler: (() => void) | null): void;
+  registerBack?(handler: (() => boolean) | null): void;
   onTitle?(title: string): void;
   onLoaded?(): void;
   onTask(id: string): void;
@@ -491,7 +491,9 @@ export function PluginPage({
         registerBack?.(
           message.canGoBack
             ? () => {
-                if (current()) send({ type: "back" });
+                if (!current() || !webview.current) return false;
+                send({ type: "back" });
+                return true;
               }
             : null,
         );

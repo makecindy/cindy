@@ -10,6 +10,9 @@ import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
 
 const fixture = vi.hoisted(() => ({
   props: new Map<string, any>(),
+  backCallbacks: new Set<() => boolean>(),
+  appState: "active",
+  capturePluginBack: false,
   keyboardDismiss: vi.fn(),
   originalSettingsMounts: 0,
   maker: { getCapabilities: async () => null, listPluginEngines: vi.fn(async (): Promise<any[]> => []) },
@@ -127,12 +130,15 @@ vi.mock("react-native", async () => {
   const view = ({ children, testID }: any) =>
     React.createElement("div", { "data-testid": testID }, children);
   return {
-    AppState: { currentState: "active", addEventListener: (_event: string, listener: (state: string) => void) => {
+    AppState: { get currentState() { return fixture.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       fixture.appStateListeners.add(listener); return { remove: () => fixture.appStateListeners.delete(listener) };
     } },
     ActivityIndicator: view,
     Alert: { alert: fixture.alert },
-    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: (_name: string, callback: () => boolean) => {
+      fixture.backCallbacks.add(callback);
+      return { remove: () => fixture.backCallbacks.delete(callback) };
+    } },
     Image: view,
     Pressable: (p: any) => {
       if (p.accessibilityLabel) fixture.props.set("pressable." + p.accessibilityLabel, p);
@@ -323,7 +329,14 @@ vi.mock("@/session/SheetModal", () => ({
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({ SheetSurface: (p: any) => p.children }));
-vi.mock("@/plugins/PluginPage", () => ({ PluginPage: () => null }));
+vi.mock("@/plugins/PluginPage", () => ({ PluginPage: (p: any) => {
+  if (fixture.capturePluginBack) fixture.props.set("activePlugin", p);
+  useEffect(() => {
+    if (!fixture.capturePluginBack) return undefined;
+    return () => p.registerBack(null);
+  }, [p.registerBack]);
+  return null;
+} }));
 vi.mock("@/plugins/PluginTaskSettings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/plugins/PluginTaskSettings")>();
   return { PluginTaskSettings: (p: any) => {
@@ -343,6 +356,9 @@ beforeEach(() => {
   __retainedForTests?.clear();
   clearPluginMarketCache();
   fixture.props.clear();
+  fixture.backCallbacks.clear();
+  fixture.appState = "active";
+  fixture.capturePluginBack = false;
   fixture.originalSettingsMounts = 0;
   fixture.catalogAccountId = undefined;
   fixture.maker.listPluginEngines.mockReset().mockResolvedValue([]);
