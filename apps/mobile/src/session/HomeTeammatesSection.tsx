@@ -24,7 +24,7 @@ import { openManualChatInvite } from '@/chat/chatInviteIntent';
 import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
-import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
+import { HomeBuddyAvatarRefreshContext, RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
@@ -116,9 +116,11 @@ export function HomeTeammatesSection({ context, active, refreshKey, visible, que
   const { navigation, route, shared } = context;
   if (!shared) return null;
   return <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={route}>
-    <SectionContent shared={shared} active={active} refreshKey={refreshKey} visible={visible} query={query} viewMode={viewMode} onChangeViewMode={onChangeViewMode} showCollapsedAvatars={showCollapsedAvatars} onChangeShowCollapsedAvatars={onChangeShowCollapsedAvatars} showFooter={showFooter}
-      push={push} swipeRegistry={swipeRegistry} runDisclosure={runDisclosure} prepareDisclosure={prepareDisclosure}
-      activeTasksByTeammate={activeTasksByTeammate} activeTasksByGroup={activeTasksByGroup} cloudTeammateIds={cloudTeammateIds} cindyTeammateIds={cindyTeammateIds} onOpenTask={onOpenTask} onNestedTaskKeys={onNestedTaskKeys} />
+    <HomeBuddyAvatarRefreshContext.Provider value={refreshKey}>
+      <SectionContent shared={shared} active={active} refreshKey={refreshKey} visible={visible} query={query} viewMode={viewMode} onChangeViewMode={onChangeViewMode} showCollapsedAvatars={showCollapsedAvatars} onChangeShowCollapsedAvatars={onChangeShowCollapsedAvatars} showFooter={showFooter}
+        push={push} swipeRegistry={swipeRegistry} runDisclosure={runDisclosure} prepareDisclosure={prepareDisclosure}
+        activeTasksByTeammate={activeTasksByTeammate} activeTasksByGroup={activeTasksByGroup} cloudTeammateIds={cloudTeammateIds} cindyTeammateIds={cindyTeammateIds} onOpenTask={onOpenTask} onNestedTaskKeys={onNestedTaskKeys} />
+    </HomeBuddyAvatarRefreshContext.Provider>
   </NavigationRouteContext.Provider></NavigationContext.Provider>;
 }
 

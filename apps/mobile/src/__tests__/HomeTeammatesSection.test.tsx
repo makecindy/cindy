@@ -76,10 +76,17 @@ vi.mock('@/chat/useChatServer', () => ({
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar }: any) => {
-  h.avatarRenders.push(name);
-  return el('i', { 'data-testid': `avatar.${name}` }, avatar?.value);
-} }));
+vi.mock('@/components/RemoteCompanionAvatar', async () => {
+  const { createContext, useContext } = await import('react');
+  const HomeBuddyAvatarRefreshContext = createContext(0);
+  function AvatarRefreshProbe() {
+    return el('span', { 'data-avatar-refresh-key': useContext(HomeBuddyAvatarRefreshContext) });
+  }
+  return { HomeBuddyAvatarRefreshContext, RemoteCompanionAvatar: ({ name, avatar }: any) => {
+    h.avatarRenders.push(name);
+    return el('i', { 'data-testid': `avatar.${name}` }, avatar?.value, el(AvatarRefreshProbe));
+  } };
+});
 vi.mock('@/chat/cloudCompanion', () => ({ CLOUD_ROW_REVISION: 'cloud', cloudActorForRow: () => h.cloudActor, cloudCompanionRows: (items: unknown) => items }));
 vi.mock('@/session/teammateNavigation', async () => {
   const actual = await vi.importActual<typeof import('@/session/teammateNavigation')>('@/session/teammateNavigation');
@@ -270,6 +277,16 @@ it('re-reads cloud companions on each manual home refresh', async () => {
   h.cloudRefresh.mockClear();
   await render(1);
   expect(h.cloudRefresh).toHaveBeenCalledTimes(1);
+});
+
+it('forwards manual home refresh to the mounted avatar strip', async () => {
+  await render(0, { viewMode: 'icons' });
+  const avatar = byId('avatar.Mimi');
+  const probe = avatar?.querySelector('[data-avatar-refresh-key]');
+  expect(probe?.getAttribute('data-avatar-refresh-key')).toBe('0');
+  await render(1, { viewMode: 'icons' });
+  expect(byId('avatar.Mimi')).toBe(avatar);
+  expect(probe?.getAttribute('data-avatar-refresh-key')).toBe('1');
 });
 
 it('exposes one create action on the header and keeps it out of section options', async () => {
