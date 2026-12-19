@@ -22,6 +22,7 @@ import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
+import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runPruneCompanionHotWindow } from '../worker/opHandlers/companionHotWindowPruneTx.js';
@@ -40,6 +41,7 @@ import { registerPluginPage, updatePluginPage } from '../worker/opHandlers/plugi
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../sharedTaskClosureSql.js';
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../task-management/eligibility.js';
 import {
+  createVisibleToolImageCheck,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from '../worker/opHandlers/toolResultCompactionTx.js';
@@ -111,6 +113,7 @@ const deleteDeletedSessionViewStates = ${deleteDeletedSessionViewStates.toString
 const sanitizeToolResultDiagnostics = ${sanitizeToolResultDiagnostics.toString()};
 const extractToolResultDiagnostics = ${extractToolResultDiagnostics.toString()};
 const projectToolResultPresentation = ${projectToolResultPresentation.toString()};
+const hasVisibleToolImage = (${createVisibleToolImageCheck.toString()})(projectToolResultPresentation, ${managedToolMediaKind.toString()});
 const compactToolCardResultWithProjection = ${compactToolCardResultWithProjection.toString()};
 const compactToolCardResult = (text, limit, diagnostics) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
 const createAutoReviewIntentProjection = ${createAutoReviewIntentProjection.toString()};
@@ -1559,6 +1562,7 @@ function compactSessionToolResults(readyDb, args) {
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      hasVisibleToolImage,
     );
   }
   readyDb.function('tool_result_diagnostics', { deterministic: true }, content => {

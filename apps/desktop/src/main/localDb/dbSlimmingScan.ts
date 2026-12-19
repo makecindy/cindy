@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 
 import { resolveBetterSqliteNativeBinding } from './betterSqliteFactory.js';
 import type { DbSlimmingScanRequest, ScanAggregateRow } from './dbSlimmingProcessProtocol.js';
-import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from './worker/opHandlers/toolResultCompactionTx.js';
+import { BOT_CONTEXT_BOUNDARIES_CTE_SQL, compactableOfflineBotToolResults } from './worker/opHandlers/toolResultCompactionTx.js';
 
 export const DB_SLIMMING_TOOL_RESULT_MIN_BYTES = 8 * 1024;
 
@@ -55,16 +55,13 @@ export function readDbSlimmingAuxSummary(
     const chatCache = hasTable('chat_cache_messages')
       ? readPair('SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM chat_cache_messages')
       : { count: 0, bytes: 0 };
-    const toolResults = hasBotBoundaryCols
-      ? readPair(
-        `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
-         SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(m.content AS BLOB))), 0) AS bytes
-           FROM messages m JOIN bot_boundaries b ON b.session_id = m.session_id
-          WHERE m.role = 'tool_result' AND m.created_at < b.boundary_at
-            AND length(CAST(m.content AS BLOB)) >= ? AND m.content NOT GLOB '{"type":"tool_result_compacted","version":1,*'`,
-        minBytes,
-      )
-      : { count: 0, bytes: 0 };
+    const toolResults = { count: 0, bytes: 0 };
+    if (hasBotBoundaryCols) {
+      for (const row of compactableOfflineBotToolResults(db, minBytes)) {
+        toolResults.count += 1;
+        toolResults.bytes += Buffer.byteLength(row.content, 'utf8');
+      }
+    }
     const transcripts = hasBotBoundaryCols && hasTable('subagent_runs') && hasTable('subagent_transcript_entries')
       ? readPair(
         `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}

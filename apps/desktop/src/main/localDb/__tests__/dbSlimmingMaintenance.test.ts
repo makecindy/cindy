@@ -8,7 +8,11 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { extractPayloadToolResultMedia } from '@cindy/maker-shared/payload-summary';
+import { readTurnImageUrls } from '../../companion-cloud/turnImages';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
+import { readDbSlimmingAuxSummary } from '../dbSlimmingScan';
+import * as schema from '../schema';
 import {
   discardCancelledDbSlimmingMaintenance,
   estimateDbFilesBytes,
@@ -20,7 +24,6 @@ import {
   DbSlimmingWorkerPreReplacementError,
   DbSlimmingWorkerStartupError,
 } from '../dbSlimmingWorkerClient';
-import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
   adoptDbSlimmingBackup,
@@ -47,6 +50,7 @@ vi.mock('../../logger.js', async (importOriginal) => {
   };
 });
 
+const { sessions } = schema;
 const REQUEST_ID = '9c5c7e99-6a6a-4d21-9152-4034a4959490';
 
 let tmpDir: string;
@@ -355,6 +359,66 @@ describe('runDbSlimmingMaintenance', () => {
     expect(fs.readdirSync(other)).toEqual([]);
     if (mode === 'replaced') expect(fs.readdirSync(directory)).toEqual([]);
     if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+  });
+
+  it('keeps the only visible turn images across repeated slimming and counts only compactable results', async () => {
+    const url = (id: string) => `cindy-media://blobs/${id.repeat(64)}.png`;
+    const padding = '图'.repeat(2800);
+    const directUrl = url('a').replace('.png', '.heic');
+    const direct = JSON.stringify({ xdt_image_url: directUrl, padding });
+    const nested = JSON.stringify({ ok: true, result: { xdt_media_produced: [url('b')], padding } });
+    const encoded = JSON.stringify(JSON.stringify({ xdt_image_urls: [url('c')], padding }));
+    const hidden = JSON.stringify({ ok: true, result: { _xdt_render_image: false, xdt_image_urls: [url('d')], padding } });
+    const external = JSON.stringify({ xdt_image_url: 'https://example.com/image.png', padding });
+    const ordinary = JSON.stringify({ ok: true, output: url('e'), padding });
+    const inline = JSON.stringify({ ok: true, result: { xdt_media_inline: true, xdt_image_url: url('f') }, padding });
+    const compactable = [hidden, external, ordinary, inline];
+    const bytes = compactable.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, updated_at INTEGER);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER);
+        INSERT INTO sessions VALUES ('bot', 'active', 'bot', 9000);
+      `);
+      const add = db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'bot', ?, ?, ?)");
+      add.run('user', 'u', 'user', '"draw"', 100);
+      for (const [index, content] of [direct, nested, encoded, ...compactable].entries()) {
+        add.run(`tool-${index}`, `t-${index}`, 'tool_result', content, 200 + index);
+      }
+      add.run('reply', 'r', 'assistant', '"done"', 300);
+      add.run('boundary', 'b', 'context_rebuild', '{}', 400);
+      add.run('new', 'n', 'tool_result', ordinary, 401);
+    } finally {
+      db.close();
+    }
+
+    for (const [id, count] of [[REQUEST_ID, compactable.length], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
+      const summary = readDbSlimmingAuxSummary(dbFilePath);
+      const req = request({ id, scannedAt: 10_000 });
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      writeDbSlimmingRequest(tmpDir, req);
+      const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: req, log });
+      expect(outcome.result.status).toBe('completed');
+      const verify = new Database(dbFilePath, { readonly: true });
+      try {
+        const orm = drizzle(verify, { schema });
+        expect(await readTurnImageUrls(orm, 'bot', { id: 'reply', createdAt: 300 })).toEqual([directUrl, url('b'), url('c')]);
+        const read = (key: string) => verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(key) as string;
+        expect(extractPayloadToolResultMedia(read('tool-1'))).toMatchObject([{ kind: 'image', url: url('b') }]);
+        for (const key of ['tool-3', 'tool-4', 'tool-5', 'tool-6']) {
+          expect(JSON.parse(read(key))).toMatchObject({ type: 'tool_result_compacted' });
+        }
+        expect(read('new')).toBe(ordinary);
+      } finally {
+        verify.close();
+      }
+      expect(summary).toMatchObject({ compactableToolResultCount: count, compactableToolResultBytes: count ? bytes : 0 });
+      expect(log.info).toHaveBeenCalledWith('database slimming storage diagnostics', expect.objectContaining({
+        compactedToolResultRows: summary.compactableToolResultCount,
+        compactedToolResultOriginalBytes: summary.compactableToolResultBytes,
+      }));
+    }
   });
 
   it('cleans only messages and their derived indexes in the frozen inactive-task scope', async () => {

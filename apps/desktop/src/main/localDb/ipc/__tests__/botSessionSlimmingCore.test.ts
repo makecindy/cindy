@@ -105,6 +105,16 @@ describeWithDb('botSessionSlimmingCore', () => {
         );
 
         const bigPayload = JSON.stringify({ output: 'x'.repeat(4096) });
+        const image = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+        const visible = JSON.stringify({ ok: true, result: { xdt_image_urls: [image] } });
+        const hidden = JSON.stringify({ ok: true, result: { xdt_image_url: image, _xdt_render_image: false } });
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES
+             ('image', 'c-image', 'sess-with-boundary', 'tool_result', ?, ?),
+             ('hidden', 'c-hidden', 'sess-with-boundary', 'tool_result', ?, ?)`,
+          [visible, oldAt, hidden, oldAt],
+        );
         for (let i = 1; i <= 5; i += 1) {
           await client.exec(
             `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
@@ -164,7 +174,8 @@ describeWithDb('botSessionSlimmingCore', () => {
           botId: 'bot-a',
           sessionId: 'sess-with-boundary',
           cutoffAt: boundaryAt,
-          compactedRows: 5,
+          compactedRows: 6,
+          originalBytes: 5 * Buffer.byteLength(bigPayload) + Buffer.byteLength(hidden),
           deletedSubagentTranscriptRows: 4,
           completed: true,
         });
@@ -175,6 +186,8 @@ describeWithDb('botSessionSlimmingCore', () => {
           'SELECT id, content FROM messages ORDER BY id ASC',
         );
         const byId = new Map(messagesAfter.map(row => [row.id, row.content]));
+        expect(byId.get('image')).toBe(visible);
+        expect(JSON.parse(byId.get('hidden')!)).toMatchObject({ type: 'tool_result_compacted' });
         for (let i = 1; i <= 5; i += 1) {
           expect(JSON.parse(byId.get(`old-tr-${i}`)!)).toMatchObject({
             type: 'tool_result_compacted',

@@ -1,5 +1,30 @@
 import type Database from 'better-sqlite3';
+import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { projectToolResultPresentation } from '@cindy/maker-shared/tool-result-compaction';
 import type { CompactSessionToolResultsResult } from '../../client/tx/types.js';
+
+export function createVisibleToolImageCheck(
+  project: typeof projectToolResultPresentation,
+  mediaKind: typeof managedToolMediaKind,
+) {
+  const isImageRef = (url: unknown) => typeof url === 'string'
+    && (/^cindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+$/.test(url) || /^xdt-image:\/\/\S+$/.test(url));
+  return (content: string): boolean => {
+    if (!content.includes('xdt_') && !content.includes('\\u')) return false;
+    let value: unknown = content;
+    try {
+      for (let layer = 0; layer < 2 && typeof value === 'string'; layer += 1) value = JSON.parse(value);
+    } catch { return false; }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const result = project(value as Record<string, unknown>);
+    if (result._xdt_render_image === false) return false;
+    return isImageRef(result.xdt_image_url)
+      || (Array.isArray(result.xdt_image_urls) && result.xdt_image_urls.some(isImageRef))
+      || (Array.isArray(result.xdt_media_produced) && result.xdt_media_produced.some(url => mediaKind(url) === 'image'));
+  };
+}
+
+export const hasVisibleToolImage = createVisibleToolImageCheck(projectToolResultPresentation, managedToolMediaKind);
 
 export interface CompactSessionToolResultsExtendedInput {
   sessionId: string;
@@ -79,6 +104,7 @@ export function runCompactSessionToolResultsExtended(
   db: Database.Database,
   input: CompactSessionToolResultsExtendedInput,
   extractDiagnostics: (content: unknown) => unknown,
+  hasVisibleImage: (content: string) => boolean,
 ): CompactSessionToolResultsResult {
   const hasTable = (name: string): boolean =>
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
@@ -191,6 +217,7 @@ export function runCompactSessionToolResultsExtended(
       lastRowid = row.rowid;
       if (row.role !== 'tool_result') continue;
       if (isAlreadyCompacted(row.content)) continue;
+      if (input.allowActive && hasVisibleImage(row.content)) continue;
       const rowBytes = Buffer.byteLength(row.content, 'utf8');
       const diagnostics = extractDiagnostics(row.content);
       const nextContent = JSON.stringify(
@@ -280,6 +307,22 @@ export interface OfflineBotSlimmingResult {
   prunedSubagentTranscriptRows: number;
 }
 
+export function* compactableOfflineBotToolResults(db: Database.Database, minBytes: number) {
+  const rows = db.prepare<[number], { rowid: number; content: string }>(
+    `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+     SELECT m.rowid, m.content
+       FROM messages m
+       JOIN bot_boundaries b ON b.session_id = m.session_id
+      WHERE m.role = 'tool_result'
+        AND m.created_at < b.boundary_at
+        AND length(CAST(m.content AS BLOB)) >= ?
+        AND m.content NOT GLOB '{"type":"tool_result_compacted","version":1,*'`,
+  ).iterate(minBytes);
+  for (const row of rows) {
+    if (!hasVisibleToolImage(row.content)) yield row;
+  }
+}
+
 export function compactOfflineBotHistoryAndTranscripts(
   db: Database.Database,
   options: {
@@ -298,16 +341,7 @@ export function compactOfflineBotHistoryAndTranscripts(
   let compactedToolResultRows = 0;
   let compactedToolResultOriginalBytes = 0;
   if (hasBotBoundaryCols) {
-    const compactableRows = db.prepare(
-      `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
-       SELECT m.rowid, m.content
-         FROM messages m
-         JOIN bot_boundaries b ON b.session_id = m.session_id
-        WHERE m.role = 'tool_result'
-          AND m.created_at < b.boundary_at
-          AND length(CAST(m.content AS BLOB)) >= ?
-          AND m.content NOT GLOB '{"type":"tool_result_compacted","version":1,*'`,
-    ).all(options.toolResultMinBytes) as Array<{ rowid: number; content: string }>;
+    const compactableRows = [...compactableOfflineBotToolResults(db, options.toolResultMinBytes)];
     if (compactableRows.length > 0) {
       const updateToolResult = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
       for (const row of compactableRows) {

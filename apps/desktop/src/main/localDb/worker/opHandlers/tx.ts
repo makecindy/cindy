@@ -50,6 +50,7 @@ import type {
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
+  hasVisibleToolImage,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from './toolResultCompactionTx.js';
@@ -3122,6 +3123,7 @@ function compactSessionToolResults(
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      hasVisibleToolImage,
     );
   }
 
