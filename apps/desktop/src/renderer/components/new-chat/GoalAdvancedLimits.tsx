@@ -34,6 +34,7 @@ function LimitSelect({
   presets,
   format,
   noLimitLabel,
+  disabled,
 }: {
   label: string;
   value: number | null;
@@ -41,12 +42,14 @@ function LimitSelect({
   presets: number[];
   format: (n: number) => string;
   noLimitLabel: string;
+  disabled?: boolean;
 }): React.ReactElement {
   const nums = value != null && !presets.includes(value) ? [value, ...presets] : presets;
   const current = value == null ? UNLIMITED : String(value);
   return (
     <Select
       label={label}
+      disabled={disabled}
       value={current}
       size="compact"
       width="sm"
@@ -73,9 +76,11 @@ function Row({ label, children }: { label: string; children: React.ReactNode }):
 export function GoalAdvancedLimits({
   value,
   onChange,
+  disabled,
 }: {
   value: GoalLimitValues;
   onChange: (next: GoalLimitValues) => void;
+  disabled?: boolean;
 }): React.ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -103,6 +108,7 @@ export function GoalAdvancedLimits({
               presets={MAX_TURNS_PRESETS}
               format={(n) => String(n)}
               noLimitLabel={noLimit}
+              disabled={disabled}
             />
           </Row>
           <Row label={t('goal.editGoal.budgetTokens')}>
@@ -113,6 +119,7 @@ export function GoalAdvancedLimits({
               presets={BUDGET_PRESETS}
               format={formatTokens}
               noLimitLabel={noLimit}
+              disabled={disabled}
             />
           </Row>
           <Row label={t('goal.editGoal.noProgressLimit')}>
@@ -123,6 +130,7 @@ export function GoalAdvancedLimits({
               presets={NO_PROGRESS_PRESETS}
               format={(n) => String(n)}
               noLimitLabel={noLimit}
+              disabled={disabled}
             />
           </Row>
         </div>
