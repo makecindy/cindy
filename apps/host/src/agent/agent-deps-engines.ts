@@ -11,6 +11,7 @@ export const PORTS_ONLY_CODEX_READS = {
   hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
+  subscribeCodexInlineImageGeneration: undefined,
   createCodexAuthTokenReader: undefined,
   disableCodexPluginRuntime: undefined,
   getCodexServerCompactionPreference: undefined,

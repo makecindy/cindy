@@ -338,6 +338,7 @@ export function createHostCodexRuntime(options: {
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
     subscribeCodexUpstreamCapacity: proxy.subscribeCodexUpstreamCapacity,
+    subscribeCodexInlineImageGeneration: proxy.subscribeCodexInlineImageGeneration,
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
     registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => { check(); proxy.registerReviewerRouteContext(sessionId, threadId, model); },
