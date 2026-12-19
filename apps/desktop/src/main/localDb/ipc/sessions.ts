@@ -188,6 +188,7 @@ import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { compactSessionToolResultsBestEffort } from '../toolResultCompaction.js';
 import { consumeWritableDirectoryPickerGrants, WritableDirectoryPickerGrantError } from '../../maker-ipc/writableDirectoryPickerGrant.js';
 import { botSessionInputBlockReason, isShadowedCompanionSession } from '../../maker-ipc/botSessionInputGuard.js';
+import { tryBeginSessionWrite } from '../../maker-ipc/clearSessionBoundary.js';
 import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 
 export { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
@@ -535,7 +536,7 @@ export function broadcastSessionPatched(
     } catch {
     }
   }
-  if (('snoozedUntil' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+  if (('snoozedUntil' in patch || 'lastTurnEndedAt' in patch || 'clearedAt' in patch) && !isProvisionalSession(sessionId)) {
     try {
       sessionSnoozePatchedListener?.(sessionId);
     } catch {
@@ -1757,10 +1758,13 @@ export async function updateSessionInDb(
     if (p.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sid, dbClient, ownerScope, deletedSideChats);
     return updated;
   };
+  const releaseClear = p.clearedAt !== undefined ? tryBeginSessionWrite(sid, 'clear') : undefined;
+  if (releaseClear === null) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
   invalidateSessionGetFlight(sid);
   try {
     return await withSessionWorkingDirMoveLocks({ sid, p, moveGuard, db, update });
   } finally {
+    releaseClear?.();
     invalidateSessionGetFlight(sid);
   }
 }
