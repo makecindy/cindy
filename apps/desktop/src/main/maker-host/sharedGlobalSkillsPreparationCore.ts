@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { assertGhostSkillProjectionBoundaryStableForOwner, withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import { createLogger } from '../logger.js';
+import { measureTraceOperation } from '../performance-trace/measure.js';
 import {
   builtInSkillsRoot,
   sharedBuiltInSkillsRoot,
@@ -72,42 +73,62 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
 } {
   const sharedSkillsPreparation = new PreparationCache(SHARED_SKILLS_PREPARATION_TTL_MS);
   let reportedPersistentSkillWarnings = '[]';
+  let scheduled: { key: string; promise: Promise<void> } | undefined;
+  let unverifiedSequence = 0;
 
-  async function readFingerprint(): Promise<string> {
-    const linksFingerprint = await sharedGlobalSkillLinksFingerprint();
-    const manifestStamp = await builtInManifestFingerprint(ports.userDataDir(), ports.appDataDir());
-    return JSON.stringify([linksFingerprint, manifestStamp]);
+  function readFingerprint(): Promise<string | null> {
+    return measureTraceOperation('maker:list-agent-skills:fingerprint', async () => {
+      const linksFingerprint = await sharedGlobalSkillLinksFingerprint();
+      if (linksFingerprint === null) return null;
+      const manifestStamp = await builtInManifestFingerprint(ports.userDataDir(), ports.appDataDir());
+      return JSON.stringify([linksFingerprint, manifestStamp]);
+    });
   }
 
   async function ensureSharedGlobalSkills(): Promise<void> {
     const scope = ports.preparationScope();
+    if (!scope.current()) return ensureForScope(scope);
+    if (scheduled?.key === scope.key) return scheduled.promise;
+    const promise = Promise.resolve().then(() => {
+      if (scheduled?.promise === promise) scheduled = undefined;
+      return ensureForScope(scope);
+    });
+    scheduled = { key: scope.key, promise };
+    return promise;
+  }
+
+  async function ensureForScope(scope: ReturnType<typeof preparationScope>): Promise<void> {
     const fingerprint = await readFingerprint();
     const keyFor = (value: string) => JSON.stringify([scope.key, value]);
-    await sharedSkillsPreparation.ensure(keyFor(fingerprint), async () => {
+    const key = fingerprint === null ? `unverified:${++unverifiedSequence}` : keyFor(fingerprint);
+    await sharedSkillsPreparation.ensure(key, async () => {
       const verified = await runEnsureSharedGlobalSkills(scope, fingerprint);
       return verified !== null && scope.current() ? keyFor(verified) : false;
     });
   }
 
   async function runEnsureSharedGlobalSkills(
-    scope: ReturnType<typeof preparationScope>, initialFingerprint: string,
+    scope: ReturnType<typeof preparationScope>, initialFingerprint: string | null,
   ): Promise<string | null> {
     const { ownerId } = scope;
     try {
       const result = await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
-        const preparedBuiltIns = await prepareBuiltInSkills({
-          bundledRoot: ports.bundledSystemSkillsRoot(),
-          userDataDir: ports.userDataDir(),
-          appDataDir: ports.appDataDir(),
-        });
+        const preparedBuiltIns = await measureTraceOperation('maker:list-agent-skills:built-ins', () =>
+          prepareBuiltInSkills({
+            bundledRoot: ports.bundledSystemSkillsRoot(),
+            userDataDir: ports.userDataDir(),
+            appDataDir: ports.appDataDir(),
+          }));
         let before = initialFingerprint;
         for (let pass = 0; ; pass++) {
           const migrationWarnings = preparedBuiltIns.projectionSafe
-            ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
+            ? await measureTraceOperation('maker:list-agent-skills:migrate', () =>
+                migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() }))
             : [];
-          const sharedProjection = await prepareSharedGlobalSkillLinks({
-            assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
-          });
+          const sharedProjection = await measureTraceOperation('maker:list-agent-skills:projection', () =>
+            prepareSharedGlobalSkillLinks({
+              assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
+            }));
           const persistentWarnings = [
             ...(preparedBuiltIns.persistentWarnings ?? []),
             ...sharedProjection.persistentWarnings,
@@ -119,6 +140,10 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
             ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
           ];
           if (warnings.length || !scope.current()) {
+            return { warnings, persistentWarnings, verified: null };
+          }
+          if (before === null) {
+            if (pass === 0 && sharedProjection.changed) continue;
             return { warnings, persistentWarnings, verified: null };
           }
           const after = await readFingerprint();
