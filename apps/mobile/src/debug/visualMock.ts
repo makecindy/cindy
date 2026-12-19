@@ -13,6 +13,8 @@ import {
   visualPickerSetPendingRouteEffort,
   visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchCachedDeviceSessions } from '@/session/conversationSearch';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -1021,6 +1023,15 @@ async function visualMockInvoke<T = unknown>(
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
+  if (channel === 'local-db:conversations:search') {
+    const deviceId = realData?.device.deviceId ?? VISUAL_MOCK_DEVICE_ID;
+    const sessions = _deviceId === deviceId ? realData?.sessions ?? visualMockSessions('all') : [];
+    return searchCachedDeviceSessions(
+      { deviceId: _deviceId, deviceName: realData?.device.name ?? VISUAL_MOCK_DEVICE_NAME, reachable: true },
+      args[0] as ConversationSearchRequest,
+      sessions.map(session => ({ ...session, deviceLinkDeviceId: deviceId })),
+    ) as T;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = args[0] as TaskTagRequest;
     if (request.action !== 'list' && request.action !== 'get') {

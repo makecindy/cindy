@@ -839,7 +839,9 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('mergeDeviceViewsWithFreshPresence(');
     expect(source).toContain('markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);');
     expect(source).toContain('collectFreshPresenceDeviceIds(presenceFreshnessRef.current, presenceEpochAtFetchStart)');
-    expect(source).toContain('progressViewOffset={residentList.enabled ? 0 : chromeHeight}');
+    expect(source).toContain('const listTopInset = residentList.enabled ? 0 : chromeHeight;');
+    expect(source).toContain('const scrollTopInset = searchVisible ? 0 : listTopInset;');
+    expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
     expect(source).toContain('patchDeviceViewsWithPresence(');
@@ -937,7 +939,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('onPress={() => openNewSession()} testID="home.headerNewSessionButton">');
     expect(source).toContain("const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });");
     expect(source).toContain('onPress={openChromeMenu}\n          testID="home.chromeMenu"');
-    expect(source).not.toContain('onDismiss');
+    const guide = source.slice(source.indexOf('<RemoteAccessGuide')).split('/>')[0];
+    expect(guide).not.toContain('onDismiss');
 
     const guideSource = readSource('src/components/RemoteAccessGuide.tsx');
     const t = i18n.getFixedT('zh-CN');
@@ -993,7 +996,8 @@ describe('home menu presentation', () => {
 
   it('mounts the drawer search only after the Android dialog fully unmounts', () => {
     const home = readSource('src/session/HomeSurface.tsx');
-    expect(home).toContain('pendingMenuActionRef.current = () => setSearchOpen(true);');
+    expect(home).toContain('const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);');
+    expect(home).toContain('pendingMenuActionRef.current = openSearch;');
   });
 });
 

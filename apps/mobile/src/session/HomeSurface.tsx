@@ -467,6 +467,7 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { HomePullRefreshControl } from './HomePullRefreshControl';
 
+const HOME_SEARCH_PULL_DISTANCE = 48;
 const LIST_LIMIT = 200;
 const HOME_DEVICE_HYDRATE_CONCURRENCY = 2;
 const EMPTY_DEVICES: DeviceView[] = [];
@@ -2475,7 +2476,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   const onListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     homeScrollY.value = event.nativeEvent.contentOffset.y;
-    if (scrollRestored.current) viewSession.write('scrollOffset', homeScrollY.value);
+    if (scrollRestored.current) viewSession.write('scrollOffset', Math.max(0, event.nativeEvent.contentOffset.y));
     const next = event.nativeEvent.contentOffset.y > 8;
     setHeaderFrosted((current) => (current === next ? current : next));
   }, [homeScrollY, viewSession]);
@@ -2691,6 +2692,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pluginSources: pluginFilter,
   });
   const searchQuery = indexedSearch.query;
+  const searchVisible = searchOpen || !!searchQuery.trim();
+  const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);
   const sidebarSessionId = useSidebarSessionId(currentSessionId ?? '', currentDeviceId ?? '',
     highlightSidebarSelection === true, shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
   const activeSelection = useMemo<HomeActiveSelection>(() => ({
@@ -4517,8 +4520,48 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (swipeRegistry.closeOpenRow()) return;
     runDisclosure(() => setSharedCollapsed((value) => !value));
   }, [runDisclosure, setSharedCollapsed, swipeRegistry]);
+  const canPullSearch = !searchVisible && !showRemoteGuide && !(initialHomeError && !homeListItemCount);
+  const pullToReveal = Platform.OS === 'ios' && canPullSearch;
+  const listTopInset = residentList.enabled ? 0 : chromeHeight;
+  const scrollTopInset = searchVisible ? 0 : listTopInset;
+  const pullCommitted = useSharedValue(false);
+  useLayoutEffect(() => {
+    if (!pullToReveal) pullCommitted.value = false;
+  }, [pullCommitted, pullToReveal]);
+  const pullRevealStyle = useAnimatedStyle(() => {
+    const distance = Math.max(0, -homeScrollY.value);
+    const height = HOME_SEARCH_PULL_DISTANCE + spacing.xs;
+    return {
+      height: pullCommitted.value ? height : Math.min(height, distance),
+      marginTop: -Math.min(height, distance),
+    };
+  });
+  const searchBar = useMemo(() => (
+    <HomeSearchBar
+      autoFocus={searchOpen && !searchQuery.trim()}
+      onDismiss={() => setSearchOpen(false)}
+      filterA11y={searchFilterA11y}
+      filterActions={searchFilterMenu.filterActions}
+      filterActive={indexedSearch.activeFilterCount > 0}
+      searching={indexedSearch.status === 'searching'}
+      poolCapped={indexedSearch.poolCapped}
+      onChangeQuery={indexedSearch.setQuery}
+      onFilterAction={searchFilterMenu.onFilterAction}
+      onOpenFilter={() => setSearchFilterOpen(true)}
+      query={searchQuery}
+    />
+  ), [searchOpen, searchQuery, setSearchOpen, searchFilterA11y, searchFilterMenu.filterActions,
+    searchFilterMenu.onFilterAction, indexedSearch.activeFilterCount, indexedSearch.status,
+    indexedSearch.poolCapped, indexedSearch.setQuery]);
   const listHeaderComponent = useMemo(
     () => (
+      <>
+      {pullToReveal ? (
+        <Reanimated.View style={[styles.pullSearch, pullRevealStyle]} pointerEvents="none"
+          accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {searchBar}
+        </Reanimated.View>
+      ) : null}
       <HomeListHeader
         importDeviceId={selectedDeviceId}
         importDeviceNames={homeDeviceNameMap}
@@ -4557,8 +4600,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         colors={colors}
         t={t}
       />
+      </>
     ),
     [
+      pullToReveal,
+      pullRevealStyle,
+      searchBar,
       selectedDeviceId,
       homeDeviceNameMap,
       teammatesViewMode,
@@ -4601,6 +4648,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
     <ListDisclosureScope controller={disclosure.controller}>
+      {searchVisible ? <View style={{ marginTop: listTopInset }}>{searchBar}</View> : null}
       <SectionList
         ref={attachHomeList}
         CellRendererComponent={HomeListCell}
@@ -4620,20 +4668,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         maxToRenderPerBatch={Platform.OS === 'android' && groupByProject ? 2 : HOME_LIST_RENDER_BATCH_SIZE}
         updateCellsBatchingPeriod={32}
         windowSize={HOME_LIST_WINDOW_SIZE}
-        refreshControl={
+        alwaysBounceVertical
+        refreshControl={pullToReveal ? undefined : (
           <HomePullRefreshControl
-            progressViewOffset={residentList.enabled ? 0 : chromeHeight}
+            progressViewOffset={scrollTopInset}
+            onOpenSearch={canPullSearch ? openSearch : undefined}
             onRefresh={refreshHome}
             tintColor={colors.textSecondary}
           />
-        }
+        )}
         scrollEnabled={projectDrag === null && pinnedDrag === null}
         stickySectionHeadersEnabled={false}
         contentContainerStyle={[
           styles.listContent,
           {
             paddingBottom: (newSessionInSystemBar || newSessionInHeader ? spacing.sm : LEGACY_HOME_LIST_BOTTOM_RESERVE) + insets.bottom,
-            paddingTop: residentList.enabled ? 0 : chromeHeight,
+            paddingTop: scrollTopInset,
           },
         ]}
         onScroll={onListScroll}
@@ -4643,7 +4693,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onScrollBeginDrag={() => {
           scrollRestored.current = true;
           swipeRegistry.closeOpenRow();
-          if (!searchQuery.trim()) setSearchOpen(false);
+        }}
+        onScrollEndDrag={(event) => {
+          const y = event.nativeEvent.contentOffset.y;
+          if (pullToReveal && y <= -HOME_SEARCH_PULL_DISTANCE) {
+            pullCommitted.value = true;
+            openSearch();
+          }
+          if (searchOpen && !searchQuery.trim() && y > 8) setSearchOpen(false);
         }}
         testID="devices.list"
         renderSectionHeader={({ section }) => {
@@ -5039,21 +5096,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         </View>
         )}
 
-        {searchOpen || !!searchQuery.trim() ? (
-          <HomeSearchBar
-            autoFocus={searchOpen && !searchQuery}
-            filterA11y={searchFilterA11y}
-            filterActions={searchFilterMenu.filterActions}
-            filterActive={indexedSearch.activeFilterCount > 0}
-            searching={indexedSearch.status === 'searching'}
-            poolCapped={indexedSearch.poolCapped}
-            onChangeQuery={indexedSearch.setQuery}
-            onFilterAction={searchFilterMenu.onFilterAction}
-            onOpenFilter={() => setSearchFilterOpen(true)}
-            query={searchQuery}
-          />
-        ) : null}
-
         </View>
         </HomeChromeFrost>
         {showConnectionNotice ? (
@@ -5167,7 +5209,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         onClosed={handleChromeMenuClosed}
         onOpenSearch={() => {
-          pendingMenuActionRef.current = () => setSearchOpen(true);
+          pendingMenuActionRef.current = openSearch;
           setChromeMenuOpen(false);
         }}
         onOpenAccounts={() => {
@@ -7720,6 +7762,10 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   revokedTipRetry: {
     marginTop: spacing.sm,
+  },
+  pullSearch: {
+    overflow: 'hidden',
+    justifyContent: 'flex-end',
   },
   homeList: {
     backgroundColor: listSurface,
