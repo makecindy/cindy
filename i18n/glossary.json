@@ -4579,7 +4579,8 @@
         ]
       },
       "minorityByDesign": {
-        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。"
+        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。",
+        "fr": "法语按语境分译：状态标签用「en cours d'exécution」；动词句用「s'exécute / exécute」（如 l'ordinateur qui exécute l'Agent）；进度含义沿用「en cours」。单一词形覆盖不了全部用法，有意保留现状。"
       },
       "forbidden": {
         "zh-CN": [

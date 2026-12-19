@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { messages, sessions } from '../../localDb/schema.js';
+import { messages, sessions, sessionImports } from '../../localDb/schema.js';
 import { tx } from '../../localDb/worker/opHandlers/tx.js';
 import { createShareDraftAuthority } from '../shareDraftAuthorityCore.js';
 
@@ -106,7 +106,7 @@ it('observes the original SQLite import after draft expiry and reply loss withou
   const attachment = path.join(root, 'attachment.bin');
   const db = new Database(file);
   try {
-    for (const table of [sessions, messages] as SQLiteTable[]) {
+    for (const table of [sessions, messages, sessionImports] as SQLiteTable[]) {
       const { name, columns } = getTableConfig(table);
       db.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
         (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
