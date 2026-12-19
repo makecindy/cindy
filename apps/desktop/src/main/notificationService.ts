@@ -15,6 +15,7 @@ import { drainSessionActiveTurnWrites, getSessionNotificationTurnSignal } from '
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './device-link/broadcast-tap';
 import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
+import { captureFeishuNotificationScope, type FeishuNotificationScope } from './im/feishu/notificationScope';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
 import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
@@ -475,7 +476,8 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       const ownerScope = captureDataOwnerBroadcastScope();
       const safeTitle = title.trim() || sessionId.slice(0, 8);
       const wantDesktop = (channels?.desktop ?? true) && deps.isTaskAlertShownElsewhere?.(kind) !== true;
-      const wantFeishu = channels?.feishu === true;
+      const feishuScope = channels?.feishu === true
+        ? captureFeishuNotificationScope([payload.remoteDeviceId ? undefined : sessionId]) : undefined;
       if (markAttention) markSessionNeedsAttention(sessionId);
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
 
@@ -661,14 +663,14 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             log.warn('[notification] mobile reply notification failed (non-fatal)', err);
           }
         }
-        if (wantFeishu && kind === 'done' && !wasReplyNotified(feishuKey, eventId)) {
+        if (feishuScope && kind === 'done' && !wasReplyNotified(feishuKey, eventId)) {
           const pendingKey = `${feishuKey}:${eventId ?? 'pending'}`;
           if (!isFeishuReplyPending(feishuKey, eventId)) {
             pendingFeishuReplies.add(pendingKey);
             if (!eventId) pendingFeishuFallbacks.set(feishuKey, Date.now());
             try {
               const body = teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined;
-              const accepted = await sendFeishuMessage(feishuIm, notificationTitle, kind, body);
+              const accepted = await sendFeishuMessage(feishuIm, feishuScope, notificationTitle, kind, body);
               if (accepted) {
                 rememberBoundedMapEntry(notifiedReplies, feishuKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });
               }
@@ -681,7 +683,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err))
         .finally(() => interactionDelivery?.release());
 
-      if (wantFeishu && kind !== 'done') {
+      if (feishuScope && kind !== 'done') {
         if (payload.inputHandoffRequestId) {
           const ownership = getInputHandoffNoticeOwnership(sessionId, payload.inputHandoffRequestId);
           if (!ownership || await ownership.catch(err => {
@@ -691,7 +693,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           if (!isDataOwnerBroadcastScopeCurrent(ownerScope) || getWindow()?.isFocused()
             || isSessionNotificationsMutedSync(sessionId)) return;
         }
-        await sendFeishuMessage(feishuIm, safeTitle, kind);
+        await sendFeishuMessage(feishuIm, feishuScope, safeTitle, kind);
       }
     },
   );
@@ -818,10 +820,12 @@ function showDesktopToast(
 
 async function sendFeishuMessage(
   feishuIm: FeishuIM,
+  scope: FeishuNotificationScope,
   safeTitle: string,
   kind: SessionEventKind,
   teammateBody?: string,
 ): Promise<boolean> {
+  if (!await scope.ownsTasks() || !scope.isCurrent()) return false;
   const ownerOpenId = feishuIm.getOwnerOpenId();
   if (!ownerOpenId) {
     log.warn('[notification] feishu skipped: no bot owner bound (user must DM the bot once)');

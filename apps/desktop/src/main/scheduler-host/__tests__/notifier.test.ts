@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
@@ -8,6 +11,14 @@ import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device
 import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
 import { getResolvedMainLocale, t } from '../../i18n.desktop';
+import { configureUserDataDir } from '../../userDataPath';
+
+let userData: string;
+beforeAll(() => {
+  userData = mkdtempSync(join(tmpdir(), 'cindy-schedule-notifier-'));
+  configureUserDataDir(userData);
+});
+afterAll(() => rmSync(userData, { recursive: true, force: true }));
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),

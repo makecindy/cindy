@@ -109,6 +109,22 @@ export function readPersonalChannelChoice(channel: PersonalChannel, rootPath?: s
   return { ...(readDocument(rootPath).channels[channel] ?? EMPTY) };
 }
 
+export function readPersonalChannelCompanionStrict(channel: PersonalChannel): string | null {
+  const text = readAtomicFileSync(filePath());
+  if (text === null) return null;
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    !!value && typeof value === 'object' && !Array.isArray(value);
+  const raw: unknown = JSON.parse(text);
+  if (!isRecord(raw) || !isRecord(raw.channels)) throw new Error('IM_PERSONAL_CHANNELS_CORRUPT');
+  const choice = raw.channels[channel];
+  if (choice === undefined) return null;
+  if (!isRecord(choice)) throw new Error('IM_PERSONAL_CHANNELS_CORRUPT');
+  const { companionBotId } = choice;
+  if (companionBotId === undefined || companionBotId === null) return null;
+  if (typeof companionBotId !== 'string' || !BOT_ID_RE.test(companionBotId)) throw new Error('IM_PERSONAL_CHANNELS_CORRUPT');
+  return companionBotId;
+}
+
 export function listPersonalChannelsForCompanion(
   botId: string,
   rootPath?: string,
