@@ -102,7 +102,7 @@ async function createFixture(context: TestContext, options: {
   const second = batchTwoSources(batchServices, { current, credentials: {} } as unknown as Parameters<typeof batchTwoSources>[1]);
   (await owners.beginStartup())({ current, second, im: { official: resolveOfficial }, rotate: async () => assert.fail('unexpected rotation') });
   t.after(owners.retire);
-  const ctx = testAssemblyContext({ profileDir: profile, assertWritable, profileHoldGeneration, eventHub: events, ...wireWave4ImSettings({ captureWave4: owners.capture }) });
+  const ctx = testAssemblyContext({ profileDir: profile, assertWritable, profileHoldGeneration, eventHub: events, ...wireWave4ImSettings({ captureWave4: owners.capture } as unknown as Parameters<typeof wireWave4ImSettings>[0]) });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === controls), ctx)[controls];
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable });
   const streamId = randomUUID(), streamController = new AbortController();
