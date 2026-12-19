@@ -14,6 +14,11 @@ class CindyCrashDiagnosticsModule : Module() {
       }
     }
 
+    AsyncFunction("updateCrashScene") { states: String, actions: String, origin: String, work: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      if (context != null) CrashDiagnosticsStore.updateScene(context, states, actions, origin, work)
+    }
+
     AsyncFunction("readCrashRecords") {
       val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
         ?: return@AsyncFunction "[]"

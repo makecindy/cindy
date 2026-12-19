@@ -74,6 +74,7 @@ function response(status: number, retryAfter: string | null = null): DiagnosticF
 }
 
 function setup(options: {
+  platform?: 'ios' | 'android';
   channel?: Partial<{ isTestFlight: boolean; isBeta: boolean; isCanary: boolean; appVersion: string | null }>;
   preference?: boolean | null;
   failPreferenceRead?: boolean;
@@ -107,7 +108,7 @@ function setup(options: {
     preferenceStorage,
     rawTarget: options.rawTarget ?? TARGET,
     region: options.region ?? 'cn',
-    platform: 'ios',
+    platform: options.platform ?? 'ios',
     appVersion: channel.appVersion ?? '',
     nativeBuildVersion: options.nativeBuildVersion,
     osVersion: '18.2',
@@ -141,6 +142,7 @@ function setup(options: {
     },
     bodies: () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body) as {
       __topic__: string;
+      __source__: string;
       __tags__: Record<string, string>;
       __logs__: Array<Record<string, string>>;
     }),
@@ -610,7 +612,8 @@ describe('manual upload', () => {
     env.diagnostics.setAuthScope('acct-1');
     await flushPromises();
     expect(acknowledge).not.toHaveBeenCalled();
-    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(env.queueStorage.values.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(false);
 
     await env.scheduler.advance(2_000);
     await flushPromises();
@@ -709,6 +712,7 @@ describe('manual upload', () => {
       acknowledgeStoredCrashes: acknowledge,
     });
     await env.diagnostics.start();
+    await flushPromises();
     await env.diagnostics.setUserEnabled(false);
     resolveRead({
       nativeCrashes: [
@@ -729,4 +733,150 @@ describe('manual upload', () => {
     expect(env.diagnostics.getState().pendingCount).toBe(0);
     expect(acknowledge).not.toHaveBeenCalled();
   });
+});
+
+describe('Android process exit delivery', () => {
+  const timestampMs = 1_699_999_990_000;
+  const scene = 'active>background|home>session|heap=critical|age=4s';
+  function crash(pid: number): StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] {
+    return {
+      id: `exit:${timestampMs}:${pid}`, timestampMs, pid, source: 'exit_info', reason: 'java_crash', status: 1,
+      foreground: false, scene, exceptionClass: 'java.lang.OutOfMemoryError', pssBucket: '512m-1g',
+      threadName: 'private-thread', autoReported: false,
+      detailTrace: 'private message\nAuthorization: Bearer private\nat app.cindy.Screen.draw(Screen.kt:42)\nat android.os.Looper.loop(Looper.java:22)',
+    };
+  }
+
+  it('reconciles restored events, keeps simultaneous exits distinct and only acknowledges delivered records', async () => {
+    const nativeCrashes = Array.from({ length: 20 }, (_, index) => crash(100 + index));
+    const readStoredCrashes = async () => ({ nativeCrashes, launchJsCrashes: [] });
+    const acknowledgeStoredCrashes = vi.fn(async (ids: { nativeIds?: string[] }) => {
+      for (const record of nativeCrashes) if (ids.nativeIds?.includes(record.id)) record.autoReported = true;
+    });
+    const options = { platform: 'android' as const, preference: true, readStoredCrashes, acknowledgeStoredCrashes };
+    const first = setup(options);
+    await first.diagnostics.start();
+    first.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(first.diagnostics.getState().pendingCount).toBe(20);
+    first.fetchMock.mockResolvedValueOnce(response(503));
+    await first.scheduler.advance(2000);
+    expect(acknowledgeStoredCrashes).not.toHaveBeenCalled();
+    const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(queue).not.toMatch(/private|Screen\.kt|sessions/);
+    expect(JSON.parse(queue).entries.length).toBe(20);
+    first.diagnostics.dispose();
+    const second = setup({ ...options, queue });
+    await second.diagnostics.start();
+    second.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(second.diagnostics.getState().pendingCount).toBe(20);
+    await second.diagnostics.sendSnapshot();
+    expect(second.bodies()[0]!.__source__).toBe('android');
+    const exits = second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_JAVA_CRASH');
+    expect(exits).toHaveLength(20);
+    expect(new Set(exits.map(log => JSON.parse(log.msg).meta.code)).size).toBe(20);
+    const event = JSON.parse(exits[0]!.msg);
+    expect(event).toMatchObject({
+      ts: timestampMs,
+      stack: 'at app.cindy.Screen.draw(SourceFile:42)\nat android.os.Looper.loop(SourceFile:22)',
+      meta: { kind: 'java_frames', code: nativeCrashes[0]!.id, action: scene, foreground: false, errorName: 'java.lang.OutOfMemoryError' },
+    });
+    expect(event).not.toHaveProperty('route');
+    expect(event.meta).not.toHaveProperty('repeatCount');
+    expect(acknowledgeStoredCrashes).toHaveBeenCalledExactlyOnceWith({ nativeIds: nativeCrashes.map(item => item.id), jsIds: [] });
+    await second.diagnostics.sendSnapshot();
+    expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_JAVA_CRASH')).toHaveLength(20);
+  });
+
+  it('rechecks consent after reading native history for a one-shot upload', async () => {
+    const env = setup({
+      preference: false, platform: 'android',
+      readStoredCrashes: async (): Promise<StoredCrashDiagnosticsSnapshot> => {
+        env.setPermission('denied');
+        return { nativeCrashes: [crash(42)], launchJsCrashes: [] };
+      },
+    });
+    await env.diagnostics.start();
+    expect(await env.diagnostics.uploadRecord()).toEqual({ kind: 'consent-required' });
+    expect(env.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends only exit-time evidence for signal deaths, ANR and native crashes on one-shot upload', async () => {
+    const env = setup({
+      platform: 'android', preference: false,
+      readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
+        { ...crash(10), reason: 'signaled', status: 9, exceptionClass: undefined },
+        { ...crash(11), reason: 'anr', anr: 'trace=available|timeout=unknown|wait=unknown|owner=unknown', scene: undefined },
+        { ...crash(12), reason: 'native_crash', detailTrace: 'native-tombstone-libs: libhermes.so\nprivate' },
+      ] }),
+    });
+    await env.diagnostics.start();
+    expect((await env.diagnostics.uploadRecord()).kind).toBe('uploaded');
+    const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg));
+    expect(logs[0]).toMatchObject({ code: 'NATIVE_SIGNALED', meta: { status: 9, kind: 'unavailable', action: scene } });
+    expect(logs[0]).not.toHaveProperty('stack');
+    expect(logs[1].meta).not.toHaveProperty('action');
+    expect(logs[1].meta.kind).toBe('anr_frames');
+    expect(logs[2]).toMatchObject({ stack: 'native-tombstone-libs: libhermes.so', meta: { kind: 'native_tokens' } });
+    expect(JSON.stringify(logs)).not.toMatch(/private|Screen\.kt/);
+  });
+});
+
+it('encodes resource and ANR evidence from the old process across a two-day delayed upload', async () => {
+  const timestampMs = 1_700_000_000_000 - 172_800_000;
+  const summaryMs = timestampMs + 5000;
+  const origin = `1.2.3(1234)@12345678123412341234123456789abc|start=${timestampMs - 90_000}|sample=${timestampMs - 2000}`;
+  const work = 'cpu=1000/5000|bg=15000|svc=chat|link=online|win=5000|q=4/8|rc=2|retry=1|io=100|to=2';
+  const anr = 'trace=available|timeout=input|wait=monitor|owner=matched';
+  const scene = 'active>background|home>session|heap=low|age=2s';
+  const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
+    origin, work, scene, summaryMs, autoReported: false };
+  const env = setup({
+    platform: 'android', preference: true, nativeBuildVersion: '9977',
+    readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
+      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11 },
+      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12,
+        detailTrace: 'private description\nat app.cindy.Block.waitForWork(Block.kt:21)\nowner: at app.cindy.Work.run(Work.kt:42)\n/data/private' },
+      { ...base, reason: 'anr', id: `exit:${timestampMs}:13`, pid: 13, work: 'private', scene: 'private',
+        origin: 'private', anr: 'trace=failed|timeout=unknown|wait=unknown|owner=unknown' },
+    ] }),
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.sendSnapshot();
+  const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg)).filter(event => event.code.startsWith('NATIVE_'));
+  expect(logs).toHaveLength(3);
+  expect(logs[0]).toMatchObject({ ts: timestampMs, code: 'NATIVE_EXCESSIVE_RESOURCE', meta: {
+    phase: work, component: `${origin}|summary=${summaryMs}`, action: scene, reportMs: env.scheduler.now(), kind: 'unavailable',
+  } });
+  expect(logs[0]).not.toHaveProperty('stack');
+  expect(logs[1]).toMatchObject({ code: 'NATIVE_ANR', ts: timestampMs,
+    stack: 'at app.cindy.Block.waitForWork(SourceFile:21)\nowner: at app.cindy.Work.run(SourceFile:42)',
+    meta: { stage: anr, phase: work, component: `${origin}|summary=${summaryMs}`, reportMs: env.scheduler.now() } });
+  expect(logs[2].meta.component).toBe(`unknown|summary=${summaryMs}`);
+  expect(logs[2].meta.stage).toContain('trace=failed');
+  expect(logs[2].meta).not.toHaveProperty('phase');
+  expect(logs[2]).not.toHaveProperty('stack');
+  expect(JSON.stringify(logs)).not.toMatch(/private|9977|1\.20\.0|sessions|elapsedMs/);
+});
+
+it('discards a crash read started under a previous account without queuing or acknowledging it', async () => {
+  let finish!: (stored: StoredCrashDiagnosticsSnapshot) => void;
+  const acknowledge = vi.fn();
+  const env = setup({
+    preference: true, readStoredCrashes: () => new Promise(resolve => { finish = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  env.diagnostics.setAuthScope('first');
+  await env.diagnostics.start();
+  await flushPromises();
+  env.diagnostics.setAuthScope('second');
+  finish({ launchJsCrashes: [], nativeCrashes: [{
+    id: 'exit:10:1', pid: 1, reason: 'low_memory', status: 9, timestampMs: 10, source: 'exit_info', autoReported: false,
+  }] });
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(0);
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(env.fetchMock).not.toHaveBeenCalled();
 });

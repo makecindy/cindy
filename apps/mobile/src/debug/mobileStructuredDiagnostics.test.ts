@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const env = vi.hoisted(() => {
   let resolveTestFlight: (value: boolean) => void = () => undefined;
   return {
+    consent: 'allowed',
+    consentListeners: new Set<() => void>(),
     appStateListeners: new Set<(state: string) => void>(),
     removeAppState: vi.fn(),
     networkRemove: vi.fn(),
@@ -27,7 +29,7 @@ vi.mock('react-native', () => ({
       };
     },
   },
-  Platform: { OS: 'ios', Version: '18.2' },
+  Platform: { get OS() { return 'ios'; }, Version: '18.2' },
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -40,7 +42,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     },
   },
 }));
+vi.mock('expo-updates', () => ({ updateId: null, isEmbeddedLaunch: true, runtimeVersion: '1' }));
 vi.mock('expo-application', () => ({
+  nativeApplicationVersion: '1.2.3',
   nativeBuildVersion: '2026121401',
 }));
 vi.mock('expo-crypto', () => ({
@@ -52,7 +56,13 @@ vi.mock('expo-network', () => ({
   addNetworkStateListener: () => ({ remove: env.networkRemove }),
   getNetworkStateAsync: async () => ({ isConnected: true, isInternetReachable: true, type: 'WIFI' }),
 }));
-vi.mock('@/analytics/analyticsConsentStore', () => ({ readPrivacyConsentPermission: async () => 'allowed' }));
+vi.mock('@/analytics/analyticsConsentStore', () => ({
+  readPrivacyConsentPermission: async () => env.consent,
+  subscribeAnalyticsConsent: (listener: () => void) => {
+    env.consentListeners.add(listener);
+    return () => env.consentListeners.delete(listener);
+  },
+}));
 vi.mock('@/config/env', () => ({ APP_BINARY_VERSION: '1.20.0', AUTH_REGION: 'cn', IS_TESTFLIGHT_BUILD: false }));
 vi.mock('@/platform/appDistribution', () => ({ isTestFlightBuild: () => env.testFlight }));
 vi.mock('@/update/betaChannelStore', () => ({
@@ -116,5 +126,40 @@ describe('mobile structured diagnostics wiring', () => {
     await wiring.setAutoDiagnosticsEnabled(false);
     expect(env.appStateListeners.size).toBe(0);
     expect(env.store.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(false);
+  });
+
+  it('only samples Android scenes with consent and auto diagnostics, clearing on revocation', async () => {
+    const { Platform } = await import('react-native');
+    const native = await import('./nativeCrashDiagnostics');
+    const wiring = await import('./mobileStructuredDiagnostics');
+    const update = vi.fn(async () => undefined);
+    const os = vi.spyOn(Platform, 'OS', 'get');
+    os.mockReturnValue('android');
+    native.setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ updateCrashScene: update }) });
+    env.consent = 'denied';
+    wiring.setMobileDiagnosticsRoute('/sessions/[sessionId]');
+    const stop = wiring.startMobileStructuredDiagnostics();
+    try {
+      await wiring.setAutoDiagnosticsEnabled(true);
+      await vi.dynamicImportSettled();
+      expect(update).not.toHaveBeenCalled();
+      env.consent = 'allowed';
+      env.consentListeners.forEach(listener => listener());
+      await vi.waitFor(() => expect(update).toHaveBeenCalledWith('active', 'session', '1.2.3(2026121401)@embedded', expect.any(String)));
+      env.consent = 'denied';
+      env.consentListeners.forEach(listener => listener());
+      await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith('', '', expect.any(String), '3uuuuuuu'));
+      await wiring.setAutoDiagnosticsEnabled(false);
+      env.consent = 'allowed';
+      env.consentListeners.forEach(listener => listener());
+      wiring.setMobileDiagnosticsRoute('/settings');
+      await vi.dynamicImportSettled();
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      os.mockRestore();
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
+    }
+    expect(env.consentListeners.size).toBe(0);
   });
 });
