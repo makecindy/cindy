@@ -1175,7 +1175,7 @@ async function keyAgent(t: TestContext) {
   };
 }
 
-async function keyFixture(context: TestContext, omit: readonly string[] = []) {
+async function keyFixture(context: TestContext, omit: readonly string[] = [], options: { noAgent?: boolean } = {}) {
   const f = await fixture(context, omit);
   const t = lifoCleanup(context);
   const agent = await keyAgent(context);
@@ -1238,7 +1238,9 @@ async function keyFixture(context: TestContext, omit: readonly string[] = []) {
   const invoke = createSshKeyActionWindowCore<typeof event>({
     trusted: e => state.trusted && e.sender === sender,
     owner: () => state.owner, session: () => state.session, connection: () => state.stream,
-    captureAgent: () => captureSshAgentSession(() => agent.address, process.platform, agent.pipeIdentity),
+    captureAgent: () => options.noAgent
+      ? captureSshAgentSession(() => undefined, 'darwin')
+      : captureSshAgentSession(() => agent.address, process.platform, agent.pipeIdentity),
     createOperations: createSshKeyOperations, keys,
     async invoke(entry, args, original) {
       const phase = (args[1] as { phase: string }).phase;
@@ -1295,6 +1297,22 @@ test('SSH key actions run once through the original window and keep the legacy r
   assert.deepEqual(f.agent.received, ['first', 'second', 'second']);
   await assert.rejects(f.renderer(loadKey, { privateKeyPath: path.join(f.root, 'outside') }));
   assert.equal(f.state.loads.length, 3);
+});
+
+test('SSH key actions generate without an agent and report the unavailable load', async t => {
+  const f = await keyFixture(t, [], { noAgent: true });
+  assert.deepEqual(await f.renderer(generateKey, { name: 'solo' }), {
+    result: { privateKeyPath: path.join(f.directory, 'solo'), pubkeyPath: path.join(f.directory, 'solo.pub'),
+      pubkeyContent: 'ssh-ed25519 AAAA fixture', fingerprintSha256: null },
+    agentLoaded: false, agentErrorHint: 'SSH agent or key changed', agentFailureReason: 'agent_unavailable',
+  });
+  assert.deepEqual(f.state.phases, ['offer', 'begin', 'settle']);
+  assert.equal(f.state.writes, 1);
+  assert.deepEqual(f.state.loads, []);
+  assert.deepEqual(f.agent.received, []);
+  assert.deepEqual(f.files(), ['solo', 'solo.pub']);
+  await assert.rejects(f.renderer(loadKey, { privateKeyPath: path.join(f.directory, 'solo') }));
+  assert.deepEqual(f.state.loads, []);
 });
 
 test('SSH key steps cannot be forged by the renderer, another document or a replay', async t => {
