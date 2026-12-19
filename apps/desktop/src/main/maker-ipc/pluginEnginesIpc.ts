@@ -1,7 +1,7 @@
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
-import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import { ACP_PERMISSION_MODES, acpHarnessKeyFromProviderId, supportsAcpAutoReview } from '@cindy/maker-core';
 import {
   isAntigravityEngine,
   pluginEngineDefaultProviderName,
@@ -347,6 +347,7 @@ export interface RegisterPluginEnginesIpcOpts {
   settings?: PluginEngineSettingsAccess;
   accountProviders?: PluginEngineAccountProvidersAccess;
   readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
+  readSeparateProviderUsage?(key: string): Promise<unknown>;
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
@@ -412,6 +413,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         }
         return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
       }
+    }
+    const baseKey = acpHarnessKeyFromProviderId(pluginEngineProviderId(key));
+    if (opts.readSeparateProviderUsage && baseKey && baseKey !== key) {
+      const engine = getPluginHarnessRegistry().list().find((item) => item.key === baseKey);
+      if (engine?.accounts?.methods.length) {
+        return opts.readSeparateProviderUsage(key);
+      }
+      return null;
     }
     return readPluginHarnessUsage(key, undefined, { reportWorkerFailure: isRemote });
   });
