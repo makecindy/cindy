@@ -361,8 +361,8 @@ class MermaidWidget extends WidgetType {
           return 'applied';
         },
       };
-      window.dispatchEvent(
-        new CustomEvent<MermaidEditOpenDetail>(MERMAID_EDIT_EVENT, { detail }),
+      root.dispatchEvent(
+        new CustomEvent<MermaidEditOpenDetail>(MERMAID_EDIT_EVENT, { detail, bubbles: true }),
       );
     });
     tb.appendChild(editBtn);

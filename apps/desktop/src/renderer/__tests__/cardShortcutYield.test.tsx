@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createElement } from 'react';
+import { createElement, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (original) => ({
@@ -232,9 +232,16 @@ describe('MermaidSourceEditor 点遮罩不丢草稿', () => {
     vi.useFakeTimers();
     try {
       const applyEdit = vi.fn(() => 'applied' as const);
-      render(createElement(MermaidSourceEditorHost));
+      function ScopedEditorHost() {
+        const root = useRef<HTMLDivElement>(null);
+        return createElement('div', {ref: root, 'data-testid': 'mermaid-file-body'},
+          createElement(MermaidSourceEditorHost, {scopeRef: root}));
+      }
+      render(createElement(ScopedEditorHost));
       act(() => {
-        window.dispatchEvent(new CustomEvent(MERMAID_EDIT_EVENT, {detail: {source: 'graph TD', applyEdit}}));
+        screen.getByTestId('mermaid-file-body').dispatchEvent(new CustomEvent(MERMAID_EDIT_EVENT, {
+          detail: {source: 'graph TD', applyEdit}, bubbles: true,
+        }));
       });
       const textarea = screen.getByRole('dialog').querySelector('textarea')!;
       fireEvent.change(textarea, {target: {value: 'graph LR'}});
