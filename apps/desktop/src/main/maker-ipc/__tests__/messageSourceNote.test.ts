@@ -125,13 +125,16 @@ describe('buildWireMessageSourceNote', () => {
 
   it('keeps qualified cross-device source ids and never adds the hint to a handoff summary', () => {
     const source = { origin: { ...taskOrigin, senderSessionId: 'studio::s-1' } };
-    const note = buildWireMessageSourceNote(source, {
-      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
-    });
-    expect(note).toContain('target_session_id="studio::s-1"');
-    expect(note).toContain('需要回复时再用');
-    expect(note).toContain('只有用户要求你回复，或确实需要回复时才这样做');
-    expect(note).toContain('不要主动只为说“收到”或“好的”回复');
+    for (const agentKind of ['claude-code', 'acp'] as const) {
+      const note = buildWireMessageSourceNote(source, {
+        sendToSession: { agentKind, supportsRemote: true },
+      });
+      expect(note).toContain('target_session_id="studio::s-1"');
+      expect(note).toContain('需要回复时再用 cindy_helper 的 call_tool');
+      expect(note).toContain('只有用户要求你回复，或确实需要回复时才这样做');
+      expect(note).toContain('不要主动只为说“收到”或“好的”回复');
+      expect(note).not.toContain('不能直接给另一台电脑上的这个任务发消息');
+    }
   });
 
   it('does not route group messages through send_to_session, and states a remote limitation', () => {

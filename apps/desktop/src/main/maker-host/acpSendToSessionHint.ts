@@ -7,6 +7,7 @@ export async function readAcpSendToSessionHint(input: {
   providers: readonly McpProvider[];
   context: McpProviderContext & { remoteHostId?: string | null };
   reviewMode?: boolean;
+  supportsRemote?: boolean;
   hasAcceptedHelper(): boolean;
   isCurrent(): boolean;
 }): Promise<AgentSendToSessionHint | undefined> {
@@ -24,7 +25,12 @@ export async function readAcpSendToSessionHint(input: {
     try {
       const discovery = JSON.parse(block.text);
       if (discovery.ok === true && discovery.tool?.name === 'send_to_session') {
-        return resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true });
+        return resolveAgentSendToSessionHint({
+          agentKind: 'acp',
+          hasHelperMcp: true,
+          hasSendToSession: true,
+          supportsRemote: input.supportsRemote,
+        });
       }
     } catch {}
   }
