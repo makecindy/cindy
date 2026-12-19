@@ -488,17 +488,20 @@ export class PiSessionRegistry {
       this.logger.warn('session socket error', { sessionId, error: err.message });
     });
 
-    let detachedBuffer = '';
+    let detachedParts: Buffer[] = [];
+    let detachedBytes = 0;
+    const takeDetachedBytes = () => {
+      const data = detachedParts.length === 1 ? detachedParts[0] : Buffer.concat(detachedParts, detachedBytes);
+      detachedParts = [];
+      detachedBytes = 0;
+      return data;
+    };
     child.stdout.on('data', (chunk: Buffer) => {
       state.lastActivity = Date.now();
       state.lastActivityMono = process.hrtime.bigint();
       const conn = state.attachedSocket;
       if (conn && !conn.destroyed) {
-        if (detachedBuffer.length > 0) {
-          const prefix = detachedBuffer;
-          detachedBuffer = '';
-          conn.write(prefix);
-        }
+        if (detachedBytes > 0) conn.write(takeDetachedBytes());
         const ok = conn.write(chunk, (err) => {
           if (err && state.attachedSocket === conn) {
             state.attachedSocket = null;
@@ -517,11 +520,15 @@ export class PiSessionRegistry {
           conn.once('close', resume);
         }
       } else {
-        detachedBuffer += chunk.toString('utf8');
-        let nl = detachedBuffer.indexOf('\n');
-        while (nl >= 0) {
-          const line = detachedBuffer.slice(0, nl).trim();
-          detachedBuffer = detachedBuffer.slice(nl + 1);
+        let start = 0;
+        while (start < chunk.length) {
+          const nl = chunk.indexOf(0x0a, start);
+          const part = chunk.subarray(start, nl === -1 ? chunk.length : nl);
+          detachedParts.push(part);
+          detachedBytes += part.length;
+          if (nl === -1) break;
+          start = nl + 1;
+          const line = takeDetachedBytes().toString('utf8').trim();
           const classification = classifyDetachedStdoutLine(line);
           if (classification.kind === 'non-blocking-ui') {
             this.logger.debug?.('pi discarded non-blocking extension UI frame while detached', {
@@ -551,15 +558,10 @@ export class PiSessionRegistry {
               });
             return;
           }
-          nl = detachedBuffer.indexOf('\n');
         }
-        if (
-          detachedBuffer.length > DETACHED_CONTROL_FRAME_MAX_BYTES ||
-          Buffer.byteLength(detachedBuffer, 'utf8') > DETACHED_CONTROL_FRAME_MAX_BYTES
-        ) {
-          const overflowType = matchOverflowControlFrameType(detachedBuffer);
+        if (detachedBytes > DETACHED_CONTROL_FRAME_MAX_BYTES) {
+          const overflowType = matchOverflowControlFrameType(takeDetachedBytes().toString('utf8'));
           if (overflowType) {
-            detachedBuffer = '';
             this.logger.warn('pi detached buffer overflowed with control frame prefix — killing session (fail-closed)', {
               sessionId,
               frameType: overflowType,
@@ -578,7 +580,6 @@ export class PiSessionRegistry {
               });
             return;
           }
-          detachedBuffer = '';
         }
       }
     });

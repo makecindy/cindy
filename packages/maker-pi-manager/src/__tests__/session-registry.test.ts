@@ -1198,6 +1198,52 @@ describe('child stdout / stderr forwarding', () => {
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
   });
 
+  it.each([
+    [0, false],
+    [1, true],
+  ] as const)('applies the detached notify limit to the original bytes at 64 KiB + %i', async (extra, kill) => {
+    const { registry } = await createRegistry();
+    const child = makeChild();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('split-limit', 'cmd', { K: 'v' }, 'h1', false);
+
+    const encode = (padding: string) => Buffer.from(JSON.stringify({
+      type: 'extension_ui_request', id: 'u1', method: 'notify', message: padding + '汉',
+    }));
+    const frame = encode('x'.repeat(64 * 1024 + extra - encode('').length));
+    expect(frame.length).toBe(64 * 1024 + extra);
+    const cut = frame.indexOf('汉') + 1;
+    child.stdout.emit('data', frame.subarray(0, cut));
+    child.stdout.emit('data', Buffer.concat([frame.subarray(cut), Buffer.from('\n')]));
+    await flushMicrotasks();
+    if (kill) {
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(registry.get('split-limit')).toBeUndefined();
+    } else {
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(registry.get('split-limit')).toBeDefined();
+    }
+  });
+
+  it.each([1, 2, 3])('relays the original bytes when attaching after byte %i of a four-byte character', async cut => {
+    const { registry } = await createRegistry();
+    const child = makeChild();
+    const server = makeServer();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(server);
+    await registry.ensure('split-attach', 'cmd', { K: 'v' }, 'h1', false);
+
+    const event = Buffer.from('{"type":"message_update","delta":"前🌐后"}\n');
+    const offset = event.indexOf('🌐') + cut;
+    child.stdout.emit('data', Buffer.concat([Buffer.from('{"type":"agent_end"}\n'), event.subarray(0, offset)]));
+    const conn = makeSocket();
+    server.emit('connection', conn);
+    child.stdout.emit('data', event.subarray(offset));
+    const received = Buffer.concat(conn.write.mock.calls.map(([data]: [Buffer | string]) => Buffer.from(data)));
+    expect(received).toEqual(event);
+  });
+
   it('8c-4. detached ordinary events mentioning extension_ui_request in payload do not trigger kill', async () => {
     const { registry } = await createRegistry();
 

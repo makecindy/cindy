@@ -399,6 +399,46 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it(
+      "S2b: reattaching inside a UTF-8 character keeps the original line intact",
+      async () => {
+        const id = "split-notify";
+        await registry.ensure(id, "cat", {}, "split-notify-env", false);
+        const { child, sockPath } = registry.get(id)!;
+        const line = Buffer.from('{"type":"message_update","delta":"汉字"}\n');
+        const cut = line.indexOf("汉") + 1;
+        const prefix = Buffer.concat([Buffer.from('{"type":"agent_end"}\n'), line.subarray(0, cut)]);
+        const stdout = child.stdout!;
+        await new Promise<void>((resolve) => {
+          let pending = prefix.length;
+          const onData = (chunk: Buffer) => {
+            pending -= chunk.length;
+            if (pending <= 0) {
+              stdout.off("data", onData);
+              resolve();
+            }
+          };
+          stdout.on("data", onData);
+          child.stdin!.write(prefix);
+        });
+        expect(registry.get(id)?.attachedSocket).toBeNull();
+
+        const socket = await connectSocket(sockPath);
+        try {
+          const received: Buffer[] = [];
+          socket.write(line.subarray(cut));
+          for await (const chunk of socket) {
+            received.push(chunk);
+            if (chunk.includes(0x0a)) break;
+          }
+          expect(Buffer.concat(received)).toEqual(line);
+        } finally {
+          socket.destroy();
+        }
+      },
+      10_000,
+    );
+
+    it(
       "S3: shutdownAll — kills all sessions and cleans up sock/env files",
       async () => {
         const client = await connectSocket(serverSocketPath);
