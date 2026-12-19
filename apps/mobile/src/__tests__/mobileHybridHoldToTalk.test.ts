@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import { resolveMobileVoiceRecordingPermission } from '@/session/mobileVoiceStartup';
 
 vi.mock('react-native', () => ({ AppState: { currentState: 'active' } }));
 vi.mock('expo-audio', () => ({ getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn() }));
@@ -22,7 +23,7 @@ vi.mock('@/session/mobileVoicePrewarm', () => ({
   takePrewarmedMobileVoiceAsr: async () => ({ credential: { asr: {} }, voiceContext: {} }),
   discardPendingPrewarm: vi.fn(),
 }));
-vi.mock('@/session/mobileVoiceStartup', () => ({ resolveMobileVoiceRecordingPermission: async () => 'granted' }));
+vi.mock('@/session/mobileVoiceStartup', () => ({ resolveMobileVoiceRecordingPermission: vi.fn(async () => 'granted') }));
 vi.mock('@/session/mobileVoiceCue', () => ({}));
 vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
   createMobileOnDeviceAsrProvider: vi.fn(),
@@ -91,5 +92,28 @@ describe('mobile hybrid hold to talk', () => {
     expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
     resolveStop('final');
     await first;
+  });
+
+  it('aborts pending microphone startup immediately when interrupted before capture begins', async () => {
+    vi.mocked(createMobileVoiceControllerSession).mockClear();
+    let resolvePermission!: (value: 'granted' | 'denied' | 'cancelled') => void;
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(resolveMobileVoiceRecordingPermission).mockImplementationOnce((input) => {
+      capturedSignal = input.signal;
+      return new Promise((resolve) => { resolvePermission = resolve; });
+    });
+    const driver = createMobileHybridHoldToTalkDriver({
+      getDeviceId: () => 'host',
+      getAccessToken: async () => null,
+      refreshAccessToken: async () => null,
+      apiFetch: async () => { throw new Error('Unexpected network request'); },
+    });
+    const starting = driver.start({ update: vi.fn(), dismiss: vi.fn() });
+    await Promise.resolve();
+    expect(await driver.finish('interrupted')).toEqual({ kind: 'cancelled' });
+    expect(capturedSignal?.aborted).toBe(true);
+    resolvePermission('granted');
+    expect(await starting).toBeNull();
+    expect(createMobileVoiceControllerSession).not.toHaveBeenCalled();
   });
 });
