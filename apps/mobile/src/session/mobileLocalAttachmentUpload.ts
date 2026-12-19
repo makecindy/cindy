@@ -20,9 +20,10 @@ export interface MobileLocalAttachmentUploadCandidate {
   height?: number | null;
   resolve?: (signal?: AbortSignal) => Promise<Partial<Pick<
     MobileLocalAttachmentUploadCandidate,
-    'uri' | 'name' | 'mimeType' | 'size' | 'width' | 'height' | 'skipPreprocess'
+    'uri' | 'name' | 'mimeType' | 'size' | 'width' | 'height' | 'skipPreprocess' | 'alreadySnapshotted'
   >>>;
   skipPreprocess?: boolean;
+  alreadySnapshotted?: boolean;
   cleanupLocalUris?: (uris: readonly string[]) => Promise<void>;
   sourceId?: string;
   incomingShareOrder?: { batchId: string; index: number };
@@ -55,7 +56,7 @@ export interface MobileLocalAttachmentUploadDeps {
   upload(
     candidate: { name: string; size: number; mimeType?: string; sharedTaskId?: string; deviceId?: string },
     fileUri: string,
-    opts: { token: string; signal?: AbortSignal; isAdopted?: () => boolean },
+    opts: { token: string; signal?: AbortSignal; alreadySnapshotted?: boolean; isAdopted?: () => boolean },
   ): Promise<RemoteSerializedAttachment>;
   discard(attachment: RemoteSerializedAttachment, token?: string | null): void;
   onPendingChange(pending: readonly PendingLocalAttachmentUpload[]): void;
@@ -105,7 +106,10 @@ export interface MobileLocalAttachmentUploadController {
   dispose(): void;
 }
 
-const MAX_CONCURRENT_UPLOADS = 3;
+const MAX_CONCURRENT_PREPARES = 2;
+const MAX_CONCURRENT_SMALL_UPLOADS = 4;
+const MAX_CONCURRENT_LARGE_UPLOADS = 2;
+export const MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES = 10 * 1024 * 1024;
 
 export function isCameraUnavailableOnSimulator(
   platformOs: string,
@@ -117,17 +121,25 @@ export function isCameraUnavailableOnSimulator(
 
 type TaskOutcome = 'uploaded' | 'failed' | 'discarded';
 
+interface ReadyUploadPayload {
+  token: string;
+  prepared: MobileLocalAttachmentUploadCandidate;
+  source: MobileLocalAttachmentUploadCandidate;
+  size: number;
+}
+
 interface UploadTask {
   localId: string;
   candidate: MobileLocalAttachmentUploadCandidate;
   token: string | Promise<string | null>;
-  state: 'queued' | 'running' | 'failed';
+  state: 'queued' | 'preparing' | 'prepared' | 'uploading' | 'failed';
   retryableFailure?: boolean;
   discarded: boolean;
   claimed: boolean;
   abort: AbortController;
   localUris: Set<string>;
   prepared?: Promise<MobileLocalAttachmentUploadCandidate>;
+  readyToUpload?: ReadyUploadPayload;
   handoff?: { promise: Promise<void>; resolve(): void };
   uploadPromise?: Promise<RemoteSerializedAttachment>;
   uploadToken?: string | null;
@@ -147,12 +159,24 @@ function createOutcome(): { outcome: Promise<TaskOutcome>; resolveOutcome: (outc
   return { outcome, resolveOutcome };
 }
 
+function isTaskActivelyExecuting(state: UploadTask['state']): boolean {
+  return state === 'preparing' || state === 'uploading';
+}
+
+function attachTokenRejectionGuard(token: string | Promise<string | null>): void {
+  if (typeof token !== 'string') {
+    void token.catch(() => undefined);
+  }
+}
+
 export function createMobileLocalAttachmentUploadController(
   deps: MobileLocalAttachmentUploadDeps,
 ): MobileLocalAttachmentUploadController {
   const tasks = new Map<string, UploadTask>();
   let seq = 0;
-  let runningCount = 0;
+  let preparingCount = 0;
+  let uploadingSmallCount = 0;
+  let uploadingLargeCount = 0;
   let disposed = false;
 
   function notifyPending(): void {
@@ -174,13 +198,39 @@ export function createMobileLocalAttachmentUploadController(
   }
 
   function pump(): void {
-    if (runningCount >= MAX_CONCURRENT_UPLOADS) return;
-    for (const task of tasks.values()) {
-      if (task.state !== 'queued') continue;
-      task.state = 'running';
-      runningCount += 1;
-      void runTask(task);
-      if (runningCount >= MAX_CONCURRENT_UPLOADS) return;
+    if (disposed) return;
+    if (preparingCount < MAX_CONCURRENT_PREPARES) {
+      for (const task of tasks.values()) {
+        if (task.state !== 'queued' || task.discarded) continue;
+        task.state = 'preparing';
+        preparingCount += 1;
+        void runPrepare(task);
+        if (preparingCount >= MAX_CONCURRENT_PREPARES) break;
+      }
+    }
+    if (
+      uploadingSmallCount < MAX_CONCURRENT_SMALL_UPLOADS
+      || uploadingLargeCount < MAX_CONCURRENT_LARGE_UPLOADS
+    ) {
+      for (const task of tasks.values()) {
+        if (task.state !== 'prepared' || task.discarded || !task.readyToUpload) continue;
+        const isLarge = task.readyToUpload.size > MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES;
+        if (isLarge) {
+          if (uploadingLargeCount >= MAX_CONCURRENT_LARGE_UPLOADS) continue;
+          uploadingLargeCount += 1;
+        } else {
+          if (uploadingSmallCount >= MAX_CONCURRENT_SMALL_UPLOADS) continue;
+          uploadingSmallCount += 1;
+        }
+        task.state = 'uploading';
+        void runUpload(task, isLarge);
+        if (
+          uploadingSmallCount >= MAX_CONCURRENT_SMALL_UPLOADS
+          && uploadingLargeCount >= MAX_CONCURRENT_LARGE_UPLOADS
+        ) {
+          break;
+        }
+      }
     }
   }
 
@@ -211,11 +261,12 @@ export function createMobileLocalAttachmentUploadController(
 
   function discardTask(task: UploadTask) {
     task.discarded = true;
-    if (task.state === 'queued' || task.state === 'failed') {
+    if (!isTaskActivelyExecuting(task.state)) {
+      task.readyToUpload = undefined;
       tasks.delete(task.localId);
       cleanupTaskLocalUris(task, false);
     }
-    if (!task.handoff || task.state === 'running') task.abort.abort();
+    if (!task.handoff || isTaskActivelyExecuting(task.state)) task.abort.abort();
     task.resolveOutcome('discarded');
   }
 
@@ -225,6 +276,7 @@ export function createMobileLocalAttachmentUploadController(
     let preparation!: Promise<MobileLocalAttachmentUploadCandidate>;
     let rejectTimeout!: (error: Error) => void;
     const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
+    timeout.catch(() => undefined);
     const timer = setTimeout(() => {
       expired = true;
       rejectTimeout(new Error(i18n.t('composer.upload.timeout')));
@@ -240,53 +292,154 @@ export function createMobileLocalAttachmentUploadController(
       }), timeout,
     ]);
     preparation = (async () => {
-    try {
-    let source = task.candidate;
-    if (source.resolve) {
-      source = { ...source, ...(await step(source.resolve(task.abort.signal))) };
-    }
-    task.resolvedSource = source;
-    task.localUris.add(source.uri);
-    if (!disposed && !task.discarded && source.uri !== task.candidate.uri) notifyPending();
-    const sourceSize = source.size > 0
-      ? source.size
-      : await step(deps.statSize(source.uri));
-    const prepared = source.kind === 'image' && !source.skipPreprocess
-      ? await step(deps.preprocess({
-        uri: source.uri,
-        name: source.name,
-        mimeType: source.mimeType,
-        size: sourceSize,
-        width: source.width,
-        height: source.height,
-      }))
-      : {
-        uri: source.uri,
-        name: source.name,
-        mimeType: source.mimeType,
-        size: sourceSize,
-      };
-    task.localUris.add(prepared.uri);
-    const size = prepared.size > 0
-      ? prepared.size
-      : prepared.uri === source.uri
-        ? sourceSize
-        : await step(deps.statSize(prepared.uri));
-    deps.assertSize(size, task.candidate);
-    return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
-    } finally { clearTimeout(timer); }
+      try {
+        let source = task.candidate;
+        if (source.resolve) {
+          const resolved = await step(source.resolve(task.abort.signal));
+          source = {
+            ...source,
+            ...resolved,
+            alreadySnapshotted: resolved.alreadySnapshotted ?? (
+              resolved.uri && resolved.uri !== source.uri ? undefined : source.alreadySnapshotted
+            ),
+          };
+        }
+        task.resolvedSource = source;
+        task.localUris.add(source.uri);
+        if (!disposed && !task.discarded && source.uri !== task.candidate.uri) notifyPending();
+        const sourceSize = source.size > 0
+          ? source.size
+          : await step(deps.statSize(source.uri));
+        const prepared = source.kind === 'image' && !source.skipPreprocess
+          ? await step(deps.preprocess({
+            uri: source.uri,
+            name: source.name,
+            mimeType: source.mimeType,
+            size: sourceSize,
+            width: source.width,
+            height: source.height,
+          }))
+          : {
+            uri: source.uri,
+            name: source.name,
+            mimeType: source.mimeType,
+            size: sourceSize,
+          };
+        task.localUris.add(prepared.uri);
+        const size = prepared.size > 0
+          ? prepared.size
+          : prepared.uri === source.uri
+            ? sourceSize
+            : await step(deps.statSize(prepared.uri));
+        deps.assertSize(size, task.candidate);
+        const alreadySnapshotted = prepared.uri !== source.uri || source.alreadySnapshotted === true;
+        return {
+          ...source,
+          ...prepared,
+          size,
+          ...(alreadySnapshotted ? { alreadySnapshotted: true } : {}),
+          resolve: undefined,
+          skipPreprocess: true,
+        };
+      } finally { clearTimeout(timer); }
     })();
+    preparation.catch(() => undefined);
     task.prepared = preparation;
     return preparation;
   }
 
-  async function runTask(task: UploadTask): Promise<void> {
+  async function runPrepare(task: UploadTask): Promise<void> {
+    await Promise.resolve();
+    let succeeded = false;
+    let outcome: TaskOutcome = 'failed';
+    const signal = task.abort.signal;
+    let rejectWait!: (error: Error) => void;
+    let timedOut = false;
+    const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
+    interrupted.catch(() => undefined);
+    const onAbort = () => rejectWait(new Error(i18n.t(timedOut ? 'composer.upload.timeout' : 'composer.upload.cancelled')));
+    signal.addEventListener('abort', onAbort);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      task.abort.abort();
+    }, 180_000);
+    const step = <T>(value: T | Promise<T>): Promise<T> => Promise.race([
+      Promise.resolve(value),
+      interrupted,
+    ]);
+    try {
+      if (task.discarded || disposed) {
+        outcome = 'discarded';
+        return;
+      }
+      if (signal.aborted) onAbort();
+      const token = await step(task.token);
+      if (!token) {
+        throw new Error(task.candidate.kind === 'image'
+          ? i18n.t('composer.upload.sessionExpiredImage')
+          : i18n.t('composer.upload.sessionExpiredFile'));
+      }
+      if (task.discarded || disposed) {
+        outcome = 'discarded';
+        return;
+      }
+      const prepared = await step(prepareTaskSource(task));
+      const source = task.resolvedSource ?? prepared;
+      const size = prepared.size;
+      if (task.discarded || disposed) {
+        outcome = 'discarded';
+        return;
+      }
+      task.readyToUpload = { token, prepared, source, size };
+      succeeded = true;
+    } catch (err) {
+      if (task.handoff) await task.handoff.promise;
+      if (task.discarded || disposed) {
+        outcome = 'discarded';
+      } else {
+        task.retryableFailure = deps.isRetryableError?.(err) === true;
+        deps.onFailed(err, task.localId, task.candidate);
+        outcome = 'failed';
+      }
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      preparingCount -= 1;
+      if (succeeded) {
+        if (task.discarded || disposed) {
+          if (task.handoff) await task.handoff.promise;
+          task.readyToUpload = undefined;
+          cleanupTaskLocalUris(task, false);
+          tasks.delete(task.localId);
+          task.resolveOutcome('discarded');
+        } else {
+          task.state = 'prepared';
+        }
+      } else {
+        if (task.handoff) await task.handoff.promise;
+        task.readyToUpload = undefined;
+        if (outcome === 'failed' && !disposed) {
+          cleanupTaskLocalUris(task, true);
+          task.state = 'failed';
+        } else {
+          cleanupTaskLocalUris(task, false);
+          tasks.delete(task.localId);
+        }
+        task.resolveOutcome(outcome);
+        if (!disposed && !task.discarded) notifyPending();
+      }
+      pump();
+    }
+  }
+
+  async function runUpload(task: UploadTask, isLarge: boolean): Promise<void> {
     await Promise.resolve();
     let outcome: TaskOutcome = 'failed';
     const signal = task.abort.signal;
     let rejectWait!: (error: Error) => void;
     let timedOut = false;
     const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
+    interrupted.catch(() => undefined);
     const onAbort = () => rejectWait(new Error(i18n.t(timedOut ? 'composer.upload.timeout' : 'composer.upload.cancelled')));
     signal.addEventListener('abort', onAbort);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -297,7 +450,6 @@ export function createMobileLocalAttachmentUploadController(
         task.abort.abort();
       }, 180_000);
     };
-    armTimeout();
     const step = <T>(value: T | Promise<T>, late?: (result: T) => void): Promise<T> => Promise.race([
       Promise.resolve(value).then((result) => {
         if (signal.aborted) late?.(result);
@@ -305,32 +457,33 @@ export function createMobileLocalAttachmentUploadController(
       }),
       interrupted,
     ]);
+    const ready = task.readyToUpload;
     let uploadedAttachment: RemoteSerializedAttachment | undefined;
-    let uploadToken: string | null = null;
+    const uploadToken = ready?.token ?? null;
     try {
+      if (!ready || task.discarded || disposed) {
+        outcome = 'discarded';
+        return;
+      }
       if (signal.aborted) onAbort();
-      const token = uploadToken = await step(task.token);
-      if (!token) {
-        throw new Error(task.candidate.kind === 'image'
-          ? i18n.t('composer.upload.sessionExpiredImage')
-          : i18n.t('composer.upload.sessionExpiredFile'));
-      }
-      if (task.discarded) {
-        outcome = 'discarded';
-        return;
-      }
-      const prepared = await step(prepareTaskSource(task));
-      const source = task.resolvedSource ?? prepared;
-      const size = prepared.size;
-      if (task.discarded) {
-        outcome = 'discarded';
-        return;
-      }
+      const { token, prepared, source, size } = ready;
       clearTimeout(timer);
+      const uploadOpts = {
+        token,
+        signal,
+        isAdopted: () => task.adopted === true,
+        ...(prepared.alreadySnapshotted ? { alreadySnapshotted: true } : {}),
+      };
       const uploadPromise = deps.upload(
-        { name: prepared.name, size, mimeType: prepared.mimeType || undefined, ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}), ...(source.deviceId ? { deviceId: source.deviceId } : {}) },
+        {
+          name: prepared.name,
+          size,
+          mimeType: prepared.mimeType || undefined,
+          ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}),
+          ...(source.deviceId ? { deviceId: source.deviceId } : {}),
+        },
         prepared.uri,
-        { token, signal, isAdopted: () => task.adopted === true },
+        uploadOpts,
       );
       task.uploadPromise = uploadPromise;
       task.uploadToken = token;
@@ -350,7 +503,7 @@ export function createMobileLocalAttachmentUploadController(
         return;
       }
       task.delivering = true;
-      if (task.discarded) {
+      if (task.discarded || disposed) {
         deps.discard(attachment, token);
         outcome = 'discarded';
       } else {
@@ -373,7 +526,7 @@ export function createMobileLocalAttachmentUploadController(
     } catch (err) {
       if (!task.adopted && uploadedAttachment) deps.discard(uploadedAttachment, uploadToken);
       if (task.handoff) await task.handoff.promise;
-      if (task.discarded || task.adopted) {
+      if (task.discarded || disposed || task.adopted) {
         outcome = 'discarded';
       } else {
         task.retryableFailure = deps.isRetryableError?.(err) === true;
@@ -385,6 +538,7 @@ export function createMobileLocalAttachmentUploadController(
       signal.removeEventListener('abort', onAbort);
       if (task.handoff) await task.handoff.promise;
       task.delivering = false;
+      task.readyToUpload = undefined;
       if (outcome === 'failed' && !disposed) {
         cleanupTaskLocalUris(task, true);
         task.state = 'failed';
@@ -392,7 +546,8 @@ export function createMobileLocalAttachmentUploadController(
         if (outcome !== 'uploaded' && !task.adopted) cleanupTaskLocalUris(task, false);
         tasks.delete(task.localId);
       }
-      runningCount -= 1;
+      if (isLarge) uploadingLargeCount -= 1;
+      else uploadingSmallCount -= 1;
       task.resolveOutcome(outcome);
       if (!disposed && !task.discarded) notifyPending();
       pump();
@@ -423,7 +578,7 @@ export function createMobileLocalAttachmentUploadController(
           const handoff = task.handoff;
           let adoptedUpload = false;
           if (commit) {
-            const target = task.uploadPromise && !task.discarded && task.state === 'running'
+            const target = task.uploadPromise && !task.discarded && task.state === 'uploading'
               ? options?.adopt?.(task.localId) ?? null
               : null;
             if (target && task.uploadPromise) {
@@ -450,7 +605,8 @@ export function createMobileLocalAttachmentUploadController(
             } else {
               task.discarded = true;
               task.abort.abort();
-              if (task.state !== 'running') {
+              if (!isTaskActivelyExecuting(task.state)) {
+                task.readyToUpload = undefined;
                 tasks.delete(task.localId);
                 task.resolveOutcome('discarded');
               }
@@ -481,7 +637,7 @@ export function createMobileLocalAttachmentUploadController(
               }
             }
           };
-          await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_UPLOADS, captured.length) }, prepareNext));
+          await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_PREPARES, captured.length) }, prepareNext));
           return result;
         },
         async finishPickerUploads(onSettled) {
@@ -491,6 +647,7 @@ export function createMobileLocalAttachmentUploadController(
       };
     },
     enqueue(candidates, opts) {
+      attachTokenRejectionGuard(opts.token);
       if (disposed) {
         for (const candidate of candidates) {
           try { candidate.onAbandoned?.(); } catch { }
@@ -525,12 +682,17 @@ export function createMobileLocalAttachmentUploadController(
     },
 
     retry(localId, opts) {
+      attachTokenRejectionGuard(opts.token);
       const task = tasks.get(localId);
       if (!task || task.discarded || task.state !== 'failed') return;
       const renewed = createOutcome();
       task.state = 'queued';
       task.retryableFailure = false;
       task.delivering = false;
+      task.readyToUpload = undefined;
+      task.uploadPromise = undefined;
+      task.uploadToken = undefined;
+      task.adopted = false;
       task.token = opts.token;
       task.abort = new AbortController();
       task.outcome = renewed.outcome;

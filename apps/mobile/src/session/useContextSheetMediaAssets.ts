@@ -4,7 +4,9 @@ import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { i18n } from '@/i18n';
 import {
+  MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY,
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
   planMobileImageLongEdgeResize,
 } from '@/session/mobileImagePreprocess';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
@@ -129,7 +131,6 @@ export function useContextSheetMediaAssets(input: {
 }
 
 const HEIC_EXT_PATTERN = /\.(heic|heif)$/i;
-const HEIC_JPEG_COMPRESS = 0.9;
 
 const ASSET_INFO_TIMEOUT_MS = 60_000;
 const ANDROID_ASSET_INFO_FALLBACK_ERROR_CODE = 'ERR_UNABLE_TO_LOAD';
@@ -171,6 +172,7 @@ async function statLocalFileSize(uri: string): Promise<number | null> {
 
 export async function resolveContextSheetMediaAssetForUpload(
   asset: ContextSheetMediaAsset,
+  options?: { original?: boolean },
 ): Promise<{ uri: string; filename: string; width?: number; height?: number; size?: number | null; optimized?: boolean }> {
   let info: MediaLibrary.AssetInfo | undefined;
   try {
@@ -192,12 +194,16 @@ export async function resolveContextSheetMediaAssetForUpload(
   if (size == null || size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
     return { filename: asset.filename, uri, width, height, size };
   }
+  const original = options?.original === true;
   const context = ImageManipulator.manipulate(uri);
-  const resize = planMobileImageLongEdgeResize(width, height);
+  const resize = original ? null : planMobileImageLongEdgeResize(width, height);
   if (resize) context.resize(resize);
   const image = await context.renderAsync();
   try {
-    const saved = await image.saveAsync({ compress: HEIC_JPEG_COMPRESS, format: SaveFormat.JPEG });
+    const saved = await image.saveAsync({
+      compress: original ? MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY : MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+      format: SaveFormat.JPEG,
+    });
     const filename = HEIC_EXT_PATTERN.test(asset.filename)
       ? asset.filename.replace(HEIC_EXT_PATTERN, '.jpg')
       : `${asset.filename}.jpg`;

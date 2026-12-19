@@ -36,17 +36,11 @@ vi.mock('@/session/pastedImageAttachment', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/session/pastedImageAttachment')>();
   return {
     ...original,
-    resolvePastedImageAsset: async (uri: string, index: number) => {
-      const classified = original.classifyPastedImageUri(uri);
-      if (classified.needsJpegConversion) {
-        return {
-          uri: await convertToJpeg(uri),
-          fileName: `pasted-image-${index + 1}.jpg`,
-          mimeType: 'image/jpeg',
-        };
-      }
-      return original.resolvePastedImageAsset(uri, index);
-    },
+    resolvePastedImageAsset: (
+      uri: string,
+      index: number,
+      deps?: Parameters<typeof original.resolvePastedImageAsset>[2],
+    ) => original.resolvePastedImageAsset(uri, index, { ...deps, convertToJpeg }),
   };
 });
 
@@ -127,8 +121,36 @@ describe('incoming Share Extension payloads', () => {
       mimeType: 'image/jpeg',
       size: 0,
       skipPreprocess: true,
+      alreadySnapshotted: true,
     });
     expect(convertToJpeg).toHaveBeenCalledWith('file:///shared/IMG_0001.HEIC');
+  });
+
+  it('honors original mode for shared PNG and HEIC images', async () => {
+    const result = selectIncomingShareUploadCandidates([
+      payload({
+        value: 'file:///shared/shot.png',
+        shareType: 'image',
+        mimeType: 'image/png',
+        contentUri: 'file:///shared/shot.png',
+        contentType: 'image',
+        contentMimeType: 'image/png',
+        originalName: 'shot.png',
+      }),
+      payload({
+        value: 'file:///shared/IMG_0002.HEIC',
+        shareType: 'image',
+        mimeType: 'image/heic',
+        contentUri: 'file:///shared/IMG_0002.HEIC',
+        contentType: 'image',
+        contentMimeType: 'image/heic',
+        originalName: 'IMG_0002.HEIC',
+      }),
+    ], { original: true });
+
+    expect(result.candidates[0]).toMatchObject({ kind: 'image', name: 'shot.png', skipPreprocess: true });
+    await result.candidates[1]!.resolve!();
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///shared/IMG_0002.HEIC', { compress: 0.95 });
   });
 
   it.each(['svg', 'psd', 'dng'])('preserves %s image exports as files instead of forcing a JPEG decoder', (extension) => {

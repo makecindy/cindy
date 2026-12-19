@@ -17,6 +17,11 @@ import {
 import { assertMobileImageSize, buildMobileImageAttachmentCandidate } from '@/session/mobileImageAttachment';
 import { preprocessMobileImageForUpload } from '@/session/mobileImagePreprocess';
 import {
+  getSendOriginalImagesPreference,
+  isSendOriginalImagesPreferenceReady,
+  loadSendOriginalImagesPreference,
+} from '@/session/originalImagePreference';
+import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
   type MobileLocalAttachmentUploadCandidate,
@@ -66,14 +71,17 @@ async function deleteLocalUris(uris: readonly string[]): Promise<void> {
   )));
 }
 
+function isPickerCacheCopy(uri: string, directory: 'DocumentPicker' | 'ImagePicker'): boolean {
+  if (!FileSystem.cacheDirectory) return false;
+  const prefix = `${FileSystem.cacheDirectory}${directory}/`;
+  if (!uri.startsWith(prefix)) return false;
+  const file = uri.slice(prefix.length);
+  return file !== '.' && file !== '..' && /^[^/\\%?#]+$/.test(file);
+}
+
 async function deletePickerCacheCopies(uris: readonly string[], directory: 'DocumentPicker' | 'ImagePicker'): Promise<void> {
   if (!FileSystem.cacheDirectory) return;
-  const prefix = `${FileSystem.cacheDirectory}${directory}/`;
-  await deleteLocalUris(uris.filter((uri) => {
-    if (!uri.startsWith(prefix)) return false;
-    const file = uri.slice(prefix.length);
-    return file !== '.' && file !== '..' && /^[^/\\%?#]+$/.test(file);
-  }));
+  await deleteLocalUris(uris.filter((uri) => isPickerCacheCopy(uri, directory)));
 }
 
 export interface UseMobileLocalAttachmentsResult {
@@ -205,7 +213,11 @@ export function useMobileLocalAttachments(
       if (candidate.kind === 'image') assertMobileImageSize(size);
       else assertMobileDocumentSize(size);
     },
-    upload: options.upload ?? ((candidate, fileUri, opts) => uploadMobileAttachmentFromFile(candidate, fileUri, { ...opts, sharedTaskId: candidate.sharedTaskId, deviceId: candidate.deviceId })),
+    upload: options.upload ?? ((candidate, fileUri, opts) => uploadMobileAttachmentFromFile(candidate, fileUri, {
+      ...opts,
+      sharedTaskId: candidate.sharedTaskId,
+      deviceId: candidate.deviceId,
+    })),
     discard: (attachment, token) => discardMobileUploadedAttachment(attachment, {
       getToken: () => token === undefined ? optionsRef.current.getAccessToken() : Promise.resolve(token),
     }),
@@ -327,6 +339,10 @@ export function useMobileLocalAttachments(
     }
   };
 
+  useEffect(() => {
+    void loadSendOriginalImagesPreference();
+  }, []);
+
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
@@ -408,8 +424,11 @@ export function useMobileLocalAttachments(
         }
       }
 
+      const sendOriginal = await loadSendOriginalImagesPreference();
+      if (!isAttachmentScopeActive()) return;
+
       if (source === 'library' && Platform.OS === 'ios') {
-        const candidates = await pickDeferredLibraryPhotos(begun.remainingSlots);
+        const candidates = await pickDeferredLibraryPhotos(begun.remainingSlots, { original: sendOriginal });
         if (candidates !== null) {
           if (!isAttachmentScopeActive()) {
             for (const candidate of candidates) candidate.onAbandoned?.();
@@ -454,12 +473,24 @@ export function useMobileLocalAttachments(
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
         .slice(0, limit)
         .map((asset, index) => {
-          if (asset.type !== 'video') return { kind: 'image', ...buildMobileImageAttachmentCandidate(asset, index) };
           const uri = asset.uri.trim();
+          const cachedInPicker = isPickerCacheCopy(uri, 'ImagePicker');
+          if (asset.type !== 'video') {
+            return {
+              kind: 'image',
+              ...buildMobileImageAttachmentCandidate(asset, index, { original: sendOriginal }),
+              ...(cachedInPicker ? { alreadySnapshotted: true } : {}),
+            };
+          }
           if (!uri) throw new Error(t('composer.upload.noFileRead'));
-          return { kind: 'file', uri,
+          return {
+            kind: 'file',
+            uri,
             name: asset.fileName?.trim() || uri.split('/').pop()?.split(/[?#]/)[0] || `video-${index + 1}`,
-            size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
+            size: asset.fileSize ?? 0,
+            mimeType: asset.mimeType || undefined,
+            ...(cachedInPicker ? { alreadySnapshotted: true } : {}),
+          };
         });
       if (candidates.length === 0 || !isAttachmentScopeActive()) return;
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
@@ -519,6 +550,7 @@ export function useMobileLocalAttachments(
         name,
         size,
         mimeType: asset.mimeType || undefined,
+        ...(isPickerCacheCopy(uri, 'DocumentPicker') ? { alreadySnapshotted: true } : {}),
       }], { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
@@ -546,6 +578,9 @@ export function useMobileLocalAttachments(
       return;
     }
     try {
+      const initialOriginal = isSendOriginalImagesPreferenceReady()
+        ? getSendOriginalImagesPreference()
+        : undefined;
       const acceptedUris = uris.slice(0, claimed.remainingSlots);
       const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
@@ -561,9 +596,18 @@ export function useMobileLocalAttachments(
           name: buildPastedImageFileName(index, classified.ext),
           size: 0,
           mimeType: mimeTypeForPastedImageExt(classified.ext),
+          ...(initialOriginal ? { skipPreprocess: true } : {}),
           resolve: async () => {
-            const resolved = await resolvePastedImageAsset(uri, index);
-            return { uri: resolved.uri, name: resolved.fileName, mimeType: resolved.mimeType };
+            const sendOriginal = initialOriginal ?? await loadSendOriginalImagesPreference();
+            const resolved = await resolvePastedImageAsset(uri, index, { original: sendOriginal });
+            const converted = resolved.uri !== uri;
+            return {
+              uri: resolved.uri,
+              name: resolved.fileName,
+              mimeType: resolved.mimeType,
+              ...(sendOriginal ? { skipPreprocess: true } : {}),
+              ...(ownsLocalFile || converted ? { alreadySnapshotted: true } : {}),
+            };
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,
         };
