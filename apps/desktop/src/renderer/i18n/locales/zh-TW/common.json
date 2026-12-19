@@ -24631,6 +24631,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自訂",
+        "roleName": "自訂角色名稱",
+        "customRoleRequired": "請輸入自訂角色名稱",
+        "identityConflict": "此欄位已在其他地方修改。放棄這項變更即可使用最新值。",
+        "saveChanges": "儲存變更",
+        "saving": "儲存中…",
+        "saved": "已儲存",
+        "saveAndContinue": "儲存並繼續",
+        "editingMember": "正在編輯 {{name}}",
+        "remainingChanges": "已儲存部分變更，請重試其餘項目。",
+        "deferred-engine": "引擎已切換，請確認權限模式後再儲存。",
+        "clearPendingMembers": "清除待新增成員",
         "contextConfirmationRequired": "新模型的上下文視窗較小。請開啟該成員的任務切換模型，本次修改已保留。",
         "runtime": "執行設定",
         "saveRuntime": "儲存執行設定",

@@ -24731,6 +24731,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Kustom",
+        "roleName": "Nama peran khusus",
+        "customRoleRequired": "Masukkan nama peran khusus",
+        "identityConflict": "Kolom ini telah diubah di tempat lain. Buang perubahan Anda untuk memakai nilai terbaru.",
+        "saveChanges": "Simpan perubahan",
+        "saving": "Menyimpan…",
+        "saved": "Tersimpan",
+        "saveAndContinue": "Simpan dan lanjutkan",
+        "editingMember": "Mengedit {{name}}",
+        "remainingChanges": "Sebagian perubahan telah disimpan. Coba lagi untuk perubahan yang tersisa.",
+        "deferred-engine": "Mesin telah berganti. Periksa mode izin sebelum menyimpan lagi.",
+        "clearPendingMembers": "Hapus anggota yang akan ditambahkan",
         "contextConfirmationRequired": "Jendela konteks model baru lebih kecil. Buka tugas anggota ini untuk mengganti model. Perubahan Anda tetap tersedia.",
         "runtime": "Konfigurasi runtime",
         "saveRuntime": "Simpan konfigurasi runtime",

@@ -24631,6 +24631,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "사용자 지정",
+        "roleName": "사용자 지정 역할 이름",
+        "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",
+        "identityConflict": "이 필드가 다른 곳에서 변경되었습니다. 편집 내용을 버리면 최신 값을 사용할 수 있습니다.",
+        "saveChanges": "변경 사항 저장",
+        "saving": "저장 중…",
+        "saved": "저장됨",
+        "saveAndContinue": "저장하고 계속",
+        "editingMember": "{{name}} 편집 중",
+        "remainingChanges": "일부 변경 사항을 저장했습니다. 나머지 항목을 다시 시도하세요.",
+        "deferred-engine": "엔진이 전환되었습니다. 권한 모드를 확인한 뒤 다시 저장하세요.",
+        "clearPendingMembers": "추가 예정 멤버 지우기",
         "contextConfirmationRequired": "새 모델의 컨텍스트 창이 더 작습니다. 이 멤버의 작업을 열어 모델을 전환하세요. 변경 사항은 유지됩니다.",
         "runtime": "실행 설정",
         "saveRuntime": "실행 설정 저장",

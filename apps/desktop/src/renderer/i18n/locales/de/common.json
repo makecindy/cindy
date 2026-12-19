@@ -24773,6 +24773,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Benutzerdefiniert",
+        "roleName": "Benutzerdefinierter Rollenname",
+        "customRoleRequired": "Gib einen eigenen Rollennamen ein",
+        "identityConflict": "Dieses Feld wurde an anderer Stelle geändert. Verwirf deine Eingabe, um den neuesten Wert zu verwenden.",
+        "saveChanges": "Änderungen speichern",
+        "saving": "Wird gespeichert…",
+        "saved": "Gespeichert",
+        "saveAndContinue": "Speichern und fortfahren",
+        "editingMember": "{{name}} wird bearbeitet",
+        "remainingChanges": "Einige Änderungen wurden gespeichert. Versuche es mit den übrigen erneut.",
+        "deferred-engine": "Die Engine wurde gewechselt. Prüfe den Berechtigungsmodus vor dem erneuten Speichern.",
+        "clearPendingMembers": "Hinzuzufügende Mitglieder entfernen",
         "contextConfirmationRequired": "Das neue Modell hat ein kleineres Kontextfenster. Öffne die Aufgabe dieses Mitglieds, um das Modell zu wechseln. Deine Änderungen bleiben erhalten.",
         "runtime": "Laufzeitkonfiguration",
         "saveRuntime": "Laufzeitkonfiguration speichern",
