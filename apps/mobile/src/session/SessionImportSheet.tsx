@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Svg, { G, Path } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleCheck, CircleX, Clock, TriangleAlert } from 'lucide-react-native';
@@ -281,6 +281,8 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   };
 
   const running = job?.status === 'running';
+  const screen = visible && scan && !job && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const describeCandidates = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const count = (s: string) => job?.items.filter(it => it.status === s).length ?? 0;
   const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
   const jobItems = job ? (running ? job.items : [...job.items].sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4))) : [];
@@ -337,7 +339,13 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
           <View style={styles.box}>
             {items.map((c, i) => {
               const on = selected.has(c.key);
-              return <Pressable key={c.key} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: c.unsupported }} accessibilityLabel={c.title}
+              const label = describeCandidates ? [
+                c.title,
+                IMPORT_SOURCE_NAMES[c.source],
+                group === 'dialogue' ? tr('dialogue') : items[0]!.groupName,
+                c.unsupported ? tr('unsupported') : c.archived ? tr('archived') : null,
+              ].filter(Boolean).join(', ') : c.title;
+              return <Pressable key={c.key} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: c.unsupported }} accessibilityLabel={label}
                 disabled={c.unsupported || !!job} onPress={() => { toggle(c.key); setConfirming(false); }} style={[styles.row, i > 0 && styles.separator]} testID={`sessionImport.row.${c.key}`}>
                 <View style={[styles.check, on && styles.checkOn, c.unsupported && styles.dim]}>{on ? <Check size={iconSize.sm} strokeWidth={iconStroke.bold} color={colors.ctaText} /> : null}</View>
                 <View style={[styles.markSlot, c.unsupported && styles.dim]}><ImportSourceMarkNative source={c.source} color={colors.textPrimary} /></View>
