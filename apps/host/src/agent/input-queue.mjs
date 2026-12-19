@@ -1095,7 +1095,18 @@ export function createInputQueue(deps) {
       }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
+    const historyExecutor = Object.freeze({
+      restoreSession(id, options, check, observer) { assertCurrent(); return executor.restoreSession(id, options, check, observer); },
+      closeRuntime(id, expected) {
+        assertCurrent();
+        if (!expected) throw new Error('History runtime close requires the original session');
+        return executor.closeRuntime(id, expected);
+      },
+      autoResumeHistory: id => executor.autoResumeHistory(id),
+      readSession: id => deps.readSession(id),
+    });
     const api = {
+      historyExecutor: () => historyExecutor,
       sessionControls(request = undefined) {
         captureSessionControlLease(writerAdmission);
         request?.assertWritable();

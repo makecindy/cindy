@@ -116,9 +116,20 @@ async function fixture(t: TestContext, mode = 'guarded') {
           state.onRead();
           return tree;
         },
-        async navigateSessionTree() {
+        navigationDispatchGuard: mode !== 'unguarded',
+        async navigateSessionTree(entry: string, options: { summarize: boolean }, guard?: () => void) {
+          if (!guard) {
+            state.sends++;
+            throw Error('unguarded dispatch');
+          }
+          assert.equal(entry, 'entry');
+          assert.equal(options.summarize, true);
+          await session.getSessionTree();
+          state.beforeDispatch();
+          guard();
           state.sends++;
-          throw Error('unguarded dispatch');
+          state.afterDispatch();
+          return { tree, messages: [], contextTokens: 3, contextWindow: 100, draftText: 'draft' };
         },
         async close() {
           state.closes++;
@@ -127,19 +138,6 @@ async function fixture(t: TestContext, mode = 'guarded') {
       } as unknown as ConstructorParameters<typeof Session>[0]['handle'],
     });
     cleanup.push(() => session.close());
-    if (mode !== 'unguarded') Object.assign(session, {
-      supportsGuardedNavigation: true,
-      async navigateSessionTreeWithGuard(entry: string, options: { summarize: boolean }, guard: () => void) {
-        assert.equal(entry, 'entry');
-        assert.equal(options.summarize, true);
-        await session.getSessionTree();
-        state.beforeDispatch();
-        guard();
-        state.sends++;
-        state.afterDispatch();
-        return { tree, messages: [], contextTokens: 3, contextWindow: 100, draftText: 'draft' };
-      },
-    });
     return session;
   };
   const original = makeSession(mode === 'remote');
@@ -157,7 +155,7 @@ async function fixture(t: TestContext, mode = 'guarded') {
     holdGeneration: () => state.epoch, isDocumentCurrent: value => state.document === value,
     async restoreHistory(id, purpose, check) {
       assert.equal(id, 'source');
-      assert.ok(purpose === 'tree' || purpose === 'preview');
+      assert.ok(purpose === 'tree' || purpose === 'preview' || purpose === 'navigate');
       await Promise.resolve();
       state.onStart();
       check();
@@ -234,13 +232,29 @@ test('reads the original Maker session tree and preserves an existing live sessi
   assert.equal(f.state.delivery(), false);
 });
 
-for (const mode of ['unguarded', 'remote', 'cold']) {
+for (const mode of ['unguarded', 'remote']) {
   test('no navigation without a local atomic dispatch capability: ' + mode, async t => {
     const f = await fixture(t, mode);
     await assert.rejects(f.navigate(), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.deepEqual([f.state.starts, f.state.reads, f.state.sends, f.visible()], [0, 0, 0, 2]);
   });
 }
+
+test('a stopped Pi task is restored once for navigation, committed once and stays running like the desktop', async t => {
+  const f = await fixture(t, 'cold');
+  f.f.raw.exec('UPDATE sessions SET cleared_at=1');
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.deepEqual([f.state.starts, f.state.sends, f.state.closes, f.visible(), f.state.deleted, f.state.notices], [1, 1, 0, 0, 1, 1]);
+  assert.equal(f.maker.getSession('source'), f.original);
+  assert.equal(f.state.delivery(), true);
+});
+
+test('a stopped task that is not Pi is refused before any restore', async t => {
+  const f = await fixture(t, 'cold');
+  f.f.raw.exec("UPDATE sessions SET agent_kind='codex'");
+  await assert.rejects(f.navigate(), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual([f.state.starts, f.state.sends, f.visible()], [0, 0, 2]);
+});
 
 const revoked = ['release', 'ledger', 'cutover', 'owner', 'generation', 'document', 'abort', 'database', 'live'];
 for (const cut of [...revoked, 'hold', 'renew', 'deleted', 'missing', 'boundary', 'worker']) {
