@@ -1340,8 +1340,8 @@ export function createInputQueue(deps) {
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
           const owned = createCompactOwnership({ read: () => deps.readSession(id), live: () => deps.getMaker()?.getSession(id) });
-          const guarded = async () => { await check(); await owned(); };
-          const deliver = beforeDelivery && (async () => { await beforeDelivery(); await owned(); });
+          const guarded = owned.before(check);
+          const deliverTo = target => beforeDelivery && owned.before(beforeDelivery, target);
           await owned();
           if (row.agentKind === 'acp') {
             const assertReply = () => {
@@ -1367,7 +1367,7 @@ export function createInputQueue(deps) {
                 restore: observer => executor.restoreSession(id, storedSessionOptions(row), guarded, observer),
                 close: session => executor.closeRuntime(id, session),
                 beforeMutation: guarded,
-                beforeDispatch: deliver ?? guarded,
+                beforeDispatch: deliverTo() ?? guarded,
                 log,
               },
             });
@@ -1381,7 +1381,7 @@ export function createInputQueue(deps) {
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
             }
-            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? deliver : undefined);
+            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? deliverTo(live) : undefined);
             await check();
             return result;
           } finally {

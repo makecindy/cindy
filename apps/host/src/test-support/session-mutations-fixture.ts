@@ -16,6 +16,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
@@ -39,7 +40,7 @@ const lifetime = 'internal:document-lifetime';
 const entries = HOST_IPC_FAMILIES['session-mutations'];
 export type Live = { capabilities: { manualCompact?: { supported: boolean } }; compactSession(instructions?: string, beforeDelivery?: () => Promise<void>): Promise<unknown> };
 
-export async function fixture(context: TestContext) {
+export async function fixture(context: TestContext, options: { productionReader?: boolean } = {}) {
   const t = lifoCleanup(context);
   const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   trace?.first.splice(0);
@@ -61,10 +62,18 @@ export async function fixture(context: TestContext) {
     },
   });
   const rows = new Map<string, Record<string, unknown>>();
+  const reads = { started: undefined as undefined | ((id: string) => void), pause: undefined as undefined | ((id: string) => Promise<void> | undefined) };
+  const productionReader = options.productionReader ? createHostSessionReader(() => false) : undefined;
+  const readSession = (id: string) => {
+    reads.started?.(id);
+    const read = (): Promise<unknown> => productionReader?.(id) ?? Promise.resolve({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: root, ...rows.get(id) });
+    const pause = reads.pause?.(id);
+    return pause ? pause.then(read) : read();
+  };
   const queue = createInputQueue({
     supportsScheduledDeviceAgent: true,
     getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, statDirectory: async () => ({ isDirectory: () => true }),
-    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: root, ...rows.get(id) }),
+    readSession,
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent: () => {}, admitLocalRoute: async () => {},
     hub: { publish() {} },
   } as never);
@@ -182,7 +191,7 @@ export async function fixture(context: TestContext) {
   const children = () => client.drizzle.select({ id: sessions.id, parent: sessions.parentSessionId, workingDir: sessions.workingDir,
     projectDir: sessions.projectDir, sdk: sessions.sdkSessionId }).from(sessions).all()
     .filter(row => row.parent !== null && row.parent !== undefined);
-  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, client, profile, root, rows };
+  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, client, profile, root, rows, reads };
 }
 
 export async function body(response: Response) {

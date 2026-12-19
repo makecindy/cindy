@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { body, compact, fixture } from '../test-support/session-mutations-fixture.js';
+import { body, compact, fixture, type Live } from '../test-support/session-mutations-fixture.js';
 
 test('a native window compacts its live task once through the Host route and admission', async t => {
   const f = await fixture(t);
@@ -135,5 +135,123 @@ for (const kind of ['pi', 'acp'] as const) for (const [owner, stored, live] of p
     assert.deepEqual(events, []);
     assert.equal(f.maker.getSession('task'), session);
     assert.deepEqual({ ...session }, before);
+  });
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const revoke = {
+  hold: (f: Fixture) => { f.queue.holdForDesktop('held'); },
+  lease: (f: Fixture) => { f.state.leaseCurrent = false; },
+  window: async (_f: Fixture, a: Awaited<ReturnType<Fixture['window']>>) => { assert.equal((await a.retire()).status, 200); },
+};
+for (const action of ['pass', 'hold', 'lease', 'window'] as const) {
+  test('Pi dispatch rechecks authority after the ownership read it waited for: ' + action, async t => {
+    const f = await fixture(t);
+    const a = await f.window(), session = await f.live('task');
+    const events: string[] = [];
+    let armed = false;
+    f.reads.pause = () => {
+      if (!armed) return undefined;
+      armed = false;
+      return (async () => { events.push('read'); if (action !== 'pass') await revoke[action](f, a); })();
+    };
+    session.compactSession = async (_instructions, beforeDelivery) => {
+      armed = true;
+      await beforeDelivery!();
+      events.push('dispatch');
+      return { noop: true };
+    };
+    const r = await body(await a.call(['task']));
+    assert.deepEqual(events, action === 'pass' ? ['read', 'dispatch'] : ['read']);
+    assert.equal(r.status === 200, action === 'pass', JSON.stringify(r));
+  });
+}
+
+for (const action of ['pass', 'hold', 'lease'] as const) {
+  test('the production session reader cannot carry a revoked authority to Pi dispatch: ' + action, async t => {
+    const f = await fixture(t, { productionReader: true });
+    const a = await f.window();
+    await f.seed('task');
+    const session = await f.live('task');
+    const events: string[] = [];
+    let armed = false;
+    f.reads.started = () => {
+      if (!armed) return;
+      armed = false;
+      events.push('read-started');
+      if (action !== 'pass') revoke[action](f);
+    };
+    session.compactSession = async (_instructions, beforeDelivery) => {
+      armed = true;
+      await beforeDelivery!();
+      events.push('dispatch');
+      return { noop: true };
+    };
+    const r = await body(await a.call(['task']));
+    assert.deepEqual(events, action === 'pass' ? ['read-started', 'dispatch'] : ['read-started']);
+    assert.equal(r.status === 200, action === 'pass', JSON.stringify(r));
+  });
+}
+
+for (const loaded of [false, true]) for (const action of ['hold', 'lease'] as const) {
+  test(`a ${action} during any ownership read leaves no later ${loaded ? 'compaction' : 'restore or compaction'}`, async t => {
+    let revoked = true;
+    for (let k = 1; revoked && k <= 24; k++) await t.test('read ' + k, async t => {
+      const f = await fixture(t);
+      const a = await f.window();
+      await f.seed('task');
+      const events: string[] = [];
+      const session = loaded ? await f.live('task') : undefined;
+      const create = f.maker.createSession.bind(f.maker);
+      f.maker.createSession = (async (opts: { id: string }) => {
+        events.push('create');
+        const created = await create(opts as never) as unknown as Live;
+        created.capabilities.manualCompact = { supported: true };
+        created.compactSession = async (_instructions, beforeDelivery) => { await beforeDelivery?.(); events.push('compact'); return { noop: true }; };
+        return created;
+      }) as never;
+      if (session) session.compactSession = async (_instructions, beforeDelivery) => { await beforeDelivery?.(); events.push('compact'); return { noop: true }; };
+      let reads = 0, entered = false;
+      f.reads.started = () => {
+        if (!entered || ++reads !== k) return;
+        events.push('revoked');
+        revoke[action](f);
+      };
+      entered = true;
+      const r = await body(await a.call(['task']));
+      revoked = events.includes('revoked');
+      const after = events.slice(events.indexOf('revoked') + 1);
+      if (revoked) {
+        assert.notEqual(r.status, 200, JSON.stringify({ events, r }));
+        assert.deepEqual(after.filter(e => e === 'create' || e === 'compact'), [], JSON.stringify(events));
+      } else {
+        assert.equal(r.status, 200, JSON.stringify({ events, r }));
+        assert.ok(k > 1);
+      }
+    });
+  });
+}
+
+for (const outcome of ['local', 'moved'] as const) {
+  test('the caller delivery guard is consumed once and only after ownership holds: ' + outcome, async t => {
+    const f = await fixture(t);
+    const session = await f.live('task');
+    let armed = false, deliveries = 0;
+    const events: string[] = [];
+    f.rows.set('task', { get agentDeviceId() { return armed && outcome === 'moved' ? 'other-device' : null; } });
+    session.compactSession = async (_instructions, beforeDelivery) => {
+      armed = true;
+      await beforeDelivery!();
+      events.push('dispatch');
+      return { noop: true };
+    };
+    const run = f.queue.compactControl('task', undefined, async () => {}, async () => { deliveries++; });
+    if (outcome === 'local') {
+      assert.deepEqual(await run, { noop: true });
+      assert.deepEqual([deliveries, events], [1, ['dispatch']]);
+    } else {
+      await assert.rejects(run, { code: 'PRECONDITION_FAILED' });
+      assert.deepEqual([deliveries, events], [0, []]);
+    }
   });
 }
