@@ -17988,7 +17988,11 @@
         "title": "É preciso preparar uma conta primeiro",
         "description": "Antes de usar {{model}}, precisamos preparar uma conta para você. Solicite com antecedência.",
         "descriptionNoLink": "Antes de usar {{model}}, precisamos preparar uma conta para você. Faça a solicitação pelo processo interno da sua organização.",
-        "dismiss": "Entendi"
+        "dismiss": "Entendi",
+        "customTitle": "Antes de usar este modelo",
+        "customHint": "É necessário fazer uma solicitação antes do uso. Clique para ver os detalhes.",
+        "provider": "Provedor: {{provider}}",
+        "destination": "Abre {{domain}}"
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

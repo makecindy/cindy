@@ -17803,7 +17803,11 @@
         "title": "Akun perlu disiapkan terlebih dahulu",
         "description": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan terlebih dahulu.",
         "descriptionNoLink": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan melalui proses internal organisasi Anda.",
-        "dismiss": "Mengerti"
+        "dismiss": "Mengerti",
+        "customTitle": "Sebelum menggunakan model ini",
+        "customHint": "Ajukan permohonan sebelum menggunakan model ini. Klik untuk melihat detail.",
+        "provider": "Penyedia: {{provider}}",
+        "destination": "Membuka {{domain}}"
       },
       "hidden": "Disembunyikan",
       "modelListAria": "Daftar model",
