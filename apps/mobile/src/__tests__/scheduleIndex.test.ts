@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
+import { HomeDeviceSyncLimiter } from '@/session/homeDeviceSync';
 import {
   clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
@@ -1115,6 +1116,110 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { now })).resolves.toBeInstanceOf(Map);
   expect(transientLoad).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('reads the index without joining limiter-queued Home work (explicit=%s)', async (explicitRefresh) => {
+  resetScheduleIndexThrottleForTesting();
+  const limiter = new HomeDeviceSyncLimiter(1);
+  let release!: () => void;
+  const blocked = limiter.run(() => new Promise<void>(resolve => { release = resolve; }), 'foreground');
+  let homeVisible = true;
+  const backgroundInvoke = vi.fn(async () => []);
+  const list = vi.fn(async () => []);
+  const listSidebarIndexRuns = vi.fn(async () => ({ runs: [] }));
+  const maker = { schedule: { list, listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+  const homeRead = loadDeviceSessionScheduleIndex('limiter-queued', backgroundInvoke as unknown as RemoteInvoke, () => homeVisible, {
+    run: task => limiter.run(task),
+  });
+  void homeRead.catch(() => undefined);
+  let visibleRead: Promise<Map<string, RemoteSessionScheduleInfo>> | undefined;
+  try {
+    homeVisible = !explicitRefresh;
+    visibleRead = loadSharedSessionScheduleIndex('limiter-queued', maker, undefined, { explicitRefresh });
+    void visibleRead.catch(() => undefined);
+    expect(list).toHaveBeenCalledTimes(1);
+    const index = await visibleRead;
+    release();
+    if (homeVisible) await expect(homeRead).resolves.toBe(index);
+    else await expect(homeRead).rejects.toThrow('consumer inactive');
+    expect(backgroundInvoke).not.toHaveBeenCalled();
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    await Promise.allSettled([blocked, homeRead, visibleRead]);
+  }
+});
+
+it('flushes coalesced refreshes and bypasses throttle TTL on explicit refresh without holding limiter slots during coalesce waits', async () => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    let runVersion = 0;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        runVersion += 1;
+        return {
+          runs: runVersion === 1
+            ? []
+            : [{ runId: `run-${runVersion}`, scheduleId: 's1', scheduleName: 'Heartbeat', sessionId: 'task-1', status: 'success', firedAt: runVersion * 1000 }],
+        };
+      }
+      throw new Error(channel);
+    });
+    let activeLimiterSlots = 0;
+    let maxLimiterSlots = 0;
+    let limiterCallCount = 0;
+    const limiterRuns = async <T,>(task: () => Promise<T>): Promise<T> => {
+      limiterCallCount += 1;
+      activeLimiterSlots += 1;
+      maxLimiterSlots = Math.max(maxLimiterSlots, activeLimiterSlots);
+      try {
+        return await task();
+      } finally {
+        activeLimiterSlots -= 1;
+      }
+    };
+
+    await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(limiterCallCount).toBe(1);
+
+    for (let i = 0; i < 8; i += 1) {
+      noteScheduleEventInIndexCache('dev-explicit', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    }
+    const pending = Array.from({ length: 8 }, () =>
+      loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns }),
+    );
+    expect(activeLimiterSlots).toBe(0);
+    expect(limiterCallCount).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const explicit = loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, {
+      run: limiterRuns, explicitRefresh: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    const settled = await Promise.all([...pending, explicit]);
+    expect(limiterCallCount).toBe(2);
+    expect(maxLimiterSlots).toBe(1);
+    expect(settled.every(index => index === settled[0])).toBe(true);
+    expect(settled[0]?.get('task-1')?.unreadRunIds).toEqual(['run-2']);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const refreshed = await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, {
+      run: limiterRuns, explicitRefresh: true,
+    });
+    expect(invoke).toHaveBeenCalledTimes(6);
+    expect(limiterCallCount).toBe(3);
+    expect(refreshed.get('task-1')?.unreadRunIds).toEqual(['run-3']);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    expect(invoke).toHaveBeenCalledTimes(6);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
 });
 
 it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
