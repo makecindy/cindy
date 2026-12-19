@@ -1,4 +1,5 @@
 import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
+import { invokeVaultWindow, type VaultConnection, type VaultWindow } from './vaultWindowCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, nativeWindowPublicKeySpki, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
@@ -113,6 +114,7 @@ interface RegionalLink {
 
 export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
+  captureVaultConnection?(): VaultConnection | undefined;
   captureTrafficWindow?: HostWindowRoles['captureTrafficWindow'];
   markCaptureTrafficRetiring?(document: CallerDocument): Promise<void>;
   awaitCaptureTrafficDocumentRetired?(documentId: string): Promise<void>;
@@ -894,6 +896,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   return {
     captureWindow: deps.windows?.capture,
+    captureVaultConnection() {
+      const generation = connectionGeneration;
+      const stream = deps.modelConnection?.();
+      const owner = { ...deps.readOwner() };
+      if (!stream || !owner.canEnterApp || !owner.dataOwnerId || !matchesHostIpcOwnerStamp(stream.owner, owner)) return;
+      return { owner, current() {
+        const active = deps.readOwner();
+        return generation === connectionGeneration && !stream.signal.aborted && deps.modelConnection?.() === stream &&
+          !deps.isOwnerBoundaryPending?.() && active.canEnterApp && matchesHostIpcOwnerStamp(active, owner);
+      } };
+    },
     captureTrafficWindow: deps.windows?.captureTrafficWindow,
     async markCaptureTrafficRetiring(document) {
       document.signal.throwIfAborted();
@@ -1206,7 +1219,8 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureTrafficWindow' | 'captureShareGrantScope'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureTrafficWindow' | 'captureShareGrantScope' | 'captureVaultConnection'>;
+  readonly vault?: () => VaultWindow | undefined;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
@@ -1346,6 +1360,10 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'safe-storage-store' || entry.channel === 'safe-storage-remove') {
+        return invokeVaultWindow(input.vault?.(), event, document, input.proxy.captureVaultConnection?.(),
+          entry.channel, args, intent => input.proxy.invoke(entry, [intent], document));
+      }
       if (entry.channel === 'cindy-files:open') {
         return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
           ticket => input.proxy.invoke(entry, [{ ticket }], document));
