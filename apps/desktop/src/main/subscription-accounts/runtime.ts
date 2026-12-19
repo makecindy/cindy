@@ -1972,6 +1972,16 @@ export function readCachedSubscriptionPoolUsage(
 
 export { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
+export function readSessionBoundSubscriptionAccountOn(sessionId: string, providerId: string): string | undefined {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return undefined;
+  const binding = readAccountBinding(`task:${sessionId}`, ref.kind);
+  if (!binding) return undefined;
+  const belongs = ref.providerId === (binding.via ?? ref.kind)
+    || accountProviderId(ref.kind, binding.accountId) === ref.providerId;
+  return belongs ? binding.accountId : undefined;
+}
+
 export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);
   const api = apiKeyPoolMember(accountId);

@@ -54,7 +54,7 @@ import {
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
-import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { createModelGroupSessionStart, type ModelGroupSessionStartPorts } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
@@ -149,6 +149,12 @@ export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   onBindingChanged?(sessionId: string): void;
   isProfileHeld(): boolean;
   profileHoldGeneration(): number;
+}
+
+export function hostModelGroupSessionStartPorts(
+  base: Omit<ModelGroupSessionStartPorts, 'readBoundAccount' | 'sourceNameFor'>,
+): ModelGroupSessionStartPorts {
+  return { ...base, readBoundAccount: () => undefined, sourceNameFor: () => undefined };
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -320,11 +326,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     routeNotePorts,
   });
 
-  const sessionStart = createModelGroupSessionStart({
+  const sessionStart = createModelGroupSessionStart(hostModelGroupSessionStartPorts({
     resolve: (request) => runtime.resolver.resolve(request),
-    commit: (decisionId) => {
+    commit: (decisionId, adopted) => {
       try {
-        runtime.resolver.commit(decisionId);
+        runtime.resolver.commit(decisionId, adopted);
       } catch (error) {
         log.warn('model group start commit failed', { error: String(error) });
       }
@@ -347,7 +353,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     locationName: () => i18n.t('bots.cloud.unknownDevice' as never) as string,
     now: () => Date.now(),
     createToken: () => randomUUID(),
-  });
+  }));
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),

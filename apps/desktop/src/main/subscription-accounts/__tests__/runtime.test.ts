@@ -427,6 +427,8 @@ import {
   readSubscriptionTaskUsage,
   readBoundSubscriptionBelowReserve,
   readSubscriptionSessionAccount,
+  readSessionBoundSubscriptionAccount,
+  readSessionBoundSubscriptionAccountOn,
   canSwitchHostedSubscriptionAccount,
   readSubscriptionPoolAccountUsages,
   runSubscriptionAccountCommand,
@@ -2912,6 +2914,22 @@ describe('duplicate subscription account profiles', () => {
     expect(readSubscriptionAccountBlocked('openai', 'duplicate', 'gpt-6')).toBe(false);
     h.tokens.mockResolvedValue({ canDispatch: () => false });
     expect((await refreshSubscriptionPool('openai', true)).accounts).toHaveLength(2);
+  });
+
+  it('limits an inherited task account to its provider while explicit readers still see it', () => {
+    const own = 'openai-sub-12345678';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.created[own] = { kind: 'openai', name: 'Own', account: 'second' };
+    h.placement['openai:second'] = own;
+    h.bindings.set('task:split', { providerId: 'openai', accountId: 'second', via: own });
+    expect(readSessionBoundSubscriptionAccountOn('split', own)).toBe('second');
+    expect(readSessionBoundSubscriptionAccountOn('split', 'openai')).toBeUndefined();
+    expect(readSessionBoundSubscriptionAccount('split', 'openai')).toBe('second');
+
+    h.bindings.set('task:base', { providerId: 'openai', accountId: 'default' });
+    expect(readSessionBoundSubscriptionAccountOn('base', 'openai')).toBe('default');
+    expect(readSessionBoundSubscriptionAccountOn('base', own)).toBeUndefined();
+    expect(readSessionBoundSubscriptionAccount('base', own)).toBe('default');
   });
 
   it('does not fold a different workspace when a concurrent refresh changes the cached identity', async () => {

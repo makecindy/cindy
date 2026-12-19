@@ -558,6 +558,17 @@ export function readSessionBoundPluginEngineAccount(
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
 }
 
+export function readSessionBoundPluginEngineAccountOn(sessionId: string, providerId: string): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return undefined;
+  const binding = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  if (!binding) return undefined;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const belongs = (binding.via ?? pluginEngineProviderId(ref.engineKey)) === providerId
+    || pluginEngineProviderId(ref.engineKey, accountSuffix(pool, binding.accountId)) === providerId;
+  return belongs ? binding.accountId : undefined;
+}
+
 export async function clearSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,

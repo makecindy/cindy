@@ -89,7 +89,7 @@ describe('maker:session:handoff (receiving computer)', () => {
         modelName: 'Destination Model', sourceName: 'Source', why: 'order', quota: null,
         route: { agentKind: 'codex', providerId: 'source', model: 'destination-model',
           effort: context?.taskEffort && context.effort === 'xhigh' ? 'max' : 'low' } }),
-      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key,
+      bind, commit: vi.fn(), readBoundAccount: () => undefined, sourceNameFor: () => undefined, writeNote: vi.fn(), t: key => key,
       locale: () => 'en', locationName: () => '', now: () => 0, createToken: () => 'prepared',
     });
     const result = await createRemoteSessionOpener(deps)(id, { permissionMode: 'ask', modelGroup: 'expert', effort: 'xhigh' }, async () => {});
