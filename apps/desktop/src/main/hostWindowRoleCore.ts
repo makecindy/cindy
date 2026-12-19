@@ -84,6 +84,13 @@ export function createHostWindowRoles(source: WindowSource) {
   };
   const targets = new WeakMap<AbortSignal, Target>();
   const captureTargets = new WeakMap<AbortSignal, CaptureTarget>();
+  const documentSignals = new Map<string, AbortSignal>();
+  const trackDocument = (id: string, signal: AbortSignal) => {
+    documentSignals.set(id, signal);
+    signal.addEventListener('abort', () => {
+      if (documentSignals.get(id) === signal) documentSignals.delete(id);
+    }, { once: true });
+  };
   let main: Target | undefined;
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
@@ -116,6 +123,7 @@ export function createHostWindowRoles(source: WindowSource) {
       main = target;
     }
     targets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       targets.delete(signal);
       if (main === target) main = undefined;
@@ -166,6 +174,7 @@ export function createHostWindowRoles(source: WindowSource) {
       revoke,
     };
     captureTargets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       captureTargets.delete(signal);
     }, { once: true });
@@ -335,6 +344,7 @@ export function createHostWindowRoles(source: WindowSource) {
       }, doc, target.role, channel, identity.privateKey);
     },
     capture, captureTrafficWindow, open, replaceMain() { main?.revoke(); },
+    documentSignal: (id: string) => documentSignals.get(id),
     ready(stream: HostWallpaperStream) {
       if (stream.signal.aborted || ready === stream) return;
       const challenge = stream.windowChallenge;
