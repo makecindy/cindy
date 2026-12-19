@@ -11,17 +11,15 @@ import type { RemoteTaskShortcut, useRemoteTaskShortcuts } from './useRemoteTask
 
 const icons = { gamepad: Gamepad2, globe: Globe, panel: PanelsTopLeft };
 
-// A refresh can unmount the button while its action is still in flight, so the
-// duplicate-click guard is kept per device and task, outside the component.
-const sending = new Set<string>();
+const sendingTasks = new Set<string>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
 const setSending = (key: string, value: boolean) => {
-  if (value) sending.add(key);
-  else sending.delete(key);
+  if (value) sendingTasks.add(key);
+  else sendingTasks.delete(key);
   listeners.forEach(listener => listener());
 };
 
@@ -32,9 +30,9 @@ export function RemoteTaskShortcutButton({ shortcuts, className }: {
   const { t } = useTranslation();
   const { items, isCurrent, refresh } = shortcuts;
   const key = JSON.stringify([items[0].deviceId, items[0].sessionId]);
-  const busy = useSyncExternalStore(subscribe, () => sending.has(key));
+  const busy = useSyncExternalStore(subscribe, () => sendingTasks.has(key));
   const open = async (item: RemoteTaskShortcut) => {
-    if (sending.has(key) || !isCurrent()) return;
+    if (sendingTasks.has(key) || !isCurrent()) return;
     setSending(key, true);
     try {
       const result = await dispatchRemoteTaskShortcut(item, isCurrent);
