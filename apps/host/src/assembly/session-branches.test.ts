@@ -103,6 +103,27 @@ for (const [where, placement] of [['another device', { agentDeviceId: 'peer-devi
     }
     assert.deepEqual([f.forks.calls, f.children().length, receipts().length, claims(f.profile), f.created.length], [0, 0, 0, 0, 0]);
   });
+
+  test('a fork completed here still reads back and replays by request after its source moves to ' + where, async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    const first = request();
+    const done = await body(await a.call([first], fork));
+    assert.equal(state(done), 'complete', JSON.stringify(done));
+    const child = (done.result as { session: { id: string } }).session.id;
+    f.client.drizzle.update(sessions).set(placement).where(eq(sessions.id, 'source')).run();
+    const status = await body(await a.call([{ ...first, action: 'status' }], fork));
+    const replay = await body(await a.call([first], fork));
+    for (const reply of [status, replay]) {
+      assert.equal(reply.status, 200, JSON.stringify(reply));
+      assert.deepEqual([state(reply), (reply.result as { session?: { id: string } }).session?.id], ['complete', child]);
+    }
+    assert.equal(state(await body(await a.call([request('status')], fork))), 'not-sent');
+    const fresh = await body(await a.call([request()], fork));
+    assert.equal(fresh.error?.code, 'UNSUPPORTED_CAPABILITY', JSON.stringify(fresh));
+    assert.deepEqual([f.forks.calls, f.children().map(row => row.id), receipts().length, claims(f.profile)], [1, [child], 1, 0]);
+  });
 }
 
 for (const reason of ['held', 'hold', 'window', 'lease', 'account'] as const) {

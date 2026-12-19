@@ -143,7 +143,9 @@ export async function openSessionHistoryForkSources(ports: Sources) {
 
   type Commands = ReturnType<typeof createSessionHistoryCommands>;
   type Request = Parameters<Commands['compact']>[2];
-  const run = async <T>(call: Call, id: string, compact: boolean, action: (commands: Commands, request: Request) => Promise<T>) => {
+  const elsewhere = (): never => throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+  const run = async <T>(call: Call, id: string, compact: boolean,
+    action: (commands: Commands, request: Request, remote: boolean) => Promise<T>) => {
     requireString(id, 'sessionId');
     const { callerDocument, assertCallerAuthorized, signal } = call;
     if (!callerDocument || !assertCallerAuthorized) throwIpcError('PERMISSION_DENIED', 'An authorized document is required');
@@ -266,14 +268,14 @@ export async function openSessionHistoryForkSources(ports: Sources) {
     });
     const operation = enqueue(id, async () => {
       try {
+        let remote = false;
         if (!compact) {
           const [source] = await snapshot.client.drizzle.select({ agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId })
             .from(sessions).where(eq(sessions.id, id)).limit(1);
           write();
-          if (source?.agentDeviceId || source?.remoteHostId)
-            throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+          remote = !!(source?.agentDeviceId || source?.remoteHostId);
         }
-        const result = await action(commands, { lease, assertOwner: checkOwner, assertReply: reply, assertHistoryWriter: write });
+        const result = await action(commands, { lease, assertOwner: checkOwner, assertReply: reply, assertHistoryWriter: write }, remote);
         reply();
         return result;
       } catch (error) {
@@ -294,11 +296,17 @@ export async function openSessionHistoryForkSources(ports: Sources) {
     },
     [MAKER_INVOKE.FORK](call: Call, input: ForkRequest) {
       const command = structuredClone(input);
-      return run(call, command.sourceSessionId, false, async (commands, request) => {
+      return run(call, command.sourceSessionId, false, async (commands, request, remote) => {
         if (command.version !== 1 || !['create', 'status'].includes(command.action))
           throwIpcError('INVALID_PARAMS', 'Invalid fork request');
         requireString(command.requestId, 'requestId');
         requireString(command.messageClientId, 'messageClientId');
+        if (remote && command.action === 'create') {
+          const known = await commands.fork({ ...command, action: 'status' }, request);
+          if (known.state === 'not-sent' || known.state === 'failed') elsewhere();
+          if (known.state === 'unknown') throwIpcError('RESULT_UNKNOWN', 'Fork outcome is unknown');
+          return known;
+        }
         if (command.action === 'create') await reconcileSettledForks();
         const receipt = await commands.fork(command, request);
         if (receipt.state === 'unknown' && command.action === 'create') throwIpcError('RESULT_UNKNOWN', 'Fork outcome is unknown');
@@ -306,14 +314,15 @@ export async function openSessionHistoryForkSources(ports: Sources) {
       });
     },
     [MAKER_INVOKE.SIDE_CHAT](call: Call, parent: string, child?: string) {
-      return run(call, parent, false, (commands, request) => {
+      return run(call, parent, false, (commands, request, remote) => {
+        if (remote) elsewhere();
         if (child !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(child))
           throwIpcError('INVALID_PARAMS', 'Invalid side chat ID');
         return commands.sideChat(parent, child, request);
       });
     },
     [MAKER_INVOKE.FORK_STRIP_ENCRYPTED]: (call: Call, id: string) =>
-      run(call, id, false, (commands, request) => commands.forkStripEncrypted(id, request)),
+      run(call, id, false, (commands, request, remote) => remote ? elsewhere() : commands.forkStripEncrypted(id, request)),
     [MAKER_INVOKE.COMPACT_SESSION]: (call: Call, id: string, instructions?: string) =>
       run(call, id, true, (commands, request) => commands.compact(id, instructions, request)),
   };
