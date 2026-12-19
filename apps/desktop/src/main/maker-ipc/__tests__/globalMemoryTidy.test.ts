@@ -509,6 +509,110 @@ describe('globalMemoryTidy', () => {
     expect(mixedCreate).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['both pool-limited', async (opts: Parameters<Maker['createSession']>[0], now: number) => {
+      throw new Error(`${limit}\nresetAtMs=${now + (opts.providerId === 'anthropic' ? 3_600_000 : 7_200_000)}`);
+    }],
+    ['demoted route fails for another reason', async (opts: Parameters<Maker['createSession']>[0], now: number) => {
+      if (opts.providerId === 'anthropic') throw new Error('unrelated startup failure');
+      throw new Error(`${limit}\nresetAtMs=${now + 7_200_000}`);
+    }],
+  ] as const)('still tries a pre-known exhausted route last when the healthy-looking one is limited (%s)', async (name, fail) => {
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const inspected = { current: claude, available: [{ route: claude }, { route: codex }] };
+    const now = Date.now();
+    const attempted: string[] = [];
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      attempted.push(`${opts.providerId}:${opts.model}`);
+      return fail(opts, now);
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: () => resolveLocalTidyRoutes(inspected, null, async (providerId) => providerId === 'openai'),
+    };
+
+    const run = executeGlobalTidyPrompt(resources, turnInput);
+    if (name === 'both pool-limited') {
+      const result = await run;
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(`resetAtMs=${now + 3_600_000}`);
+      expect(result.output).toContain('providerId=anthropic');
+    } else {
+      await expect(run).rejects.toThrow('unrelated startup failure');
+    }
+    expect(attempted).toEqual(['openai:gpt-5.4', 'anthropic:claude-sonnet-4-6']);
+    expect(resources.hide).not.toHaveBeenCalled();
+  });
+
+  const unavailable = 'No subscription account is available';
+  const tidyRoutes = [
+    { agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.4' },
+  ];
+
+  it.each([unavailable, '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account paused'])(
+    'preserves the pool limit and retry backoff if fallback has no usable account (%s)',
+    async message => {
+      const now = Date.now();
+      const rawLimit = `${limit}\nresetAtMs=${now + 3_600_000}`;
+      const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+        throw new Error(opts.providerId === 'anthropic' ? rawLimit : message);
+      });
+      const resources = { ...turnResources(createSession), resolveRoutes: async () => tidyRoutes };
+      const bot = await makeBot('bot-main', 'Mimi');
+      let clock = now;
+      const coordinator = createGlobalMemoryTidyCoordinator({
+        readOwnerRoot: () => root,
+        assertCurrent() {},
+        listLocalTeammates: async () => [bot],
+        countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 1,
+        executeTidyPrompt: input => executeGlobalTidyPrompt(resources, input),
+        globalSkillsDir,
+        now: () => clock,
+      });
+      const summary = `${rawLimit}\nproviderId=anthropic\nmodel=claude-sonnet-4-6`;
+      expect(await coordinator.run({ manual: true })).toEqual({ outcome: 'error', summary, touchedBots: [] });
+      expect(await readGlobalMemoryTidyState(root)).toMatchObject({ lastErrorAt: now, lastSummary: summary });
+      clock += TIDY_ERROR_RETRY_BACKOFF_MS - 1;
+      expect((await coordinator.run()).summary).toBe('error-backoff');
+      expect(createSession).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('preserves a first unavailable account error and checks the owner after an unavailable fallback', async () => {
+    const first = new Error(unavailable);
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(async () => { throw first; }),
+      resolveRoutes: async () => tidyRoutes,
+    }, turnInput)).rejects.toBe(first);
+    let current = true;
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(async opts => {
+        if (opts.providerId === 'anthropic') throw new Error(limit);
+        current = false;
+        throw first;
+      }),
+      resolveRoutes: async () => tidyRoutes,
+      assertCurrent() { if (!current) throw new Error('owner changed'); },
+    }, turnInput)).rejects.toThrow('owner changed');
+  });
+
+  it('can start a third route after a pool limit and a paused fallback', async () => {
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      if (opts.model === 'gpt-5.4') throw new Error(unavailable);
+      if (opts.model === 'claude-sonnet-4-6') throw new Error(limit);
+      return createCompletedSession('final');
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: async () => [...tidyRoutes, { ...tidyRoutes[0]!, model: 'claude-opus-4-6' }],
+    };
+    expect(await executeGlobalTidyPrompt(resources, turnInput)).toMatchObject({ ok: true, sessionId: 'final' });
+    expect(createSession).toHaveBeenCalledTimes(3);
+    expect(resources.hide).toHaveBeenCalledOnce();
+  });
+
   it('orders and deduplicates local built-in tidy candidates while keeping ACP/remote out and preserving preference order', async () => {
     const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
     const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };

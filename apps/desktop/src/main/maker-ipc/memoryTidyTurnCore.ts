@@ -96,7 +96,12 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
         : await maker.createSession(sessionOptions);
       break;
     } catch (error) {
-      const parsed = parseAgentErrorCode(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      const parsed = parseAgentErrorCode(message);
+      if (bestPoolLimit && (parsed?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' || message === 'No subscription account is available')) {
+        resources.assertCurrent?.();
+        continue;
+      }
       if (parsed?.code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED') throw error;
       resources.assertCurrent?.();
       const resetAtMs = parseSubscriptionResetAtMs(parsed.fallback);
