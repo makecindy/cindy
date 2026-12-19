@@ -4875,6 +4875,65 @@ describe("remote desktop controls", () => {
       );
     },
   );
+  it("keeps the open Android settings page clear of the hinge as the tablet changes posture", async () => {
+    fixture.platform = "android";
+    fixture.safe = { top: 24, bottom: 20, left: 0, right: 0 };
+    const renderPanel = (width: number, height: number, regions: WindowGeometry["regions"]) => {
+      fixture.size = { width, height };
+      const geometry: WindowGeometry = {
+        ...fixture.size, insets: fixture.safe, regularWidth: true, regularHeight: true,
+        barEdge: "none", reservedRegionsSupported: true, regions,
+      };
+      act(() => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <RemoteDesktopScreen />
+        </GeometryContext.Provider>,
+      ));
+      act(() => fixture.views["remoteDesktop.toolbarPosition"].onLayout({
+        nativeEvent: { layout: width > height ? { width: 68, height } : { width, height: 64 } },
+      }));
+    };
+    const panel = () => Object.assign({}, ...fixture.views["remoteDesktop.panelSurface"].style.flat(Infinity));
+    renderPanel(800, 620, [{ kind: "division", x: 400, y: 0, width: 32, height: 620 }]);
+    await connect();
+    await act(async () => button("operations").click());
+    await act(async () => button("security").click());
+    const scroll = host.querySelector('[data-testid="remoteDesktop.panelScroll"]');
+    expect(scroll).not.toBeNull();
+    expect.soft(panel()).toMatchObject({ maxWidth: 300, right: 0 });
+    renderPanel(800, 620, [{ kind: "division", x: 540, y: 0, width: 32, height: 620 }]);
+    expect.soft(panel()).toMatchObject({ maxWidth: 360, right: 192 });
+    renderPanel(800, 620, [{ kind: "division", x: 430, y: 0, width: 0, height: 620 }]);
+    expect.soft(panel()).toMatchObject({ maxWidth: 302, right: 0 });
+    renderPanel(800, 620, [{ kind: "division", x: 0, y: 340, width: 800, height: 30 }]);
+    expect.soft(panel()).toMatchObject({ top: 370, bottom: 20 });
+    renderPanel(700, 900, [{ kind: "division", x: 330, y: 0, width: 40, height: 900 }]);
+    expect.soft(panel()).toMatchObject({ left: 370, right: 0 });
+    renderPanel(700, 900, [{ kind: "division", x: 0, y: 690, width: 700, height: 30 }]);
+    expect.soft(panel()).toMatchObject({ maxHeight: 666, bottom: 146 });
+    renderPanel(700, 900, [{ kind: "division", x: 0, y: 420, width: 700, height: 40 }]);
+    expect.soft(panel()).toMatchObject({ maxHeight: 356, bottom: 20 });
+    expect(host.querySelector('[data-testid="remoteDesktop.panelScroll"]')).toBe(scroll);
+    renderPanel(700, 900, []);
+    expect(panel().maxHeight).toBeUndefined();
+    expect(panel().bottom).toBe(0);
+    await act(async () => button("back").click());
+    expect(button("security")).not.toBeNull();
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+  });
+
+  it("keeps ordinary Android phone settings in the half-height bottom panel", async () => {
+    fixture.platform = "android";
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    await act(async () => button("operations").click());
+    const panel = Object.assign({}, ...fixture.views["remoteDesktop.panelSurface"].style.flat(Infinity));
+    expect(panel).toMatchObject({ left: 0, right: 0, bottom: 0, height: "50%" });
+    expect(panel.maxHeight).toBeUndefined();
+    expect(panel.maxWidth).toBeUndefined();
+  });
+
   it.each(["light", "dark"])(
     "keeps panel geometry and controls stable across pages and loading in %s",
     async (theme) => {
