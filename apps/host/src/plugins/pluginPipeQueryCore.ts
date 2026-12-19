@@ -91,6 +91,15 @@ export interface HostPluginPipeTargetsPorts {
 }
 
 export interface HostPluginPipeTasksPorts {
+  canDispatch?(): boolean;
+  dispatch?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'send' | 'cancel' }>,
+    check: () => void): Promise<PluginTaskRun>;
+  canCreate?(): boolean;
+  create?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'create' }>,
+    check: () => void,
+  ): Promise<PluginTaskView>;
   list(
     pluginId: string,
     after: string | undefined,
@@ -98,6 +107,11 @@ export interface HostPluginPipeTasksPorts {
     assertAuthorized: () => void,
   ): Promise<{ items: PluginTaskView[]; nextCursor: string | null }>;
   get(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<PluginTaskView>;
+  requestWriteAccess?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'requestWriteAccess' }>,
+    assertWritable: () => void,
+  ): Promise<{ granted: false } | { granted: true; task: PluginTaskView }>;
   getRun(pluginId: string, runId: string, assertAuthorized: () => void): Promise<PluginTaskRun>;
   listRuns(
     pluginId: string,
@@ -131,6 +145,7 @@ export interface HostPluginPipeQueryPorts {
 }
 
 export interface HostPluginPipeQueries {
+  flushTaskWrites?(id?: string): Promise<unknown> | undefined;
   handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): unknown;
   handleObserveRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
@@ -543,21 +558,27 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       if (!ctx.canWrite()) {
         throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task write authority is unavailable');
       }
-      if (!declaresHidden()) {
+      if ((payload.kind === 'setHidden' || (payload.kind === 'create' && payload.hidden)) && !declaresHidden()) {
         throw new PluginTaskError('PERMISSION_DENIED', 'Background tasks require agent.hiddenTasks in ghost.json');
       }
     };
     if (payload.kind === 'capabilities') {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
+      const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
+      const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
       return {
         ok: true,
         data: {
           version: 1,
           experimental: true,
-          operations: HOST_PLUGIN_TASK_OPERATIONS,
+          operations: [
+            ...HOST_PLUGIN_TASK_OPERATIONS,
+            ...(canCreate ? ['create' as const] : []),
+            ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
+          ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
-          exactRoute: false,
+          exactRoute: canCreate,
           remoteRoutes: false,
           pluginDefaultModel: false,
           sourceCallContext: false,
@@ -588,6 +609,11 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         case 'list':
           data = await ports.tasks.list(id, payload.after, payload.limit, assertAuthorized);
           break;
+        case 'requestWriteAccess':
+          assertWritable();
+          if (!ports.tasks.requestWriteAccess) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.requestWriteAccess(id, payload, assertWritable);
+          break;
         case 'get':
           data = await ports.tasks.get(id, payload.taskId, assertAuthorized);
           break;
@@ -602,6 +628,17 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         case 'readMessages':
           if (payload.lane !== undefined) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable');
           data = await ports.tasks.readMessages(id, payload, assertAuthorized);
+          break;
+        case 'create':
+          assertWritable();
+          if (!ports.tasks.create) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task creation is unavailable');
+          data = await ports.tasks.create(id, payload, assertWritable);
+          break;
+        case 'send':
+        case 'cancel':
+          assertWritable();
+          if (!ports.tasks.dispatch) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task execution is unavailable');
+          data = await ports.tasks.dispatch(id, payload, assertWritable);
           break;
         case 'setHidden':
           assertWritable();
@@ -619,6 +656,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       const record = error as { name?: unknown; code?: unknown; message?: unknown; retryable?: unknown } | null;
       if (record && record.name === 'PluginTaskError' && typeof record.code === 'string' && typeof record.message === 'string') {
         return structuredFailure(record.code, record.message, record.retryable === true);
+      }
+      if (payload.kind === 'requestWriteAccess') {
+        return structuredFailure('PERMISSION_DENIED', 'Task write permission was not confirmed');
       }
       return structuredFailure('HOST_NOT_READY', 'Task operation could not be confirmed; reuse the same request key', true);
     }

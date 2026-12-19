@@ -14,6 +14,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -388,16 +389,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+    callerSignal.throwIfAborted();
+    const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
     if (original && old) {
-      requireOriginalLease(old, signal);
+      requireOriginalLease(old, callerSignal);
       if (old.isCaptureTraffic || old.instance !== instance || old.stream !== stream || !matchesHostIpcOwnerStamp(old.owner, owner))
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
-    if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+    if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -1437,6 +1440,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'maker:provider:import:file' || entry.channel === 'maker:provider:import:confirm') {
         return invokeProviderImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'ghosts:card:action') {
+        return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));

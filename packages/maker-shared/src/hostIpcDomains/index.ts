@@ -8,6 +8,7 @@ export { families as im } from './im.js';
 export { families as localAgent } from './local-agent.js';
 export { families as modelsSsh } from './models-ssh.js';
 export { families as pluginOperations } from './plugin-operations.js';
+export { families as pluginTaskRecovery } from './plugin-task-recovery.js';
 export { families as plugins } from './plugins.js';
 export { families as privacyConsent } from './privacy-consent.js';
 export { families as providerDirectory } from './provider-directory.js';
