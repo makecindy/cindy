@@ -21542,6 +21542,7 @@
         "compactFailed": "No se pudo compactar",
         "compactResumeFirst": "Envía un mensaje para reanudar esta tarea antes de compactar su contexto.",
         "compactNothing": "Aún no hay nada que compactar",
+        "compactNothingAfterLargeRequest": "No hay nada que compactar. La última solicitud era demasiado grande y podría incluir imágenes anteriores. Inicia una tarea nueva y pega solo un resumen en texto.",
         "sessionBranches": "Ramas de la tarea",
         "copySessionLink": "Copiar enlace de la tarea",
         "mutedByProject": "Del proyecto"

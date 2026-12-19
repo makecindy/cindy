@@ -340,6 +340,7 @@ import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { isPiRequestSizeError } from './manualCompactFeedback';
 import {
   createSessionScopedRequestGuard,
   type SessionScopedRequestGuard,
@@ -5771,9 +5772,18 @@ function CCAgentSessionContent({
       if (channelNow === 'compact-session') {
         const maker = makerApiForSticky(sourceSessionId);
         try {
+          const requestTooLarge = isPiRequestSizeError(
+            sourceSession.agentKind,
+            makerChatStore.getSnapshot(sourceSessionId),
+          );
           const result = await maker.compactSession(sourceSessionId);
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
-          if (result?.noop) {
+          if (result?.noop && requestTooLarge) {
+            toast.info(t('ccAgent.sidebar.sessionMenu.compactNothingAfterLargeRequest'), {
+              duration: 8000,
+              pauseOnHover: true,
+            });
+          } else if (result?.noop) {
             toast.info(t('ccAgent.sidebar.sessionMenu.compactNothing'));
           } else if (result) {
             toast.success(t('ccAgent.sidebar.sessionMenu.compactSuccess'));
