@@ -10,12 +10,28 @@ import { lightColors } from '@/theme/tokens';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 
 const layoutView = vi.hoisted(() => vi.fn());
+const annotation = vi.hoisted(() => ({
+  os: 'android',
+  screen: { width: 1200, height: 800 },
+  window: { width: 1000, height: 760 },
+  image: vi.fn(),
+  content: vi.fn(),
+  mark: vi.fn(),
+  gestures: {} as Record<string, (event: any) => void>,
+}));
 vi.mock('react-native', () => ({
   View: ({ children, style, onLayout }: any) => {
-    if (onLayout) layoutView(Object.assign({}, ...[style].flat(Infinity)), onLayout);
+    const flat = Object.assign({}, ...[style].flat(Infinity));
+    if (onLayout) layoutView(flat, onLayout);
+    if (flat.transform?.[0]?.translateX !== undefined) annotation.content(flat);
     return <div>{children}</div>;
   },
-  Pressable: ({ children, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{children}</button>,
+  Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) =>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>,
+  Image: (props: any) => { annotation.image(props); return null; },
+  Platform: { get OS() { return annotation.os; } },
+  Dimensions: { get: (kind: string) => kind === 'screen' ? annotation.screen : annotation.window },
+  useWindowDimensions: () => annotation.window,
   Switch: () => null,
   StyleSheet: { create: (styles: unknown) => styles },
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
@@ -30,15 +46,34 @@ vi.mock('@/components/AppText', () => ({
     <input aria-label={accessibilityLabel} value={value} onChange={event => onChangeText(event.target.value)} />,
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play', 'Plus', 'X', 'Maximize2', 'ExternalLink', 'ChevronDown'].map(name => [name, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play', 'Plus', 'X', 'Maximize2', 'ExternalLink', 'ChevronDown', 'ArrowUpRight', 'Crosshair', 'Hand', 'Maximize', 'Minus', 'MousePointer2', 'Pencil', 'Redo2', 'Square', 'Trash2', 'Undo2'].map(name => [name, () => null])));
 vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ usesNativePullDownMenu: () => false, NativePullDownMenu: ({ children }: any) => children }));
-vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
+vi.mock('react-native-svg', () => ({
+  ...Object.fromEntries(['Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Text'].map(name => [name, () => null])),
+  default: ({ children }: any) => children,
+  Circle: (props: any) => { annotation.mark(props); return null; },
+}));
+vi.mock('react-native-gesture-handler', () => ({
+  GestureDetector: ({ children }: any) => children,
+  Gesture: { Pan: () => {
+    const builder = Object.fromEntries(['runOnJS', 'minDistance', 'enabled', 'onBegin', 'onUpdate', 'onFinalize'].map(
+      name => [name, (callback: any) => {
+        if (name.startsWith('on')) annotation.gestures[name] = callback;
+        return builder;
+      }],
+    ));
+    return builder;
+  } },
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'mobile-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: {} }),
-  useThemedStyles: () => ({ text: {}, heading: {}, caption: {}, iconTitle: {}, statValue: {}, buttonText: {}, input: {} }),
+  useThemedStyles: (make: any) => {
+    const styles = make({});
+    return styles.stage ? styles : { text: {}, heading: {}, caption: {}, iconTitle: {}, statValue: {}, buttonText: {}, input: {} };
+  },
   spacing: {}, radius: {}, textStyles: {}, fontWeight: {}, iconSize: {}, iconStroke: {},
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -264,4 +299,64 @@ it('keeps each repeated item available inside row and grid layouts', async () =>
   expect(container.textContent).toContain('Laptop');
   expect(container.textContent).toContain('Chairs');
   expect(container.textContent).not.toContain('calculationUnavailable');
+});
+
+it.each([
+  ['Android tablet', 'android', 800, true],
+  ['Android phone', 'android', 412, false],
+  ['iOS tablet', 'ios', 800, false],
+])('keeps the annotated image in view after a split resize only on %s', async (_label, os, screenHeight, scalesWithStage) => {
+  annotation.os = os;
+  annotation.screen = { width: 1200, height: screenHeight };
+  annotation.window = { width: 1000, height: 760 };
+  annotation.image.mockClear();
+  annotation.content.mockClear();
+  annotation.mark.mockClear();
+  layoutView.mockClear();
+  const source = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'annotation', kind: 'annotate', props: {
+    src: 'synthetic-picture.png', tools: ['point'],
+  } });
+  const renderAnnotation = () => root.render(<RichAnswer source={source} stateKey="tablet-annotation"
+    complete renderMarkdown={text => text} resolveImageUrl={() => 'data:image/png;base64,AA=='} />);
+  await import('@/session/RichAnnotate');
+  await act(async () => renderAnnotation());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  const image = () => annotation.image.mock.lastCall![0];
+  const stage = () => layoutView.mock.calls.findLast(([style]) => style.overflow === 'hidden' && style.alignItems === 'center')!;
+  const resize = async (width: number) => act(async () => stage()[1]({ nativeEvent: { layout: { width } } }));
+  const press = (name: string) => act(async () =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="message.richAnswer.annotate.${name}"]`)!.click());
+  const offset = () => annotation.content.mock.lastCall![0].transform as [{ translateX: number }, { translateY: number }];
+  const imageLeft = (stageWidth: number) => (stageWidth - image().style.width) / 2 + offset()[0].translateX;
+  const imageTop = () => (stage()[0].height - image().style.height) / 2 + offset()[1].translateY;
+  await act(async () => image().onLoad({ nativeEvent: { source: { width: 2400, height: 1200 } } }));
+  await resize(900);
+  await press('zoomIn');
+  await press('zoomIn');
+  await press('pan');
+  await act(async () => annotation.gestures.onBegin({ x: 150, y: 160 }));
+  await act(async () => annotation.gestures.onUpdate({ x: 750, y: 240, translationX: 600, translationY: 80 }));
+  await act(async () => annotation.gestures.onFinalize({}));
+  expect(image().style.width).toBe(1800);
+  expect(offset()).toEqual([{ translateX: 600 }, { translateY: 80 }]);
+  const originBefore = [(450 - imageLeft(900)) / image().style.width, (225 - imageTop()) / image().style.height];
+  annotation.window = { width: 360, height: 760 };
+  await act(async () => renderAnnotation());
+  await resize(320);
+  expect(image().style.width).toBe(640);
+  if (!scalesWithStage) {
+    expect(offset()).toEqual([{ translateX: 600 }, { translateY: 80 }]);
+    return;
+  }
+  expect(imageLeft(320)).toBeLessThan(320);
+  expect((160 - imageLeft(320)) / image().style.width).toBeCloseTo(originBefore[0]);
+  expect((80 - imageTop()) / image().style.height).toBeCloseTo(originBefore[1]);
+  await press('point');
+  await act(async () => annotation.gestures.onBegin({ x: 160, y: 80 }));
+  await act(async () => annotation.gestures.onFinalize({}));
+  expect(annotation.mark.mock.lastCall![0].cx / 2400).toBeCloseTo(originBefore[0], 3);
+  expect(annotation.mark.mock.lastCall![0].cy / 1200).toBeCloseTo(originBefore[1], 3);
+  await press('fit');
+  expect(offset()).toEqual([{ translateX: 0 }, { translateY: 0 }]);
+  expect(image().style.width).toBe(320);
 });
