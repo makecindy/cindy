@@ -67,6 +67,7 @@ import {
   isSpeechModel,
   realtimeReferenceModels,
   SPEECH_API_PRESETS,
+  speechModelRetirementNoticeKey,
   speechReferenceModels,
   speechSetupTarget,
   withSpeechApiPresets,
@@ -2269,7 +2270,16 @@ export function AddProviderWizard({
                     <InfoLine text={t('settings.providers.wizard.fetchFailed')} />
                   )}
                   {(speechTarget || speechPicks.length > 0) && <SpeechModelChoices
-                    choices={speechPicks.map(([id, value]) => ({ id, ...value, reference: value.speechReference, manual: value.manualSpeech }))}
+                    choices={speechPicks.map(([id, value]) => {
+                      const noticeKey = speechModelRetirementNoticeKey(id, speechTarget?.service);
+                      return {
+                        id,
+                        ...value,
+                        reference: value.speechReference,
+                        manual: value.manualSpeech,
+                        ...(noticeKey ? { notice: t(noticeKey) } : {}),
+                      };
+                    })}
                     onToggle={togglePick}
                     onAdd={id => {
                       const agent = speechTarget?.agent ?? speechPicks[0]?.[1].agents[0];

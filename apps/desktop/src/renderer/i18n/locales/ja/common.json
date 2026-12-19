@@ -5548,7 +5548,8 @@
         "fetchFailed": "モデル一覧を取得できません。参考モデルを選んで追加できます。",
         "saveFailed": "モデルを追加できませんでした。このページを開き直して再試行してください。",
         "manualSource": "手動追加",
-        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。"
+        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。",
+        "openAiSpeechRetirementNotice": "OpenAI は 2027-01-06 にこのモデルを終了する予定です。推奨代替モデルの gpt-realtime-2.1-mini は Realtime API が必要で、/v1/audio/speech には対応していません。"
       },
       "detection": {
         "keyRequired": "API キーを入力して続けてください。",

@@ -5687,7 +5687,8 @@
         "fetchFailed": "O catálogo de modelos está indisponível. Você ainda pode adicionar modelos de referência.",
         "saveFailed": "Não foi possível adicionar os modelos. Reabra esta página e tente novamente.",
         "manualSource": "Manual",
-        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor."
+        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor.",
+        "openAiSpeechRetirementNotice": "A OpenAI planeja descontinuar este modelo em 2027-01-06. O substituto sugerido, gpt-realtime-2.1-mini, requer a API Realtime e não funciona com /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Insira sua chave de API para continuar.",
