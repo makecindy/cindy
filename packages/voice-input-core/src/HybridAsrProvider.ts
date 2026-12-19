@@ -233,7 +233,6 @@ export class HybridAsrProvider implements AsrProvider {
       await localFlush;
       if (token !== this.runToken || this.stopped) return;
     }
-    // A local final that arrived during this stop counts even if its flush later timed out or errored.
     const localConfirmedAtStop = this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
 
     const cloudText = this.cloudLatest?.text.trim();
@@ -520,8 +519,6 @@ function transcriptContent(text: string): string {
   return text.replace(/[\s\p{P}]/gu, '');
 }
 
-// An unfinished cloud partial may equal the local text (only the sentence ending is missing); a stable cloud
-// result is confirmed, so only a strictly shorter one counts as behind.
 function cloudBehindLocal(cloud: TranscriptEvent | null, local: TranscriptEvent | null): boolean {
   return cloud?.type === 'partial' ? isTranscriptPrefixOrEqual(cloud, local) : isTranscriptPrefix(cloud, local);
 }

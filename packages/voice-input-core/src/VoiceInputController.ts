@@ -329,8 +329,6 @@ export class VoiceInputController {
     if (interrupted()) return;
     const text = normalizeSubmittedText(stable || this.latestTranscript);
     const source = stable ? 'stable' : this.latestTranscriptSource;
-    // A short-sentence prefetch may have been skipped at stop time because later partials changed the
-    // live text; if the flushed final text still matches it, reuse that finished request.
     if (!skipRefinement && text && optimisticRefinement?.text !== text && this.pauseRefinement?.text === text) {
       optimisticRefinement = this.pauseRefinement;
     }
