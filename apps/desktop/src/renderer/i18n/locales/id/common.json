@@ -21011,6 +21011,8 @@
       "filterSummaryActive": "{{count}} aktif",
       "filterReset": "Atur ulang filter",
       "displayHeading": "Tampilan",
+      "projectSessionLimitHeading": "Jumlah tugas per proyek",
+      "projectSessionLimitDescription": "Tugas yang sedang dibuka serta tugas yang aktif dalam 24 jam terakhir, sedang berjalan, atau perlu ditangani tetap ditampilkan.",
       "taskInfoHeading": "Info tugas",
       "taskInfoSummaryNone": "Tidak ada",
       "taskInfoSummarySeparator": ", ",

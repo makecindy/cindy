@@ -221,6 +221,43 @@ describe('sidebar display settings menu', () => {
     expect(screen.getAllByRole('menu')).toHaveLength(2);
   });
 
+  it('preserves a saved non-preset count, synchronizes changes and restores the default without an override', async () => {
+    const key = 'sidebar.collapse.projectSessionLimit';
+    localStorage.setItem(key, '8');
+    const view = render(<Preview filter={makeFilter()} />);
+    try {
+      await openSubmenu(/^显示/);
+      const submenu = await openSubmenu(/^项目任务显示条数/);
+      const checked = () => within(submenu).getByRole('menuitemradio', { checked: true }).textContent;
+      expect(checked()).toBe('8');
+      expect(within(submenu).getAllByRole('menuitemradio').map((row) => row.textContent))
+        .toEqual(['2', '5', '8', '10', '20']);
+
+      act(() => {
+        localStorage.setItem(key, '10');
+        window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
+      });
+      expect(checked()).toBe('10');
+      fireEvent.click(within(submenu).getByRole('menuitemradio', { name: '5' }));
+      expect(checked()).toBe('5');
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      view.unmount();
+      localStorage.removeItem(key);
+    }
+  });
+
+  it('only offers the project row-count choice in the project-grouped task list', async () => {
+    const view = render(<Preview filter={makeFilter({ groupBy: 'flat' })} />);
+    const display = await openSubmenu(/^显示/);
+    const projectLimit = () => within(display).queryByRole('menuitem', { name: /^项目任务显示条数/ });
+    expect(projectLimit()).toBeNull();
+    view.rerender(<Preview filter={makeFilter()} />);
+    expect(projectLimit()).not.toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: '收件箱' }));
+    expect(projectLimit()).toBeNull();
+  });
+
   it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
     const setGroupPlugin = vi.fn();
     const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
