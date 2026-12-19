@@ -2251,10 +2251,11 @@ export function ProviderConnectionDialog({
   const detectionKeyMissing = detectionAuthFailed && !f.apiKey.trim();
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
+  const awaitingPresetChoice = detection?.signature === detectionSignature && (detection.pending || detection.preset);
   const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
     selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
     !draft?.config.runtimes['claude-code'] &&
-    !(detection?.signature === detectionSignature && (detection.pending || detection.preset))
+    (!awaitingPresetChoice || name.trim().length > 0)
     ? fieldId('pi-only-hint')
     : undefined;
   const storedModelFetchSummary = modelFetchSummary[activeTab];
