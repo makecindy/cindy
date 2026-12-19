@@ -1,5 +1,10 @@
 {
   "platforms": ["apple", "android"],
   "apple": { "modules": ["CindyHistoryStorageModule"] },
-  "android": { "modules": ["app.cindy.historystorage.CindyHistoryStorageModule"] }
+  "android": {
+    "modules": [
+      "app.cindy.historystorage.CindyHistoryStorageModule",
+      "app.cindy.historystorage.CindyHistoryPressureModule"
+    ]
+  }
 }

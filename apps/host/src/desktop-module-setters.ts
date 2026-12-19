@@ -201,6 +201,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/model-groups/store.ts#setModelGroupSourceCatalog': { status: 'internal', reason: 'Called by model-groups/runtimeCore.ts publishCatalog whenever the Host refreshes local provider views' },
   'apps/desktop/src/main/ownerContext.ts#configureOwnerContext': { status: 'bound', where: 'apps/host/src/agent/claude-auth.mjs' },
   'apps/desktop/src/main/peer-inbox/peerInboxTurn.ts#bindPeerInboxTurnOutcome': { status: 'bound', where: 'apps/host/src/main.ts', reason: 'main.ts passes it to createHostPeerInbox, whose shared holder settles each guest turn back to the sender.' },
+  'apps/desktop/src/main/performance-trace/measure.ts#setTraceOperationObserver': { status: 'not-applicable', reason: 'Only the desktop trace controller observes local operations. The Host runs shared skill and history operations with the observer unset.' },
   'apps/desktop/src/main/plugin-market/servicePorts.ts#installDesktopMarketFactory': { status: 'not-applicable', reason: 'Host supplies scoped market ports in marketServiceOwner.ts and does not install the Desktop factory.' },
   'apps/desktop/src/main/process-monitor/agent-scan.ts#registerPiUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/process-monitor/agent-scan.ts#registerUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
