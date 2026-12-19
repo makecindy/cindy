@@ -15,7 +15,6 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
-import { readPluginEngineBinding, writePluginEngineBindings } from './store.js';
 import {
   acquirePluginEngineAccount,
   concretePluginQuotaModel,
@@ -149,13 +148,6 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
-          if (!routedAccountId && options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
-            try {
-              await writePluginEngineBindings(ref.engineKey, keys, 'default', ref.providerId);
-            } catch (error) {
-              throw new AgentStartupStoppedError(error);
-            }
-          }
           const tried = new Set<string>();
           let lastFailure: unknown;
           for (;;) {

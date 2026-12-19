@@ -1117,6 +1117,7 @@ export async function acquirePluginEngineAccount(
   const { engineKey } = ref;
   const bindings = keys.map(key => readPluginEngineBinding(engineKey, key)).filter(Boolean);
   let binding = bindings[0];
+  let inferredDefault = false;
   if (routedAccountId) {
     const nativeKey = options.resuming && keys.find(key => key.startsWith('native:'));
     if (nativeKey && (readPluginEngineBinding(engineKey, nativeKey)?.accountId ?? 'default') !== routedAccountId)
@@ -1124,6 +1125,9 @@ export async function acquirePluginEngineAccount(
     binding = undefined;
   } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
     throw new Error('The task subscription account changed');
+  } else if (!binding && options.resuming && keys.some(key => key.startsWith('native:'))) {
+    inferredDefault = true;
+    binding = { accountId: 'default', via: providerId };
   }
   const pool = effectivePluginEnginePool(engineKey);
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
@@ -1388,7 +1392,7 @@ export async function acquirePluginEngineAccount(
     },
     async bind(ids, via = providerId) {
       assertCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via);
+      await writePluginEngineBindings(engineKey, ids, inferredDefault ? { inferredAccountId: selected } : selected, via);
       assertCurrent();
     },
     reserveForTask(taskId) {

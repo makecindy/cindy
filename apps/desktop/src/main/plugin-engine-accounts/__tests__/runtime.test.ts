@@ -1372,6 +1372,72 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it.each(['task:orphan', 'native:old-native', 'native:resumed'])(
+    'preserves a concurrent binding on %s instead of committing an inferred default during resume',
+    async (key) => {
+      h.status.set('default', { state: 'signed-in' });
+      const close = vi.fn(async () => {});
+      const start = vi.fn(async (_options: StartSessionOptions) => {
+        if (key === 'task:orphan') {
+          expect(await bindSessionPluginEngineAccount('orphan', PROVIDER, A)).toBe(true);
+        } else {
+          await writePluginEngineBindings(ENGINE, [key], A, PROVIDER);
+        }
+        return { id: 'resumed', close };
+      });
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      await expect(agent.startSession({
+        providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+      })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(start).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      for (const id of ['task:orphan', 'native:old-native', 'native:resumed']) {
+        expect(readPluginEngineBinding(ENGINE, id)?.accountId).toBe(id === key ? A : undefined);
+      }
+    },
+  );
+
+  it('accepts the same default profile bound during an unassigned legacy resume', async () => {
+    h.status.set('default', { state: 'signed-in' });
+    const start = vi.fn(async (_options: StartSessionOptions) => {
+      expect(await bindSessionPluginEngineAccount('orphan', PROVIDER, 'default')).toBe(true);
+      return { id: 'resumed', close: vi.fn(async () => {}) };
+    });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    });
+    await handle.close();
+    for (const id of ['task:orphan', 'native:old-native', 'native:resumed']) {
+      expect(readPluginEngineBinding(ENGINE, id)?.accountId).toBe('default');
+    }
+  });
+
+  it('does not persist a guessed default account when an unbound resume is rejected', async () => {
+    h.status.set('default', { state: 'signed-in' });
+    const error = new AgentStartupStoppedError(new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE]'));
+    const start = vi.fn(async (_options: StartSessionOptions) => { throw error; });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    })).rejects.toBe(error);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.defaultProfile).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, 'task:orphan')).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:old-native')).toBeUndefined();
+  });
+
+  it('keeps an unbound resume unassigned when the original profile requires login', async () => {
+    const start = vi.fn();
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    expect(start).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:orphan')).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:old-native')).toBeUndefined();
+  });
+
   it('resumes an unbound legacy native session in the original CLI profile after adding the first account', async () => {
     h.files.clear();
     h.login.mockImplementationOnce(async (_key: string, dir: string) => {
@@ -1396,6 +1462,8 @@ describe('plugin engine account pool', () => {
       providerId: PROVIDER, sessionId: 'legacy-task', resumeSessionId: 'legacy-native', model: 'default', workingDir: '/w',
     });
     expect(resumed.id).toBe('legacy-native');
+    expect(readPluginEngineBinding(ENGINE, 'task:legacy-task')?.accountId).toBe('default');
+    expect(readPluginEngineBinding(ENGINE, 'native:legacy-native')?.accountId).toBe('default');
     expect(start.mock.calls[0]?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toMatchObject({
       id: 'plugin-engine:default', defaultProfile: true,
     });
