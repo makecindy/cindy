@@ -5630,6 +5630,15 @@ export const remoteSessionStore = {
       > expectedRemoteEpoch;
   },
 
+  captureInputProjectionCommit(sessionId: string, deviceId: string): (projection: InputProjection) => boolean {
+    const authorityEpoch = this.captureInputProjectionAuthorityEpoch(sessionId);
+    const expectedRemoteEpoch = this.captureInputProjectionRemoteEpoch(sessionId);
+    return projection => this.setInputProjectionIfCurrent(sessionId, projection, authorityEpoch, {
+      expectedRemoteEpoch,
+      expectedDeviceId: deviceId,
+    });
+  },
+
   setInputProjectionIfCurrent(
     sessionId: string,
     projection: unknown,

@@ -204,6 +204,59 @@ describe('production session recovery callbacks', () => {
     expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
   });
 
+  it.each(['enqueue', 'resume', 'before resume', 'unchanged'])('keeps the latest queue after a history answer: %s', async (push) => {
+    const sessionId = 'history-answer';
+    const deviceId = 'pc';
+    const paused = push === 'resume' || push === 'before resume';
+    const item = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, workingDir: '/task', model: 'm', createOpts: {},
+      chatMessage: { clientId, role: 'user', content: clientId },
+    });
+    const answer = item('answer');
+    const pushed = { sessionId, pendingQueue: [item('newer')] };
+    const received = { sessionId, pendingQueue: [answer], queuePaused: false };
+    const replied = deferred<void>();
+    const resume = vi.fn(async () => {
+      await replied.promise;
+      return received;
+    });
+    const enqueue = vi.fn(async () => {
+      if (push === 'before resume') {
+        remoteSessionStore.applyRemotePush(deviceId, 'maker:input:projection', { ...received, queuePaused: true }, 1);
+      }
+      if (!paused) await replied.promise;
+      return { ...received, queuePaused: paused };
+    });
+    const submit = pageCallback('handleFollowUpAskUser', {
+      sessionId, deviceId, canUseComposer: true, currentSession: { id: sessionId }, remoteSessionRunning: false,
+      inputProjection: { queuePaused: paused }, maker: { input: { enqueue, resume } }, remoteSessionStore,
+      formatAsyncQuestionSupplement: () => 'answer', formatAsyncQuestionReplyDisplay: () => 'answer',
+      bytesToHex: () => 'digest', sha256: () => [], buildQueuedTextMessage: () => answer,
+      isExecutionPausedLocks: () => false, setError: vi.fn(), formatRemoteError: String,
+    });
+    try {
+      const submitting = submit({ questions: [], answers: {} });
+      if (paused) {
+        await Promise.resolve();
+        expect(resume).toHaveBeenCalledOnce();
+      }
+      const newer = push === 'enqueue' || push === 'resume';
+      if (newer) {
+        remoteSessionStore.applyRemotePush(deviceId, 'maker:input:projection', pushed, 1);
+        expect(remoteSessionStore.getInputProjection(sessionId).pendingQueue[0]?.clientId).toBe('newer');
+      }
+      replied.resolve();
+      await expect(submitting).resolves.toBe(true);
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledTimes(paused ? 1 : 0);
+      expect(remoteSessionStore.getInputProjection(sessionId).queuePaused).toBe(false);
+      expect(remoteSessionStore.getInputProjection(sessionId).pendingQueue.map(row => row.clientId))
+        .toEqual(newer ? ['newer'] : ['answer']);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
   it.each([null, 'create-failed', 'enqueue-failed'] as const)(
     'loads existing host history after running creation transitions to %s', async status => {
       const f = fixture();
