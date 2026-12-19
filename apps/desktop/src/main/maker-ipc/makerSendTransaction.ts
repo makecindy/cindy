@@ -155,6 +155,7 @@ import {
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -338,6 +339,7 @@ export interface MakerSendTransactionSession {
   readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
+  readonly startupUserPromptRevision?: string | null;
   id: string;
   instanceId: string;
   agentKind: EngineKind;
@@ -351,6 +353,8 @@ export interface MakerSendTransactionSession {
   isTurnRunning(): boolean;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
+  hasPendingSoftRetirement?(): boolean;
+  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
 
@@ -1203,7 +1207,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId };
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId,
+      ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
+        userPrompt: sess.hostStartupPreferences.userPrompt } : {}),
+      ...(sess.hostStartupPreferences && typeof sess.hostStartupPreferences.userPrompt === 'string'
+        && createOpts.startupUserPromptRevision === undefined
+        && typeof sess.startupUserPromptRevision === 'string'
+        ? { startupUserPromptRevision: sess.startupUserPromptRevision } : {}) };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1576,6 +1586,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
         sess = undefined;
       }
+      await whenUserPromptInvalidationSettled();
+      if (createOpts && (isClosingOrClosedSession(sess) || sess?.hasPendingSoftRetirement?.())) {
+        if (isClosingOrClosedSession(sess) || await sess?.closeAfterCurrentTurn?.({ soft: true }) === 'closed') {
+          deps.log.info('send: startup prompt retired, rebuilding runtime before dispatch', { sessionId });
+          sess = undefined;
+        }
+      }
       if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
         await deps.closeSessionIfCurrent(sessionId);
         deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
@@ -1673,6 +1690,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const co = deps.buildCreateOptsWithStderr({
             ...supplied,
             ...preferences,
+            ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
+              userPrompt: sess.hostStartupPreferences.userPrompt } : {}),
+            ...(sess.hostStartupPreferences && typeof sess.hostStartupPreferences.userPrompt === 'string'
+              && supplied.startupUserPromptRevision === undefined
+              && typeof sess.startupUserPromptRevision === 'string'
+              ? { startupUserPromptRevision: sess.startupUserPromptRevision } : {}),
             id: sessionId,
             workingDir: needsCwdRefresh
               ? (liveDirNeedsRecovery ? recoveredDir : fallbackDir!)

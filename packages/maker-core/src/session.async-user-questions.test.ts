@@ -57,6 +57,22 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex' | 'acp', origin?:
 const dismissedIds = (s: Awaited<ReturnType<typeof setup>>) => s.events.filter((e) => e.type === 'interaction_dismissed')
   .map((e) => (e.data as { requestId: string }).requestId);
 
+it('defers a soft retirement until pending async questions are settled', async () => {
+  const s = await setup('pi');
+  try {
+    s.ask();
+    s.end();
+    await flush();
+    expect(await s.session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(s.handle.close).not.toHaveBeenCalled();
+    const [pending] = s.session.manageAsyncUserQuestions({ action: 'list' }).questions!;
+    s.session.manageAsyncUserQuestions({
+      action: 'withdraw', request_ids: [pending.request_id], reason: 'no longer needed',
+    });
+    await vi.waitFor(() => expect(s.handle.close).toHaveBeenCalledOnce());
+  } finally { await s.session.close(); }
+});
+
 it('steers a late channel answer into a running standalone session', async () => {
   const s = await setup('codex', { kind: 'user' });
   const onDispatching = vi.fn();

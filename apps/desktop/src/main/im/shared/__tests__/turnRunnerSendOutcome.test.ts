@@ -1965,6 +1965,39 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('applies the startup prompt retirement gate on the locked IM dispatch path', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const rebuilt = createSessionHarness(async () => ({ accepted: true }));
+    let closed = false;
+    const closeAfterCurrentTurn = vi.fn(async () => {
+      closed = true;
+      return 'closed' as const;
+    });
+    (h.session as unknown as { hasPendingSoftRetirement: () => boolean }).hasPendingSoftRetirement = () => true;
+    (h.session as unknown as { closeAfterCurrentTurn: typeof closeAfterCurrentTurn }).closeAfterCurrentTurn =
+      closeAfterCurrentTurn;
+    const maker = createMakerHarness(h.session);
+    maker.getSession.mockImplementation(() => (closed ? undefined : h.session) as Session);
+    maker.createSession.mockImplementation(async () => rebuilt.session);
+    mocks.getMaker.mockReturnValue(maker);
+    mocks.desktopSessionRows.mockResolvedValue([{
+      id: 'feishu-session', status: 'active', agentKind: 'claude-code', workingDir: '/repo', model: 'm',
+      effort: null, permissionMode: null, fastMode: false, sdkSessionId: null, remoteHostId: null, providerId: null,
+    }]);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+    try {
+      await localRunner.runAgentTurn({ botContextId: 'cli_test_bot', userId: 'ou_user',
+        userMessageId: 'soft-gate-on-locked-dispatch', text: 'send after the prompt change', attachments: [] });
+      expect(closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
+      expect(h.send).not.toHaveBeenCalled();
+      expect(rebuilt.send).toHaveBeenCalledOnce();
+    } finally {
+      localRunner.disposeAllSessions();
+    }
+  });
+
   it.each(['agent-switch', 'runtime-refresh'] as const)('preserves queued IM input across a %s close during send', async (reason) => {
     const order: string[] = [];
     const turnPermissionPolicy: TurnPermissionPolicy = {

@@ -22,6 +22,30 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main
 
 const TOKEN = 'test-token-value';
 
+test('browser personalization route rechecks the paired session before commit', async t => {
+  const webAuth = createWebAuth();
+  const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
+  let release;
+  let arrived;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { arrived = resolve; });
+  const ipcRoute = { async handle(input) {
+    assert.equal(input.channel, 'personalization:save');
+    assert.equal(input.headers['x-cindy-host-instance'], 'prompt-host');
+    assert.equal(typeof input.headers['x-cindy-ipc-contract'], 'string');
+    input.assertCallerAuthorized();
+    arrived(); await waiting;
+    try { input.assertCallerAuthorized(); return { status: 200, body: { ok: true } }; }
+    catch { return { status: 403, body: { ok: false } }; }
+  } };
+  const request = await withServer(t, { instanceId: 'prompt-host', webAuth, ipcRoute });
+  const pending = request('/api/personalization/save', { method: 'POST', headers: { cookie }, body: JSON.stringify({ owner: { dataOwnerId: 'a', ownerGeneration: 1 }, args: [] }) });
+  await entered;
+  webAuth.clear();
+  release();
+  assert.equal((await pending).status, 403);
+});
+
 test('platform socket pins Host and owner and never replays a lost operation', async t => {
   let ownerCurrent = true;
   const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner',

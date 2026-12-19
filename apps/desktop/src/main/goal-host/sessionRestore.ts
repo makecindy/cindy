@@ -7,6 +7,7 @@ import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import type { SessionLike } from './types.js';
 
 type GoalRestoreLiveSession = SessionLike;
@@ -29,14 +30,23 @@ export interface RestoreGoalSessionDeps {
   prepareOrcaStart?: (sessionId: string, opts: MakerSessionCreateOpts) => Promise<boolean>;
   markOrcaHydrated?: (sessionId: string, opts: MakerSessionCreateOpts) => void;
   wireSession?: (session: Session) => void;
+  waitUserPromptInvalidationSettled?: () => Promise<void>;
 }
 
 export async function restoreSessionForGoal(
   sessionId: string,
   deps: RestoreGoalSessionDeps,
 ): Promise<SessionLike | undefined> {
+  const retireIfStale = async (candidate: SessionLike): Promise<boolean> => {
+    if (candidate.hasStartedClosing?.()) return true;
+    if (!candidate.hasPendingSoftRetirement?.()) return false;
+    return (await candidate.closeAfterCurrentTurn?.({ soft: true })) === 'closed';
+  };
   const live = deps.maker.getSession(sessionId);
-  if (live && live.getStatus?.() !== 'error') return live;
+  if (live && live.getStatus?.() !== 'error') {
+    await (deps.waitUserPromptInvalidationSettled ?? whenUserPromptInvalidationSettled)();
+    if (!(await retireIfStale(live))) return live;
+  }
 
   const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
   if (!meta) {
@@ -47,7 +57,7 @@ export async function restoreSessionForGoal(
 
   try {
     const row = await (deps.getSessionRow ?? getSessionRowSnapshot)(sessionId);
-    const opts: MakerSessionCreateOpts = {
+    const baseOpts: MakerSessionCreateOpts = {
       id: sessionId,
       agentKind: meta.agentKind,
       workingDir: meta.workDir,
@@ -62,13 +72,20 @@ export async function restoreSessionForGoal(
       providerId: row?.providerId,
     };
 
-    await (deps.prepareOrcaStart ?? preparePersistedOrcaSessionStart)(sessionId, opts);
+    const localTask = !pluginEngine && !baseOpts.remoteHostId && !baseOpts.agentDeviceId;
     (deps.hydrateProvider ?? hydrateSessionProvider)(sessionId, row?.providerId ?? null);
-
-    const session = await deps.maker.createSession(opts);
-    (deps.markOrcaHydrated ?? markOrcaMcpHydratedIfNeeded)(session.id, opts);
-    (deps.wireSession ?? wireSessionToIpc)(session);
-    return session;
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const opts = { ...baseOpts };
+      await (deps.prepareOrcaStart ?? preparePersistedOrcaSessionStart)(sessionId, opts);
+      const session = await deps.maker.createSession(opts);
+      if (localTask && await retireIfStale(session)) continue;
+      (deps.markOrcaHydrated ?? markOrcaMcpHydratedIfNeeded)(session.id, opts);
+      (deps.wireSession ?? wireSessionToIpc)(session);
+      return session;
+    }
+    deps.warn('[goal-host] all restore attempts retired during startup', { sessionId });
+    return undefined;
   } catch (err) {
     deps.warn('[goal-host] ensureSession createSession failed', {
       sessionId,

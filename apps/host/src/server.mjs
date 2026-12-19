@@ -27,6 +27,7 @@ import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_GIT_WATCH_STREAM_HEADER, HOST_WINDOW_KEY_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, hostIpcFingerprint, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -612,8 +613,11 @@ export function createHostServer(input) {
           () => request.aborted || response.destroyed,
         ) : undefined;
         const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
+        const webPrompt = /^\/api\/personalization\/(get|migrate|save)$/.exec(url.pathname);
+        const promptMigration = (url.pathname === hostIpcPath('personalization:migrate') && isTrustedNativeClient()) || webPrompt?.[1] === 'migrate';
         const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
-          : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
+          : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
+            : promptMigration ? 6 * 16777216 + 4096 : undefined);
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;
@@ -625,10 +629,10 @@ export function createHostServer(input) {
         }
         const caller = deps.webAuth.caller?.(request.headers.cookie)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
-        if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
+        if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX) || webPrompt) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
           let channel;
-          try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          try { channel = webPrompt ? `personalization:${webPrompt[1]}` : decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
           if (body?.windowRole !== undefined || (body?.windowBinding !== undefined &&
             (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'open' || !nativeDocument()
               || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))) {
@@ -672,8 +676,12 @@ export function createHostServer(input) {
               });
             }
             const routed = await deps.ipcRoute.handle({
-              channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
+              channel, caller: documentFromUntrusted ? null : webPrompt && caller ? `local-api:${deps.instanceId}` : caller,
+              headers: webPrompt ? { ...request.headers, [HOST_INSTANCE_HEADER]: deps.instanceId,
+                [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(channel)) } : request.headers,
+              body,
               signal: controller.signal, trustedNativeClient,
+              ...(webPrompt && { assertCallerAuthorized: () => { if (!isWebAuthorized(request, deps) || ownerRequestUnavailable()) throw new Error('CALLER_REVOKED'); } }),
               ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY)
                 .requiresDocumentConnection(channel, Array.isArray(body?.args) ? body.args : undefined)) && nativeDocument() && {
                 documentStream,
@@ -817,11 +825,12 @@ export function createHostServer(input) {
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
           const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
-          const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
+          const promptEvent = event.type === 'plugin_push' && event.channel === 'personalization:changed';
+          const matchesCurrent = (promptEvent ? !!current : !!current?.dataOwnerId) && owner?.dataOwnerId === current.dataOwnerId
             && owner.ownerGeneration === current.ownerGeneration;
           const matchesSubscription = scopedWebEvent
             ? webOwnerAtSubscribe?.dataOwnerId === current?.dataOwnerId && webOwnerAtSubscribe?.ownerGeneration === current?.ownerGeneration
-            : typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+            : typeof requestedOwner === 'string' && current?.dataOwnerId === (promptEvent && requestedOwner === '' ? null : requestedOwner)
               && current?.ownerGeneration === requestedGeneration;
           if (live && versioned && matchesCurrent && !matchesSubscription && (scopedWebEvent
             || (typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)))) {
@@ -839,7 +848,7 @@ export function createHostServer(input) {
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : memberOwner ? { ...event, ownerStamp: memberOwner }
-            : !native && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+            : !native && event.channel !== 'personalization:changed' && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
               ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);

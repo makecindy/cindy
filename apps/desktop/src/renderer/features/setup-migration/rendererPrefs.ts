@@ -1,6 +1,7 @@
 import { isLocalePreference, LOCALE_STORAGE_KEY } from '../../../shared/locale';
 import { writeStoredLocale } from '@/lib/localePreference';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { ensureUserPromptReady, getUserPrompt, getUserPromptSnapshot, importPortableUserPrompt } from '@/lib/userPromptStore';
 import {
   isPortableRendererPrefKey,
   type SetupMigrationRendererPrefsItem,
@@ -26,6 +27,12 @@ export function readPortableRendererPrefs(
     const value = storage.getItem(key);
     if (value !== null && value.length <= MAX_VALUE_LENGTH) prefs[key] = value;
   }
+  if (typeof window !== 'undefined' && storage === window.localStorage && ownerId !== null) {
+    if (getUserPromptSnapshot().status !== 'ready') throw new Error('PERSONALIZATION_NOT_READY');
+    const value = getUserPrompt();
+    if (value.length <= MAX_VALUE_LENGTH) prefs[`${USER_PROMPT_KEY_PREFIX}${ownerId}`] = value;
+    else delete prefs[`${USER_PROMPT_KEY_PREFIX}${ownerId}`];
+  }
   return prefs;
 }
 
@@ -36,8 +43,15 @@ export async function applyPortableRendererPrefs(
 ): Promise<number> {
   let changed = 0;
   let language: string | undefined;
+  const ownerAtStart = getDataOwnerGeneration();
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
+    if (key.startsWith(USER_PROMPT_KEY_PREFIX) && typeof window !== 'undefined' && storage === window.localStorage) {
+      await ensureUserPromptReady();
+      if (ownerAtStart.dataOwnerId !== ownerId || !isDataOwnerGenerationCurrent(ownerAtStart)) throw new Error('PERSONALIZATION_OWNER_CHANGED');
+      if (await importPortableUserPrompt(value)) changed += 1;
+      continue;
+    }
     if (storage.getItem(key) !== null) continue;
     if (key === LOCALE_STORAGE_KEY) {
       language = value;
@@ -60,7 +74,9 @@ export function diffPortableRendererPrefs(
   let sameCount = 0;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
-    const current = storage.getItem(key);
+    const prompt = getUserPromptSnapshot();
+    const current = key.startsWith(USER_PROMPT_KEY_PREFIX) && typeof window !== 'undefined' && storage === window.localStorage && prompt.status === 'ready'
+      ? prompt.acceptsLegacy && prompt.value !== value ? null : prompt.value : storage.getItem(key);
     if (current === null) {
       applyCount += 1;
     } else if (current === value) {

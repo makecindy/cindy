@@ -160,6 +160,7 @@ export interface SessionOptions {
   logger: Logger;
   permissionMode?: PermissionMode;
   resumedFromNativeSession?: boolean;
+  startupUserPromptRevision?: string | null;
   remoteHostId?: string | null;
   agentDeviceId?: string | null;
   turnStallMs?: number;
@@ -439,6 +440,7 @@ export class Session {
   readonly remoteHostId: string | null;
   readonly agentDeviceId: string | null;
   readonly resumedFromNativeSession: boolean;
+  readonly startupUserPromptRevision: string | null;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
@@ -560,6 +562,7 @@ export class Session {
     this.remoteHostId = opts.remoteHostId ?? null;
     this.agentDeviceId = opts.agentDeviceId ?? null;
     this.resumedFromNativeSession = opts.resumedFromNativeSession === true;
+    this.startupUserPromptRevision = opts.startupUserPromptRevision ?? null;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,
@@ -845,9 +848,10 @@ export class Session {
 
   manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
     if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
-    return input.action === 'list'
-      ? { questions: this.asyncUserQuestions.list() }
-      : { results: this.asyncUserQuestions.withdraw(input.request_ids, input.reason) };
+    if (input.action === 'list') return { questions: this.asyncUserQuestions.list() };
+    const results = this.asyncUserQuestions.withdraw(input.request_ids, input.reason);
+    this.finishRetirementIfSettled();
+    return { results };
   }
 
   async send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult> {
@@ -910,6 +914,17 @@ export class Session {
         || !allowRetirementContinuation)) {
       throw createSessionUnavailableError(
         'SESSION_CLOSING', `Session ${this.id} is closing`,
+      );
+    }
+    if (
+      !allowRetirementContinuation &&
+      this.softRetirementRequested &&
+      this.startupUserPromptRevision !== null &&
+      (await this.closeAfterCurrentTurn({ soft: true })) === 'closed'
+    ) {
+      throw createSessionUnavailableError(
+        'SESSION_CLOSING',
+        `Session ${this.id} retired to apply an updated custom prompt`,
       );
     }
     if (this.terminalErrorDrainGeneration !== null) {
@@ -1551,7 +1566,22 @@ export class Session {
     return closing;
   }
 
-  async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent }): Promise<'closed' | 'deferred'> {
+  /**
+   * @preserve Retire this runtime at its product terminal boundary, without replaying work.
+   * soft 退役用于「换提示词」这类非终局退役：不置 retirementRequested（硬意图
+   * 会让 send 抛 SESSION_CLOSING、把用户锁在旧运行时外），新消息照常受理；回合
+   * 收口边界若已闲置则关闭，后台仍在跑则保留意图、由空闲回收通道兜底完成。
+   */
+  async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent; soft?: boolean }): Promise<'closed' | 'deferred'> {
+    const soft = opts?.soft === true;
+    if (soft) {
+      this.softRetirementRequested = true;
+      if (!this.canRetireAfterProbeWindow()) return 'deferred';
+      if (await this.hasLiveBackgroundWork()) return 'deferred';
+      if (!this.canRetireAfterProbeWindow()) return 'deferred';
+      await this.close();
+      return 'closed';
+    }
     this.retirementRequested = true;
     if (!this.retirementFailureEvent && opts?.failureEvent) {
       const createEvent = opts.failureEvent;
@@ -1573,6 +1603,7 @@ export class Session {
   }
 
   private retirementRequested = false;
+  private softRetirementRequested = false;
   private retirementContinuationGeneration: number | null = null;
   private retirementFailureEvent: (() => AgentEvent) | undefined;
 
@@ -1593,18 +1624,38 @@ export class Session {
       && this.terminalEventObservedGeneration !== this.turnGeneration;
   }
 
+  private canRetireAfterProbeWindow(): boolean {
+    return !this.terminationStarted && !this.hasSessionLevelBusyState()
+      && !this.hasPendingAsyncQuestions()
+      && !this.hasBackgroundOrWakeWork();
+  }
+
+  private hasPendingAsyncQuestions(): boolean {
+    return this.asyncUserQuestions.snapshot().size > 0;
+  }
+
   private finishRetirementIfSettled(): void {
     if (this.terminationStarted) return;
+    if (!this.retirementRequested && !this.softRetirementRequested) {
+      this.flushPendingMcpSyncIfSettled();
+      return;
+    }
+    if (this.hasUnsettledTurn()
+      || this.sendReservation !== null || this.hostTurnLeases.size > 0
+      || this.retirementContinuationGeneration === this.turnGeneration) return;
     if (this.retirementRequested) {
-      if (this.hasUnsettledTurn()
-        || this.sendReservation !== null || this.hostTurnLeases.size > 0
-        || this.retirementContinuationGeneration === this.turnGeneration) return;
       void this.close().catch((error) => {
         this.logger.warn('runtime retirement close failed', { error: String(error) });
       });
       return;
     }
-    this.flushPendingMcpSyncIfSettled();
+    if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
+    void this.hasLiveBackgroundWork().then((providerBusy) => {
+      if (providerBusy || !this.canRetireAfterProbeWindow()) return;
+      return this.close();
+    }).catch((error) => {
+      this.logger.warn('runtime retirement close failed', { error: String(error) });
+    });
   }
 
   private isSettledForMcpSync(): boolean {
@@ -1705,19 +1756,22 @@ export class Session {
   }
 
   private isIdleForRuntimeRecycling(): boolean {
-    if (this.status !== 'active' || this.closePromise || this.isTurnRunning() || this.hasUnsettledTurn()
+    return !this.hasSessionLevelBusyState() && !this.hasBackgroundOrWakeWork();
+  }
+
+  private hasSessionLevelBusyState(): boolean {
+    return this.status !== 'active' || this.closePromise !== null || this.isTurnRunning()
+      || this.hasUnsettledTurn()
       || this.retirementContinuationGeneration === this.turnGeneration
-      || this.hasPendingHostOperation()) {
-      return false;
-    }
+      || this.hasPendingHostOperation();
+  }
+
+  private hasBackgroundOrWakeWork(): boolean {
     try {
-      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
-        return false;
-      }
+      return this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0;
     } catch {
-      return false;
+      return true;
     }
-    return true;
   }
 
   private async performClose({ origin, ...teardown }: SessionCloseOptions, crashMessage?: string): Promise<void> {
@@ -2337,6 +2391,10 @@ export class Session {
       this.permissionModeChangesInFlight > 0 ||
       this.isHandleTurnRunning()
     );
+  }
+
+  hasPendingSoftRetirement(): boolean {
+    return this.softRetirementRequested && !this.terminationStarted;
   }
 
   hasRecyclableProjectResourceDrift(): boolean {

@@ -1419,6 +1419,21 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(openSession).not.toHaveBeenCalled();
   });
 
+  it('fenceRetired 重建一次，提示词由 Maker 启动边界读取（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const stale = makeFakeSession('sess-new');
+    (stale as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    fakeMaker.createSession.mockImplementationOnce(async () => stale as never);
+
+    const outcome = await runner.run(baseReq({}));
+
+    expect(outcome.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+    const rebuilt = fakeMaker.createSession.mock.calls[1]?.[0] as { userPrompt?: string; startupUserPromptRevision?: string };
+    expect(rebuilt.userPrompt).toBeUndefined();
+    expect(rebuilt.startupUserPromptRevision).toBeUndefined();
+  });
+
   it('createOnly keeps the durable task when userSendAt enrichment fails', async () => {
     h.touchUserSendInDb.mockRejectedValueOnce(new Error('db busy'));
     const runner = createMakerHookSessionRunner({ log });

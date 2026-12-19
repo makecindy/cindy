@@ -16,7 +16,7 @@ import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy
 import { ScriptTarget, transpileModule } from 'typescript';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
-  toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
+  consumesStartupUserPrompt, startReadsLocalStartupUserPrompt, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
@@ -212,6 +212,17 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
     isProviderShareAgentDeviceId,
+    TaskActionAuthorizationError,
+    maker: {
+      getSession: () => null,
+    },
+    whenUserPromptInvalidationSettled: async () => undefined,
+    whenColdCodexMarkerSweepSettled: async () => undefined,
+    readCodexHistoryHasProductPrompt: async () => null,
+    writeCodexHistoryHasProductPrompt: async () => undefined,
+    captureHostPersonalization: async () => {},
+    startReadsLocalStartupUserPrompt,
+    consumesStartupUserPrompt,
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -271,6 +282,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    createOwnerBoundStartupSignal: (signals: (AbortSignal | undefined)[]) => ({
+      signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), close: noop,
+    }),
+    captureHostPersonalization: async () => {},
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -304,6 +319,15 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     wireSessionToIpc: noop,
     markOrcaMcpHydratedIfNeeded: noop,
     worktreeStore: { get: noop },
+    maker: {
+      getSession: () => null,
+    },
+    whenUserPromptInvalidationSettled: async () => undefined,
+    whenColdCodexMarkerSweepSettled: async () => undefined,
+    readCodexHistoryHasProductPrompt: async () => null,
+    writeCodexHistoryHasProductPrompt: async () => undefined,
+    startReadsLocalStartupUserPrompt,
+    consumesStartupUserPrompt,
     getDbClient: () => ({ drizzle: {
       select: () => readRow,
       update: () => ({ set: (patch: { sdkSessionId: string | null }) => ({
@@ -359,7 +383,12 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     },
     ...ports,
   };
-  const load = (body: string) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
+  const load = (body: string) => {
+    const fixtureScope = new Proxy({}, { get(_target, key) {
+      throw new Error(`poolHarness fixture binding drifted from register.ts: ${String(key)}`);
+    } });
+    return new Function('fixtureScope', ...Object.keys(bindings), `with (fixtureScope) { ${body} }`)(fixtureScope, ...Object.values(bindings));
+  };
   const bootstrapSession = load(compiledBootstrap);
   const captureSharedReconnectRecovery = load(compiledCapture);
   return {

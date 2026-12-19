@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "personalization:web-save",
+  "row": "| `personalization:web-save` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

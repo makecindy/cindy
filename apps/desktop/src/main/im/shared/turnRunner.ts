@@ -237,6 +237,7 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
+import { whenUserPromptInvalidationSettled } from '../../maker-host/user-prompt-runtime-invalidation.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
 
@@ -2164,12 +2165,19 @@ export function createTurnRunner(
           userId,
           state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
         );
-      } else {
+      }
+      await whenUserPromptInvalidationSettled();
+      const softPending = state.makerSession.hasPendingSoftRetirement?.() ?? false;
+      const softIdle = softPending && !state.makerSession.isTurnRunning();
+      if (softIdle) {
+        await state.makerSession.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+      }
+      const rebuildNeeded = softIdle || (state.makerSession.hasStartedClosing?.() ?? false);
+      if (!deps.acquirePendingAgentSwitch || rebuildNeeded) {
         await refreshSessionAfterPendingAgentSwitch(
-          state,
-          rowId,
-          userId,
-          state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
+          state, rowId, userId,
+          { ...(state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : {}),
+            ...(rebuildNeeded ? { forceRefresh: true } : {}) },
         );
       }
       if (sessionStates.get(rowId) !== state) {

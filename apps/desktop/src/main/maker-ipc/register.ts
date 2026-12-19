@@ -60,6 +60,10 @@ import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
+import {
+  notifyUserPromptMutation,
+  whenUserPromptInvalidationSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
@@ -124,7 +128,7 @@ import {
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
-import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, resolveMemoryScopeKey, consumesStartupUserPrompt, startReadsLocalStartupUserPrompt, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
@@ -1185,6 +1189,7 @@ import {
   readSessionWorkingDirFromDb,
   readSessionWorkingDirRow,
   listVisibleActiveSessionDirectoryGrants,
+  writeCodexHistoryHasProductPrompt,
 } from '../maker-host/session-storage.js';
 import { createLibraryExtraDirSyncCoalescer, libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
 import {
@@ -1399,7 +1404,8 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal } from '../host-settings/startup.js';
+import { setPersonalizationChangedListener } from '../host-settings/personalization-ipc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
@@ -9267,6 +9273,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const documents = registerMakerDocuments(setProviderModelMemoryCache, broadcastNewMakerDraftChanged);
 
+  setPersonalizationChangedListener((revision) => {
+    if (isAppSessionBoundaryPending()) return;
+    const scope = captureDataOwnerBroadcastScope();
+    void notifyUserPromptMutation(maker, () => {
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(scope)) {
+        throwIpcError('OWNER_CHANGED', 'The task owner changed');
+      }
+    }, revision).catch((error) => {
+      log.warn('user prompt runtime retirement failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  });
+
   ipcMain.handle(MAKER_INVOKE.LIST_AVAILABLE_AGENTS, () => {
     return maker.listAvailableAgents();
   });
@@ -11317,9 +11337,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
-    const creationSignal = reconnect?.signal && taskCreationSignal
-      ? AbortSignal.any([reconnect.signal, taskCreationSignal])
-      : reconnect?.signal ?? taskCreationSignal;
+    const ownerBoundStartup = createOwnerBoundStartupSignal([reconnect?.signal, taskCreationSignal]);
+    const creationSignal = ownerBoundStartup.signal;
     const pinnedRun = remoteRunResume.getStore();
     const remoteRunContinuation = pinnedRun && pinnedRun.sessionId === o.id ? pinnedRun : undefined;
     if (remoteRunContinuation) nativeHistoryResume = true;
@@ -11391,12 +11410,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       });
     }
-    o.hostStartupPreferences = {
-      userPrompt: o.userPrompt,
-      makerMemoryEnabled: o.makerMemoryEnabled,
-      displayReasoning: o.displayReasoning,
-    };
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    if (!o.hostStartupPreferences) {
+      o.hostStartupPreferences = {
+        userPrompt: o.userPrompt,
+        makerMemoryEnabled: o.makerMemoryEnabled,
+        displayReasoning: o.displayReasoning,
+      };
+    }
     startTimer.lap('workdir');
     assertAccess?.();
     if (o.agentKind !== 'acp') await options.waitForAccountProviderModelsReady();
@@ -11412,22 +11432,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     await applyPersistedReviewMode(o);
     assertAccess?.();
-    if (inheritDesktopPrompt && !providerGroupStart && !modelGroupStart) {
-      await inheritDesktopOrdinaryUserPrompt(o, assertAccess);
-      o.hostStartupPreferences = { ...o.hostStartupPreferences, userPrompt: o.userPrompt };
-    }
-    const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
-    const promotedLeadBriefing = await prepareAcpRoleBriefingForStart(o, acpLeadBriefings);
-    assertAccess?.();
-    if (o.agentKind === 'acp' && o.reviewMode !== true) {
-      if (!o.deviceHosted && !o.botRuntimeProfile) {
-        o.pluginEngineTrustedCaller = true;
-      }
-    }
-    const didInjectProjectContext =
-      o.reviewMode === true ? false : await applyProjectContextInjection(o);
-    startTimer.lap('instructions');
-
     const usingFallback = !!o.id && !!o.workingDir && !o.remoteHostId &&
       workingDirectoryRecovery.isFallback(o.id, o.workingDir);
     assertAccess?.();
@@ -11464,6 +11468,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admitLocalRoute = (): Promise<void> => admitLocalSessionRoute(o);
     if (!agentOnOtherDevice && providerGroupStart?.agentKind !== 'acp') await admitLocalRoute();
     startTimer.lap('admit');
+    assertAccess?.();
+    const hosted = !!getInstanceConfig();
+    if (!o.reviewMode && (hosted || startReadsLocalStartupUserPrompt(o))
+      && consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false) {
+      assertAccess?.();
+      await captureHostPersonalization(o);
+    }
+    assertAccess?.();
+    const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
+    const promotedLeadBriefing = await prepareAcpRoleBriefingForStart(o, acpLeadBriefings);
+    assertAccess?.();
+    if (o.agentKind === 'acp' && o.reviewMode !== true) {
+      if (!o.deviceHosted && !o.botRuntimeProfile) {
+        o.pluginEngineTrustedCaller = true;
+      }
+    }
+    const didInjectProjectContext =
+      o.reviewMode === true ? false : await applyProjectContextInjection(o);
+    startTimer.lap('instructions');
+
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {
@@ -11849,6 +11873,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } finally {
       logSessionStartTiming(startTimer.finish(startOutcome));
       creationSignal?.removeEventListener('abort', closeCancelled);
+      ownerBoundStartup.close();
       if (o.id && claimedReconnectToken && getProviderGroupGuestSwitch().takeForOpen(o.id) === claimedReconnectToken) {
         getProviderGroupGuestSwitch().release(o.id);
       }
@@ -16814,6 +16839,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (live) {
+        lockStage = 'live-send-gate';
+        await whenUserPromptInvalidationSettled();
+        if (live.hasStartedClosing?.()) {
+          live = undefined;
+        } else if (
+          live.hasPendingSoftRetirement?.()
+          && (await live.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+        ) {
+          live = undefined;
+        } else {
         lockStage = 'live-send';
         try {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(live, message, clientId, {
@@ -16904,6 +16939,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             errorCode: 'INTERNAL' as const,
             message: err instanceof Error ? err.message : String(err),
           };
+        }
         }
       }
 

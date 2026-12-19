@@ -319,6 +319,7 @@ export async function openLocalAgentRuntime(
       model: input.model.model,
       effort: effort as StartSessionOptions['effort'],
       userPrompt: instructions,
+      consumesStartupUserPrompt: false,
       makerMemoryEnabled: false,
       permissionMode: localAgentPermissionMode,
       resumeSessionId: resume,

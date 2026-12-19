@@ -154,6 +154,7 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
@@ -1644,6 +1645,13 @@ export function createMakerHookSessionRunner(
           sessionProviderId = rowProviderId;
           createOpts.providerId = rowProviderId;
         }
+        if (!req.isNew) {
+          await whenUserPromptInvalidationSettled();
+          const existing = readImRuntimePorts().maker().getSession(req.sessionId);
+          if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
+            await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+          }
+        }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
               sessionProviderId = admitted.providerId;
@@ -1697,6 +1705,38 @@ export function createMakerHookSessionRunner(
         }
       }
 
+      let fenceRetired = false;
+      if (session.hasStartedClosing?.()) {
+        fenceRetired = true;
+      } else if ((session.hasPendingSoftRetirement?.() ?? false) && !session.isTurnRunning()) {
+        const retired = await session
+          .closeAfterCurrentTurn({ soft: true })
+          .catch(() => undefined);
+        fenceRetired = retired === 'closed';
+      }
+      if (fenceRetired) {
+        try {
+          session = req.isNew
+            ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
+                sessionProviderId = admitted.providerId;
+                return startSession({
+                  ...createOpts,
+                  model: admitted.model,
+                  ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
+                  ...(admitted.effort !== undefined ? { effort: admitted.effort || undefined } : {}),
+                });
+              }, assertAccount)
+            : await startSession(createOpts);
+        } catch (err) {
+          if (req.isNew && ports.getWorktree(req.sessionId)) {
+            void ports.removeWorktree(req.sessionId).catch(() => undefined);
+          }
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+        if (session.hasStartedClosing?.()) {
+          return fail(imText('imBot.text.hook.run.rebuiltButRetired'));
+        }
+      }
       if (session.agentKind !== 'acp') {
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {

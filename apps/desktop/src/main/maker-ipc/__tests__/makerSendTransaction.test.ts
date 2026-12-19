@@ -335,6 +335,77 @@ describe('local application task takeover', () => {
   });
 });
 
+describe('startup prompt soft-retirement rebuild', () => {
+  function softDeps(closeResult: 'closed' | 'deferred') {
+    const { deps, session } = createDeps();
+    const live = createSession({
+      hasPendingSoftRetirement: () => true,
+      closeAfterCurrentTurn: vi.fn(async () => closeResult),
+    });
+    deps.getSession = () => live;
+    return { deps, live, session };
+  }
+
+  it('rebuilds the runtime when the soft-retired session closes before dispatch', async () => {
+    const { deps, live } = softDeps('closed');
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'pi', workingDir: 'C:\\repo' });
+    expect(live.closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
+    expect(live.send).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds and resends when the lazily created runtime refuses to reserve a turn after a save', async () => {
+    const { deps } = createDeps();
+    const stale = createSession({
+      send: vi.fn(async () => {
+        throw Object.assign(new Error('Session session-1 retired to apply an updated custom prompt'), {
+          code: 'SESSION_CLOSING',
+        });
+      }),
+    });
+    const fresh = createSession({ instanceId: 'fresh-runtime' });
+    let creations = 0;
+    deps.getSession = vi.fn(() => undefined);
+    deps.bootstrapSession = vi.fn(async () => {
+      creations += 1;
+      return {
+        session: creations === 1 ? stale : fresh,
+        didInjectOrcaInstructions: false,
+        didInjectProjectContext: false,
+      };
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo' });
+    expect(stale.send).toHaveBeenCalledOnce();
+    expect(fresh.send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the live-send path while background work defers the retirement', async () => {
+    const { deps, live } = softDeps('deferred');
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'pi', workingDir: 'C:\\repo' });
+    expect(live.send).toHaveBeenCalledOnce();
+  });
+
+  it('rebuilds the runtime when it starts closing during the invalidation wait', async () => {
+    const { deps } = createDeps();
+    let closingChecks = 0;
+    const live = createSession({ hasStartedClosing: () => { closingChecks += 1; return closingChecks > 1; } });
+    deps.getSession = () => live;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'pi', workingDir: 'C:\\repo' });
+    expect(live.send).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the live-send path when no createOpts can rebuild the runtime', async () => {
+    const { deps, live } = softDeps('closed');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello');
+    expect(live.closeAfterCurrentTurn).not.toHaveBeenCalled();
+    expect(live.send).toHaveBeenCalledOnce();
+  });
+});
+
 describe('project resource drift recycling', () => {
   function driftDeps() {
     const { deps, session } = createDeps();
@@ -5451,13 +5522,17 @@ describe('maker SEND transaction', () => {
         session: recovered, didInjectOrcaInstructions: false, didInjectProjectContext: false,
       })),
     });
-    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue'))
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue', {
+      agentKind, workingDir: oldSession.workDir, model: 'persisted-model', resumeSessionId: 'native-history',
+      permissionMode: 'ask', planMode: true, userPrompt: 'The account prompt changed after this task started',
+    }))
       .resolves.toMatchObject({ accepted: true });
     expect(deps.closeSession).toHaveBeenCalledOnce();
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: oldSession.workDir, resumeSessionId: 'native-history',
       permissionMode: 'ask', planMode: true, userPrompt: 'Keep the caller preference',
       makerMemoryEnabled: true,
+      hostStartupPreferences: { userPrompt: 'Keep the caller preference', makerMemoryEnabled: true },
     }));
     expect(oldSession.send).not.toHaveBeenCalled();
     expect(recovered.send).toHaveBeenCalledWith(expect.stringContaining('original files remain missing'), expect.anything());
@@ -6444,6 +6519,7 @@ describe('maker SEND transaction', () => {
       workingDir: 'C:\\repo',
       model: 'gpt-5.4',
       orcaRole: 'lead',
+      userPrompt: 'The account prompt changed after this task started',
     };
 
     await expect(transaction.hydrateActiveOrcaSession('orca-session', createOpts)).resolves.toBe(true);
@@ -6452,6 +6528,7 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: 'custom prompt',
       makerMemoryEnabled: false,
+      hostStartupPreferences: { userPrompt: 'custom prompt', makerMemoryEnabled: false },
     }));
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('orca-session', 'lead');
     expect(oldSession.send).not.toHaveBeenCalled();

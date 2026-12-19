@@ -1,6 +1,6 @@
 import { setModelVisibility, resetModelVisibilities, isModelEnabled, isModelVisibilityCustomized } from '@/state/modelVisibilityPrefs';
 import { clearModelEngineOverride, getModelEngineOverride, listModelEngineOverrides, setModelEngineOverride } from '@/state/modelEnginePrefs';
-import { readUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
+import { readLegacyUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -145,18 +145,8 @@ export function AppPreferenceControl() {
         }
         let userPrompt: string | undefined;
         if (request.operation === 'user-prompt') {
-          if (request.userPrompt !== undefined) {
-            if (request.expectedUserPrompt === undefined) throw new Error('MISSING_EXPECTED_USER_PROMPT');
-            const active = () => isDataOwnerPushStampCurrent(request.ownerStamp) && Date.now() <= request.expiresAt;
-            const result = await setUserPrompt(request.userPrompt, request.expectedUserPrompt, active);
-            if (result === 'conflict') {
-              bridge.reply({ requestId: request.requestId, ok: false, code: 'CONFLICT' }); return;
-            }
-            if (!active()) throw new Error('REQUEST_EXPIRED');
-            userPrompt = request.userPrompt;
-          } else {
-            userPrompt = readUserPrompt();
-          }
+          if (request.userPrompt !== undefined) throw new Error('USER_PROMPT_WRITE_MOVED_TO_HOST');
+          userPrompt = readLegacyUserPrompt() ?? undefined;
         }
         let modelEfforts: Record<string, Record<string, string>> | undefined;
         if (request.operation === 'model-effort') {

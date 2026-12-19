@@ -39,6 +39,7 @@ export function wireSessions(ports: SessionsServices) {
     titlePrompt: ports.hostAutoTitle,
     peerInbox: ports.peerInbox,
     applySessionModelPreference: ports.applySessionModelPreference,
+    userPromptMaker: () => ports.agentGraph?.maker,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),
     waitForSessionError: (sid, cid) => ports.inputQueue.whenTurnErrorPersisted(sid, cid),

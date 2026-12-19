@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "personalization:profile-proof",
+  "row": "| `personalization:profile-proof` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

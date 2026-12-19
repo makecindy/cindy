@@ -48,6 +48,7 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
     const home = path.join(root, 'home');
     fs.mkdirSync(home, { recursive: true });
     for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, home);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(home, '.claude'));
     server = createServer((req, res) => {
       req.resume();
       req.on('end', () => {

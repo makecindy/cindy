@@ -202,6 +202,10 @@ export const personalizationDetailsSettings = defineSettings({
     fallbackTargetId: 'settings-search-target-personalization-user-prompt',
     titleKey: 'settings.personalization.subtitle',
     descriptionKey: 'settings.personalization.description',
+    keywordKeys: [
+      'settings.personalization.legacyConflictTitle',
+      'settings.personalization.legacyConflictDescription',
+    ],
     sectionKey: 'settings.personalization.title',
   },
 });
