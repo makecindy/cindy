@@ -36,6 +36,16 @@ type Generation = {
 };
 const sharing = new WeakMap<Generation['database'], (source: Generation) => Deletion | undefined>();
 
+export function registerSharedTaskDeletion(
+  database: Generation['database'],
+  project: (source: Generation) => Deletion | undefined,
+): () => void {
+  sharing.set(database, project);
+  return () => {
+    if (sharing.get(database) === project) sharing.delete(database);
+  };
+}
+
 export function captureSharedTaskDeletion(source: Generation) {
   return sharing.get(source.database)?.(source);
 }
