@@ -2550,6 +2550,7 @@ describe('idle forwarded request authorization', () => {
       }),
       bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key, locale: () => 'en',
       locationName: () => 'Local', now: () => 1, createToken: () => 'token',
+      readBoundAccount: () => undefined, sourceNameFor: () => undefined,
     });
     const dbChain = { from: () => dbChain, innerJoin: () => dbChain, where: () => dbChain, limit: async () => [parent] };
     const pinRoutedLocalSource = vi.fn();
