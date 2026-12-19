@@ -543,7 +543,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
           return { kind: 'worker-failure', timedOut: target.workerFailure === 'timeout', fallbackValue: target.value };
         }
-        if (raw === null || raw === undefined) {
+        const parsed = parseGhostHarnessUsage(raw);
+        if (!parsed) {
           target.lastAttemptAt = settledAt;
           target.workerFailure = false;
           target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
@@ -557,7 +558,6 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           }
           return { kind: 'value', value: target.value, probeResult: null };
         }
-        const parsed = parseGhostHarnessUsage(raw) ?? null;
         target.hasValue = true;
         target.value = parsed;
         target.workerFailure = false;

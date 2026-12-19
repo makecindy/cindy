@@ -346,6 +346,45 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(6);
   });
 
+  it.each([
+    { windows: [] },
+    { windows: [{ label: 'Weekly', remainingPercent: -1 }] },
+  ])('keeps account snapshots isolated and retries invalid usage after backoff ($windows)', async ({ windows }) => {
+    const root = path.resolve('/data/accounts');
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    const key = 'dsh-plugin:dsh';
+    let now = 1_000_000;
+    const quota = (remainingPercent: number) => ({ updatedAt: now, windows: [{ label: 'Weekly', remainingPercent }] });
+    const previous = quota(73);
+    const other = quota(42);
+    const read = vi.fn().mockResolvedValueOnce(previous).mockResolvedValueOnce(other);
+    const write = vi.fn(async () => {});
+    const { registry } = setup(
+      [ghost()],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] } }] },
+      'en',
+      { now: () => now, accountRoot: () => root, readUsage: read, usagePersistence: { read: async () => null, write } },
+    );
+    expect(await registry.readUsage(key, first)).toEqual(previous);
+    expect(await registry.readUsage(key, second)).toEqual(other);
+    now += 20_000;
+    const onProbeResult = vi.fn();
+    read.mockResolvedValueOnce({ updatedAt: now, windows });
+    expect(await registry.readUsage(key, first, { force: true, onProbeResult })).toEqual(previous);
+    expect(onProbeResult).toHaveBeenCalledExactlyOnceWith(null, now);
+    expect(write).toHaveBeenCalledTimes(2);
+    now += 299_999;
+    expect(await registry.readUsage(key, first)).toEqual(previous);
+    expect(read).toHaveBeenCalledTimes(3);
+    now++;
+    const recovered = quota(0);
+    read.mockResolvedValueOnce(recovered);
+    expect(await registry.readUsage(key, first)).toEqual(recovered);
+    expect(await registry.readUsage(key, second)).toEqual(other);
+    expect(read.mock.calls.map(call => call[2])).toEqual([first, second, first, first]);
+  });
+
   it('preserves last snapshot and backs off 5m when a plugin usage probe transiently returns null', async () => {
     let now = 1_000_000;
     const good = { updatedAt: now, windows: [{ label: 'Gemini · 5h', remainingPercent: 95 }] };
