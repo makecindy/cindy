@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
+import RecapInvitation from '../RecapInvitation';
 import { recapSeason, recapThemes } from '../recapThemes';
 
 const state = vi.hoisted(() => ({
@@ -118,6 +119,23 @@ it('picks the prior year in early January and respects the local season boundari
   expect(recapSeason(new Date(2027, 0, 8))).toBeNull();
   expect(recapSeason(new Date(2027, 11, 31))).toBe(2027);
 });
+
+it('reopens a one-day recap at the start after closing its final chapter', async () => {
+  state.detailed = true;
+  render(<RecapInvitation owner="one-day" year={2027} remember={vi.fn()} hide={vi.fn()} />);
+  const open = () => fireEvent.click(screen.getByText('usageHistory.recap.invite2027'));
+  open();
+  await waitForPreview();
+  const last = screen.getByLabelText('3 · usageHistory.recap.oneDay');
+  fireEvent.click(last);
+  expect(last.getAttribute('aria-current')).toBe('step');
+  fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  open();
+  await waitForPreview();
+  expect(screen.getByLabelText('1 · usageHistory.recap.oneDay').getAttribute('aria-current')).toBe('step');
+});
+
 it('opens the invited year even after a January session, and remembers opening for that owner', async () => {
   state.now = new Date(2027, 0, 2).getTime();
   const view = render(<YearRecapGift owner="alpha" />);

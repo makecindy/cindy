@@ -192,23 +192,25 @@ export function YearRecapButton({
                 />
               }
             >
-              <RecapStudio
-                key={current.year}
-                exporting={setBusy}
-                focused={focused}
-                setFocused={setFocused}
-                data={current}
-                source={[
-                  deviceKind === 'remote'
-                    ? t('usageHistory.recap.remote')
-                    : t('usageHistory.device.' + deviceKind),
-                  current.first.replaceAll('-', '.') + ' – ' + current.through.slice(5).replace('-', '.'),
-                  t('usageHistory.recap.includesCache'),
-                  snapshot?.partial ? t('usageHistory.recap.partial') : '',
-                ]
-                  .filter(Boolean)
-                  .join('   /   ')}
-              />
+              {snapshot && (
+                <RecapStudio
+                  key={current.year}
+                  exporting={setBusy}
+                  focused={focused}
+                  setFocused={setFocused}
+                  data={current}
+                  source={[
+                    deviceKind === 'remote'
+                      ? t('usageHistory.recap.remote')
+                      : t('usageHistory.device.' + deviceKind),
+                    current.first.replaceAll('-', '.') + ' – ' + current.through.slice(5).replace('-', '.'),
+                    t('usageHistory.recap.includesCache'),
+                    snapshot.partial ? t('usageHistory.recap.partial') : '',
+                  ]
+                    .filter(Boolean)
+                    .join('   /   ')}
+                />
+              )}
             </Suspense>
           </Dialog.Content>
         </Dialog.Overlay>
