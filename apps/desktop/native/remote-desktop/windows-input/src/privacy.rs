@@ -177,23 +177,135 @@ mod coverage {
             .then_some(value != 0)
     }
 
-    unsafe fn unobstructed(hwnd: HWND, bounds: &RECT) -> bool {
-        let mut above = hwnd;
+    const SHADOW_EXSTYLE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WindowClass {
+        Dialog,
+        Tooltip,
+        Shadow,
+        Other,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct WindowMeta {
+        hwnd: usize,
+        pid: u32,
+        root: usize,
+        owner: usize,
+        root_owner: usize,
+        is_child: bool,
+        ex_style: u32,
+        class: WindowClass,
+    }
+
+    fn eq_ascii_ignore_case(units: &[u16], ascii: &[u8]) -> bool {
+        units.len() == ascii.len() && units.iter().zip(ascii).all(|(&u, &b)| {
+            u <= 0x7f && (u as u8).eq_ignore_ascii_case(&b)
+        })
+    }
+
+    fn classify_class_name(units: &[u16]) -> WindowClass {
+        if eq_ascii_ignore_case(units, b"#32770") {
+            WindowClass::Dialog
+        } else if eq_ascii_ignore_case(units, b"tooltips_class32") {
+            WindowClass::Tooltip
+        } else if eq_ascii_ignore_case(units, b"SysShadow") {
+            WindowClass::Shadow
+        } else {
+            WindowClass::Other
+        }
+    }
+
+    unsafe fn read_window_meta(hwnd: HWND) -> Option<WindowMeta> {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let mut buf = [0u16; 32];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        let class = if len > 0 && (len as usize) < buf.len() - 1 {
+            classify_class_name(&buf[..len as usize])
+        } else {
+            WindowClass::Other
+        };
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        Some(WindowMeta {
+            hwnd: hwnd as usize,
+            pid,
+            root: GetAncestor(hwnd, GA_ROOT) as usize,
+            owner: GetWindow(hwnd, GW_OWNER) as usize,
+            root_owner: GetAncestor(hwnd, GA_ROOTOWNER) as usize,
+            is_child: style & WS_CHILD != 0,
+            ex_style,
+            class,
+        })
+    }
+
+    unsafe fn unobstructed(
+        masks: &Masks,
+        hwnd: HWND,
+        bounds: &RECT,
+        confirming: bool,
+        allowed_dialog: &mut Option<usize>,
+    ) -> bool {
+        let mut above = GetTopWindow(null_mut());
+        let mut saw_tooltip = false;
         for _ in 0..256 {
-            above = GetWindow(above, GW_HWNDPREV);
-            if above.is_null() { return true; }
-            if IsWindowVisible(above) == 0 || IsIconic(above) != 0 { continue; }
-            let mut rect = mem::zeroed();
-            if GetWindowRect(above, &mut rect) == 0 { return false; }
-            let mut overlap = mem::zeroed();
-            if IntersectRect(&mut overlap, bounds, &rect) != 0 && cloaked(above) != Some(true) {
-                return false;
+            if above.is_null() { return false; }
+            if above == hwnd { return true; }
+            if IsWindowVisible(above) != 0 && IsIconic(above) == 0 {
+                let mut rect = mem::zeroed();
+                if GetWindowRect(above, &mut rect) == 0 { return false; }
+                let mut overlap = mem::zeroed();
+                let uncloaked = cloaked(above) != Some(true);
+                if IntersectRect(&mut overlap, bounds, &rect) != 0 && uncloaked {
+                    if !confirming { return false; }
+                    let Some(meta) = read_window_meta(above) else { return false; };
+                    let owner_meta = if meta.class == WindowClass::Tooltip && meta.owner != 0 {
+                        let owner_hwnd = meta.owner as HWND;
+                        if IsWindowVisible(owner_hwnd) != 0 && IsIconic(owner_hwnd) == 0 {
+                            read_window_meta(owner_hwnd)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if !masks.allows_overlay(confirming, allowed_dialog, &mut saw_tooltip, meta, owner_meta) {
+                        return false;
+                    }
+                } else if confirming && uncloaked {
+                    let is_valid_tooltip = read_window_meta(above).is_some_and(|meta| {
+                        meta.class == WindowClass::Tooltip &&
+                            meta.owner != 0 && {
+                                let owner_hwnd = meta.owner as HWND;
+                                let owner_meta = if IsWindowVisible(owner_hwnd) != 0 && IsIconic(owner_hwnd) == 0 {
+                                    read_window_meta(owner_hwnd)
+                                } else {
+                                    None
+                                };
+                                masks.allows_overlay(confirming, allowed_dialog, &mut saw_tooltip, meta, owner_meta)
+                            }
+                    });
+                    if !is_valid_tooltip {
+                        saw_tooltip = false;
+                    }
+                }
             }
+            above = GetWindow(above, GW_HWNDNEXT);
         }
         false
     }
 
-    unsafe fn inspect(hwnd: HWND, pid: u32) -> Option<Bounds> {
+    unsafe fn inspect(
+        masks: &Masks,
+        hwnd: HWND,
+        confirming: bool,
+        allowed_dialog: &mut Option<usize>,
+    ) -> Option<Bounds> {
+        let pid = masks.pid;
         let mut owner = 0;
         let mut affinity = WDA_NONE;
         let mut rect: RECT = mem::zeroed();
@@ -222,7 +334,7 @@ mod coverage {
                 return None;
             }
         }
-        if !unobstructed(hwnd, &rect) || IsWindow(hwnd) == 0 ||
+        if !unobstructed(masks, hwnd, &rect, confirming, allowed_dialog) || IsWindow(hwnd) == 0 ||
             GetWindowThreadProcessId(hwnd, &mut owner) == 0 || owner != pid {
             return None;
         }
@@ -244,6 +356,69 @@ mod coverage {
             Some(Self { pid, handles })
         }
 
+        fn is_confirm_dialog(&self, win: WindowMeta) -> bool {
+            win.hwnd != 0 &&
+                win.pid == self.pid &&
+                win.root == win.hwnd &&
+                !win.is_child &&
+                win.class == WindowClass::Dialog &&
+                win.owner != 0 &&
+                win.root_owner == win.owner &&
+                !self.handles.contains(&win.hwnd) &&
+                self.handles.contains(&win.owner)
+        }
+
+        fn allows_overlay(
+            &self,
+            confirming: bool,
+            allowed_dialog: &mut Option<usize>,
+            saw_tooltip: &mut bool,
+            win: WindowMeta,
+            owner_meta: Option<WindowMeta>,
+        ) -> bool {
+            if !confirming {
+                *saw_tooltip = false;
+                return false;
+            }
+            if self.is_confirm_dialog(win) {
+                *saw_tooltip = false;
+                return match *allowed_dialog {
+                    None => {
+                        *allowed_dialog = Some(win.hwnd);
+                        true
+                    }
+                    Some(existing) => existing == win.hwnd,
+                };
+            }
+            if win.hwnd != 0 && win.pid == self.pid && win.root == win.hwnd && !win.is_child {
+                if win.class == WindowClass::Tooltip {
+                    let Some(dialog) = owner_meta else {
+                        *saw_tooltip = false;
+                        return false;
+                    };
+                    if dialog.hwnd == win.owner && self.is_confirm_dialog(dialog) {
+                        let matched = match *allowed_dialog {
+                            None => {
+                                *allowed_dialog = Some(dialog.hwnd);
+                                true
+                            }
+                            Some(existing) => existing == dialog.hwnd,
+                        };
+                        *saw_tooltip = matched;
+                        return matched;
+                    }
+                } else if win.class == WindowClass::Shadow &&
+                    *saw_tooltip &&
+                    win.owner == 0 &&
+                    win.ex_style & SHADOW_EXSTYLE == SHADOW_EXSTYLE {
+                    *saw_tooltip = false;
+                    return true;
+                }
+            }
+            *saw_tooltip = false;
+            false
+        }
+
         fn matches(&self, mut screens: Vec<Bounds>, mut read: impl FnMut(usize, u32) -> Option<Bounds>) -> bool {
             if screens.is_empty() || screens.len() != self.handles.len() { return false; }
             for id in &self.handles {
@@ -254,12 +429,14 @@ mod coverage {
             screens.is_empty()
         }
 
-        pub fn valid(&self, initial: bool) -> bool {
+        pub fn valid(&self, initial: bool, allow_confirm_dialog: bool) -> bool {
+            let confirming = !initial && allow_confirm_dialog;
             let usable = || crate::desktop::user_desktop_active() && crate::desktop::locked() == Some(false);
             unsafe {
                 if !usable() || (initial && DwmFlush() != 0) { return false; }
                 let Some(screens) = displays() else { return false; };
-                self.matches(screens.clone(), |id, pid| inspect(id as HWND, pid)) &&
+                let mut allowed_dialog = None;
+                self.matches(screens.clone(), |id, _| inspect(self, id as HWND, confirming, &mut allowed_dialog)) &&
                     displays().as_ref() == Some(&screens) && usable()
             }
         }
@@ -268,6 +445,19 @@ mod coverage {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn meta(hwnd: usize, pid: u32, owner: usize, class: WindowClass) -> WindowMeta {
+            WindowMeta {
+                hwnd,
+                pid,
+                root: hwnd,
+                owner,
+                root_owner: if owner == 0 { hwnd } else { owner },
+                is_child: false,
+                ex_style: 0,
+                class,
+            }
+        }
 
         #[test]
         fn requires_distinct_windows_covering_every_physical_monitor() {
@@ -290,7 +480,89 @@ mod coverage {
                 assert!(Masks::parse(line.as_bytes()).is_none());
             }
         }
+
+        #[test]
+        fn classifies_dialog_tooltip_and_shadow_classes() {
+            let encode = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+            assert_eq!(classify_class_name(&encode("#32770")), WindowClass::Dialog);
+            assert_eq!(classify_class_name(&encode("tooltips_class32")), WindowClass::Tooltip);
+            assert_eq!(classify_class_name(&encode("Tooltips_Class32")), WindowClass::Tooltip);
+            assert_eq!(classify_class_name(&encode("SysShadow")), WindowClass::Shadow);
+            assert_eq!(classify_class_name(&encode("sysshadow")), WindowClass::Shadow);
+            assert_eq!(classify_class_name(&encode("Chrome_WidgetWin_1")), WindowClass::Other);
+            assert_eq!(classify_class_name(&encode("")), WindowClass::Other);
+        }
+
+        #[test]
+        fn allows_only_single_mask_owned_confirm_dialog_and_its_tooltip_during_confirm() {
+            let masks = Masks::parse(b"cover 19 7,8\n").unwrap();
+            let dialog = meta(99, 19, 7, WindowClass::Dialog);
+            let mut allowed_dialog = None;
+            let mut saw_tooltip = false;
+            assert!(!masks.allows_overlay(false, &mut allowed_dialog, &mut saw_tooltip, dialog, None));
+            assert_eq!(allowed_dialog, None);
+
+            assert!(masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, dialog, None));
+            assert_eq!(allowed_dialog, Some(99));
+            assert!(masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, dialog, None));
+
+            let second_dialog = meta(100, 19, 8, WindowClass::Dialog);
+            assert!(!masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, second_dialog, None));
+
+            let tooltip = WindowMeta {
+                root_owner: 7,
+                ..meta(101, 19, 99, WindowClass::Tooltip)
+            };
+            assert!(masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, tooltip, Some(dialog)));
+            assert!(saw_tooltip);
+
+            let shadow = WindowMeta {
+                ex_style: SHADOW_EXSTYLE,
+                ..meta(102, 19, 0, WindowClass::Shadow)
+            };
+            assert!(masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, shadow, None));
+            assert!(!saw_tooltip);
+            assert!(!masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, shadow, None));
+
+            let mut fresh_dialog = None;
+            let mut fresh_tooltip = false;
+            assert!(masks.allows_overlay(true, &mut fresh_dialog, &mut fresh_tooltip, tooltip, Some(dialog)));
+            assert_eq!(fresh_dialog, Some(99));
+            assert!(masks.allows_overlay(true, &mut fresh_dialog, &mut fresh_tooltip, dialog, None));
+        }
+
+        #[test]
+        fn rejects_spoofed_same_pid_or_unowned_overlays_during_confirm() {
+            let masks = Masks::parse(b"cover 19 7,8\n").unwrap();
+            let dialog = meta(99, 19, 7, WindowClass::Dialog);
+            let cases = [
+                meta(99, 20, 7, WindowClass::Dialog),
+                meta(99, 19, 0, WindowClass::Dialog),
+                meta(99, 19, 500, WindowClass::Dialog),
+                meta(99, 19, 7, WindowClass::Other),
+                meta(99, 19, 0, WindowClass::Other),
+                meta(7, 19, 8, WindowClass::Dialog),
+                WindowMeta { root: 7, ..dialog },
+                WindowMeta { is_child: true, ..dialog },
+                WindowMeta { root_owner: 500, ..dialog },
+            ];
+            for case in cases {
+                let mut allowed_dialog = None;
+                let mut saw_tooltip = false;
+                assert!(!masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, case, None));
+            }
+            let mut allowed_dialog = None;
+            let mut saw_tooltip = false;
+            let orphan_tooltip = meta(101, 19, 99, WindowClass::Tooltip);
+            assert!(!masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, orphan_tooltip, None));
+            let foreign_dialog = meta(99, 20, 7, WindowClass::Dialog);
+            assert!(!masks.allows_overlay(true, &mut allowed_dialog, &mut saw_tooltip, orphan_tooltip, Some(foreign_dialog)));
+        }
     }
+}
+
+fn should_restore_foreground(has_masks: bool, ex_style: u32) -> bool {
+    !has_masks || ex_style & WS_EX_TOPMOST == 0
 }
 
 pub fn run(away: bool) {
@@ -359,12 +631,13 @@ pub fn run(away: bool) {
                 match message.wParam {
                     5 if !away => {
                         let Ok(next) = receive_masks.try_recv() else { break; };
-                        if masks.is_some() || !next.valid(true) { break; }
+                        if masks.is_some() || !next.valid(true, false) { break; }
                         masks = Some(next);
                         status("covered");
                     }
                     0 if masks.is_some() => {
-                        if !masks.as_ref().is_some_and(|value| value.valid(false)) { break; }
+                        let confirming = GATE.with(|gate| gate.borrow().phase == 2);
+                        if !masks.as_ref().is_some_and(|value| value.valid(false, confirming)) { break; }
                         status("guarded");
                     }
                     3 if away => {
@@ -383,7 +656,11 @@ pub fn run(away: bool) {
                     }
                     2 => {
                         if !previous_window.is_null() {
-                            SetForegroundWindow(previous_window);
+                            let ex_style = GetWindowLongW(previous_window, GWL_EXSTYLE) as u32;
+                            if should_restore_foreground(masks.is_some(), ex_style) {
+                                SetForegroundWindow(previous_window);
+                            }
+                            previous_window = std::ptr::null_mut();
                         }
                         GATE.with(|gate| gate.borrow_mut().phase = 0);
                         status("ready");
@@ -392,7 +669,8 @@ pub fn run(away: bool) {
                 }
                 io::stdout().flush().ok();
             } else if message.message == WM_TIMER {
-                if masks.as_ref().is_some_and(|value| !value.valid(false)) { break; }
+                let confirming = GATE.with(|gate| gate.borrow().phase == 2);
+                if masks.as_ref().is_some_and(|value| !value.valid(false, confirming)) { break; }
                 if away && crate::desktop::locked() == Some(true) {
                     status("locked");
                     break;
@@ -427,7 +705,8 @@ pub fn run(away: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::Gate;
+    use super::{should_restore_foreground, Gate};
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
     #[test]
     fn injected_input_passes_until_dialog_and_held_local_key_cannot_confirm() {
         let mut gate = Gate::default();
@@ -441,6 +720,13 @@ mod tests {
         assert_eq!(gate.consume(true, Some(13), true, false), (false, false));
         gate.phase = 0;
         assert_eq!(gate.consume(false, Some(13), true, false), (false, false));
+    }
+
+    #[test]
+    fn restores_foreground_only_when_not_topmost_under_masks() {
+        assert!(should_restore_foreground(false, WS_EX_TOPMOST));
+        assert!(should_restore_foreground(true, 0));
+        assert!(!should_restore_foreground(true, WS_EX_TOPMOST));
     }
 }
 

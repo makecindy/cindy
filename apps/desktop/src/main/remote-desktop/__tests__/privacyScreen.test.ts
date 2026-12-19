@@ -1362,3 +1362,75 @@ it('does not abort a settled confirmation dialog when disconnect tears down the 
   expect(f.masks.active).toBe(false);
   expect(observedSignal.aborted).toBe(false);
 });
+
+it('keeps Windows multi-monitor masks non-click-through during exit confirmation, skips app.focus, and restores opacity on cancel', async () => {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  vi.mocked(release).mockReturnValue('10.0.22631');
+  try {
+    state.displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ];
+    let resolveConfirm!: (value: { response: number }) => void;
+    state.confirm.mockImplementationOnce(
+      () => new Promise<{ response: number }>((resolve) => { resolveConfirm = resolve; }),
+    );
+    const { app } = await import('electron');
+    vi.mocked(app.focus).mockClear();
+    const f = fixture();
+    const failed = vi.fn();
+    let local = () => {};
+    const monitor = {
+      confirm: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      verifyCoverage: vi.fn(async () => true),
+    };
+    const masks = new PrivacyScreen(
+      f.excluded,
+      f.stopped,
+      async () => f.resume,
+      async (onLocal) => {
+        local = onLocal;
+        return monitor;
+      },
+      { failed },
+    );
+
+    await masks.set(true, () => true);
+    const [primary, secondary] = state.windows;
+    primary.setOpacity.mockClear();
+    secondary.setOpacity.mockClear();
+
+    local();
+    await settle();
+
+    expect(monitor.confirm).toHaveBeenCalledOnce();
+    expect(app.focus).not.toHaveBeenCalled();
+    expect(primary.focus).toHaveBeenCalledOnce();
+    expect(primary.setFocusable).toHaveBeenLastCalledWith(true);
+    expect(secondary.setFocusable).not.toHaveBeenCalledWith(true);
+    expect(primary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+    expect(secondary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+    expect(state.confirm).toHaveBeenCalledWith(primary, expect.any(Object));
+
+    resolveConfirm({ response: 0 });
+    await settle();
+
+    expect(primary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+    expect(secondary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+    expect(primary.setOpacity).toHaveBeenCalledWith(1);
+    expect(secondary.setOpacity).toHaveBeenCalledWith(1);
+    expect(primary.setFocusable).toHaveBeenLastCalledWith(false);
+    expect(f.resume).toHaveBeenCalledOnce();
+    expect(monitor.resume).toHaveBeenCalledOnce();
+    expect(failed).not.toHaveBeenCalled();
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(masks.active).toBe(true);
+    masks.stop();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    vi.mocked(release).mockReturnValue('24.0.0');
+  }
+});

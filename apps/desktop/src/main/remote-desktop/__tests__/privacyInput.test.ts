@@ -344,3 +344,37 @@ it('rejects privacy input startup with DESKTOP_ACCESSIBILITY_REQUIRED on permiss
   expect(f.failed).not.toHaveBeenCalled();
   expect(f.child.stdin.end).toHaveBeenCalledOnce();
 });
+
+it('keeps Windows coverage heartbeat alive through confirm and resume', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  const monitor = await starting;
+
+  const verified = monitor.verifyCoverage!([Buffer.from([7, 0, 0, 0])]);
+  f.line('covered\n');
+  expect(await verified).toBe(true);
+
+  const confirming = monitor.confirm();
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('confirm\n');
+  f.line('confirmed\n');
+  await confirming;
+
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('ping\n');
+  f.line('guarded\n');
+  await vi.advanceTimersByTimeAsync(2100);
+  f.line('guarded\n');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(f.failed).not.toHaveBeenCalled();
+
+  const resuming = monitor.resume();
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('resume\n');
+  f.line('ready\n');
+  await resuming;
+  expect(f.failed).not.toHaveBeenCalled();
+  monitor.stop();
+});
