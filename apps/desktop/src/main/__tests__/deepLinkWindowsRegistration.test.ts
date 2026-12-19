@@ -22,7 +22,7 @@ beforeEach(() => {
     callback(args[0] === 'query' ? new Error('missing') : null, '', '');
   });
 });
-it.each(['cindy', 'xdt-maker'])('names only the registered %s protocol, retaining the Electron launch command', async (scheme) => {
+it.each(['cindy', 'cindycn', 'cindydev', 'xdt-maker'])('names only the registered %s protocol, retaining the Electron launch command', async (scheme) => {
   await registerWindowsDeepLinkName(scheme, 'win32');
   const writes = execute.mock.calls.filter(([, args]) => args[0] === 'add');
   expect(writes).toHaveLength(1);

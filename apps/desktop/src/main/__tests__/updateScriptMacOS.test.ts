@@ -81,6 +81,16 @@ describe('buildMacOSUpdateScript structure', () => {
     expect(script.slice(sweepIdx, rmIdx)).not.toContain('sleep');
   });
 
+  it('refreshes LaunchServices synchronously after clearing xattr and before opening the replaced bundle', () => {
+    const xattrIdx = script.indexOf('/usr/bin/xattr -cr "/Applications/xdt-maker.app"');
+    const lsIdx = script.indexOf('"$LSREGISTER" -f "/Applications/xdt-maker.app"');
+    const openIdx = script.indexOf('open "/Applications/xdt-maker.app"');
+    expect(xattrIdx).toBeGreaterThan(-1);
+    expect(lsIdx).toBeGreaterThan(xattrIdx);
+    expect(openIdx).toBeGreaterThan(lsIdx);
+    expect(script).toContain('"$LSREGISTER" -f "/Applications/xdt-maker.app" >> "/tmp/cindy-update.log" 2>&1 || true');
+  });
+
   it('gates the open retry on the first open having failed', () => {
     expect(script).toContain('] && [ "$OPEN_EXIT" -ne 0 ]; then');
   });
@@ -267,6 +277,8 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(helper.signalCode).not.toBeNull();
       expect(log.indexOf('terminating before swap')).toBeLessThan(log.indexOf('Removing old app'));
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
+      expect(log).toContain('xattr cleared');
+      expect(log).toContain('LaunchServices refreshed');
       expect(log).toContain('PROCESS VERIFIED');
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
       expect(fs.existsSync(sb.params.zipPath)).toBe(false);

@@ -103,6 +103,21 @@
   ${EndIf}
 !macroend
 
+!macro cindyRemoveRegionalDeepLinkSchemeOnUninstall SCHEME
+  ${IfNot} ${isUpdated}
+    Push $R0
+    Push $R1
+    ReadRegStr $R0 HKCU "Software\Classes\${SCHEME}\shell\open\command" ""
+    StrLen $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    StrCpy $R1 $R0 $R1
+    ${If} $R1 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+      DeleteRegKey HKCU "Software\Classes\${SCHEME}"
+    ${EndIf}
+    Pop $R1
+    Pop $R0
+  ${EndIf}
+!macroend
+
 !macro cindyRemoveDesktopStandby PROFILE TASK
   ${If} $installMode == "all"
     SetShellVarContext current
@@ -138,6 +153,11 @@
     !endif
   ${EndIf}
   !insertmacro cindyRemoveLoginItemOnUninstall
+  !if "${APP_ID}" == "com.xd.cindycn"
+    !insertmacro cindyRemoveRegionalDeepLinkSchemeOnUninstall "cindycn"
+  !else if "${APP_ID}" == "com.xd.cindydev"
+    !insertmacro cindyRemoveRegionalDeepLinkSchemeOnUninstall "cindydev"
+  !endif
   ; Only --keep-shortcuts opts out: manual reinstall still uses its old cleanup
   ; path, although electron-builder also passes --updated to that uninstaller.
   ${IfNot} ${isKeepShortcuts}

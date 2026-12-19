@@ -523,6 +523,13 @@ describe('agentInputQueue', () => {
     expect(updated.chatMessage.agentReferences).toBeUndefined();
   });
 
+  it.each(['CindyCN', 'cindydev'])('preserves %s message references on send and queue edit', (scheme) => {
+    const text = `see ${scheme}://session/Task?message=Msg&device=Host`;
+    const refs = [{ sessionId: 'Task', messageClientId: 'Msg', deviceId: 'Host' }];
+    expect(reconcileSessionRefsForText(text, undefined)).toEqual(refs);
+    expect(updateQueuedMessageText(queuedMessage(undefined), text).sessionRefs).toEqual(refs);
+  });
+
   it('uses complete edit hints without reviving prior origins for target-local or removed links', () => {
     const entry = queuedMessage(undefined);
     entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b', local: 'dev-b' };

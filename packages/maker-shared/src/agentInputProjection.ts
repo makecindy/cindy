@@ -1,6 +1,6 @@
 import { isAccountUsageLimitReachedText, readProviderBillingCode } from './errorRedaction.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
-import { allDeepLinkSchemes, buildTaskDeepLink } from './brandIdentity.js';
+import { allDeepLinkSchemes, buildTaskDeepLink, DEEP_LINK_SCHEME_ALTERNATIVES, matchDeepLinkSchemePrefix } from './brandIdentity.js';
 
 export type ModelRecoveryAction = 'retry' | 'retry-source' | 'switch-source';
 
@@ -277,11 +277,10 @@ function stripDeepLinkPrefix(
     | 'session/' | 'project/' | 'browser-tab/' | 'desktop-window/' | 'plugin-resource/' | 'bot/'
     | 'bot-todo/',
 ): string | null {
-  for (const scheme of allDeepLinkSchemes()) {
-    const prefix = `${scheme}://${route}`;
-    if (href.startsWith(prefix)) return href.slice(prefix.length);
-  }
-  return null;
+  const schemePrefix = matchDeepLinkSchemePrefix(href);
+  if (schemePrefix === null) return null;
+  const rest = href.slice(schemePrefix.length);
+  return rest.startsWith(route) ? rest.slice(route.length) : null;
 }
 
 export function buildBotReferenceHref(botId: string): string {
@@ -715,12 +714,9 @@ function isScopedSharedTaskDeviceId(deviceId: string | null | undefined): boolea
   return typeof deviceId === 'string' && deviceId.length > 128 && deviceId.startsWith('[');
 }
 
-function createPlainSessionDeepLinkRegex(): RegExp {
-  const schemeGroup = allDeepLinkSchemes()
-    .map((scheme) => scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
+export function createPlainSessionDeepLinkRegex(): RegExp {
   return new RegExp(
-    `(?:${schemeGroup}):\\/\\/session\\/([A-Za-z0-9%~_-]+)(?:\\?([A-Za-z0-9%&=~._-]*))?`,
+    `(?:${DEEP_LINK_SCHEME_ALTERNATIVES}):\\/\\/session\\/([A-Za-z0-9%~_-]+)(?:\\?([A-Za-z0-9%&=~._-]*))?`,
     'g',
   );
 }

@@ -1284,6 +1284,14 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it.each(['CindyCN://session/Task', 'CINDYdev://project/%2FWork'])('recognizes bare and labeled %s', (url) => {
+    expect(parseMobileMarkdownInlines(`${url} [title](${url})`)).toEqual([
+      { type: 'link', text: url, url },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'title', url },
+    ]);
+  });
+
   it('keeps session deep links literal inside inline and fenced code', () => {
     const url = 'cindy://session/session-a?message=message-a';
     expect(parseMobileMarkdownInlines(`\`${url}\` then ${url}`)).toEqual([

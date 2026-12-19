@@ -462,8 +462,10 @@ it('binds a served resource origin and gates declared frame navigation', async (
 
 it.each([
   ['cindy://session/target?message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
+  ['cindycn://session/target?message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
   ['cindy://session/target?device=execution-device&message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
   ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, false],
+  ['CindyCN://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, false],
   ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, true],
 ] as const)('routes %s on the phone through a polled authorization (%s %j, closed=%s)', async (url, pathname, params, closeBeforeSend) => {
   state.push.mockClear();
