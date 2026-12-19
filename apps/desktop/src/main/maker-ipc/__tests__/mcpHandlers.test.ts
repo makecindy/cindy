@@ -232,7 +232,7 @@ describe('mcp:custom:* CRUD handlers', () => {
       apply: async () => undefined,
     });
     const deps = makeDeps({ resolveBotContext: async (sessionId, chain) => {
-      const route = await reconcile.preview(sessionId, chain);
+      const route = await reconcile.preview(sessionId, chain, 'mcp-catalog');
       return route ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId } : null;
     } });
     registerMcpHandlers(harness, deps);
