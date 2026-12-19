@@ -1223,9 +1223,11 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
 
   function fullPageFixture(attached = false) {
     const wc = fakeWc();
+    const readDevicePixelRatio = vi.fn<() => Promise<unknown>>().mockResolvedValue(1);
     const sendCommand = vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>();
     const detach = vi.fn(() => { attached = false; });
     Object.assign(wc, {
+      executeJavaScriptInIsolatedWorld: readDevicePixelRatio,
       debugger: {
         isAttached: () => attached,
         attach: () => { attached = true; },
@@ -1243,7 +1245,7 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
       bridge: { getHostWebContents: () => null, logger: logger() },
       logger: logger(),
     });
-    return { backend, registry, wc, sendCommand, detach };
+    return { backend, registry, wc, sendCommand, detach, readDevicePixelRatio };
   }
 
   it.each(['png', 'jpeg'] as const)('captures the entire embedded page as %s beyond the scrolled viewport', async (type) => {
@@ -1282,6 +1284,51 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
     expect(detach).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { width: 1600, height: 15000, dpr: 2, zoom: 1 },
+    { width: 800, height: 8001, dpr: 2, zoom: 1 },
+    { width: 2000, height: 5000, dpr: 2, zoom: 1 },
+    { width: 2000, height: 5000, dpr: 1.6, zoom: 0.8 },
+    { width: 1601, height: 12792, dpr: 1.25, zoom: 1 },
+  ])('rejects oversized fullPage bitmaps before capture: %j', async ({ width, height, dpr, zoom }) => {
+    const { backend, sendCommand, readDevicePixelRatio } = fullPageFixture();
+    readDevicePixelRatio.mockResolvedValueOnce(dpr);
+    sendCommand.mockResolvedValueOnce({
+      cssContentSize: { width, height },
+      contentSize: { width: width * zoom, height: height * zoom },
+      cssVisualViewport: { zoom },
+    });
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('size limit');
+    expect(sendCommand.mock.calls).toEqual([['Page.getLayoutMetrics']]);
+  });
+
+  it.each([1, 1.25])('keeps the fullPage clip in CSS pixels at both bitmap limits with zoom %s', async (zoom) => {
+    const { backend, sendCommand, readDevicePixelRatio } = fullPageFixture();
+    readDevicePixelRatio.mockResolvedValueOnce(2 * zoom);
+    sendCommand.mockResolvedValueOnce({
+      cssContentSize: { width: 1000, height: 8000 },
+      contentSize: { width: 1000 * zoom, height: 8000 * zoom },
+      cssVisualViewport: { zoom },
+    }).mockResolvedValueOnce({ data: Buffer.from('full page').toString('base64') });
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true });
+    expect(res.ok).toBe(true);
+    expect(readDevicePixelRatio).toHaveBeenCalledWith(expect.any(Number), [{ code: 'window.devicePixelRatio' }]);
+    expect(sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', expect.objectContaining({
+      clip: { x: 0, y: 0, width: 1000, height: 8000, scale: 1 },
+    }));
+  });
+
+  it.each([0, NaN, undefined])('rejects an invalid fullPage device scale of %s', async (dpr) => {
+    const { backend, sendCommand, readDevicePixelRatio } = fullPageFixture();
+    readDevicePixelRatio.mockResolvedValueOnce(dpr);
+    sendCommand.mockResolvedValueOnce({ cssContentSize: { width: 1600, height: 1200 } });
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true });
+    expect(res.ok).toBe(false);
+    expect(sendCommand.mock.calls).toEqual([['Page.getLayoutMetrics']]);
+  });
+
   it('rejects fullPage with an element target before requesting a page capture', async () => {
     const { backend, sendCommand } = fullPageFixture();
     const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true, ref: 'e1' });
@@ -1301,14 +1348,20 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
     expect(detach).toHaveBeenCalledOnce();
   });
 
-  it('releases the debugger and tab when fullPage measurement times out', async () => {
+  it.each(['layout', 'device scale'])('releases the debugger and tab when fullPage %s measurement times out', async (measurement) => {
     vi.useFakeTimers();
     try {
-      const { backend, registry, sendCommand, detach } = fullPageFixture();
-      sendCommand.mockImplementation(() => new Promise(() => {}));
+      const { backend, registry, sendCommand, detach, readDevicePixelRatio } = fullPageFixture();
+      if (measurement === 'layout') {
+        sendCommand.mockImplementation(() => new Promise(() => {}));
+      } else {
+        sendCommand.mockResolvedValueOnce({ cssContentSize: { width: 1600, height: 1200 } });
+        readDevicePixelRatio.mockImplementation(() => new Promise(() => {}));
+      }
       const pending = backend.call({ action: 'screenshot', targetId: 't1', fullPage: true, timeoutMs: 100 });
       await vi.advanceTimersByTimeAsync(100);
       expect((await pending).message).toContain('timed out');
+      expect(sendCommand.mock.calls).toEqual([['Page.getLayoutMetrics']]);
       expect(detach).toHaveBeenCalledOnce();
       expect(registry.isPinned('t1')).toBe(false);
     } finally {
