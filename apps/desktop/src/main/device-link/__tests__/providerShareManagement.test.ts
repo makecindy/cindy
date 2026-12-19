@@ -1177,7 +1177,6 @@ describe('provider share usage estimates', () => {
       providerId: agyProviderId,
     }) as ProviderUsageHistoryView;
 
-    // Order is sorted descending by day (2026-12-19 -> 2026-12-03 -> 2026-11-25)
     const byModelAndDay = new Map(result.self.days.map((d) => [`${d.day}|${d.model}`, d.amount]));
     expect(byModelAndDay.get('2026-12-19|gemini-4-neon')).toEqual({ amount: 4.8, currency: 'USD' });
     expect(byModelAndDay.get('2026-12-19|gemini-helium')).toEqual({ amount: 2.4, currency: 'USD' });
