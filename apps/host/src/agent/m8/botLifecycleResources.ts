@@ -17,12 +17,14 @@ import { captureWorkspaceResources } from '../../../../desktop/src/main/workspac
 import { createBotRequestCapture } from '../../assembly/bot-resources-collab-stage5.js';
 import type { HostIpcBinding } from '../../ipc-bindings/index.js';
 import { bindBotRuntime, type BotRuntimeAuthority } from './botMemoryAndState.js';
+import type { captureCompanionOfficialAssignments } from './companionOfficialAssignmentsCore.js';
 import type { captureCompanionSchedules } from './companionSchedulesCore.js';
 
 type Check = () => void;
 type Compensate = (check: Check) => Promise<void>;
 type Detach = (botId: string, check: Check) => Promise<Compensate>;
 type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'assertMovable' | 'remove' | 'migrate'>;
+type CompanionAssignments = Pick<ReturnType<typeof captureCompanionOfficialAssignments>, 'detach'>;
 
 interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePorts,
   'broadcastBotLifecycleChanged' | 'broadcastBotRemoteResourceChanged' | 'log'> {
@@ -32,7 +34,7 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: readonly BotProfileDeletionSessionState[]): void;
   detachConnections: Detach;
-  clearAssignments: Detach;
+  captureAssignments(): CompanionAssignments;
   prepareImportDeletion: Detach;
   retireCompanion(id: string, check: Check, options?: { keepLocalProject?: boolean }): Promise<void>;
   captureSchedules(): CompanionSchedules;
@@ -55,6 +57,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       const keepLocalProject = action === 'delete' && input.keepLocalProject === true;
       const schedules = action === 'delete' ? ports.captureSchedules() : null;
       schedules?.assertCurrent();
+      const assignments = action === 'delete' ? ports.captureAssignments() : null;
       const client = request.database?.client;
       if (!client) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
       const root = request.userDataDir;
@@ -109,9 +112,14 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         } : {}),
         restartRuntime: (id, assertCurrent) => ports.restartRuntime(id, assertCurrent),
         async onBeforeDelete(id) {
-          for (const detach of [ports.detachConnections, ports.clearAssignments, ports.prepareImportDeletion]) {
+          if (!assignments) throwIpcError('PRECONDITION_FAILED', 'Companion assignments unavailable');
+          for (const detach of [
+            () => ports.detachConnections(id, check),
+            () => assignments.detach(id, check, companionCurrent),
+            () => ports.prepareImportDeletion(id, check),
+          ]) {
             check();
-            rollback.push(await detach.call(ports, id, check));
+            rollback.push(await detach());
           }
         },
         async deleteProfileAndDetachSessions(id, sessionIds, keepTaskHistory, projectSessionIds = [], options) {

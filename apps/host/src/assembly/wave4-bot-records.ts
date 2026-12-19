@@ -111,7 +111,7 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
       withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
       restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
-      tasksChanged: unavailable, detachConnections: unavailable, clearAssignments: unavailable,
+      tasksChanged: unavailable, detachConnections: unavailable, captureAssignments: unavailable,
       prepareImportDeletion: unavailable, retireCompanion: unavailable,
       captureSchedules: () => writer.lifecycle.captureSchedules(),
       finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,

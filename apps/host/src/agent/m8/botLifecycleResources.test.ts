@@ -15,12 +15,14 @@ import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir } from '../../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../../desktop/src/main/workspace-migration/service.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
+import { createSlackHookStore } from '../../../../desktop/src/main/hook-control/store.js';
 import { createMaintenanceServices } from '../../assembly/maintenance-services.js';
 import { wireWave4BotRecords } from '../../assembly/wiring/wave4-bot-records.js';
 import { createHostScheduler } from '../scheduler.js';
 import { createHostBotLifecycleResources } from './botLifecycleResources.js';
+import { captureCompanionOfficialAssignments, type CompanionAssignmentSource } from './companionOfficialAssignmentsCore.js';
 
-async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle' } = {}) {
+async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle'; official?: () => CompanionAssignmentSource } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm8-action-')));
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
@@ -110,7 +112,10 @@ async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle'
     stopTask: async id => effects.push('stop-' + id), closeTask: async id => effects.push('close-' + id),
     restartRuntime: async (id, check) => { check(); effects.push('restart-' + id); },
     withTaskInputSuspended: (_ids, run) => run(), tasksChanged: rows => effects.push('tasks-' + rows[0]?.status),
-    detachConnections: detach('im'), clearAssignments: detach('assignments'), prepareImportDeletion: detach('import'),
+    detachConnections: detach('im'), prepareImportDeletion: detach('import'),
+    captureAssignments: () => options.official
+      ? captureCompanionOfficialAssignments(options.official(), { warn() {} })
+      : { detach: (id, check) => detach('assignments')(id, check) },
     async retireCompanion(id) { effects.push('retire-' + id); },
     captureSchedules: () => options.scheduler ? writer.lifecycle.captureSchedules() : fakeSchedules,
     finishEnvironmentRemoval: finishEnvironment,
@@ -399,4 +404,62 @@ test('deleting without keeping after that refusal removes the files as chosen an
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(fs.existsSync(f.retained), false);
   assert.deepEqual(f.placed(), [['b-personal', 'workspace']]);
+});
+
+function officialSettings(root: string, onAdmit: () => void = () => {}) {
+  const open = () => createSlackHookStore({ filePath: path.join(root, 'slack-hook.json'), defaultUrl: () => '',
+    getAccountFingerprint: () => 'account-first-1', log: { info() {}, warn() {} } });
+  const store = open(), seed = open();
+  const state = { lease: { assertCurrent() {} } as { assertCurrent(): void } | null, broadcasts: 0 };
+  const settings = { store, manager: { snapshot: () => store.get() as never }, assertCurrent() {} };
+  const source = { admission: () => state.lease, settings: () => { onAdmit(); return settings; }, broadcast: () => { state.broadcasts++; } };
+  const read = () => ({ x: seed.get().companionBotIds?.x, slack: seed.get().companionBotIds?.slack, telegram: seed.get().companionBotIds?.telegram });
+  seed.setCompanionBotId('x', 'bot');
+  seed.setCompanionBotId('slack', 'bot');
+  seed.setCompanionBotId('telegram', 'other');
+  return { state, source, read, store: seed };
+}
+
+test('delete clears the companion from its official channels and leaves other companions assigned', async t => {
+  let official!: ReturnType<typeof officialSettings>;
+  const f = await fixture(t, { official: () => official.source });
+  official = officialSettings(f.root);
+  assert.equal((await f.run()).status, 'deleted');
+  assert.deepEqual(official.read(), { x: null, slack: null, telegram: 'other' });
+  assert.equal(official.state.broadcasts, 1);
+  assert.deepEqual(f.effects.slice(0, 4), ['stop-s', 'close-s', 'im', 'import']);
+});
+
+test('a failure before the commit puts the assignments back without overwriting a newer choice', async t => {
+  let official!: ReturnType<typeof officialSettings>;
+  const f = await fixture(t, { official: () => official.source });
+  official = officialSettings(f.root);
+  f.state.detached = key => { if (key === 'import') official.store.setCompanionBotId('slack', 'newer'); };
+  f.state.beforeSend = () => { throw new Error('send failed'); };
+  await assert.rejects(f.run(), /send failed/);
+  assert.equal(f.state.commits, 0);
+  assert.deepEqual(official.read(), { x: 'bot', slack: 'newer', telegram: 'other' });
+  assert.deepEqual(f.effects.slice(4), ['undo-import', 'undo-im']);
+});
+
+test('without the IM writer lease the delete is refused before preparing, stopping or detaching anything', async t => {
+  let official!: ReturnType<typeof officialSettings>;
+  const f = await fixture(t, { official: () => official.source });
+  official = officialSettings(f.root);
+  official.state.lease = null;
+  await assert.rejects(f.run(), /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual(f.txs, []);
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.statuses(), ['archived', 'archived']);
+  assert.deepEqual(official.read(), { x: 'bot', slack: 'bot', telegram: 'other' });
+});
+
+test('a scheduler stop part way through clearing puts back what was cleared under the companion writer', async t => {
+  let official!: ReturnType<typeof officialSettings>;
+  const f = await fixture(t, { scheduler: 'started', official: () => official.source });
+  official = officialSettings(f.root, () => { if (official.read().slack === null) f.host.beginStop(); });
+  await assert.rejects(f.run(), /PRECONDITION_FAILED/);
+  assert.equal(f.state.sends, 0);
+  assert.deepEqual(official.read(), { x: 'bot', slack: 'bot', telegram: 'other' });
+  assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'undo-im']);
 });
