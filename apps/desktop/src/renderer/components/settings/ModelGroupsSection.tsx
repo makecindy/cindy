@@ -15,6 +15,7 @@ import { Select } from '@/components/ui/select';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
 import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
+  SETTINGS_HINT,
   SettingsBlock,
   SettingsCard,
   SettingsPageHeader,
@@ -1071,7 +1072,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       <SettingsSection
         title={t('modelGroups.routes')}
         titleId={modelGroupsSettings.routes.targetId}
-        description={t('modelGroups.routesDescription')}
         caption={t('modelGroups.settings.scopeNote')}
         action={!privacy && (
           <Button variant="secondary" size="md" onClick={() => void addRoute()} disabled={!loaded || userRoutes.length >= MODEL_GROUP_LIMITS.routes}
@@ -1081,6 +1081,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
           </Button>
         )}
       >
+        <p className={SETTINGS_HINT}>{t('modelGroups.routesDescription')}</p>
         <div className="flex flex-col gap-4">
           {userRoutes.length > 0 && (
             <div role="group" aria-label={t('modelGroups.kinds.byModel')} data-model-group-kind="model" className="flex flex-col gap-1.5">

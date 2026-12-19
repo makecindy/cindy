@@ -28076,7 +28076,7 @@
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
-    "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
+    "routesDescription": "Model cerdas memilih dari model yang Anda tentukan. Penyedia cerdas otomatis menggabungkan akun dan komputer dari penyedia yang sama. Anda memilih model, rute memilih sumbernya. Untuk mengganti model berdasarkan waktu, buat dua rute model cerdas, lalu pilih “Waktu tertentu” di “Pengecualian” pada rute biasa.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {

@@ -28127,7 +28127,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "A smart model picks from the models you specify. A smart provider automatically combines accounts and computers from the same provider. You choose the model, and the route chooses the source. To switch models by time of day, create two smart model routes, then choose “A time of day” under “Exceptions” on the usual route.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {

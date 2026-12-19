@@ -28462,7 +28462,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que já tem em Fornecedores numa única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide que fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes numa única opção. Um modelo inteligente reúne vários modelos específicos e escolhe um para usar. Um fornecedor inteligente junta várias contas ou computadores do mesmo fornecedor: escolha um modelo como habitualmente e a rota decide qual o executa. Os fornecedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Um modelo inteligente escolhe entre os modelos que indicar. Um fornecedor inteligente combina automaticamente contas e computadores do mesmo fornecedor. Escolhe o modelo e a rota escolhe a origem. Para mudar de modelo consoante a hora, crie duas rotas de modelos inteligentes e escolha «Um horário» em «Exceções» na rota habitual.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",

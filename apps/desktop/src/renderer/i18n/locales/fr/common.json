@@ -28462,7 +28462,7 @@
     "title": "Routage intelligent",
     "description": "Regroupez des sources déjà présentes dans Fournisseurs de modèles en un seul choix. Sélectionnez-le sous « Routage intelligent » dans le sélecteur de modèles et Cindy décide quelle source utiliser.",
     "routes": "Routes",
-    "routesDescription": "Regroupez plusieurs sources en un seul choix. Un modèle intelligent réunit plusieurs modèles précis et en choisit un. Un fournisseur intelligent réunit plusieurs comptes ou ordinateurs d’un même fournisseur : choisissez un modèle comme d’habitude et la route décide lequel l’exécute. Les fournisseurs d’une même marque sont regroupés automatiquement.",
+    "routesDescription": "Un modèle intelligent choisit parmi les modèles que vous indiquez. Un fournisseur intelligent regroupe automatiquement les comptes et ordinateurs du même fournisseur. Vous choisissez le modèle, la route choisit la source. Pour changer de modèle selon l’heure, créez deux routes de modèles intelligents, puis choisissez « Une plage horaire » dans « Exceptions » sur la route habituelle.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_many": "{{count}} sources",
     "sourceCount_other": "{{count}} sources",

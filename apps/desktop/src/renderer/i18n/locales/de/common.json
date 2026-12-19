@@ -28129,7 +28129,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Ein smartes Modell wählt aus den von dir angegebenen Modellen. Ein smarter Anbieter führt Konten und Computer desselben Anbieters automatisch zusammen. Du wählst das Modell, die Route die Quelle. Um je nach Tageszeit das Modell zu wechseln, erstelle zwei smarte Modellrouten und wähle dann bei der üblichen Route unter „Ausnahmen“ „Eine Tageszeit“ aus.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {

@@ -28462,7 +28462,7 @@
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
-    "routesDescription": "Combina varias fuentes en una sola opción. Un modelo inteligente reúne varios modelos concretos y elige uno para usar. Un proveedor inteligente une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
+    "routesDescription": "Un modelo inteligente elige entre los modelos que indiques. Un proveedor inteligente combina automáticamente las cuentas y los equipos del mismo proveedor. Tú eliges el modelo y la ruta elige la fuente. Para cambiar de modelo según la hora, crea dos rutas de modelos inteligentes y luego elige «Un horario» en «Excepciones» de la ruta habitual.",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",

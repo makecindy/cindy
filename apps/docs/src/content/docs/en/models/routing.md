@@ -5,6 +5,10 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ModelGroupRouteExceptions.tsx"
+  - "apps/desktop/src/shared/modelGroupRouteFor.ts"
+  - "apps/desktop/src/shared/modelGroups.ts"
+  - "apps/desktop/src/main/model-groups/turnRouting.ts"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
@@ -33,6 +37,18 @@ Connect your providers in Settings and confirm at least one model is available o
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
+
+## Choose a model by time of day
+
+Suppose your provider offers off-peak pricing for model B from 23:00 until 08:00 the next day.
+
+1. In **Settings → Providers → Smart routing**, use **New route** to create two smart model routes. Put only model A in “Everyday” and only model B in “Off-peak”.
+2. Open “Everyday”. Under **Exceptions → Add an exception**, choose **A time of day**. Set the hours to 23:00 and 08:00, select “Off-peak” under **Use instead**, and click **Add**.
+3. Choose “Everyday” when starting a new task. New tasks use model B from 23:00 and switch back to model A at 08:00.
+
+The time zone is local to the computer that runs the routing rules. Leave the days blank for every day. If you select only Friday, the early hours of Saturday count as part of Friday night.
+
+An ongoing task may keep its current model to reuse cached context. If **Switch sources automatically when one fails** is off, a task may also keep using model B after off-peak hours end. To apply the current time slot immediately, start a new task and choose “Everyday”.
 
 ## Keep backup sources in reserve
 

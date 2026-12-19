@@ -5,6 +5,10 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ModelGroupRouteExceptions.tsx"
+  - "apps/desktop/src/shared/modelGroupRouteFor.ts"
+  - "apps/desktop/src/shared/modelGroups.ts"
+  - "apps/desktop/src/main/model-groups/turnRouting.ts"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
@@ -33,6 +37,18 @@ verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 在电脑上，如果提示未能确认智能路由设置，先打开任务检查当前模型和所选的组。若消息已出现在对话中，无需重发。解除路由失败时，选择器会保留原来的组，确认电脑在线后可以再试。
 
 如果组内所有成员都不可用，检查来源的连接状态、额度和所在电脑是否在线，再重试。
+
+## 按时段选择模型
+
+如果供应商采用分时定价，比如每天 23:00 到次日 08:00 用模型 B 更便宜，可以这样设置。
+
+1. 打开 **设置 → 模型供应商 → 智能路由**，用 **新建路由** 分别建好两个智能模型路由。「常用」只放模型 A，「低价」只放模型 B。
+2. 打开「常用」，在 **例外 → 添加例外** 中选 **某个时段**。把开始和结束时间设为 23:00 和 08:00，**改走** 选「低价」，点 **添加**。
+3. 新建任务时选「常用」。从 23:00 起会选模型 B，到 08:00 恢复选模型 A。
+
+时间按执行路由的电脑当地时间计算。星期留空表示每天。只选周五时，周六凌晨也在周五晚上的低价时段内。
+
+进行中的任务可能为了复用缓存继续用原模型。若关掉了 **出问题时自动换来源**，低价时段结束后也可能继续用模型 B。要按当前时段重新选模型，请新建任务并选择「常用」。
 
 ## 只在主力不可用时用备用
 
