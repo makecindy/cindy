@@ -475,6 +475,29 @@ test('regional live differentiates missing iMessage config from a missing transp
   await assert.rejects(f.a.call('get-imessage-config', await add()), /IM_CONNECTION_NOT_LIVE/);
 });
 
+test('regional group activation accepts a second toggle queued behind a committing one', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  await f.activate();
+  const locked = Promise.withResolvers<void>(), unlock = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const holder = withCrossProcessLock(f.ledger + '.lock', { label: 'fixture-holder', waitMs: 5_000 }, async () => {
+    locked.resolve();
+    await unlock.promise;
+  });
+  await locked.promise;
+  t.mock.method(BlueBubblesIM.prototype, 'groupAuthorization', () => { reached.resolve(); return null; });
+  const first = f.a.call('set-group-activation', { id: im.id, chatId: 'iMessage;+;group-a', mode: 'always' });
+  await reached.promise;
+  const second = f.b.call('set-group-activation', { id: im.id, chatId: 'iMessage;+;group-b', mode: 'always' });
+  unlock.resolve();
+  await holder;
+  assert.deepEqual(await first, { connectionId: im.id, groups: [] });
+  assert.deepEqual(await second, { connectionId: im.id, groups: [] });
+  assert.deepEqual(readBotImConnection(im.id)?.groupActivation, { 'iMessage;+;group-a': 'always', 'iMessage;+;group-b': 'always' });
+  assert.deepEqual(JSON.parse(await readFile(f.ledger, 'utf8')).connections[im.id].groupActivation,
+    { 'iMessage;+;group-a': 'always', 'iMessage;+;group-b': 'always' });
+});
+
 test('regional group activation writes only through the live team, reads back the stored mode and refuses a grant lost before commit', async t => {
   const f = await fixture(t);
   const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });

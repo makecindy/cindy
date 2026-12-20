@@ -402,10 +402,13 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
       };
     },
     async run() {
+      const refresh = () => { if (target) expected = readBotImConnection(id) ?? changed(); };
+      refresh();
       check();
       if (discord) return core.listDiscordChannels(id);
       if (groups) return core.listGroups(id, receipt);
       if (target) return serializeTeammateChange(async () => {
+        refresh();
         check();
         expected = await commitGroupActivation(target, original, check);
         try { runtime.broadcast(); } catch { identity(); }
