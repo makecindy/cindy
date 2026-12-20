@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   language: "en", focused: true,
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
+  entry: {} as { sessionEntry?: string; taskListEntry?: string },
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
   store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
@@ -31,7 +32,7 @@ vi.mock('expo-router', async () => {
   return {
     useIsFocused: () => h.focused,
     useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]),
-    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId }),
+    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId, ...h.entry }),
     useRouter: () => h.router,
   };
 });
@@ -93,7 +94,7 @@ function peerSnapshot(
     getPresenceAvailability: (id) => id === 'mac' ? available : null,
   };
 }
-beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
+beforeEach(() => { vi.clearAllMocks(); h.entry = {}; h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
@@ -151,6 +152,15 @@ describe('companion task visibility refresh', () => {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+  });
+  it.each(['NOT_FOUND', 'ACCESS_REVOKED'])('keeps the drill-down entry when resource access fails with %s', async (code) => {
+    h.entry = { sessionEntry: 'drillDown' };
+    h.get.mockRejectedValue(Object.assign(new Error('Resource unavailable'), { code }));
+    await render();
+    expect(h.router.replace).toHaveBeenCalledExactlyOnceWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+      collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+      sessionEntry: 'drillDown',
+    } });
   });
   it('keeps the deletion settings mounted until the Host responds', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
@@ -261,10 +271,14 @@ it('never exposes a cached prior-account identity while the new account lookup i
   expect(container.textContent).toBe(''); expect(result.ready).toBe(false);
 });
 it('keeps invitation preparation in its existing recovery screen, with no controls or read receipt', async () => {
+  h.entry = { sessionEntry: 'taskList', taskListEntry: 'sidebar' };
   h.get.mockResolvedValue({ links: [], display: { title: 'Preparing' }, blocks: [{ id: 'invitation', primitive: 'status', data: { stage: 'skills' } }] });
   await render(true);
   expect(result.ready).toBe(false); expect(h.markRead).not.toHaveBeenCalled();
-  expect(h.router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/resources/[collectionId]/[resourceId]' }));
+  expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+    collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+    sessionEntry: 'taskList', taskListEntry: 'sidebar',
+  } });
 });
 
 it('drops a late response when switching companions and fences a disconnected/reconnected entry', async () => {
