@@ -27,6 +27,9 @@ const OVERSCAN = 600;
 const UNMOUNT_HYSTERESIS = 64;
 const MAX_SYNC_RECONCILE_PASSES = 8;
 
+const hasSameEntryKeys = (keys: readonly string[], entries: readonly Entry[]) =>
+  keys.length === entries.length && keys.every((key, index) => key === entries[index].key);
+
 export function useMessageViewport(options: Options) {
   const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
@@ -71,10 +74,10 @@ export function useMessageViewport(options: Options) {
     key: string; offset: number; wasFollowing: boolean; atBottom: boolean; fromReconcile?: boolean;
   } | null>(null);
   const syncSettle = useRef<{
-    passes: number; added: Set<string>; removed: Set<string>;
+    passes: number; removed: Set<string>;
   } | null>(null);
   const stabilized = useRef<{
-    keys: Set<string>; entries: readonly Entry[]; top: number; width: number; height: number; viewportOnly: boolean;
+    keys: Set<string>; entryKeys: readonly string[]; top: number; width: number; height: number; viewportOnly: boolean;
   } | null>(null);
   const firstLayout = useRef(true);
   const internalScrollWrites = useRef(0);
@@ -292,7 +295,7 @@ export function useMessageViewport(options: Options) {
       const pin = stabilized.current;
       if (
         pin && (
-          pin.entries !== current.entries ||
+          !hasSameEntryKeys(pin.entryKeys, current.entries) ||
           pin.width !== root.clientWidth ||
           pin.height !== root.clientHeight ||
           pin.viewportOnly !== viewportOnly.current ||
@@ -318,7 +321,7 @@ export function useMessageViewport(options: Options) {
         if (!stabilized.current) {
           stabilized.current = {
             keys: new Set(),
-            entries: current.entries,
+            entryKeys: current.entries.map(entry => entry.key),
             top: position,
             width: root.clientWidth,
             height: root.clientHeight,
@@ -328,15 +331,6 @@ export function useMessageViewport(options: Options) {
         stabilized.current.keys.add(key);
       };
       if (activeSettle && activeSettle.passes > 0) {
-        if (activeSettle.added.size > 0) {
-          const entryKeys = new Set(current.entries.map(entry => entry.key));
-          for (const key of activeSettle.added) {
-            if (entryKeys.has(key) && !next.has(key)) {
-              next.add(key);
-              pinKey(key);
-            }
-          }
-        }
         for (const key of activeSettle.removed) {
           if (next.has(key)) pinKey(key);
         }
@@ -354,9 +348,8 @@ export function useMessageViewport(options: Options) {
         syncSettle.current = null;
         return;
       }
-      const settle = activeSettle ?? { passes: 0, added: new Set<string>(), removed: new Set<string>() };
+      const settle = activeSettle ?? { passes: 0, removed: new Set<string>() };
       const previousMounted = mountedRef.current;
-      for (const key of next) if (!previousMounted.has(key)) settle.added.add(key);
       for (const key of previousMounted) if (!next.has(key)) settle.removed.add(key);
       settle.passes += 1;
       const anchor = target?.dataset.renderItemKey && target.parentElement === items
