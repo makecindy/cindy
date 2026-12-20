@@ -163,19 +163,20 @@ function realpathOrNull(target: string): string | null {
   }
 }
 
-function withPeerEditionHomes(
+function scannedCodexHomes(
   externalHomes: readonly string[],
   peerUserDataDirs: readonly string[],
   ownHome: string,
-): Array<{ home: string; peerEdition: boolean }> {
+): Array<{ home: string; peerEdition: boolean; ownEdition: boolean }> {
   const taken = new Set([...externalHomes, ownHome].map((home) => realpathOrNull(home) ?? path.resolve(home)));
-  const homes = externalHomes.map((home) => ({ home, peerEdition: false }));
+  const homes = externalHomes.map((home) => ({ home, peerEdition: false, ownEdition: false }));
   for (const candidate of peerEditionCodexHomes(peerUserDataDirs)) {
     const real = realpathOrNull(candidate);
     if (!real || taken.has(real)) continue;
     taken.add(real);
-    homes.push({ home: real, peerEdition: true });
+    homes.push({ home: real, peerEdition: true, ownEdition: false });
   }
+  homes.push({ home: ownHome, peerEdition: false, ownEdition: true });
   return homes;
 }
 
@@ -186,8 +187,8 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   let internalCount = 0;
   let unreadableCount = 0;
   const internalIds = new Set<string>();
-  const homes = withPeerEditionHomes(discoverExternalCodexHomesSync(), ctx.peerEditionUserDataDirs ?? [], getDesktopCodexHome());
-  for (const { home, peerEdition } of homes) {
+  const homes = scannedCodexHomes(discoverExternalCodexHomesSync(), ctx.peerEditionUserDataDirs ?? [], getDesktopCodexHome());
+  for (const { home, peerEdition, ownEdition } of homes) {
     const projectless = readProjectlessThreadIds(home);
     const index = readSessionIndex(home);
     const files = await collectRollouts(home);
@@ -212,7 +213,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     const add = (thread: CodexThreadSummary, file: { file: string; size: number }, ranByCindy = false) => {
       const id = thread.threadId.toLowerCase();
       const existing = sessions.get(id);
-      if (existing && existing.updatedAt >= thread.updatedAt) return;
+      if (existing && (ownEdition || existing.updatedAt >= thread.updatedAt)) return;
       const locator: CodexLocator = {
         home,
         dbPath: thread.sourceDbPath,
@@ -233,7 +234,8 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: file.size,
         locator: JSON.stringify(locator),
         dialogue: thread.workspaceKind === 'dialogue' || !thread.cwd,
-        ...(peerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
+        ...(peerEdition ? { peerEdition: true } : ranByCindy || ownEdition ? { ranByCindy: true } : {}),
+        ...(ownEdition ? { conversationOnly: true } : {}),
       });
     };
     for (const row of rows) {

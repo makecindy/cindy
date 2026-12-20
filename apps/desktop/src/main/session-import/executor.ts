@@ -319,7 +319,7 @@ async function importOne(
     });
 
     let materialized: NativeMaterialization | null = null;
-    if (adapter.native && adapter.materialize) {
+    if (adapter.native && adapter.materialize && !source.conversationOnly) {
       item.step = 'copy';
       emit(job);
       materialized = await adapter.materialize(source, {

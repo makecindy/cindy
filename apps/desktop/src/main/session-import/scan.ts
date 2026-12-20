@@ -7,7 +7,7 @@ import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
-import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
@@ -205,7 +205,8 @@ export function mergeScannedSessions(params: {
 
   const registerCandidate = (scanned: SourceSession, key: string) => {
     const peerDialogue = !!scanned.cwd && isPeerEditionDialoguePath(scanned.cwd, env);
-    const s = peerDialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    const cindyDialogue = peerDialogue || (!!scanned.cwd && isOwnEditionDialoguePath(scanned.cwd, env));
+    const s = cindyDialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
     sessions.set(key, s);
     if (imported.has(key)) {
       hiddenCounts.imported += 1;
@@ -305,7 +306,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   const startedAt = Date.now();
   const paths = importRuntime().scanPaths();
   const peerDirs = peerEditionUserDataDirs(paths.userData);
-  const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs });
+  const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
   const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
   const [settled, existing] = await Promise.all([
     Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {

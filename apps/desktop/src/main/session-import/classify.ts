@@ -10,6 +10,7 @@ export interface ClassifyEnv {
   appDataDir: string | null;
   dialogueRoots: string[];
   peerEditionDirs: string[];
+  ownEditionDir: string | null;
   tempRoots: string[];
   platform: NodeJS.Platform;
 }
@@ -18,6 +19,7 @@ export function defaultClassifyEnv(params: {
   appDataDir: string | null;
   dialogueRoots: string[];
   peerEditionDirs?: readonly string[];
+  ownEditionDir?: string | null;
 }): ClassifyEnv {
   const tmp = safeRealpath(os.tmpdir());
   const tempRoots = [os.tmpdir(), tmp, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
@@ -27,6 +29,7 @@ export function defaultClassifyEnv(params: {
     appDataDir: params.appDataDir,
     dialogueRoots: params.dialogueRoots,
     peerEditionDirs: [...(params.peerEditionDirs ?? [])],
+    ownEditionDir: params.ownEditionDir ?? null,
     tempRoots: [...new Set(tempRoots)],
     platform: process.platform,
   };
@@ -60,14 +63,20 @@ export function isCindyAppDataPath(cwd: string, env: ClassifyEnv): boolean {
   return top.startsWith('cindy') || top.startsWith('xdt');
 }
 
-const PEER_EDITION_DIALOGUE = /^(?:owners\/[^/]+\/)?dialogues\/[^/]/;
+const EDITION_DIALOGUE = /^(?:owners\/[^/]+\/)?dialogues\/[^/]/;
+
+function isDialoguePathOfEdition(cwd: string, editionDir: string, env: ClassifyEnv): boolean {
+  if (!isInside(cwd, editionDir, env.platform)) return false;
+  const root = key(editionDir, env.platform).replace(/\/+$/, '');
+  return EDITION_DIALOGUE.test(key(cwd, env.platform).slice(root.length + 1));
+}
 
 export function isPeerEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean {
-  return env.peerEditionDirs.some((dir) => {
-    if (!isInside(cwd, dir, env.platform)) return false;
-    const root = key(dir, env.platform).replace(/\/+$/, '');
-    return PEER_EDITION_DIALOGUE.test(key(cwd, env.platform).slice(root.length + 1));
-  });
+  return env.peerEditionDirs.some((dir) => isDialoguePathOfEdition(cwd, dir, env));
+}
+
+export function isOwnEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean {
+  return !!env.ownEditionDir && isDialoguePathOfEdition(cwd, env.ownEditionDir, env);
 }
 
 export function isTempPath(cwd: string, env: ClassifyEnv): boolean {

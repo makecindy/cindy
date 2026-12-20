@@ -135,16 +135,18 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
   const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
+  const ownRoot = cindyHome ? path.join(cindyHome, 'sessions') : null;
   const peerRoots = new Set(peerEditionPiSessionRoots(ctx.peerEditionUserDataDirs ?? []).map((root) => path.resolve(root)));
-  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots])) {
-    if (cindyHome && root.startsWith(cindyHome)) continue;
+  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots, ...(ownRoot ? [ownRoot] : [])])) {
+    const ownEdition = root === ownRoot;
+    if (!ownEdition && cindyHome && root.startsWith(cindyHome)) continue;
     const peerEdition = peerRoots.has(root);
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
-      let ranByCindy = false;
+      let ranByCindy = ownEdition;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
         if (obj?.type === 'session_info' && str(obj.name)) {

@@ -31,6 +31,7 @@ export interface SourceSession {
   unsupportedVersion?: string;
   ranByCindy?: boolean;
   peerEdition?: boolean;
+  conversationOnly?: boolean;
   underlyingNativeKey?: string;
 }
 
