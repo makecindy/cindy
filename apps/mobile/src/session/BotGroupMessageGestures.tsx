@@ -2,10 +2,10 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
+import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import { stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -241,6 +241,7 @@ export type BotGroupMessageOverlayTarget = {
   shared?: { messageId: string | null; bySelf: boolean };
   onQuote?: () => void;
   onThread?: () => void;
+  onOpenOriginalSession?: () => void;
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
@@ -341,9 +342,9 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
-  const copyText = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
+  const copyText = stripBotGroupAttachmentLinks(message.threadShare?.status === 'available' ? message.threadShare.content : message.content);
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const alignRight = align === 'right';
   const shareDisabled = shared?.bySelf ? !shared.messageId : !online;
@@ -374,6 +375,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const actions: Array<{ id: string; label: string; disabled?: boolean; destructive?: boolean; icon: ReactNode; onPress(): void }> = [
     ...(onQuote ? [{ id: 'quote', label: t('message.renderer.reply'), disabled: readOnly, icon: <ChatReplyIcon size={iconSize.md} color={readOnly ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(onQuote) }] : []),
     ...(onThread ? [{ id: 'thread', label: t(message.replyCount === 0 ? 'groupChat.thread.create' : 'groupChat.thread.open'), icon: <MessageSquare size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onThread) }] : []),
+    ...(onOpenOriginalSession ? [{ id: 'openOriginalSession', label: t('groupChat.thread.openOriginalSession'), icon: <ArrowUpRight size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onOpenOriginalSession) }] : []),
     {
       id: 'copy',
       label: t(copyLabel),

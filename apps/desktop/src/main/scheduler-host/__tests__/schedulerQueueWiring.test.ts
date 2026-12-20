@@ -48,6 +48,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: mocks.pendingInput,
   findSchedulerUsageLimitWait: mocks.quotaWait,
   getSessionLastUserActionAt: mocks.lastUserActionAt,
+  getSchedulerTargetLiveSession: vi.fn(),
   applyPiImModelSelectionUnderLock: vi.fn(),
   applyScheduledModelSelectionUnderLock: vi.fn(),
   acquirePendingAgentSwitchForDirectSend: vi.fn(),

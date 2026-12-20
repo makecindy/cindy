@@ -470,3 +470,110 @@ it('lets one session list borrow idle capacity behind stuck refreshes without by
   }
   expect(list).toHaveBeenCalledTimes(2);
 });
+
+it.each(['mobile', 'renderer'] as const)('keeps the latest page and send responsive for %s while prioritizing one detail in the ordinary queue', async source => {
+  const scheduler = new InvokeScheduler();
+  const gates = Array.from({ length: 12 }, deferred);
+  const active = gates.map(gate => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const started: string[] = [];
+  const gate = deferred();
+  const run = (request: string, channel: string, priority: 'foreground' | 'interactive' | 'background' = 'foreground', latestHistory = false) =>
+    scheduler.run('host', priority, 30_000, () => { started.push(request); return gate.promise; },
+      { channel, request, source, latestHistory });
+  const get = 'local-db:sessions:get';
+  const view = 'local-db:messages:view';
+  const waiting = [run('older', view), run('prefetch', get, 'background'), run('file', 'file-browser:remote-op'),
+    run('details', get), run('more details', get), run('latest', view, 'foreground', true), run('send', 'maker:send', 'interactive')];
+  try {
+    expect(started).toEqual(['latest', 'send']);
+    gates.slice(0, 3).forEach(entry => entry.resolve());
+    await flush();
+    expect(started).toEqual(['latest', 'send', 'details']);
+    gates[3]!.resolve();
+    await flush();
+    expect(started.at(-1)).toBe('older');
+  } finally {
+    gates.forEach(entry => entry.resolve());
+    gate.resolve();
+    await Promise.all([...active, ...waiting]);
+  }
+});
+
+it('gives older work the next free slot even when a promoted detail finishes immediately', async () => {
+  const scheduler = new InvokeScheduler();
+  const gates = Array.from({ length: 12 }, deferred);
+  const active = gates.map(gate => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const started: string[] = [];
+  const waiting = ['older', 'first', 'second'].map(request => scheduler.run('host', 'foreground', 30_000,
+    async () => { started.push(request); }, {
+      request, channel: request === 'older' ? 'local-db:messages:view' : 'local-db:sessions:get', source: 'renderer',
+    }));
+  try {
+    gates[0]!.resolve();
+    await Promise.all(waiting);
+    expect(started).toEqual(['first', 'older', 'second']);
+  } finally {
+    gates.forEach(gate => gate.resolve());
+    await Promise.all(active);
+  }
+});
+
+it.each(['mobile', 'renderer'] as const)('lets %s switch tasks past an old latest read without giving a duplicate the reserved send slot', async source => {
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const page = (name: string, task: string) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const active = [page('old', 'A'), ...Array.from({ length: 11 }, () =>
+    scheduler.run('host', 'foreground', 30_000, () => gate.promise))];
+  const pending = [page('duplicate', 'A'), page('current', 'B'), page('next', 'C'),
+    scheduler.run('host', 'interactive', 30_000, () => { started.push('send'); return gate.promise; })];
+  try {
+    expect(started).toEqual(['old', 'current', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 2 });
+    expect(JSON.stringify(scheduler.snapshot('host'))).not.toContain('"B"');
+  } finally {
+    gate.resolve();
+    await Promise.all([...active, ...pending]);
+  }
+});
+
+it('rescues a waiting foreground detail only after the latest page gets first choice, keeping a send slot', async () => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const dump = Array.from({ length: 12 }, () => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const detail = (request: string) => scheduler.run('host', 'foreground', 12_000,
+    () => { started.push(request); return gate.promise; },
+    { channel: 'local-db:sessions:get', source: 'mobile', request });
+  const tasks = [detail('active'), detail('second')];
+  try {
+    await vi.advanceTimersByTimeAsync(249);
+    expect(started).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    tasks.push(scheduler.run('host', 'interactive', 12_000, () => { started.push('send'); return gate.promise; }));
+    expect(started).toEqual(['active', 'send']);
+  } finally {
+    gate.resolve();
+    await Promise.all([...dump, ...tasks]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('cancels a waiting detail without opening the spare slot or leaving its timer behind', async () => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred(), controller = new AbortController();
+  const busy = Array.from({ length: 12 }, () => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const start = vi.fn(async () => {});
+  const detail = scheduler.run('host', 'foreground', 12_000, start,
+    { channel: 'local-db:sessions:get', source: 'renderer', request: 'get' }, controller.signal);
+  controller.abort();
+  await expect(detail).rejects.toBe(controller.signal.reason);
+  expect(vi.getTimerCount()).toBe(0);
+  gate.resolve();
+  await Promise.all(busy);
+  expect(start).not.toHaveBeenCalled();
+});

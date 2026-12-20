@@ -125,4 +125,40 @@ describe('Antigravity catalog projection', () => {
       expect.arrayContaining(['call_tool', 'list_tools']),
     );
   });
+
+  it('keeps installed plugin tools ahead of ghost_market_search within the cindy server share', () => {
+    const schema: Tool['inputSchema'] = { type: 'object', properties: { query: { type: 'string' } } };
+    const cindyTools: Tool[] = [
+      { name: 'ghost_info', description: 'Inspect plugin', inputSchema: schema },
+      { name: 'ghost_call', description: 'Call plugin tool', inputSchema: schema },
+      { name: 'ghost_manual', description: 'Read plugin manual', inputSchema: schema },
+      { name: 'ghost_market_search', description: 'Search plugin market', inputSchema: schema },
+      { name: 'ghost_list', description: 'List installed plugins', inputSchema: schema },
+      { name: 'ghost_market_install', description: 'Install plugin', inputSchema: schema },
+      { name: 'ghost_market_update', description: 'Update plugin', inputSchema: schema },
+      { name: 'ghost_market_uninstall', description: 'Uninstall plugin', inputSchema: schema },
+      { name: 'connect_account', description: 'Connect plugin account', inputSchema: schema },
+    ];
+    const typicalBudget = antigravityServerBudget('cindy', ['cindy', 'cindy_helper', 'cindy_browser', 'cindy_computer', 'cindy_docs']);
+    const typical = projectAntigravityCatalog('cindy', cindyTools, typicalBudget);
+    const typicalNames = typical.tools.map(tool => tool.name);
+    expect(typicalNames).toEqual(expect.arrayContaining([
+      'ghost_info', 'ghost_call', 'ghost_manual', 'ghost_market_search',
+    ]));
+    expect(typicalNames.indexOf('ghost_manual')).toBeLessThan(typicalNames.indexOf('ghost_market_search'));
+
+    const tightBudget = antigravityServerBudget('cindy', crowdedServers);
+    const tight = projectAntigravityCatalog('cindy', cindyTools, tightBudget);
+    const tightBytes = tight.tools.reduce((total, tool) => total
+      + Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema })), 0);
+    expect(tightBytes).toBeLessThanOrEqual(tightBudget);
+    const tightNames = tight.tools.map(tool => tool.name);
+    expect(tightNames).toEqual(expect.arrayContaining(['ghost_info', 'ghost_call']));
+    if (tight.hidden.length > 0) {
+      expect(tightNames).toEqual(expect.arrayContaining(['describe_tool', 'run_tool']));
+    }
+    if (tightNames.includes('ghost_market_search')) {
+      expect(tightNames).toContain('ghost_manual');
+    }
+  });
 });

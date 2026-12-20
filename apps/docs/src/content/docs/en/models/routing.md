@@ -16,8 +16,12 @@ sources:
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
-verified: 2026-12-13
-verifiedRevision: 98610377c3cb85ab938b4eac004d29e155f1ce96
+  - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
+  - "apps/mobile/app/usage.tsx"
+  - "apps/mobile/src/widgets/UsageDashboard.tsx"
+  - "apps/mobile/src/widgets/usageWidgetSync.ts"
+verified: 2026-12-18
+verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -39,3 +43,11 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
+
+## Check a model group's remaining quota on your phone
+
+Open the sidebar and tap **Usage overview**. Cindy automatically selects one computer. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
+
+If you have multiple computers, tap the computer name at the top to switch computers, view **All computers**, or return to **Automatic**. This choice leaves your widget's automatic selection unchanged. **All devices** on the token chart describes the usage data the selected computer reports.
+
+Widgets normally follow the quota tab selected in the computer's menu bar or system tray. If you pin or hide accounts in a widget, it shows individual accounts.

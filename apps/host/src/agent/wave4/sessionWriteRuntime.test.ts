@@ -18,6 +18,10 @@ import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { createUsageLimitRecoveryStore } from '../../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore } from '../../../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { initialWorkerRoles } from '../../../../desktop/src/main/maker-ipc/workerRolesCore.js';
+import {
+  getWorkerPermissionOverrideMirror,
+  setWorkerCreationPrefsCache,
+} from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { createStartupResumeDispatcher, startupResumeQueuePorts } from '../startupResumeDispatcher.js';
 import { createFakeMaker } from '../../test-support/input-queue-maker.mjs';
 import { admitHostProfile } from '../handover-admission.js';
@@ -329,3 +333,27 @@ for (const kind of ['worker preference with saved roles', 'cancel saved wait wit
     } finally { closed.mock.restore(); opened.mock.restore(); f.state.hold = false; }
   });
 }
+
+test('workerPermission read enforces write-level hold on reply and reset updates mirror cache for original owner', async t => {
+  const f = await setup(t);
+  t.after(() => setWorkerCreationPrefsCache({ roles: undefined, selection: null, workerPermissionMode: undefined, ownerStamp: undefined }));
+  const owner = getActiveDataOwnerPushStamp();
+  setWorkerCreationPrefsCache({ workerPermissionMode: 'auto', ownerStamp: owner });
+  await fs.writeFile(path.join(f.ownerDir, 'orca-worker-creation.json'), '"auto"');
+  const readReq = f.call('one');
+  const before = await readReq.actions.workerPermission();
+  assert.equal(before.override, 'auto');
+  assert.equal(readReq.valid(), true);
+  f.state.hold = true;
+  f.state.generation++;
+  assert.equal(readReq.valid(), false);
+  await assert.rejects(f.call('one').actions.workerPermission());
+  f.state.hold = false;
+  f.state.generation++;
+  assert.equal(readReq.valid(), false);
+
+  const resetReq = f.call('one');
+  const after = await resetReq.actions.workerPermission(reset);
+  assert.equal(after.override, null);
+  assert.equal(getWorkerPermissionOverrideMirror(owner), null);
+});

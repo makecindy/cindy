@@ -15,6 +15,14 @@ export interface AuthAdapterOptions {
   model?: string;
 }
 
+export interface CodexAccountReadRetryIdentity {
+  owner: string;
+  providerId: string;
+  accountId: string;
+  nativeKey: string;
+  accountKey: string;
+}
+
 export interface NativeSubscriptionAccount {
   id: string;
   readonly sharedProviderId?: string;

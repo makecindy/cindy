@@ -11,7 +11,7 @@ export type ProviderGroupManagementCommand = Extract<
 
 export type ProviderShareManagementCommand = Extract<
   ProviderShareCommand,
-  { action: 'owned' | 'shared-provider-ids' | 'own-usage' | 'usage-history' | 'create-link' | 'approve' | 'reject' | 'set-member' | 'set-member-note' | 'reshare-decide' | 'get-run-limits' | 'set-run-limits' | 'reset-run-limits' | 'get-visibility' | 'set-visibility' | 'quota-account' | 'get-model-access' | 'set-model-access' | 'get-member-token-limit' | 'set-member-token-limit' | 'get-fast-policy' | 'set-fast-policy' }
+  { action: 'owned' | 'shared-provider-ids' | 'own-usage' | 'usage-history' | 'create-link' | 'revoke-link' | 'approve' | 'reject' | 'set-member' | 'set-member-note' | 'reshare-decide' | 'get-run-limits' | 'set-run-limits' | 'reset-run-limits' | 'get-visibility' | 'set-visibility' | 'quota-account' | 'get-model-access' | 'set-model-access' | 'get-member-token-limit' | 'set-member-token-limit' | 'get-fast-policy' | 'set-fast-policy' }
 >;
 
 export type ProviderManagementRequest =

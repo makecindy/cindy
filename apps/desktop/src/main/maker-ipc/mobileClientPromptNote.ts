@@ -21,6 +21,23 @@ export function buildMobileClientPromptNote(): string {
   );
 }
 
+export const DEVICE_INPUT_ORIGIN = Symbol('device-input-origin');
+export type DeviceInputOrigin = 'local' | 'remote' | 'unknown';
+
+export function stampLocalRendererInput(opts: unknown): unknown {
+  if (opts != null && (typeof opts !== 'object' || Array.isArray(opts))) return opts;
+  return { ...opts, [DEVICE_INPUT_ORIGIN]: 'local' };
+}
+
+export function isDeviceInputSource(source: {
+  origin?: unknown; sharedTaskAuthor?: unknown; sourcePlugin?: unknown; botTaskCoordination?: unknown;
+  autoResume?: unknown; silentInput?: unknown;
+} | undefined): boolean {
+  return (!source?.origin || (source.origin as { kind?: unknown }).kind === 'desktop')
+    && !source?.sharedTaskAuthor && !source?.sourcePlugin && !source?.botTaskCoordination
+    && !source?.autoResume && !source?.silentInput;
+}
+
 export function buildClientEnvironmentNote(params: {
   device?: MessageSourceDevice;
   host?: MessageSourceHostDevice;

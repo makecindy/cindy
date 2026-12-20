@@ -59,6 +59,21 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it('only indexes the official DingTalk card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialDingtalkVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialDingtalkVisible,
+        });
+        const results = searchSettings(documents, '钉钉组织');
+        if (mode === 'cloud' && officialDingtalkVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-dingtalk']);
+        } else {
+          expect(results).toEqual([]);
+        }
+      }
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -73,6 +88,16 @@ describe('settings discoverability regressions', () => {
       const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
       expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
+  it('finds provider settings by the model sync action and removal warning', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      for (const key of ['settings.providers.custom.fetch.selectFetched', 'settings.providers.custom.fetch.removalHint']) {
+        const query = searchI18n.t(key, { lng });
+        expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers')?.entry)
+          .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+      }
     }
   });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
@@ -742,6 +767,7 @@ describe('settings search catalog', () => {
         membershipKind: 'personal',
         canAccessCloudInstances: true,
         officialWecomVisible: true,
+        officialDingtalkVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(

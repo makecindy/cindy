@@ -50,6 +50,7 @@ export interface PluginHarnessHostModelProxyConfig {
 
 export interface PluginHarnessSpawnOptions {
   accountDir?: string;
+  workingDir?: string;
   remoteWorkspace?: boolean;
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
@@ -675,6 +676,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
+        ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+          ? { workingDir: options.workingDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
       return Object.keys(spawnOptions).length
@@ -830,6 +833,22 @@ export function countRunningPluginEngineTurns(ghostId: string): number {
 
 export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   return countRunningPluginEngineTurns(ghostId) > 0;
+}
+
+export function countAllRunningPluginEngineTurns(): number {
+  let count = 0;
+  for (const ghostId of liveEngineSessions.keys()) {
+    count += countRunningPluginEngineTurns(ghostId);
+  }
+  return count;
+}
+
+export function countPendingRevokedByokEngineStops(): number {
+  let count = 0;
+  for (const entries of revokedByokStops.values()) {
+    count += entries.size;
+  }
+  return count;
 }
 
 export function resetPluginEngineSessionsForTests(): void {

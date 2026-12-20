@@ -1,7 +1,7 @@
 import { EventEmitter, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DWClient, type DWClientDownStream } from 'dingtalk-stream';
+import { DWClient, TOPIC_ROBOT, type DWClientDownStream } from 'dingtalk-stream';
 import { WSClient } from '@wecom/aibot-node-sdk';
 import { WebSocketServer } from 'ws';
 import { expect, it, vi } from 'vitest';
@@ -56,7 +56,7 @@ class Stream extends ControlledConnection {
   handshake = Promise.withResolvers<void>();
   callback?: (msg: DWClientDownStream) => void;
   socketCallBackResponse = vi.fn();
-  registerCallbackListener(_topic: string, cb: (msg: DWClientDownStream) => void) { this.callback = cb; return this; }
+  registerCallbackListener(topic: string, cb: (msg: DWClientDownStream) => void) { if (topic === TOPIC_ROBOT) this.callback = cb; return this; }
   async connect() { this.entered.resolve(); await this.handshake.promise; this.connected = true; }
 }
 

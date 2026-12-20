@@ -35,11 +35,28 @@ import { createHandleSetModel } from '../sessionRuntimeSelectionApply.js';
 import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { hasScheduledModelOverride } from '../../../shared/scheduledCompanionModel.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
 };
+
+describe('saved scheduling defaults', () => {
+  it('does not use the database default for speed as a model override', () => {
+    expect(hasScheduledModelOverride({ fastMode: false })).toBe(false);
+  });
+
+  it.each([
+    { model: 'scheduled-model', fastMode: false },
+    { providerId: 'scheduled-provider' },
+    { effort: 'low' },
+    { fastMode: true },
+    { fastMode: 'ultrafast' as const },
+  ])('recognizes a saved override %j', (override) => {
+    expect(hasScheduledModelOverride(override)).toBe(true);
+  });
+});
 
 describe('ACP companion scheduled model admission', () => {
   it.each(['codex', 'acp'] as const)('rejects an explicit %s route', (agentKind) => {
@@ -127,6 +144,40 @@ describe('one-run automation model preferences', () => {
       choose: () => { baseline = null; profile = { ...original, model: 'new-owner-model' }; },
     };
   }
+  it('clears a matching legacy scope without applying or changing the runtime', async () => {
+    const h = scopeFixture();
+    const clearNoop = vi.fn(async (id: string) => { await h.deps.write(id, null); return true; });
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop });
+    await scope.begin('task');
+    await scope.restoreBeforeSend('task');
+    expect(clearNoop).toHaveBeenCalledOnce();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state()).toEqual({ profile: h.original, baseline: null });
+  });
+
+  it('restores a genuinely different runtime through the original restoration path', async () => {
+    const h = scopeFixture();
+    const clearNoop = vi.fn(async () => true);
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop });
+    await scope.begin('task');
+    h.automate();
+    await scope.restoreBeforeSend('task');
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).toHaveBeenCalledOnce();
+    expect(h.state()).toEqual({ profile: h.original, baseline: null });
+  });
+
+  it('retains a pending bot profile even when the remaining axes match', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    await h.deps.write('task', { ...parseScheduledModelBaseline(h.state().baseline), pendingBotProfileVersion: 3 });
+    const clearNoop = vi.fn(async () => true);
+    await createScheduledModelScope({ ...h.deps, clearNoop }).restoreBeforeSend('task');
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(parseScheduledModelBaseline(h.state().baseline)?.pendingBotProfileVersion).toBe(3);
+  });
+
   it('stops scope creation when a permanent save wins the baseline compare-and-set', async () => {
     const h = scopeFixture();
     const scope = createScheduledModelScope({ ...h.deps, write: async () => false });

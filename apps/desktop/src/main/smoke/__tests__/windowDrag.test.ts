@@ -34,7 +34,8 @@ function fixture(platform: NodeJS.Platform = 'win32', mode: 'foreground' | 'defa
     dipToScreenRect: () => ({ x: -1300, y: 180 }),
     getDisplayMatching: () => ({ scaleFactor: 1.5 }),
   } as unknown as Screen;
-  const options = { focused: true, initialEnd: 0, ok: true, effect: 'unverifiable', end: 0 };
+  const options: { focused: boolean; initialEnd: number; ok: boolean; effect: string; end: number; hint?: string } =
+    { focused: true, initialEnd: 0, ok: true, effect: 'unverifiable', end: 0 };
   const window = {
     isDestroyed: () => false,
     isVisible: () => true,
@@ -57,7 +58,7 @@ function fixture(platform: NodeJS.Platform = 'win32', mode: 'foreground' | 'defa
     assert.equal(name, 'drag');
     assert.equal(field.selectionEnd, 0);
     field.selectionEnd = options.end;
-    return { ok: options.ok, errorCode: options.ok ? undefined : 'background_unavailable', data: { effect: options.effect } };
+    return { ok: options.ok, errorCode: options.ok ? undefined : 'background_unavailable', data: { effect: options.effect, hint: options.hint } };
   };
   return { run: () => verifyWindowDrag(window, target, call, screen, platform, { mode, screenshot }), options, calls, target, capture };
 }
@@ -70,7 +71,7 @@ it('requires one window drag and a newly expanded selection at mixed DPI', async
     ['get_window_state', { ...target, include_screenshot: true }],
     ['drag', {
       ...target, from_x: 20, from_y: 60, to_x: 90, to_y: 60,
-      duration_ms: 400, delivery_mode: 'background',
+      duration_ms: 400, delivery_mode: 'foreground',
     }],
   ]);
 });
@@ -115,6 +116,25 @@ it('rejects failure or refusal even with a selection and never retries in the fo
       assert.equal((await run()).passed, false);
       assert.equal(calls.length, 2);
     }
+  }
+});
+
+it('accepts a touch-delivered Windows background drag only with foreground guidance', async () => {
+  const hint = 'repeat the drag with delivery_mode:"foreground"';
+  for (const [change, passed, advised] of [
+    [{ hint }, false, true],
+    [{}, false, false],
+    [{ hint, ok: false }, false, false],
+    [{ hint, effect: 'refused' }, false, false],
+    [{ hint, end: 10 }, true, false],
+  ] as const) {
+    const { run, options, calls } = fixture('win32', 'default');
+    Object.assign(options, change);
+    const result = await run();
+    assert.equal(result.passed, passed);
+    assert.equal(result.advised, advised);
+    assert.equal((calls[1] as [string, Record<string, unknown>])[1].delivery_mode, 'background');
+    assert.equal(calls.length, 2);
   }
 });
 

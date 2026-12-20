@@ -148,7 +148,8 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
       'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
-      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint'],
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint',
+      'settings.providers.custom.fetch.selectFetched', 'settings.providers.custom.fetch.removalHint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',

@@ -612,3 +612,35 @@ it("forwards focus-ring-soft derived from inputCaret into plugin settings theme"
   expect(softFocusRingColor("rgb(10, 20, 30)")).toBe("color-mix(in srgb, rgb(10, 20, 30) 50%, transparent)");
   expect(softFocusRingColor(undefined)).toBeUndefined();
 });
+
+it.each([true, false])("releases settings and stops polling until reload (didCrash=%s)", async didCrash => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onError = vi.fn(), onLoading = vi.fn();
+  const container = document.createElement("div"), root = createRoot(container);
+  cleanup = async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); };
+  const show = (key: number) => act(async () => root.render(createElement(PluginSettingsCard, {
+    key, identity: { deviceId: "host", instanceId: "plugin", expectedInstalledApproval: "approval" },
+    active: true, generation: 1, assertCurrent() {}, invokeTarget: vi.fn(), openSession: vi.fn(), onError, onLoading,
+  })));
+  await show(1);
+  const first = state.web;
+  await act(async () => first.onLoad());
+  await act(async () => {
+    if (didCrash) first.onError();
+    first.onRenderProcessGone({ nativeEvent: { didCrash } });
+    first.onError();
+  });
+  expect(container.firstChild).toBeNull();
+  expect(onLoading).toHaveBeenLastCalledWith(false);
+  expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "load");
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(state.clients[0].send).toHaveBeenCalledTimes(1);
+  await show(2);
+  await act(async () => { first.onRenderProcessGone(); first.onLoad(); });
+  expect(state.clients[0].close).toHaveBeenCalledTimes(1);
+  expect(state.resources[0].close).toHaveBeenCalledTimes(1);
+  expect(state.clients[1].close).not.toHaveBeenCalled();
+  expect(onLoading).toHaveBeenLastCalledWith(true);
+  expect(onError).toHaveBeenCalledTimes(1);
+});

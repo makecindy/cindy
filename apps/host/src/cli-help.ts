@@ -31,6 +31,26 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     notes: ['Running cindy-host with no command does the same as serve.'],
   },
   {
+    name: 'unattended',
+    group: 'run',
+    summary: 'Start Host at boot and connect Cindy Desktop on Linux or macOS',
+    usage: [
+      ['unattended status', 'Check service registration, runtime and remote connectivity'],
+      ['unattended open', 'Open the local web client for this service'],
+      ['unattended remote enable | disable | status | rejoin', 'Control access through the signed-in account'],
+      ['unattended providers list', 'Check providers for this device'],
+    ],
+    notes: [
+      'Quit Cindy Desktop. Use a trusted, administrator-installed Host package matching Desktop. Run these commands from its root directory.',
+      'After enable, Desktop opens the service tasks. Previous desktop history is preserved separately. Disable and reopen to see it.',
+      'Linux (systemd 250+, Python 3): sudo ./bin/cindy-boot login [--method=<id> | --org=<org>]',
+      'macOS: sudo ./bin/cindy-boot prepare, then ./cindy-host unattended login --no-open',
+      'Start at boot: sudo ./bin/cindy-boot enable. Stop and unregister: sudo ./bin/cindy-boot disable.',
+      'Run ./cindy-host unattended remote enable separately to allow remote access before desktop login.',
+      'The service runs as your OS user after disk unlock. It has its own account storage and no login-screen control.',
+    ],
+  },
+  {
     name: 'open',
     group: 'run',
     summary: 'Open the Host web client in your browser',
