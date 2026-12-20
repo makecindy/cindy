@@ -9,12 +9,15 @@ import {
 import { createSetupWindowHandoff } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution, type SetupWriterRetire } from '../agent/wave4/setupHostExecutionCore.js';
+import { captureProfileDirectory } from '../../../desktop/src/main/product-token-usage/revocationCore.js';
 
 type Command =
   | { cmd: 'apply'; keys: string[]; pause?: boolean }
   | { cmd: 'go' }
   | { cmd: 'seal'; binding: SetupWriterBinding }
   | { cmd: 'withdraw'; offer: string }
+  | { cmd: 'settled'; offer: string }
+  | { cmd: 'preview' }
   | { cmd: 'recover'; owner: string; profile: string }
   | { cmd: 'claim'; binding: SetupWriterBinding; token: string }
   | { cmd: 'hold' }
@@ -33,7 +36,7 @@ const send = (message: unknown) => new Promise<void>(resolve => process.send!(me
 const log = (entry: unknown) => fs.appendFileSync(path.join(account, 'writes.log'), JSON.stringify({ role, entry }) + '\n');
 const unused = (): never => assert.fail('Unexpected migration effect');
 const store = setupMigrationStateStore(account);
-const fence = createSetupApplyFence(() => account);
+const fence = createSetupApplyFence(() => account, () => ({ owner: 'owner-a', profile: 'profile-a' }));
 let lease: SetupWriterLease | undefined;
 let retained: SetupWriterRetire | undefined;
 let held = false;
@@ -69,6 +72,7 @@ const install = (name: string, local: boolean) => {
 };
 const makeService = (executionWriter: () => void) => createSetupMigrationService({
   platform: 'darwin', now: Date.now, ownerKey: () => 'owner-a', executionRoot: () => account, executionWriter,
+  executionReclaim: role === 'desktop' ? () => fence.reclaimStranded() : undefined,
   targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
   localSkills: async () => new Map(installedList().map(entry => [entry.name, { enabled: true }])),
   providerIds: async () => new Set(), mcpIds: async () => new Set(),
@@ -168,6 +172,11 @@ async function handle(command: Command): Promise<unknown> {
     }
     case 'withdraw':
       return fence.withdraw(command.offer, () => {});
+    case 'preview':
+      return (await service.preview('peer', 1)).planId;
+    case 'settled':
+      fence.settled(command.offer);
+      return null;
     case 'recover':
       return fence.recover(command, () => {});
     case 'claim':
@@ -194,6 +203,11 @@ async function handle(command: Command): Promise<unknown> {
         request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key],
           snapshot: snapshot({ skills: localSkills, transfer: 2 }) },
         current: () => { if (!windowOpen) throw Object.assign(new Error('Window closed'), { code: 'SETUP_PLAN_EXPIRED' }); },
+        sameRoot(root, profile) {
+          if (root !== account || profile !== captureProfileDirectory(account).identity) {
+            throw Object.assign(new Error('Other profile'), { code: 'PRECONDITION_FAILED' });
+          }
+        },
         progress: item => fs.appendFileSync(path.join(account, 'progress.log'), JSON.stringify(item) + '\n'),
       });
       return null;
@@ -204,7 +218,8 @@ async function handle(command: Command): Promise<unknown> {
       return null;
     case 'run':
       return runSetupHostExecution({
-        root: account, binding: command.binding, planId: command.planId, senderId: 1, admission,
+        root: account, profile: captureProfileDirectory(account).identity, binding: command.binding,
+        planId: command.planId, senderId: 1, admission,
         retain(retire) { retained = retire; },
         service: makeService,
         window: op => new Promise((resolve, reject) => {

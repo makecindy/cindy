@@ -71,7 +71,8 @@ import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutbox
 import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
 import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
-import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
+import { createSetupMigrationHost, type SetupHostExecutor, type SetupLink } from './setupMigrationCore.js';
+import { SETUP_HOST_EXECUTION_CHANNEL } from './setupHostExecutionCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { createSessionHistoryWrites, isSessionHistoryWriteChannel, type SessionHistoryWritePorts } from './sessionHistoryWriteCore.js';
@@ -967,6 +968,7 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupExecution?: SetupHostExecutor;
   taskLink?(): TaskCopyReceiverLink | null;
   taskVersion?: string;
   drainTaskHistories?(): Promise<void>;
@@ -1223,6 +1225,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (!run || run.runId !== status.runId) return;
     try { run.grant.assertCurrent(); } catch { return; }
     if (status.status !== 'pending' && status.status !== 'scanned') registrations.delete(kind);
+    if (kind === 'wecom') run.term.sendTeamRegistrationStatus?.(run.grant.registration, status);
     send();
   }
   function deliveryTeam() {
@@ -1340,6 +1343,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       if (!prior || (id !== undefined && id !== prior.runId)) return { ok: true };
       return run();
     }
+    if (kind === 'wecom' && term.canDeliverTeamRegistration && !term.canDeliverTeamRegistration(grant.registration)) {
+      throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+    }
     const generation = holdGeneration();
     const signal = AbortSignal.any([grant.document.signal, term.signal, req.signal]);
     let registered = false;
@@ -1419,7 +1425,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
-  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
+    execute: input.setupExecution });
   const copies = new Set<Promise<unknown>>();
   const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
     signal: lifetime,
@@ -1486,6 +1493,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
         case 'setup-migration:first-run-guide':
         case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
+        case SETUP_HOST_EXECUTION_CHANNEL: return input.setupExecution
+          ? value => migration(name, args(value), req, grant, senderFor(grant.registration)) : null;
         case 'setup-migration:sources': return () => {
           const { actions, caller } = setup(grant, req);
           return actions.sources(caller);

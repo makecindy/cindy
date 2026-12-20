@@ -1,4 +1,4 @@
-import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
@@ -658,6 +658,8 @@ export function buildUserProvider(
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
+        ...(storedModel.mode === undefined && projected.discoveredMetadata?.mode === 'image_generation'
+          && isOpenRouterChatImageModel(m.route?.baseUrl ?? resolvedBaseUrl, projected) ? { supportsChatOutput: true as const } : {}),
         ...(openAiSpecialized?.mode === 'web_search'
           ? { mode: openAiSpecialized.mode, interfaceUnavailable: true } : {}),
         ...(agent === 'pi' && m.thinkingToggle === undefined && m.reasoning !== false &&
@@ -729,11 +731,6 @@ export function buildUserProvider(
       imageDefaults: undefined,
     };
   }
-  for (const agent of agents) for (const model of models[agent] ?? []) {
-    if (!providerMediaField(model.mode) && model.userModelConfig?.defaultEnabled === undefined) {
-      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
-    }
-  }
   const mediaLists: Partial<
     Pick<
       Provider,
@@ -770,6 +767,11 @@ export function buildUserProvider(
           ...(model.modalities ? { modalities: model.modalities } : {}),
           ...(model.description ? { description: model.description } : {}),
         });
+    }
+  }
+  for (const agent of agents) for (const model of models[agent] ?? []) {
+    if (model.userModelConfig?.defaultEnabled === undefined && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
+      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
     }
   }
   return {

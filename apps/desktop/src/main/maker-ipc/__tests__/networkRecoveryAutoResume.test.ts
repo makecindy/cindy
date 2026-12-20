@@ -1904,12 +1904,30 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'other computer',
     'ended team',
     'queued input',
+    'crash-restored Lead input',
+    'user-paused Lead input',
+    'queued startup continuation',
   ] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
     const sessionId = 'interrupted-worker';
     const dispatched = vi.fn();
+    const hasLeadInput = placement === 'crash-restored Lead input' || placement === 'user-paused Lead input';
+    const leadOrigin = { kind: 'orca' as const, senderLabel: 'Lead', senderSessionId: 'lead' };
+    const leadInput: AgentInputQueuedMessage = {
+      ...makeQueuedItem('lead-input', 'new instruction from Lead'),
+      origin: { ...leadOrigin, displayText: 'new instruction from Lead' },
+    };
+    const laterInput = { ...makeQueuedItem('later-input', 'later input'), hostAcceptedAtMs: Date.now() };
+    const queuedContinuation: AgentInputQueuedMessage = {
+      ...makeQueuedItem('previous-continue', CONTINUE_AFTER_APP_EXIT_PROMPT),
+      origin: { ...leadOrigin, displayText: CONTINUE_AFTER_APP_EXIT_PROMPT },
+    };
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
-      loadQueueSnapshot: async () => (placement === 'queued input' ? [makeQueuedItem('tail', 'follow-up input')] : []),
-      sendToAgent: async (_id, wire) => {
+      loadQueueSnapshot: async () => hasLeadInput
+        ? { items: [leadInput, laterInput], orcaReportsStopped: false, queuePausedByUser: placement === 'user-paused Lead input' }
+        : placement === 'queued startup continuation' ? [queuedContinuation, leadInput]
+        : placement === 'queued input' ? [makeQueuedItem('tail', 'follow-up input')] : [],
+      sendToAgent: async (_id, wire, _createOpts, options) => {
+        await options.persistUserMessage?.onPersisted?.(options.signal);
         dispatched(wire);
         return { kind: 'session-dispatch', source: 'test', dispatched: true };
       },
@@ -1942,7 +1960,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(coordinator.getGeneration(sessionId)).toBe(generation);
         await expect(assertCurrent()).rejects.toThrow('superseded');
       }
-      const queued = params.hostContinuation(makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT));
+      const queued = params.hostContinuation({
+        ...makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT),
+        origin: { ...leadOrigin, displayText: CONTINUE_AFTER_APP_EXIT_PROMPT },
+      });
       return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
@@ -1971,12 +1992,34 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const admitted = placement === 'local'
       || placement === 'local remote-provider online'
       || placement === 'local shared-provider reachable'
-      || placement === 'held after enqueue';
+      || placement === 'held after enqueue'
+      || placement === 'crash-restored Lead input';
     const isWorkerProviderReachable = async (agentDeviceId: string) =>
       (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
       || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
     expect(await entry.online(sessionId, isWorkerProviderReachable)).toBe(admitted);
     if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+    if (hasLeadInput) {
+      const expectedQueue = [{ clientId: leadInput.clientId }, { clientId: laterInput.clientId }];
+      if (admitted) {
+        await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
+        expect(dispatched).toHaveBeenCalledOnce();
+        expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+        expect(dispatched.mock.calls[0]?.[0].content).not.toContain(leadInput.text);
+        expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: expectedQueue });
+        coordinator.onTurnEvent(sessionId, 'done');
+        await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
+        expect(dispatched.mock.calls[1]?.[0].content).toBe(leadInput.text);
+        await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
+        coordinator.onTurnEvent(sessionId, 'done');
+        await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(3));
+        expect(dispatched.mock.calls[2]?.[0].content).toBe(laterInput.text);
+        expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: false, pendingQueue: [] });
+      } else {
+        expect(dispatched).not.toHaveBeenCalled();
+        expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: expectedQueue });
+      }
+    }
     if (admitted || placement === 'rejected' || placement === 'user took over') {
       expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         targetSessionId: sessionId, message: CONTINUE_AFTER_APP_EXIT_PROMPT, hostContinuation: expect.any(Function),
