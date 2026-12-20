@@ -12917,7 +12917,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       order.push('discovery');
       const result = await run();
       order.push('released');
-      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      expect(boundInstance).toBe(ctx.sessionInstanceId);
       return result;
     };
     const agent = new CodexAgent(deps);
@@ -12938,6 +12938,72 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(order).toEqual(['discovery', 'native', 'released']);
     await handle.close();
   });
+
+  it.each([
+    ['success', null],
+    ['write failure', 'history write failed'],
+    ['wrong thread', 'unexpected thread'],
+    ['replaced host', 'app-server was replaced'],
+  ] as const)(
+    'keeps discovery separate from tool execution while recording a resumed thread (%s)', async (outcome, failure) => {
+      const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const file = path.join('/history', 'sessions', 'rollout.jsonl');
+      const writing = deferred<void>();
+      const finish = deferred<void>();
+      const register = vi.fn();
+      const unregister = vi.fn();
+      const close = vi.fn();
+      let discovering: string | undefined;
+      const agent = new CodexAgent(createDeps({}, {
+        prepareCodexResumeSession: async () => file,
+        recordCodexThreadLocation: async () => {
+          writing.resolve();
+          await finish.promise;
+          if (outcome === 'write failure') throw new Error('history write failed');
+        },
+        withCodexMcpDiscoveryContext: async (ctx, run) => {
+          discovering = ctx.sessionInstanceId;
+          try { return await run(); } finally { discovering = undefined; }
+        },
+        registerCodexMcpThreadContext: register,
+        unregisterCodexMcpThreadContext: unregister,
+        closeCodexMcpSessionInstance: close,
+      }));
+      installFakeHost(agent, method => method === Method.ThreadResume ? {
+        thread: { id: outcome === 'wrong thread' ? 'other-thread' : id, path: file }, model: 'gpt-5.4',
+      } : undefined, { codexHome: '/history' });
+      const start = agent.startSession({
+        sessionId: 'restore', sessionInstanceId: 'restoring-instance', workingDir: '/repo',
+        resumeSessionId: id, model: 'gpt-5.4',
+      });
+      try {
+        if (outcome !== 'wrong thread') {
+          await Promise.race([writing.promise, start]);
+          expect(discovering).toBe('restoring-instance');
+          expect(register).not.toHaveBeenCalled();
+          if (outcome === 'replaced host') (agent as unknown as { hosts: Map<string, unknown> }).hosts.clear();
+        }
+        finish.resolve();
+        if (failure) {
+          await expect(start).rejects.toThrow(failure);
+          expect(register).not.toHaveBeenCalled();
+        } else {
+          const handle = await start;
+          await handle.close();
+          expect(register).toHaveBeenCalledTimes(1);
+          expect(register).toHaveBeenCalledWith(expect.objectContaining({
+            threadId: id, sessionInstanceId: 'restoring-instance', mcpCallerKind: 'root',
+          }));
+          expect(unregister).toHaveBeenCalledWith(id, 'restoring-instance');
+        }
+        expect(discovering).toBeUndefined();
+        expect(close).toHaveBeenCalledWith('restoring-instance');
+      } finally {
+        finish.resolve();
+        await agent.dispose();
+      }
+    },
+  );
 
   it.each([{ bot: true, resume: false }, { bot: true, resume: true }, { bot: false, resume: false }])(
     'enables the remote helper transport only for a Bot (bot=$bot, resume=$resume)', async ({ bot, resume }) => {

@@ -183,7 +183,7 @@ it('only requests usable same-account members of a remote computer group and rea
   expect(mockState.remotePoolReads).toHaveBeenLastCalledWith([computer('host-pc'), computer('other-pc')]);
 });
 
-it('keeps a remote group compact, deduplicates a sibling login and shows only readable scoped quota', () => {
+it('expands remote group accounts while preserving readable scoped quota and sibling deduplication', () => {
   const reset = nowSec() + HOUR;
   const reading = (id: string, accountKey: string, genericUsed: number, scopedUsed: number, plan: string): SubscriptionAccountView => ({
     ...account(id, 0, HOUR), accountKey, plan,
@@ -216,7 +216,7 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
       usedPercent: 100, resetAtMs: reset * 1000, windowMs: 300 * 60_000,
     }]]), liveNames: new Map(), onOpenRoute: () => {}, providerOpener,
     namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: candidate.providerId,
-      sourceLabel: candidate.providerId, known: true, connected: true }), t, locale: 'en',
+      sourceLabel: candidate.providerId, location: candidate.agentDeviceId, known: true, connected: true }), t, locale: 'en',
   };
   const graph = buildRelationGraph(input);
   const grouped = graph.groups[0]?.sources.find(node => node.candidate?.providerId === remoteComputerGroup.providerId);
@@ -225,7 +225,13 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   expect(grouped?.poolSummary?.hasBackup).toBe(false);
   expect(grouped?.scopedResetSoon).toHaveLength(2);
   expect(grouped?.remoteCredits).toBeUndefined();
-  expect(graph.edges.some(edge => edge.from === grouped?.id)).toBe(false);
+  const groupEdges = graph.edges.filter(edge => edge.from === grouped?.id);
+  expect(groupEdges).toHaveLength(2);
+  expect(groupEdges.every(edge => edge.displayOnly && !edge.creditsManagedByPool)).toBe(true);
+  expect(graph.accounts.map(node => [node.name, node.detail, node.left]).sort()).toEqual([
+    ['host@example.com', 'host-pc', 80], ['other@example.com', 'other-pc', 20],
+  ]);
+  expect(grouped?.scopedLeft).toEqual(Object.fromEntries(graph.accounts.map(node => [node.id, node.name.startsWith('host') ? 80 : 40])));
   expect(graph.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
   expect(graph.groups[0]?.routes[0]?.left).toBe(67);
   expect(providerOpener).toHaveBeenCalledWith({ providerId: remoteComputerGroup.providerId, agentDeviceId: 'host-pc' });
@@ -244,6 +250,56 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   expect(loadingNode?.left).toBeNull();
   expect(loadingNode?.usageCard?.windows).toEqual([]);
   expect(loadingNode?.remoteCredits).toBeUndefined();
+  expect(unloaded.edges.some(edge => edge.from === loadingNode?.id)).toBe(false);
+
+  const local = { ...remoteComputerGroup, providerId: 'openai', agentDeviceId: undefined, model: 'gpt-5.3-codex' };
+  const localOpen = vi.fn();
+  const remoteOpen = vi.fn();
+  const sharedInput: RelationGraphInput = {
+    ...input,
+    providerOpener: source => source.agentDeviceId ? remoteOpen : localOpen,
+    userRoutes: [groupRoute, { ...groupRoute, id: 'local-route', candidates: [local] }],
+    pools: new Map([['openai', pool(reading('local', 'host-login', 10, 30, 'Team'))]]),
+    remotePools: new Map([
+      [computerKey('host-pc'), pool(reading('host', 'host-login', 60, 20, 'Team'))],
+      [computerKey('other-pc'), pool(
+        { ...reading('other', 'other-login', 80, 100, 'Plus'), status: 'limited' },
+        { ...reading('unknown', 'unknown-login', 0, 0, 'Plus'), usage: undefined },
+      )],
+    ]),
+  };
+  const shared = buildRelationGraph(sharedInput);
+  const sharedNodes = new Map([
+    ...shared.groups.flatMap(group => [...group.routes, ...group.sources]), ...shared.accounts,
+  ].map(node => [node.id, node]));
+  const sharedAccount = shared.accounts.find(node => node.name === 'local@example.com')!;
+  const localSource = shared.groups[0]!.sources.find(node => !node.candidate?.agentDeviceId)!;
+  const remoteGroup = sharedNodes.get(grouped!.id)!;
+  expect(shared.accounts).toHaveLength(3);
+  expect(sharedAccount.detail).toBe('providerGroup.member.local · host-pc');
+  expect(shared.edges.filter(edge => edge.to === sharedAccount.id).map(edge => edge.from).sort())
+    .toEqual([localSource.id, remoteGroup.id].sort());
+  expect(shared.edges.find(edge => edge.from === remoteGroup.id && edge.to.includes('other-pc') && edge.to.endsWith('other'))?.unavailable).toBeTruthy();
+  expect(shared.accounts.find(node => node.name === 'unknown@example.com')?.left).toBeNull();
+  expect(remoteGroup.poolSummary?.members).toHaveLength(2);
+  expect(remoteGroup.poolSummary?.hasBackup).toBe(false);
+  expect(reachableCredits(shared.edges, sharedNodes)(remoteGroup.id)).toBeNull();
+  expect(sharedAccount.credits).toBeTruthy();
+  for (const node of shared.accounts.filter(node => node !== sharedAccount)) {
+    expect(node.credits).toBeUndefined();
+    expect(node.remoteCredits).toBeUndefined();
+    expect(node.subscriptionQuota?.credits).toBeUndefined();
+  }
+  const expanded = createRelationGraphTraversal(shared.edges, sharedNodes);
+  expect(expanded.accountLeft(remoteGroup.id).get(sharedAccount.id)).toBe(70);
+  expect(expanded.accountLeft(localSource.id).get(sharedAccount.id)).toBe(90);
+  const folded = createRelationGraphTraversal(shared.edges.filter(edge => edge.from !== remoteGroup.id), sharedNodes);
+  expect(folded.related(remoteGroup.id).nodes.has(sharedAccount.id)).toBe(false);
+  expect(folded.related(localSource.id).nodes.has(sharedAccount.id)).toBe(true);
+  sharedAccount.open?.();
+  expect(localOpen).toHaveBeenCalledTimes(1);
+  remoteGroup.open?.();
+  expect(remoteOpen).toHaveBeenCalledTimes(1);
 
   const totalRoute = { id: 'total', name: 'Total route', strategy: 'weighted', sources: [remoteComputerGroup] } satisfies ModelGroupSourceRoute;
   const total = { ...input, userRoutes: [], providerRoutes: [{ route: totalRoute, children: [route] }] };
@@ -261,6 +317,19 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   });
   expect(merged.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
   expect(merged.groups[0]?.routes[0]?.left).toBe(67);
+
+  const mergedShared = buildRelationGraph({
+    ...sharedInput,
+    userRoutes: [{ ...route, candidates: [reference] }, { ...groupRoute, id: 'local-route', candidates: [local] }],
+    providerRoutes: [{ route: totalRoute, children: [scopedChild] }],
+  });
+  const mergedNodes = new Map([
+    ...mergedShared.groups.flatMap(group => [...group.routes, ...group.sources]), ...mergedShared.accounts,
+  ].map(node => [node.id, node]));
+  const referenceNode = mergedShared.groups[0]!.sources.find(node => node.merged?.id === totalRoute.id)!;
+  const mergedTraversal = createRelationGraphTraversal(mergedShared.edges, mergedNodes);
+  expect(mergedTraversal.accountLeft(referenceNode.id).get(sharedAccount.id)).toBe(70);
+  expect(reachableCredits(mergedShared.edges, mergedNodes)(referenceNode.id)).toBeNull();
 });
 
 it.each([
