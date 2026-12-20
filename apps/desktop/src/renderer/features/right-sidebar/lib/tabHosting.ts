@@ -11,8 +11,9 @@ const pendingTabHandoffs = new Map<string, Promise<void>>();
 
 export function trackTabHandoff(tabId: string, handoff: () => Promise<void>): Promise<void> {
   const pending = pendingTabHandoffs.get(tabId);
-  if (pending) return pending;
-  const transfer = handoff().finally(() => pendingTabHandoffs.delete(tabId));
+  const transfer = (pending ? pending.then(handoff, handoff) : handoff()).finally(() => {
+    if (pendingTabHandoffs.get(tabId) === transfer) pendingTabHandoffs.delete(tabId);
+  });
   pendingTabHandoffs.set(tabId, transfer);
   return transfer;
 }

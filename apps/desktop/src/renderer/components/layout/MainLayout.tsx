@@ -1558,7 +1558,9 @@ function MainLayoutContent() {
         return;
       }
       markPtyDetached(tabId);
+      const owner = getDataOwnerGeneration();
       const refreshed = trackTabHandoff(tabId, async () => {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
         if (snapshot) {
           importReturnedTabState(snapshot);
         } else {
@@ -1576,7 +1578,7 @@ function MainLayoutContent() {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });
         })
         .then(() => {
-          if (rightSidebarSessionIdRef.current !== sessionId) return;
+          if (!isDataOwnerGenerationCurrent(owner) || rightSidebarSessionIdRef.current !== sessionId) return;
           void setActiveTab(sessionId, tabId).catch((err) => {
             applicationMenuLog.warn('activate returned sidebar tab failed', {
               sessionId,

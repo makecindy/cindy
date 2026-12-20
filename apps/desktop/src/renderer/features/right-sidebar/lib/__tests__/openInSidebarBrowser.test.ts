@@ -32,7 +32,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
-import { trackTabHandoff } from '../tabHosting';
+import { getPendingTabHandoff, trackTabHandoff } from '../tabHosting';
 import {
   openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
@@ -343,6 +343,28 @@ describe('openUrlInSidebarBrowser', () => {
       expect(focus).not.toHaveBeenCalled();
       expect(getBucket('s1').tabs[0]).toMatchObject({ id: tab.id, state: { url: next } });
     }
+  });
+
+  it.each([false, true])('runs the next handoff after a pending return settles, failed=%s', async (fails) => {
+    const tabId = 'returning-tab';
+    let finishReturn!: () => void;
+    let finishPopout!: () => void;
+    const returning = trackTabHandoff(tabId, () => new Promise<void>((resolve, reject) => {
+      finishReturn = () => fails ? reject(new Error('return failed')) : resolve();
+    }));
+    const settled = Promise.allSettled([returning]);
+    const popout = vi.fn(() => new Promise<void>((resolve) => { finishPopout = resolve; }));
+    const popped = trackTabHandoff(tabId, popout);
+    expect(popout).not.toHaveBeenCalled();
+    expect(getPendingTabHandoff(tabId)).toBe(popped);
+
+    finishReturn();
+    await settled;
+    expect(popout).toHaveBeenCalledOnce();
+    expect(getPendingTabHandoff(tabId)).toBe(popped);
+    finishPopout();
+    await popped;
+    expect(getPendingTabHandoff(tabId)).toBeUndefined();
   });
 
   it('reuses the claimed popped-out tab and opens only one tab for a concurrent competing slot', async () => {
