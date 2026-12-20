@@ -3459,6 +3459,7 @@ async function resumeStartupScheduledContinuation(
     }
     const continuation = markManualSchedulerContinuation({
       ...queued,
+      autoResume: undefined,
       origin: request.origin,
       createOpts: {
         ...queued.createOpts,
@@ -27610,7 +27611,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const clientId = queued.clientId;
             const stored = req.inheritTargetPlanMode ? await getSessionFsSnapshot(sid) : null;
             const continuation = markManualSchedulerContinuation({
-              ...queued, origin: req.origin,
+              ...queued, autoResume: undefined, origin: req.origin,
               createOpts: {
                 ...queued.createOpts,
                 ...(stored ? { planMode: stored.planModeEnabled === true } : {}),

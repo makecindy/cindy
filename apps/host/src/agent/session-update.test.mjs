@@ -1147,6 +1147,20 @@ test('send: only a registered project becomes recent and is announced; an unchan
   assert.equal((await f.row('sent')).userSendAt, 6_000, 'the entry\'s own database is still stamped');
 });
 
+test('send: the Host publishes the latest message origin with the session patch', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('sent-origin');
+  await f.database.drizzle.insert(messages).values({
+    id: 'origin-message', clientId: 'origin-message', sessionId: 'sent-origin', role: 'user',
+    content: 'continue', agentMeta: JSON.stringify({ origin: { kind: 'desktop' } }), createdAt: 1,
+  });
+  const owner = { client: f.database };
+  const touch = createHostTouchUserSend({ getOwner: () => owner, publish: event => f.events.push(event),
+    broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => f.events.push(event)) });
+  await touch('sent-origin', 5_000);
+  assert.equal(movedEvents(f, 'sent-origin').at(-1)?.patch.lastUserMessageOrigin, 'desktop');
+});
+
 test('archive and soft-delete use terminal transaction, guard deleteTarget, stop runtime and broadcast unpin summary', async t => {
   const softDeleted = [];
   const f = await fixture(t, { onSoftDelete: async id => { softDeleted.push(id); } });

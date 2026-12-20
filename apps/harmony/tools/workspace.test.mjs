@@ -4147,6 +4147,10 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
   const task = { ...homeTask({ id: 'one', title: '[Schedule] Daily', source: 'scheduler', workingDir: '/common',
     agentKind: 'codex', updatedAt: new Date(now).toISOString(), pinnedAt: new Date(now).toISOString(),
     tags: [{ id: 'plain', name: 'Custom', color: 'none' }] }), host: 'a' };
+  const teammateProject = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
+  assert.equal(homeTask({ id: 'manual', source: 'scheduler', workingDir: teammateProject, lastUserMessageOrigin: 'desktop' }).teammate, false);
+  assert.equal(homeTask({ id: 'scheduled', source: 'scheduler', workingDir: teammateProject, lastUserMessageOrigin: 'scheduler' }).teammate, true);
+  assert.equal(homeTask({ id: 'legacy', source: 'scheduler', workingDir: teammateProject }).teammate, true);
   assert.deepEqual([task.title, task.scheduled, task.tags[0].id], ['Daily', true, 'plain']);
   const options = readHomeDisplay(JSON.stringify({ projects: [JSON.stringify(['a','/common'])], days: 3, engines: ['codex'] }));
   assert.equal(matchesHomeDisplay(task, options, now), true);

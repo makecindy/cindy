@@ -207,6 +207,7 @@ test('send time preserves later activity timestamps and reports the three values
   const event = h.events.find(change => change.type === 'session_changed');
   assert.deepEqual(event?.patch, {
     userSendAt: new Date(300).toISOString(), lastActivityAt: new Date(700).toISOString(), updatedAt: new Date(800).toISOString(),
+    lastUserMessageOrigin: null,
   });
   const count = h.events.length;
   await h.nativeInvoke(touchSend, 'missing-task', 600, h.stamp());

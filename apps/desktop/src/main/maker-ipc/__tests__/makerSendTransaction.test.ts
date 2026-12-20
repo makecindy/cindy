@@ -2401,6 +2401,7 @@ describe('maker SEND transaction', () => {
       },
       'startup-continue-1',
     );
+    expect(item.autoResume).toBe(true);
     expect(item.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
 
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', item.text, undefined, {
@@ -2410,6 +2411,7 @@ describe('maker SEND transaction', () => {
         clientId: item.clientId,
         content: item.persistedContent,
         delivery: 'turn',
+        autoResume: item.autoResume,
         [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
       },
     });
@@ -2417,6 +2419,7 @@ describe('maker SEND transaction', () => {
     expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Fix PR #871 and follow CI checks.');
     const continuedRow = persistedRows.find((row) => row.clientId === 'startup-continue-1');
     expect(continuedRow?.agentMeta?.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+    expect(continuedRow?.agentMeta?.autoResume).toBe(true);
     expect(restoreAutoReviewUserIntent(persistedRows)).toBe('Fix PR #871 and follow CI checks.');
 
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow PR #871', undefined, {

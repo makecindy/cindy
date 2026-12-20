@@ -1,4 +1,4 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
   sessionTaskProjectIconDirectory, automationGroupKey, deviceDisplayName } from './protocol.generated';
 import { managementText } from './homeManagement';
 
@@ -87,7 +87,7 @@ export function homeTask(row, signal, schedule) {
     id: row.id, title: remoteSessionDisplayTitle({ ...row, title: row.title || '' }), pinnedAt: row.pinnedAt || '',
     costLabel: money ? formatRemoteMoney(money) : '', tokenLabel: row.totalTokenUsage > 0 ? formatCompactTokens(row.totalTokenUsage) : '',
     tags: Array.isArray(row.tags) ? row.tags.filter(tag => tag?.id && tag.color).map(tag => ({ id: tag.id, name: tag.name, color: tag.color })) : [],
-    teammate: isTeammateOwnInboxTask(row), botId: row.botId || row.companion?.botId,
+    teammate: isTeammateInboxTask(row), botId: row.botId || row.companion?.botId,
     ...(row.source ? { source: row.source } : {}),
     ...(row.workspaceKind ? { workspaceKind: row.workspaceKind } : {}),
     ...(companion ? { companion } : {}),
