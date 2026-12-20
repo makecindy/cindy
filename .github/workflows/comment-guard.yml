@@ -1,0 +1,34 @@
+name: Comment guard
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  moderate:
+    if: github.repository == 'makecindy/cindy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/comment-guard.mjs
+            /scripts/comment-risk.mjs
+      - name: Inspect GitHub content
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/comment-guard.mjs

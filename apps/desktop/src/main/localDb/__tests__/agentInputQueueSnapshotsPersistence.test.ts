@@ -354,6 +354,59 @@ describe('agent input queue snapshot durability boundary', () => {
       expect(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get()).toEqual({ payload });
     } finally { sqlite.close(); }
   });
+  it('reports a queued ACP item as pending and preserves it when restoring', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    const sid = 'acp-receipt';
+    const acp = { ...queued('shared acp', 'acp-client'), createOpts: { ...queued().createOpts, agentKind: 'acp' as const } };
+    sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run(sid, JSON.stringify([acp]), 1);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      await expect(readInputDeliveryReceipts(sid, ['acp-client', 'other'])).resolves.toEqual([
+        { clientId: 'acp-client', state: 'pending' },
+        { clientId: 'other', state: 'unknown' },
+      ]);
+      await expect(loadAgentInputQueueSnapshot(sid)).resolves.toEqual([acp]);
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+      expect(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(sid)).toEqual({
+        payload: JSON.stringify([acp]),
+      });
+      await expect(readInputDeliveryReceipts(sid, ['acp-client'])).resolves.toEqual([{ clientId: 'acp-client', state: 'pending' }]);
+    } finally { sqlite.close(); }
+  });
+  it.each(['preparing', 'unconfirmed'] as const)('keeps merged delivery ids pending while an Orca batch is %s after restart', async phase => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    const sid = 'orca-merged-unconfirmed-restart';
+    const batch = {
+      ...queued('merged batch', 'lead'),
+      origin: { kind: 'orca' as const, senderSessionId: 'worker', senderLabel: 'worker' },
+      orcaBatchDispatch: phase,
+      durableDelivery: true as const,
+      mergedDeliveryClientIds: ['merged'],
+    };
+    sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)')
+      .run(sid, JSON.stringify([batch]), 1);
+    sqlite.prepare('INSERT INTO messages (session_id, client_id, role) VALUES (?, ?, ?)')
+      .run(sid, 'lead', 'user');
+    sqlite.prepare('INSERT INTO messages (session_id, client_id, role) VALUES (?, ?, ?)')
+      .run(sid, 'merged', 'user');
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      await expect(readInputDeliveryReceipts(sid, ['lead', 'merged'])).resolves.toEqual([
+        { clientId: 'lead', state: 'pending' },
+        { clientId: 'merged', state: 'pending' },
+      ]);
+    } finally { sqlite.close(); }
+  });
   it('reports cleared history as removed while preserving later messages and pending inputs', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`

@@ -294,6 +294,7 @@ function MorePluginCard({ item, onSelect }: { item: PluginMarketItem; onSelect: 
       className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 text-start hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
       <span className="size-10 [&>span]:size-full">
         <GhostPluginIcon iconId={item.ghostId} iconName={item.name} size="sm" iconDataUrl={icon.iconDataUrl}
+          placeholderIconDataUrl={icon.placeholderIconDataUrl}
           iconContainerRef={icon.containerRef} onIconLoad={icon.onIconLoad} onIconLoadError={() => icon.onIconLoadError()} />
       </span>
       <span className="min-w-0">

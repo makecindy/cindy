@@ -18,6 +18,7 @@ const MAX_BACKGROUND_ACTIVE = 4;
 const TASK_READ_RESERVE = 2;
 const MAX_FILE_ACTIVE = MAX_ACTIVE - MAX_BACKGROUND_ACTIVE - TASK_READ_RESERVE;
 const INTERACTIVE_EXTRA_ACTIVE = 2;
+const DETAIL_RESERVE_DELAY_MS = 250;
 const MAX_QUEUED = 128;
 const MAX_BACKGROUND_QUEUED = 96;
 
@@ -31,7 +32,10 @@ interface Job {
   diagnostic?: InvokeDiagnostic;
   file: boolean;
   sessionList: boolean;
-  mobileTail: boolean;
+  latestPage: boolean;
+  latestTask?: string;
+  taskDetails: boolean;
+  detailWaitElapsed?: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -43,6 +47,7 @@ interface PeerQueue {
   files: number;
   jobs: Job[];
   running: Set<Job>;
+  detailPromoted?: boolean;
 }
 
 type AdmissionReason = 'full' | 'expired' | 'slow';
@@ -95,6 +100,7 @@ export class InvokeScheduler {
     run: () => Promise<T>,
     diagnostic?: InvokeDiagnostic,
     cancelWhileQueued?: AbortSignal,
+    latestTask?: string,
   ): Promise<T> {
     if (cancelWhileQueued?.aborted) return Promise.reject(cancelWhileQueued.reason);
     const resolved: InvokePriority = typeof priority === "boolean"
@@ -102,6 +108,7 @@ export class InvokeScheduler {
       : priority;
     const background = resolved === "background";
     const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
+    const foregroundView = resolved === 'foreground' && (diagnostic?.source === 'mobile' || diagnostic?.source === 'renderer');
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
@@ -128,7 +135,9 @@ export class InvokeScheduler {
       const job: Job = {
         file,
         sessionList,
-        mobileTail: resolved === 'foreground' && diagnostic?.source === 'mobile' && diagnostic.latestHistory === true,
+        latestPage: foregroundView && diagnostic?.latestHistory === true,
+        latestTask: foregroundView && diagnostic?.latestHistory ? latestTask : undefined,
+        taskDetails: foregroundView && diagnostic?.channel === 'local-db:sessions:get',
         peerId,
         priority: resolved,
         diagnostic,
@@ -191,8 +200,10 @@ export class InvokeScheduler {
         this.drain(deviceId, state);
       };
       let timer = setTimeout(expire, typeof waitMs === 'number' ? waitMs : waitMs());
+      let detailTimer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         clearTimeout(timer);
+        clearTimeout(detailTimer);
         cancelWhileQueued?.removeEventListener('abort', abort);
       };
       const abort = () => {
@@ -207,6 +218,12 @@ export class InvokeScheduler {
       cancelWhileQueued?.addEventListener('abort', abort, { once: true });
       if (cancelWhileQueued?.aborted) abort();
       else this.drain(deviceId, state);
+      if (job.taskDetails && state.jobs.includes(job) && remaining() > DETAIL_RESERVE_DELAY_MS) {
+        detailTimer = setTimeout(() => {
+          job.detailWaitElapsed = true;
+          this.drain(deviceId, state);
+        }, DETAIL_RESERVE_DELAY_MS);
+      }
     });
   }
 
@@ -248,11 +265,26 @@ export class InvokeScheduler {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
       if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
-        const tail = state.jobs.findIndex(job => job.mobileTail);
-        if (tail >= 0 && ![...state.running].some(job => job.mobileTail)) index = tail;
+        const running = [...state.running];
+        const pages = running.filter(job => job.latestPage);
+        if (!pages.length) index = state.jobs.findIndex(job => job.latestPage);
+        else if (pages.length === 1 && pages[0].latestTask && state.active === MAX_ACTIVE) {
+          const current = pages[0];
+          index = state.jobs.findIndex(job => job.latestPage && !!job.latestTask
+            && (job.peerId !== current.peerId || job.latestTask !== current.latestTask));
+        }
+        if (index < 0 && state.active === MAX_ACTIVE && !running.some(job => job.taskDetails)) {
+          index = state.jobs.findIndex(job => job.detailWaitElapsed);
+        }
       }
       if (index < 0 && state.active < MAX_ACTIVE) {
-        index = state.jobs.findIndex((job) => job.priority === "foreground" && (!job.file || state.files < MAX_FILE_ACTIVE));
+        index = state.jobs.findIndex(job => job.priority === 'foreground' && (!job.file || state.files < MAX_FILE_ACTIVE));
+        if (index >= 0) {
+          const details = !state.detailPromoted && !state.jobs[index].taskDetails
+            ? state.jobs.findIndex(job => job.taskDetails) : -1;
+          state.detailPromoted = details >= 0 && ![...state.running].some(job => job.taskDetails);
+          if (state.detailPromoted) index = details;
+        }
         if (index < 0) {
           index = state.jobs.findIndex((job) => job.priority === "background");
           const limit = index >= 0 && this.isPressured(state.jobs[index].peerId) ? 1 : MAX_BACKGROUND_ACTIVE;

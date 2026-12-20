@@ -299,20 +299,34 @@ async function assertUninitializedSubmodulePath(worktreePath: string, relativePo
 }
 
 export async function gitMetadataUsable(worktreePath: string): Promise<boolean> {
+  return await gitMetadataStatus(worktreePath) === 'present';
+}
+
+export async function gitMetadataStatus(
+  worktreePath: string,
+  probe?: { baseRepo: string; linkOnly?: boolean },
+): Promise<'present' | 'missing' | 'untrusted'> {
   const link = path.join(worktreePath, '.git');
   let stat;
   try { stat = await fs.lstat(link); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw error;
   }
-  if (!stat.isFile()) return true;
+  if (probe && path.sep === '\\' && (stat.isSymbolicLink() || (stat.isFile() && stat.size > MAX_GITFILE_BYTES))) {
+    return 'untrusted';
+  }
+  if (!stat.isFile() || (probe?.linkOnly && path.sep !== '\\')) return 'present';
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
-  if (!match) return true;
+  if (!match) return 'present';
+  const gitDir = path.resolve(worktreePath, match[1]);
+  if (probe && isOutsideTrustedUncRoots(gitDir, [path.resolve(probe.baseRepo)])
+    && isOutsideTrustedUncRoots(gitDir, [await physicalWorktreeKey(probe.baseRepo)])) return 'untrusted';
+  if (probe?.linkOnly) return 'present';
   try {
-    await fs.stat(path.resolve(worktreePath, match[1]));
-    return true;
+    await fs.stat(gitDir);
+    return 'present';
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw error;
   }
 }
