@@ -326,7 +326,7 @@ import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
-import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
+import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -4361,6 +4361,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 
 const serverDeps = {
   migrationProgress, isStartupSettled: () => startupSettled,
+  bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
