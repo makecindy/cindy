@@ -90,11 +90,16 @@ describe('downloadChatEntry', () => {
   });
 
   it.each([
+    ['报'.repeat(83) + '.pdf', '报'.repeat(82) + ' (1).pdf'],
+    ['文'.repeat(84) + '.md', '文'.repeat(82) + ' (1).md'],
+    ['文'.repeat(83) + '📄', '文'.repeat(83) + ' (1)'],
     ['文'.repeat(83) + '.txt', '文'.repeat(82) + ' (1).txt'],
     ['文'.repeat(82) + '📄.txt', '文'.repeat(82) + ' (1).txt'],
     ['文'.repeat(85), '文'.repeat(83) + ' (1)'],
     ['a.' + '文'.repeat(84), 'a.' + '文'.repeat(83) + ' (1)'],
-  ])('文件:重名时按完整字符为编号留出空间 (%#)', async (name, numbered) => {
+    ['报'.repeat(90) + '.pdf', '报'.repeat(82) + ' (1).pdf', '报'.repeat(83) + '.pdf'],
+    ['a.' + '文'.repeat(85), 'download (1)', 'download'],
+  ])('文件:首次保存和重名时按完整字符为编号留出空间 (%#)', async (name, numbered, first = name) => {
     const cache = path.join(tmp, 'cache.bin');
     const deps = makeDeps({
       fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 3 }),
@@ -102,13 +107,13 @@ describe('downloadChatEntry', () => {
     const args = { origin: device, workdir: '/w', absPath: `/w/${name}` };
     await fsp.writeFile(cache, 'old');
     expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
-      ok: true, path: path.join(downloads, name),
+      ok: true, path: path.join(downloads, first),
     });
     await fsp.writeFile(cache, 'new');
     expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
       ok: true, path: path.join(downloads, numbered),
     });
-    expect(await fsp.readFile(path.join(downloads, name), 'utf8')).toBe('old');
+    expect(await fsp.readFile(path.join(downloads, first), 'utf8')).toBe('old');
     expect(await fsp.readFile(path.join(downloads, numbered), 'utf8')).toBe('new');
     expect(await fsp.readdir(downloads)).toHaveLength(2);
   });

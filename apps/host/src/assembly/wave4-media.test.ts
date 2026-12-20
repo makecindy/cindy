@@ -245,8 +245,19 @@ async function fixture(context: TestContext) {
     switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
 }
 
-test('two native connections share protection until the last draft retires and no scan removes bytes', async t => {
+async function scanFixture(t: TestContext) {
   const f = await fixture(t);
+  f.raw.exec(`
+    CREATE TABLE sessions(title TEXT NOT NULL, summary TEXT);
+    CREATE TABLE messages(content TEXT NOT NULL, agent_meta TEXT);
+    CREATE TABLE bot_group_messages(content TEXT DEFAULT '', files_json TEXT DEFAULT '[]', attachments_json TEXT DEFAULT '[]');
+    CREATE TABLE bot_group_plans(request_text TEXT DEFAULT '', attachments_json TEXT DEFAULT '[]');
+  `);
+  return f;
+}
+
+test('two native connections share protection until the last draft retires and no scan removes bytes', async t => {
+  const f = await scanFixture(t);
   const a = await f.open(), b = await f.open();
   const { hash, url } = f.image;
   assert.equal(entries.find(item => item.channel === report)?.ipcKind, 'event');
@@ -270,6 +281,10 @@ test('two native connections share protection until the last draft retires and n
   assert.equal((await b.retire()).status, 200);
   assert.notEqual((await b.send([url])).status, 200);
   await check(0);
+  f.raw.prepare('INSERT INTO bot_group_plans(attachments_json) VALUES (?)').run(JSON.stringify([{ mediaUrl: url }]));
+  await check(1);
+  f.raw.exec('DELETE FROM bot_group_plans');
+  await check(0);
   f.raw.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run('session', JSON.stringify({ url }), 0);
   await check(1);
   f.raw.exec('DELETE FROM agent_input_queue_snapshots');
@@ -290,7 +305,7 @@ test('two native connections share protection until the last draft retires and n
 });
 
 test('a draft replacement queued behind publication cannot cross a hold cycle', async t => {
-  const f = await fixture(t);
+  const f = await scanFixture(t);
   const a = await f.open();
   assert.equal((await a.send([f.image.url])).status, 200);
   const started = Promise.withResolvers<void>();
@@ -311,7 +326,7 @@ test('a draft replacement queued behind publication cannot cross a hold cycle', 
 });
 
 test('hold after the event or scan delivers the receipt but refuses new replacements', async t => {
-  const f = await fixture(t);
+  const f = await scanFixture(t);
   const a = await f.open();
   f.state.beforeSend = async () => f.hold();
   assert.equal((await a.send([f.image.url])).status, 200);
@@ -326,7 +341,7 @@ test('hold after the event or scan delivers the receipt but refuses new replacem
 
 for (const boundary of ['navigation', 'account', 'release', 'cutover']) {
   test(`a completed scan cannot deliver hashes after ${boundary}`, async t => {
-    const f = await fixture(t);
+    const f = await scanFixture(t);
     const a = await f.open();
     let reached = false;
     f.state.beforeSend = async () => {

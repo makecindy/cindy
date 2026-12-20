@@ -1,6 +1,7 @@
 import { createPluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
@@ -128,6 +129,7 @@ import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/lib
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
+import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
@@ -156,7 +158,7 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
-  pluginWindowPrompts?: HostPluginWindowPrompts;
+  pluginWindowPrompts?: HostPluginWindowPrompts & { readonly windowOpens?: HostPluginWindowOpens };
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -708,7 +710,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ghost: id => getGhost(id) ?? undefined,
     deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
   });
+  let taskExecution: HostPluginTaskExecutionPorts | undefined;
+  const taskOrigins = createPluginTaskOrigins();
+  taskOrigins.reset(true);
   const pipeQueries = createHostPluginPipeQueries({
+    taskOrigins,
+    canRecover: () => canWritePluginProjection() && isHostWritable() && !options.maintenance?.closed,
+    execution: () => taskExecution,
+    modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
     getGhost,
@@ -717,6 +726,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
   });
+  const documentFocus = new Map<string, string | null>();
+  const noteDocumentFocus = (document: string, sessionId: string | null) => {
+    if (!document || closed || !current()) return;
+    documentFocus.delete(document);
+    if (documentFocus.size >= 128) documentFocus.delete(documentFocus.keys().next().value!);
+    documentFocus.set(document, sessionId);
+  };
   const pluginPipe = createHostPluginPipeCore({
     ownerId: options.ownerId,
     signal: () => delivery.signal,
@@ -793,6 +809,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     hasModelRegistry: options.hasModelRegistry,
     catalogServicesForCapabilities: options.catalogServicesForCapabilities,
     pluginWindowPrompts: options.pluginWindowPrompts,
+    windowOpens: options.pluginWindowPrompts?.windowOpens,
+    focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,
     handleNotify: (id, payload) => notify.handleNotify(id, payload),
     handleBadge: (id, payload) => badge.handleBadge(id, payload),
@@ -936,8 +954,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return !result.ok && signal.aborted && current() ? unknownDelivery : result;
     }
   }
-  const taskOrigins = createPluginTaskOrigins();
-  taskOrigins.reset(true);
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     spawn: ghost => runtime.spawnForTool(ghost), ownerScope, onActivity: noteInteractiveActivity, log,
     sendToGhost(id, payload) {
@@ -1889,6 +1905,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   return {
+    noteDocumentFocus,
     nativeUi: { subscribe: nativeUi.subscribe },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
@@ -1973,6 +1990,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     taskOrigins: { begin: taskOrigins.begin, claimOrigin: taskOrigins.claimOrigin },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
+    recoverTaskWriteAccess: (...args: Parameters<typeof pipeQueries.recoverTaskWriteAccess>) =>
+      pipeQueries.recoverTaskWriteAccess(...args),
+    bindTaskExecutionPorts(ports: HostPluginTaskExecutionPorts) {
+      assertCurrent();
+      pipeQueries.bindTaskQueue(ports);
+      taskExecution = ports;
+    },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,

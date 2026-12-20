@@ -3,6 +3,7 @@ import { inArray } from 'drizzle-orm';
 import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
 import { getDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
+import type { GatewayMediaServices } from '../../agent/wave4/modelServicesCore.js';
 import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoints';
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
@@ -24,7 +25,7 @@ import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../..
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
 import { createHostSessionMovePorts } from '../../agent/session-move.js';
-import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { hostPackagedReleaseIdentity, type hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { companionHomes, inactiveCompanionCopyIds, isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
@@ -36,6 +37,7 @@ import { homedir, tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { loadCatalogWithSource } from '@cindy/model-providers';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
@@ -66,6 +68,7 @@ import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
 import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
@@ -88,7 +91,10 @@ import type { createEventHub } from '../../events.mjs';
 import type { createHostMessageStore } from '../../message-store.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
+import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
+
+const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
@@ -105,9 +111,14 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
+  readonly ownerConfirmations?: Pick<
+    ReturnType<typeof createHostConfirmations>,
+    'captureDocument' | 'sendToDocument'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
+  readonly gatewayMedia?: GatewayMediaServices;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -386,8 +397,17 @@ export function createLiveRuntimePorts(source: {
         c.check(); assertRevision(); authorize(confirmed);
       };
       const receipt = authorize.receipt;
+      type Origin = NonNullable<typeof receipt>['taskOrigin'];
+      let origin: Origin;
+      let originResolved = false;
       const scoped = Object.assign(check, { receipt: receipt && {
-        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
+        get taskOrigin(): Origin {
+          if (originResolved) return origin;
+          originResolved = true;
+          const value = receipt.taskOrigin;
+          origin = value && { ...value, check };
+          return origin;
+        },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
@@ -661,7 +681,7 @@ export function batchOneSources(s: BatchSource, source: {
           ? { runtime: management, pool: runtime.pool } : null,
         directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
           return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
-        } },
+        }, captureLaunchFence: releasedSshLaunchFence },
         noSessionReferences(id) {
           if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
           const row = database.client.withMemberDatabase(db => db.prepare(
@@ -797,6 +817,11 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    historyWrites: graph ? {
+      getMaker: () => { check(); return graph.maker; },
+      executor: () => { check(); return queue.historyExecutor(); },
+      contextRecovery: () => { check(); return graph.contextRecovery; },
+    } : undefined,
     taskArchive: {
       runtime() {
         const stopBusy = s.hostSessionStop?.busy;
@@ -1256,6 +1281,19 @@ export function batchThreeSources(s: BatchSource, source: {
       onTransfers(transfers) {
         setPluginTransferRoutes(s, transfers);
       },
+    },
+    contributionHandoff: {
+      windowKey: hostWindowKey,
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers, 'contribution');
+      },
+    },
+    contributionAccount: {
+      boundaryPending: isAppSessionBoundaryPending,
+      session: id => s.agentGraph?.maker.getSession(id),
+      accountScoped: id => s.inputQueue.isActiveInputAccountScoped(id) === true,
+      database: getCurrentDbClientSnapshot,
+      helperSurface: resolveHelperSurface,
     },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),

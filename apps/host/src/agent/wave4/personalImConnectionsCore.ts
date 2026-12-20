@@ -47,6 +47,11 @@ import { hostOutbound } from '../../outbound.mjs';
 import type { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from '../im-personal-sources.js';
 import { serializeTeammateChange } from '../im-teammate-sources.js';
+import {
+  isRegionalImHandoffActive,
+  prepareLocalImActivation,
+  registerLocalImHandoffParticipant,
+} from './imAccountBoundaryOwners.js';
 import { createImTeammateTransportBridge } from './imTeammateTransportBridge.js';
 
 export const PERSONAL_IM_CONNECTION_CHANNELS = [
@@ -198,7 +203,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
   let activeSession: OwnerSession | null = null;
   let runtimeClosed = false;
   let transitionGate: Promise<unknown> = Promise.resolve();
-  let delegatedOwner: { ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime } | null = null;
+  let delegatedOwner: { ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime; handoffScoped: boolean } | null = null;
   const drainingSessions = new Set<Promise<void>>();
   const unconfirmedCloses = new Set<LiveConnection>();
   const closeScope = new AsyncLocalStorage<LiveConnection>();
@@ -206,6 +211,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
   let offOwner: (() => void) | undefined;
   let offHold: (() => void) | undefined;
   let offOwnerStop: (() => void) | undefined;
+  let offRegionalHandoff: (() => void) | undefined;
 
   function runTransition<T>(run: () => Promise<T>): Promise<T> {
     if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
@@ -314,6 +320,20 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       });
     }
+    offRegionalHandoff = registerLocalImHandoffParticipant(ports.profileDir, {
+      id: 'personal-im-connections',
+      retire: target => runTransition(async () => {
+        if (activeSession && activeSession.stamp.dataOwnerId === target.dataOwnerId) {
+          delegatedOwner = null;
+          void drainSession(activeSession, true).catch(() => undefined);
+        }
+        await confirmAllDrained();
+        if (runtimeClosed && unconfirmedCloses.size === 0) {
+          offRegionalHandoff?.();
+          offRegionalHandoff = undefined;
+        }
+      }),
+    });
   }
 
   function openSecrets(storageKey: string, guard: Check) {
@@ -435,11 +455,16 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     recover: boolean;
   }): Promise<OwnerSession> {
     installSubscriptions();
+    if (runtimeClosed) unavailable('Personal IM runtime closed');
+    options.deliveryCheck();
+    options.writeCheck();
+    await prepareLocalImActivation(ports.profileDir, ports.readOwnerStamp());
     const { session, recovery } = await runTransition(async () => {
       if (runtimeClosed) unavailable('Personal IM runtime closed');
       options.deliveryCheck();
       options.writeCheck();
       const stamp = ports.readOwnerStamp(), lease = ports.admission(), telegram = ports.telegram(), ownerKey = activeOwnerScopeKey();
+      if (isRegionalImHandoffActive(ports.profileDir, stamp)) unavailable('IM_REGIONAL_HANDOVER_ACTIVE');
       const matchesCurrent = (candidate: OwnerSession) => !candidate.ownerClosed && !candidate.writesRetired
         && candidate.stamp.dataOwnerId === stamp?.dataOwnerId && candidate.stamp.ownerGeneration === stamp?.ownerGeneration
         && candidate.lease === lease && candidate.telegram === telegram && candidate.ownerKey === ownerKey
@@ -451,10 +476,12 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       }
       await confirmAllDrained();
       if (runtimeClosed) unavailable('Personal IM runtime closed');
+      if (isRegionalImHandoffActive(ports.profileDir, ports.readOwnerStamp())) unavailable('IM_REGIONAL_HANDOVER_ACTIVE');
       options.deliveryCheck();
       options.writeCheck();
       let current = activeSession;
       if (!current || !matchesCurrent(current)) {
+        delegatedOwner = null;
         current = createSession(options.hold);
         activeSession = current;
       } else {
@@ -468,9 +495,25 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     return session;
   }
 
-  function isDelegatedToRegional(ownerKey: string, lease: LeaseWithDelivery, telegram: TelegramRuntime): boolean {
-    return delegatedOwner !== null && delegatedOwner.ownerKey === ownerKey
-      && delegatedOwner.lease === lease && delegatedOwner.telegram === telegram;
+  function isDelegatedToRegional(
+    ownerKey: string,
+    lease: LeaseWithDelivery,
+    telegram: TelegramRuntime,
+    stamp: HostIpcOwnerStamp,
+  ): boolean {
+    if (
+      delegatedOwner === null
+      || delegatedOwner.ownerKey !== ownerKey
+      || delegatedOwner.lease !== lease
+      || delegatedOwner.telegram !== telegram
+    ) {
+      return false;
+    }
+    if (delegatedOwner.handoffScoped && !isRegionalImHandoffActive(ports.profileDir, stamp)) {
+      delegatedOwner = null;
+      return false;
+    }
+    return true;
   }
 
   function publishEvent(session: OwnerSession, channel: (typeof PERSONAL_IM_PUSH_CHANNELS)[number], payload: unknown, guard: Check): void {
@@ -726,10 +769,11 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
 
       const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
       if (regionalOp) {
+        const handoffScoped = isRegionalImHandoffActive(ports.profileDir, stamp);
         await runTransition(async () => {
           if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
           await confirmAllDrained();
-          delegatedOwner = { ownerKey, lease, telegram };
+          delegatedOwner = { ownerKey, lease, telegram, handoffScoped };
         });
         requestDelivery();
         return regionalOp(args.length <= 1 ? args[0] : args);
@@ -760,7 +804,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       }
 
       const resolveReadableSession = async (): Promise<OwnerSession | null> => {
-        if (isDelegatedToRegional(ownerKey, lease, telegram)
+        if (isDelegatedToRegional(ownerKey, lease, telegram, stamp)
           || !isValid(() => { requestDelivery(); lease.assertCurrent(); ports.assertWritable(); })) {
           return sessionMatching(admitted);
         }
@@ -1002,6 +1046,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       while (drainingSessions.size > 0) await Promise.allSettled([...drainingSessions]);
       for (const live of [...unconfirmedCloses]) await closeLiveConnection(live.session, live);
+      if (unconfirmedCloses.size === 0) {
+        offRegionalHandoff?.();
+        offRegionalHandoff = undefined;
+      }
     },
   };
 }

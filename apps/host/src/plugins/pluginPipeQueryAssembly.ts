@@ -1,3 +1,8 @@
+import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
+import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
+import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
+import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { and, asc, desc, eq, getTableColumns, gt, isNull, ne, or, sql } from 'drizzle-orm';
@@ -36,11 +41,15 @@ import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/plug
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
+  taskOrigins?: PluginTaskOrigins;
+  canRecover?(): boolean;
   ownerId: string;
+  execution(): HostPluginTaskExecutionPorts | undefined;
+  modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
   availableGhosts(): readonly InstalledGhost[];
-  getSession(sessionId: string): Pick<Session, 'isTurnRunning'> | undefined;
+  getSession(sessionId: string): Pick<Session, 'isTurnRunning' | 'instanceId' | 'stablePlanModeState'> | undefined;
   setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
@@ -74,7 +83,16 @@ function coded(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
 }
 
-export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDeps): HostPluginPipeQueries {
+export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDeps) {
+  const permissions = createTaskPermissionBinding(deps);
+  const dispatch = createPluginTaskDispatch();
+  let unbind: (() => void) | undefined;
+  function availableExecution() {
+    const execution = deps.execution();
+    if (!execution) return;
+    try { execution.capture()(); return execution; }
+    catch { return; }
+  }
   const readStateLedger = createBotReadStateLedger(() => deps.ownerRoot());
   let writeTail: Promise<unknown> = Promise.resolve();
 
@@ -424,6 +442,32 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     return { view, receipt: confirmed };
   }
 
+  function readRunPayload(row: PluginTaskReceipt, pluginId: string, taskId: string) {
+    if (row.operation !== 'send' || row.pluginId !== pluginId || row.targetId !== taskId) {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
+    }
+    const run = JSON.parse(row.payload) as StoredPluginTaskRun;
+    if (run.taskId !== taskId || run.runId !== row.id || run.imAdmission !== undefined) {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
+    }
+    return publicRun(run);
+  }
+
+  async function reconcileRun(
+    client: DbClient, pluginId: string, taskId: string, row: PluginTaskReceipt, check: () => void,
+  ): Promise<PluginTaskRun> {
+    const run = readRunPayload(row, pluginId, taskId);
+    if (taskRunSettled(run)) return run;
+    const binding = deps.execution();
+    const observed = unbind && binding?.tasks ? binding.tasks.queue().observe(taskId) : null;
+    const latest = await getTaskReceipt(client, row.id);
+    check();
+    if (!latest) throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
+    const current = readRunPayload(latest, pluginId, taskId);
+    if (taskRunSettled(current) || latest.revision !== row.revision) return current;
+    return projectObservedRun(current, deps.execution() === binding && unbind ? observed : null);
+  }
+
   async function readOwnedRun(
     client: DbClient,
     pluginId: string,
@@ -435,12 +479,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     if (!row || row.pluginId !== pluginId || row.operation !== 'send') {
       throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
     }
-    const parsed = JSON.parse(row.payload) as StoredPluginTaskRun;
-    if (parsed.imAdmission !== undefined) {
-      throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
-    }
     await readOwnedTask(client, pluginId, row.targetId, check);
-    return publicRun(parsed);
+    const result = await reconcileRun(client, pluginId, row.targetId, row, check);
+    await readOwnedTask(client, pluginId, row.targetId, check);
+    return result;
   }
 
   function makeCompanionCore(check: () => void) {
@@ -452,7 +494,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     });
   }
 
-  return createHostPluginPipeQueryCore({
+  const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
@@ -598,10 +640,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         await readOwnedTask(client, pluginId, taskId, check);
         const rows = await listTaskReceipts(client, pluginId, 'send', taskId, after, limit);
         check();
-        const items = rows
-          .map(row => JSON.parse(row.payload) as StoredPluginTaskRun)
-          .filter(run => run.imAdmission === undefined)
-          .map(publicRun);
+        const items: PluginTaskRun[] = [];
+        for (const row of rows) {
+          if ((JSON.parse(row.payload) as StoredPluginTaskRun).imAdmission !== undefined) continue;
+          items.push(await reconcileRun(client, pluginId, taskId, row, check));
+        }
         await readOwnedTask(client, pluginId, taskId, check);
         return { items, nextCursor: rows.length === limit ? rows.at(-1)!.id : null };
       },
@@ -658,6 +701,48 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           nextCursor: page.nextCursor ? JSON.stringify(page.nextCursor) : null,
         };
       },
+      canCreate: () => Boolean(availableExecution()),
+      canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
+      dispatch(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        if (!execution?.tasks || !unbind) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'No current queue');
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || !unbind) throw new PluginTaskError('PERMISSION_DENIED', 'Task owner changed');
+        });
+        const run = dispatch.prepare({
+          request, pluginId, client, check, queue: execution.tasks.queue(),
+          readSession: id => readPluginTaskSession(client, id, check),
+          readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
+        });
+        return serializeWrite(async () => {
+          const result = await run();
+          if (request.kind !== 'send' || taskRunSettled(result)) return result;
+          return readOwnedRun(client, pluginId, result.runId, check);
+        });
+      },
+      requestWriteAccess(pluginId, request, assertWritable) {
+        const { client, check } = captureTaskDb(assertWritable);
+        return permissions.request(pluginId, request, check,
+          async () => (await readOwnedTask(client, pluginId, request.taskId, check)).view);
+      },
+      create(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        if (!execution) throw new PluginTaskError('HOST_NOT_READY', 'Plugin task execution is unavailable', true);
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          if (execution !== deps.execution()) throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+        });
+        const run = preparePluginTaskCreation({
+          pluginId, request, client, check, execution,
+          opened: request.callId ? permissions.begin(pluginId, request, check) : undefined,
+          modelRouteSources: deps.modelRouteSources,
+          readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
+      },
       setHidden(pluginId, taskId, hidden, assertWritable) {
         const { client, check } = captureTaskDb(assertWritable);
         return serializeWrite(async () => {
@@ -680,4 +765,30 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       },
     },
   });
+  return {
+    ...queries,
+    bindTaskQueue(ports: HostPluginTaskExecutionPorts) {
+      unbind?.();
+      dispatch.reset();
+      permissions.bind(ports);
+      unbind = ports.tasks?.bind(dispatch.hooks);
+    },
+    recoverTaskWriteAccess: permissions.recover,
+    flushTaskWrites(id) {
+      const writes = dispatch.flush(id);
+      const pending = permissions.flush();
+      return writes && pending ? Promise.all([writes, pending]) : writes ?? pending;
+    },
+    pause() {
+      dispatch.reset();
+      queries.pause();
+    },
+    close() {
+      unbind?.();
+      unbind = undefined;
+      dispatch.reset();
+      permissions.reset();
+      queries.close();
+    },
+  } satisfies HostPluginPipeQueries & { bindTaskQueue(ports: HostPluginTaskExecutionPorts): void; recoverTaskWriteAccess: typeof permissions.recover };
 }

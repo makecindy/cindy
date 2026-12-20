@@ -88,6 +88,38 @@ let sidecarCounter = 0;
 
 const windowsRelinks = new Map<string, Promise<void>>();
 
+const WINDOWS_SYMLINK_RETRY_MS = 10 * 60_000;
+
+export interface CodexAuthLinkBackoff {
+  key: string;
+  deniedAt: number;
+}
+
+export async function reconcileSharedCodexAuth(
+  systemAuth: string,
+  myAuth: string,
+  topology: CodexAuthLinkDiagnostics,
+  generation: number,
+  previous: CodexAuthLinkBackoff | undefined,
+): Promise<RelinkOutcome & { backoff?: CodexAuthLinkBackoff; deferred?: true }> {
+  if (process.platform !== 'win32' || topology.linkType !== 'missing' || topology.systemAuthMtimeMs === undefined) {
+    return relinkSharedCodexAuth(systemAuth, myAuth);
+  }
+  const key = JSON.stringify([generation, systemAuth, myAuth, topology.systemAuthMtimeMs]);
+  if (previous?.key === key) {
+    const elapsed = Date.now() - previous.deniedAt;
+    if (elapsed >= 0 && elapsed < WINDOWS_SYMLINK_RETRY_MS) {
+      return { kind: 'link-unsupported', backoff: previous, deferred: true };
+    }
+  }
+  const result = await relinkSharedCodexAuth(systemAuth, myAuth);
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  if (result.kind === 'link-unsupported' && error?.syscall === 'symlink' && error.code === 'EPERM') {
+    return { ...result, backoff: { key, deniedAt: Date.now() } };
+  }
+  return result;
+}
+
 export async function relinkSharedCodexAuth(
   systemAuth: string,
   myAuth: string,

@@ -7,7 +7,7 @@ import {
   type SshDeviceHostView,
 } from '../../shared/sshAccess.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { handleSshAccessRequest, handleSshDeviceHostsRequest } from '../remote-ssh/sshDirectoryActionsCore.js';
+import { handleLockedSshDeviceHostsRequest, handleSshAccessRequest, handleSshDeviceHostsRequest } from '../remote-ssh/sshDirectoryActionsCore.js';
 import { captureLocalSshDocument, assertSshDocument } from '../remote-ssh/sshConnectedPathCore.js';
 
 export { handleSshAccessRequest, handleSshDeviceHostsRequest };
@@ -50,7 +50,7 @@ export function registerSshAccessIpc(): void {
   });
   ipcMain.handle(SSH_DEVICE_HOSTS_IPC_CHANNEL, (event, raw: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-    return handleSshDeviceHostsRequest(deviceHostsController, raw, () => assertSshDocument(document));
+    return handleLockedSshDeviceHostsRequest(deviceHostsController, raw, () => assertSshDocument(document));
   });
 }
 

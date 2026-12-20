@@ -1530,6 +1530,39 @@ function assertManagedConfigUnchanged(
   throw conflict;
 }
 
+const WINDOWS_TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
+
+function preparedUpdateConflict(): Error {
+  const conflict = new Error(
+    'SSH config changed while Cindy was preparing an update; retry the operation.',
+  ) as Error & { code?: string };
+  conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
+  return conflict;
+}
+
+async function renameOverConfig(
+  tempPath: string,
+  target: string,
+  expectedContent: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(tempPath, target);
+      return;
+    } catch (error) {
+      const delay = WINDOWS_RENAME_RETRY_DELAYS_MS[attempt];
+      if (process.platform !== 'win32' || delay === undefined
+        || !WINDOWS_TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      assertCurrent?.();
+      if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+      assertCurrent?.();
+    }
+  }
+}
+
 async function writeAtomicPreservingTarget(
   filePath: string,
   content: string,
@@ -1572,16 +1605,10 @@ async function writeAtomicPreservingTarget(
       assertCurrent?.();
       await fs.chmod(tempPath, existingMode);
     }
-    if (await readRawConfig(target) !== expectedContent) {
-      const conflict = new Error(
-        'SSH config changed while Cindy was preparing an update; retry the operation.',
-      ) as Error & { code?: string };
-      conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
-      throw conflict;
-    }
+    if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
     const acceptPublication = preparePublication?.(tempPath, content);
     assertCurrent?.();
-    await fs.rename(tempPath, target);
+    await renameOverConfig(tempPath, target, expectedContent, assertCurrent);
     created = false;
     acceptPublication?.();
   } catch (error) {

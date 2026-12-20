@@ -1292,7 +1292,7 @@ export function createInputQueue(deps) {
       rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
         const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
         check();
-        if (executor.isRunning(id) || coordinator.hasPendingQueuedWork(id)) return 'busy';
+        if (executor.isRunning(id) || executor.isRecovering(id) || coordinator.hasPendingQueuedWork(id)) return 'busy';
         if (!rollover) throw new Error('COMPANION_CONTEXT_UNAVAILABLE');
         await rollover.prepareNativeSessionRecovery(id, null, check, signal);
         return 'rebuilt';

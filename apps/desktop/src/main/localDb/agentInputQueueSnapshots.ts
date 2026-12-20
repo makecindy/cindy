@@ -283,6 +283,9 @@ export async function readInputDeliveryReceipts(
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
       provisional.add(item.clientId);
+      if (Array.isArray(item.mergedDeliveryClientIds)) {
+        for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') provisional.add(id);
+      }
     }
     if (Array.isArray(item.mergedDeliveryClientIds)) {
       for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
