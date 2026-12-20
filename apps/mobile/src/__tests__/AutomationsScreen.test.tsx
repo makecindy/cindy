@@ -42,6 +42,8 @@ vi.mock('react-native', async () => {
     onChangeText?: (v: string) => void;
     placeholder?: string;
     numberOfLines?: number;
+    autoCapitalize?: string;
+    autoCorrect?: boolean;
   };
   const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
     createElement(
@@ -99,11 +101,13 @@ vi.mock('react-native', async () => {
         : null,
     );
   };
-  const Input = ({ testID, value, onChangeText, placeholder }: Props) =>
+  const Input = ({ testID, value, onChangeText, placeholder, autoCapitalize, autoCorrect }: Props) =>
     createElement('input', {
       'data-testid': testID,
       value: value ?? '',
       placeholder,
+      'data-autocapitalize': autoCapitalize,
+      'data-autocorrect': autoCorrect === undefined ? undefined : String(autoCorrect),
       onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
     });
   return {
@@ -1296,5 +1300,14 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
     expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
+  });
+
+  it('disables autocorrect and auto-capitalisation on the automation search field', async () => {
+    h.invoke.mockImplementation(async () => []);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const search = container.querySelector('[data-testid="automations.search"]');
+    expect(search?.getAttribute('data-autocapitalize')).toBe('none');
+    expect(search?.getAttribute('data-autocorrect')).toBe('false');
   });
 });
