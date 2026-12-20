@@ -396,6 +396,7 @@ import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
   decideAutoFillAction,
+  runWhenViewportHasHeight,
   decideUserIntentFillAction,
   MAX_AUTO_LOAD_ATTEMPTS,
   TOP_HISTORY_TRIGGER_PX,
@@ -4836,40 +4837,42 @@ export function MessageStream({
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
 
-    const action = decideAutoFillAction({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      windowAtTop,
-      hasMoreMessages: hasMoreMessages ?? false,
-      isLoadingMore: isLoadingMore ?? false,
-      attemptCount: autoLoadAttemptCountRef.current,
-    });
+    return runWhenViewportHasHeight(el, () => {
+      const action = decideAutoFillAction({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        windowAtTop,
+        hasMoreMessages: hasMoreMessages ?? false,
+        isLoadingMore: isLoadingMore ?? false,
+        attemptCount: autoLoadAttemptCountRef.current,
+      });
 
-    switch (action) {
-      case 'expand-window': {
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        expandWindow();
-        return;
-      }
-      case 'load-from-db': {
-        if (!onLoadMore) return;
-        autoLoadAttemptCountRef.current += 1;
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        void runAutomaticLoad(onLoadMore);
-        return;
-      }
-      case 'none':
-        if (
-          firstVisibleItemKey !== null &&
-          !windowCoversEnd &&
-          Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
-        ) {
-          setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+      switch (action) {
+        case 'expand-window': {
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          expandWindow();
+          return;
         }
-        return;
-    }
+        case 'load-from-db': {
+          if (!onLoadMore) return;
+          autoLoadAttemptCountRef.current += 1;
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          void runAutomaticLoad(onLoadMore);
+          return;
+        }
+        case 'none':
+          if (
+            firstVisibleItemKey !== null &&
+            !windowCoversEnd &&
+            Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
+          ) {
+            setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+          }
+          return;
+      }
+    });
   }, [
     visibleRenderItems.length,
     bottomPadding,
