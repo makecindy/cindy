@@ -163,6 +163,24 @@ it('renders the wake word editor only for local buddies', async () => {
   await act(async () => {});
 });
 
+it('ignores composing Enter in the wake word editor and blurs on a plain Enter', async () => {
+  renderSettings();
+  await act(async () => {});
+  const input = screen.getByLabelText('bots.wakeWord.ariaLabel') as HTMLInputElement;
+  const blur = vi.spyOn(input, 'blur');
+
+  act(() => {
+    fireEvent.change(input, { target: { value: 'hi 小明' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  });
+  expect(blur).not.toHaveBeenCalled();
+
+  act(() => {
+    fireEvent.keyDown(input, { key: 'Enter' });
+  });
+  expect(blur).toHaveBeenCalledOnce();
+});
+
 it('saves realtime choices on selection, retries failed choices and rejects stale edits', async () => {
   const api = window.electronAPI.voiceConversation;
   const model = { id: 'gpt-realtime-2', name: 'Realtime', providerId: 'openai', providerName: 'OpenAI', agent: 'codex' as const, protocol: 'openai-realtime' as const, protocolLocked: true };

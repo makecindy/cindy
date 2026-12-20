@@ -147,9 +147,14 @@ const fakeDbClient = (resolveRows: () => Promise<unknown[]>) => ({
   },
 });
 
+const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
+
 describe('WakeWordService', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    Object.defineProperty(process, 'arch', { value: 'arm64', configurable: true });
     m.dbClient = null;
     m.engineStarts.length = 0;
     m.fedPcm.length = 0;
@@ -172,6 +177,8 @@ describe('WakeWordService', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+    if (originalArch) Object.defineProperty(process, 'arch', originalArch);
     setHostClientMode(false);
   });
 
