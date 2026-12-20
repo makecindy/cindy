@@ -375,11 +375,11 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     const iso = new Date(atMs).toISOString();
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
-      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
+      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso, lastUserMessageOrigin: null },
     });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
-      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
+      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso, lastUserMessageOrigin: null },
     });
   });
 
@@ -422,6 +422,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
         userSendAt: new Date(firedAt).toISOString(),
         lastActivityAt: new Date(firedAt).toISOString(),
         updatedAt: new Date(finishedAt).toISOString(),
+        lastUserMessageOrigin: null,
       },
     });
   });

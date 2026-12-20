@@ -7,6 +7,7 @@ import { createReadMessagesList } from '../ipc/localHistoryViewReader';
 import { expect, it, vi } from 'vitest';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, selectSessionsByIds, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
+import { queryVisibleTaskInboxRows } from '../taskInboxViewCore';
 import type { DbClient } from '../client/DbClient';
 
 it.each([
@@ -45,9 +46,23 @@ it('projects the latest user message origin for inbox classification', async () 
       .run('input', 'input', 'scheduler', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), 2);
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('auto-resume', 'auto-resume', 'scheduler', 'user', 'continue', JSON.stringify({ autoResume: true }), 3);
+    sqlite.exec("INSERT INTO sessions (id,status,source,project_dir,updated_at,created_at) VALUES ('single-read','archived','scheduler','/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',4,1), ('malformed','archived','desktop',NULL,4,1)");
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('single-message', 'single-message', 'single-read', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 4);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('malformed-message', 'malformed-message', 'malformed', 'user', 'continue', '{', 4);
     const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
     const [row] = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
     expect(projectSessionReadResult(flattenSessionReadRow(row)).lastUserMessageOrigin).toBe('orca');
+    const taskRows = await queryVisibleTaskInboxRows(db, {
+      status: 'archived',
+      includeContent: false,
+      sessionIds: ['single-read', 'malformed'],
+    });
+    expect(taskRows.map(task => [task.id, task.lastUserMessageOrigin])).toEqual([
+      ['single-read', 'desktop'],
+      ['malformed', ''],
+    ]);
   } finally { sqlite.close(); }
 });
 
