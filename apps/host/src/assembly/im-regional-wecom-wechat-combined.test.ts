@@ -2332,6 +2332,7 @@ async function createProductionFactoryFixture(
       wechatConfirmWaiter?.();
       wechatConfirmWaiter = undefined;
     },
+    wecomQrPollHits: (scode: string) => qrPollHits.get(scode) ?? 0,
     getDesktopCounters: () => ({
       personalStarted: desktopPersonalStartedCount,
       personalClosed: desktopPersonalClosedCount,
@@ -2443,11 +2444,16 @@ test('real production factories: attached Desktop drains local writers before Ho
   f.state.wecomTeamMode = 'success';
   const teamSuccess = await winA.invoke<{ ok: boolean; runId: number }>('botImConnection:wecom-registration-begin', [{ botId: BOT_ID }]);
   assert.equal(teamSuccess.ok, true);
-  await waitUntil(() => winA.delivered.some(
+  const teamSuccessScode = `sc-prod-${f.state.wecomQrSeq}`;
+  const teamStatusReached = (status: string) => () => winA.delivered.some(
     d => d.channel === 'botImConnection:wecom-registration-status'
-      && (d.payload as { status?: string; runId?: number }).status === 'success'
+      && (d.payload as { status?: string; runId?: number }).status === status
       && (d.payload as { runId?: number }).runId === teamSuccess.runId,
-  ), 8000);
+  );
+  await waitUntil(teamStatusReached('scanned'));
+  await waitUntil(() => f.wecomQrPollHits(teamSuccessScode) >= 2);
+  await waitUntil(() => listBotImConnections().some(row => row.channel === 'wecom'));
+  await waitUntil(teamStatusReached('success'));
   await f.waitBarrier();
   const teamStatusesA = winA.delivered
     .filter(d => d.channel === 'botImConnection:wecom-registration-status')
