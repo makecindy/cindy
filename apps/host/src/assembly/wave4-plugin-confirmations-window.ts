@@ -1,4 +1,5 @@
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { SessionDraftPorts } from '../../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import {
   createHostPluginWindowPrompts,
@@ -37,7 +38,7 @@ export interface Wave4ConfirmationsWiringPorts {
   lease(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
   platform?(): (HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>) | null | undefined;
-  sessionCreated?(sessionId: string, workdir?: string): void;
+  drafts?: Pick<SessionDraftPorts, 'emitSessionCreated' | 'notifyPluginSessionCreated'>;
   now?: () => number;
   forgeConfirmTimeoutMs?: number;
   confirmTimeoutMs?: number;
@@ -67,7 +68,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   prompts: T,
   confirmations: Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>,
   ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'platform' | 'now' | 'log'>
-    & Partial<Pick<Wave4ConfirmationsWiringPorts, 'admission' | 'sessionCreated'>>,
+    & Partial<Pick<Wave4ConfirmationsWiringPorts, 'admission' | 'drafts'>>,
 ): T & {
   readonly windowOpens: HostPluginWindowOpens;
   readonly pickDialogs: HostPluginPickDialogs;
@@ -86,12 +87,16 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });
-  const workspaceRequests = ports.admission && ports.sessionCreated ? createHostPluginWorkspaceRequests({
+  const drafts = ports.drafts;
+  const workspaceRequests = ports.admission && drafts ? createHostPluginWorkspaceRequests({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
     platform: () => workspacePlatform(ports.platform?.()),
     admission: ports.admission,
-    sessionCreated: ports.sessionCreated,
+    sessionCreated: (sessionId, workdir) => {
+      drafts.emitSessionCreated(sessionId);
+      drafts.notifyPluginSessionCreated({ sessionId, ...(workdir ? { workdir } : {}) });
+    },
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   }) : undefined;

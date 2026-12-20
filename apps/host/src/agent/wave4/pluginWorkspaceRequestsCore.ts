@@ -10,7 +10,7 @@ import { isPathInsideDir } from '../../../../desktop/src/main/cindy-brain/dirDep
 import type { GhostGrantConfirmBridge } from '../../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import {
   clampPluginTaskPermissionMode,
-  readPluginTaskConfig,
+  readAllPluginTaskConfigs,
   type PluginTaskConfig,
 } from '../../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { GhostWorkspaceSlot } from '../../../../desktop/src/main/cindy-brain/workspaceSlot.js';
@@ -95,6 +95,7 @@ interface WorkspaceEntry {
 }
 
 const WINDOW_UNAVAILABLE = 'PLUGIN_WORKSPACE_WINDOW_UNAVAILABLE';
+const PICK_REPLY_REJECTED = 'PLATFORM_PLUGIN_PICK_SCOPE_INVALID';
 const SOURCE_UNAVAILABLE = '无法读取发起任务的本机模型配置，请明确选择新任务的模型';
 const LOCAL_AGENTS = new Set(['cc', 'codex', 'pi']);
 
@@ -103,6 +104,7 @@ function notReady(message: string): GhostPipeWorkspaceResult {
 }
 
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  void work.catch(() => undefined);
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -164,7 +166,7 @@ export function createHostPluginWorkspaceRequests(ports: HostPluginWorkspaceRequ
   const stop = new AbortController();
   const scope = new AsyncLocalStorage<WorkspaceEntry>();
   const entries = new Set<WorkspaceEntry>();
-  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readPluginTaskConfig(id, { allowMigrate: false }));
+  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readAllPluginTaskConfigs({ allowMigrate: false })[id] ?? {});
   const readConfig = (id: string, ghost: InstalledGhost | null): PluginTaskConfig =>
     ghost && ghost.manifest.showTaskPreferences !== false ? readStoredConfig(id) : {};
   const readSource = ports.readSourceExecution ?? readStoredExecution;
@@ -216,6 +218,11 @@ export function createHostPluginWorkspaceRequests(ports: HostPluginWorkspaceRequ
       reply.assertCurrent();
     } catch (error) {
       if (!current(entry)) return null;
+      if (error instanceof Error && error.message === PICK_REPLY_REJECTED) {
+        ports.log?.warn('plugin workspace pick reply rejected', { ghostId: entry.id });
+        entry.cancel.abort();
+        return null;
+      }
       throw error;
     }
     return current(entry) && !reply.cancelled ? reply.directory : null;

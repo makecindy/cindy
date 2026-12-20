@@ -271,7 +271,10 @@ async function createRuntimeFixture(
       confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
     }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now,
       ...(opts.pickPlatform ? { platform: () => opts.pickPlatform } : {}),
-      ...(opts.workspace ? { admission, sessionCreated: (sessionId: string) => { workspaceCreated.push(sessionId); } } : {}) })
+      ...(opts.workspace ? { admission, drafts: {
+        emitSessionCreated: (sessionId: string) => { workspaceCreated.push(sessionId); },
+        notifyPluginSessionCreated: ({ sessionId }: { sessionId: string }) => { workspaceCreated.push(sessionId); },
+      } } : {}) })
     : undefined;
   const oneshotGraph = opts.oneshot
     ? { maker: { fixture: 'maker' } as never, autoReview: { oneShot: { requestUtilityText: opts.oneshot } } }

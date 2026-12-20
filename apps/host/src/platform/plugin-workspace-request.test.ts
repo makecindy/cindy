@@ -11,7 +11,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { WebSocket } from 'ws';
 import type { AutoReviewDecision } from '@cindy/maker-core';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
-import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
+import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import type { PluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { createHostPluginPickDialog } from '../../../desktop/src/main/host-window-adapters/hostPluginPickDialogCore.js';
@@ -24,12 +24,14 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { openSession, setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { encodeCatalogModelPin } from '../../../desktop/src/shared/catalogModelPin.js';
 import type { GhostPipeWorkspaceResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import {
   createHostPluginWorkspaceRequests,
   type HostPluginWorkspaceCall,
   type HostPluginWorkspaceExecution,
+  type HostPluginWorkspacePlatform,
 } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -66,7 +68,7 @@ async function openTaskDatabase(t: TestContext, root: string) {
   return db;
 }
 
-async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolean } = {}) {
+async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolean; storedPrefs?: boolean } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-workspace-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const db = await openTaskDatabase(t, root);
@@ -96,6 +98,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
     review: { verdict: 'ask' } as AutoReviewDecision,
     forgeReply: false,
     forgeFocus: false,
+    beforePick: null as null | (() => void),
   };
   const main: Win = { name: 'main', main: true };
   const desktopDocs = new Map([['doc-main', { window: main, controller: new AbortController() }]]);
@@ -156,10 +159,18 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
   const warnings: string[] = [];
   const confirms: Confirm[] = [];
   const reviews: Array<{ sessionId: string; instanceId: string; tool: string }> = [];
+  const platform: HostPluginWorkspacePlatform = {
+    canOpenPluginWorkspace: () => bridge.canOpenPluginWorkspace(),
+    requestPluginPickDialog: (request, signal) => {
+      state.beforePick?.();
+      return bridge.requestPluginPickDialog(request, signal);
+    },
+    focusPluginTask: (request, signal) => bridge.focusPluginTask(request, signal),
+  };
   const requests = createHostPluginWorkspaceRequests({
     selectMainDocument: () => (!registrationControl.signal.aborted ? { id: 1, registration, send: () => true } : null),
     readOwnerStamp: () => state.hostOwner,
-    platform: () => bridge,
+    platform: () => platform,
     admission: {
       readOwnerStamp: () => state.hostOwner ?? { dataOwnerId: '', ownerGeneration: 0 },
       isOwnerBoundaryPending: () => false,
@@ -167,7 +178,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
       profileHoldGeneration: () => state.holdGeneration,
     },
     sessionCreated: (sessionId, workdir) => { created.push({ sessionId, ...(workdir ? { workdir } : {}) }); },
-    readTaskConfig: id => structuredClone(state.configs.get(id) ?? {}),
+    ...(opts.storedPrefs ? {} : { readTaskConfig: (id: string) => structuredClone(state.configs.get(id) ?? {}) }),
     readDefaultExecution: async () => {
       state.onDefaultRead?.();
       return state.defaultExecution;
@@ -367,7 +378,9 @@ test('disable, reinstall, account switch, hold, window loss or a late reply duri
   await interrupt(6, () => { f.state.desktopOwner = { ownerId: 'account-a', ownerGeneration: 5 }; },
     () => { f.state.desktopOwner = { ownerId: 'account-a', ownerGeneration: 4 }; });
   await interrupt(7, () => { f.main.main = false; }, () => { f.main.main = true; });
-  await interrupt(8, () => { f.state.forgeReply = true; }, () => { f.state.forgeReply = false; });
+  await interrupt(8, () => { f.state.forgeReply = true; }, () => { f.state.forgeReply = false; }, cancelled);
+  assert.ok(f.warnings.includes('plugin workspace pick reply rejected'),
+    'a forged Desktop folder reply is refused as a stale reply instead of an internal error');
 
   const recovered = f.send('folder-tool', { mode: 'pick', title: 'Recovered' });
   (await f.opened(9)).settle(f.outside);
@@ -402,6 +415,39 @@ test('disable, reinstall, account switch, hold, window loss or a late reply duri
   assert.deepEqual(f.rows().map(row => [row.title, row.workingDir]), [['Recovered', f.outside]],
     'no task was created for any interrupted request');
   assert.deepEqual(f.created, [{ sessionId: back.ok ? back.sessionId : '', workdir: f.outside }]);
+});
+
+test('a window that closes in the same tick the folder dialog is requested ends the request without an unhandled rejection', async t => {
+  const f = await fixture(t);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  f.state.beforePick = () => { f.registrationControl.abort(); };
+  const result = await f.send('folder-tool', { mode: 'pick' });
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(result, { ok: false, errorCode: 'CANCELLED', message: '插件或发起任务已变化，请重新发起工作区请求' });
+  assert.deepEqual(unhandled, [], 'the abandoned dialog call is not left as an unhandled rejection in the Host process');
+  assert.deepEqual(f.platformRequests, [], 'nothing reached the Desktop');
+  assert.deepEqual(f.rows(), []);
+});
+
+test('a plugin model pin still in the legacy preference file picks the workspace task model without rewriting either file', async t => {
+  const f = await fixture(t, { storedPrefs: true });
+  const legacyFile = ownerScopedUserDataPath('ghost-cindy-prefs.json');
+  const errandFile = ownerScopedUserDataPath('ghost-errand-prefs.json');
+  const pin = encodeCatalogModelPin({ providerId: 'xd', agentKind: 'codex', model: 'legacy-model' });
+  const legacy = JSON.stringify({ inflightLimits: {}, overrides: { 'folder-tool': { 'text.oneshot': pin } } });
+  fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+  fs.writeFileSync(legacyFile, legacy);
+  const pending = f.send('folder-tool', { mode: 'pick', title: 'Pinned' });
+  (await f.opened(1)).settle();
+  const result = await pending;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(f.rows().map(row => [row.title, row.agentKind, row.providerId, row.model]),
+    [['Pinned', 'codex', 'xd', 'legacy-model']], 'the legacy pin picks the model, as the original app does after migrating it');
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacy, 'the Host does not migrate or clear the legacy pin');
+  assert.equal(fs.existsSync(errandFile), false, 'the Host does not write the plugin task preferences');
 });
 
 test('a dir request waiting on its confirm card survives the original window closing and skips the focus', async t => {
