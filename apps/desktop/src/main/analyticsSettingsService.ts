@@ -291,6 +291,13 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter, attache
     native?.retire();
     if (!suspended) productTokens?.interrupt();
     if (authManager.isLocalMode()) sealMigrationWindowOrLog();
+    if (native) {
+      try {
+        refreshAnalyticsSettingsFromDisk();
+      } catch (err) {
+        log.warn('refresh analytics settings on auth change failed (non-fatal)', err);
+      }
+    }
     applyPermissionChange();
   });
 
