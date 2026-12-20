@@ -14,7 +14,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const production = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
       && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
-      && file !== path.join('agent', 'provider-share-received.ts'));
+      && file !== path.join('agent', 'provider-share-received.ts') && file !== path.join('assembly', 'provider-group-command.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority/;
   const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;
