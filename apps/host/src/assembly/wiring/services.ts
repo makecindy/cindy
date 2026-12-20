@@ -3,6 +3,7 @@ import { inArray } from 'drizzle-orm';
 import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
 import { getDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
+import type { GatewayMediaServices } from '../../agent/wave4/modelServicesCore.js';
 import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoints';
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
@@ -111,8 +112,13 @@ export interface SharedWiringServices extends LivePorts {
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
+  readonly ownerConfirmations?: Pick<
+    ReturnType<typeof createHostConfirmations>,
+    'captureDocument' | 'sendToDocument'
+  > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
+  readonly gatewayMedia?: GatewayMediaServices;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;

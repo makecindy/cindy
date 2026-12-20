@@ -15,6 +15,7 @@ import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
+import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -5038,6 +5039,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  ...(process.platform === 'darwin'
+    ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
+    : {}),
 
   onWindowNavigationGesture: (
     callback: (event: WindowNavigationGestureEvent) => void,

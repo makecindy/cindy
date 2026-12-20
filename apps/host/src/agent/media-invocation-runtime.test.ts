@@ -5,9 +5,9 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
@@ -20,6 +20,8 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { installHostMediaInvocationRuntime } from './media-invocation-runtime.js';
+import { createHostBotCreationAvatarGenerator } from './wave4/botCreationAvatarCore.js';
+import { createHostBotCreationDraftStore, type HostBotCreationDraftScope } from './wave4/botCreationDraftCore.js';
 
 const ownerId = 'fixture-media-owner';
 const gatewayKey = 'fixture-gateway-key';
@@ -165,8 +167,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
     token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN',
   });
   const media = installHostMediaInvocationRuntime({
-    gateway: () => ({ endpoint: base, credential: gatewayKey }),
-    reportRejectedKey: key => { rejected.push(key); },
+    gateway: () => ({ endpoint: base, credential: gatewayKey, reportRejected: key => { rejected.push(key); } }),
     account: () => ({ authenticated: true, realm: 'cn', userId: ownerId }),
     serverApi: (route, init) => serverApi(route, init),
     modelAccessApiBaseUrl: () => base,
@@ -343,6 +344,106 @@ test('the Host gate refuses every media action outside partner avatar image gene
   }
   assert.equal(f.state.posts, 0);
   assert.equal(f.state.unauthorized, 0);
+});
+
+async function avatarFixture(t: TestContext, options: { withImage?: boolean } = {}) {
+  const f = await fixture(t, options);
+  const store = createHostBotCreationDraftStore();
+  const token = 'fixture-draft-token';
+  const windows = new Map<string, AbortController>();
+  const windowSignal = (documentId: string) => {
+    if (!windows.has(documentId)) windows.set(documentId, new AbortController());
+    return windows.get(documentId)!.signal;
+  };
+  const snapshot = getCurrentDbClientSnapshot()!;
+  store.save(token, {
+    client: snapshot.client, owner: activeOwnerScopeKey(), ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+    clientEpoch: snapshot.clientEpoch, documentId: 'doc-a', documentSignal: windowSignal('doc-a'),
+    nativeHostInstance: 'host-instance', expires: Date.now() + 600_000, botId: 'bot_fixture_avatar',
+    draft: { name: 'Nova', description: 'Designer', background: 'Creative', conversationStyle: 'Warm',
+      avatarPrompt: 'bright studio portrait', skillRefs: [], mcpRefs: [], toolsetRefs: [], skills: [] },
+  });
+  const scope = (documentId = 'doc-a'): HostBotCreationDraftScope => {
+    const owner = activeOwnerScopeKey();
+    const generation = getActiveDataOwnerPushStamp().ownerGeneration;
+    const documentSignal = windowSignal(documentId);
+    const assertCurrent = () => {
+      documentSignal.throwIfAborted();
+      if (f.holds.held) throw new Error('PROFILE_HELD');
+      if (activeOwnerScopeKey() !== owner || getActiveDataOwnerPushStamp().ownerGeneration !== generation)
+        throw new Error('ACCOUNT_CHANGED');
+    };
+    return { client: snapshot.client, owner, ownerGeneration: generation, clientEpoch: snapshot.clientEpoch,
+      ownerRoot: ownerScopedUserDataPath(), documentId, documentSignal, nativeHostInstance: 'host-instance',
+      signal: documentSignal, assertWritable: assertCurrent, assertDelivery: assertCurrent };
+  };
+  const generate = createHostBotCreationAvatarGenerator({
+    store, pollIntervalMs: 1, maxWaitMs: 1_000, callCindyMedia: f.media.bind(() => { if (f.holds.held) throw new Error('PROFILE_HELD'); }),
+  });
+  const run = (target = scope()) => generate(token, target);
+  const ledger = () => f.opened.db.prepare('SELECT COUNT(*) AS n FROM media_blobs').get() as { n: number };
+  return { ...f, store, token, scope, run, windows, ledger };
+}
+
+test('a draft avatar comes from the Host gateway once and is saved as a 256 px PNG', async t => {
+  const f = await avatarFixture(t);
+  const [first, second] = await Promise.all([f.run(), f.run()]);
+  assert.equal(first.avatarImageBase64, second.avatarImageBase64);
+  const meta = await getSharp()(Buffer.from(first.avatarImageBase64, 'base64')).metadata();
+  assert.deepEqual([meta.width, meta.height, meta.format], [256, 256, 'png']);
+  assert.equal(f.state.posts, 1);
+  assert.equal(f.spend().length, 1);
+  assert.equal(f.ledger().n, 2, 'the gateway image and the rendered avatar are both recorded');
+});
+
+test('without an image model the draft gets no avatar and nothing is requested', async t => {
+  const empty = await avatarFixture(t, { withImage: false });
+  await assert.rejects(empty.run(), /当前没有可用的图像模型|PRECONDITION_FAILED/);
+  assert.equal(empty.state.posts, 0);
+  assert.equal(empty.ledger().n, 0);
+});
+
+test('an upstream failure gives the draft no new avatar', async t => {
+  const failing = await avatarFixture(t);
+  failing.state.mode = 'fail';
+  await assert.rejects(failing.run(), /INVITATION_AVATAR_UNAVAILABLE/);
+  assert.equal(failing.ledger().n, 0);
+});
+
+test('retrying the same draft after a lost receipt only reads the stored outcome', async t => {
+  const f = await avatarFixture(t);
+  f.state.mode = 'drop';
+  await assert.rejects(f.run(), /INVITATION_AVATAR_UNAVAILABLE/);
+  f.state.mode = 'ok';
+  await assert.rejects(f.run(), /INVITATION_AVATAR_UNAVAILABLE/);
+  assert.equal(f.state.posts, 1, 'the paid request is never sent twice for one draft');
+  assert.equal(f.ledger().n, 0);
+});
+
+for (const [name, keptGatewayImages, interrupt] of [
+  ['a profile hold', 0, (f: Awaited<ReturnType<typeof avatarFixture>>) => { f.hold(); }],
+  ['a short hold that is already released', 0, (f: Awaited<ReturnType<typeof avatarFixture>>) => { f.hold(); f.release(); }],
+  ['an account switch', 0, () => { commitVolatileAppSession('cloud', 'fixture-other-owner', true); }],
+  ['closing the original window', 1, (f: Awaited<ReturnType<typeof avatarFixture>>) => { f.windows.get('doc-a')!.abort(); }],
+] as const) {
+  test(`${name} during avatar generation returns nothing to the window`, async t => {
+    const f = await avatarFixture(t);
+    f.state.mode = 'held';
+    const pending = f.run().then(value => ({ value }), error => ({ error: error as Error }));
+    await f.state.received.opened;
+    interrupt(f);
+    f.state.held.open();
+    const settled = await pending;
+    assert.ok('error' in settled, JSON.stringify(settled));
+    assert.equal(f.ledger().n, keptGatewayImages, 'only a still-writable profile keeps the paid gateway image; no avatar is rendered');
+    assert.equal(f.state.posts, 1);
+  });
+}
+
+test('another window cannot use the draft of the first one', async t => {
+  const f = await avatarFixture(t);
+  await assert.rejects(f.run(f.scope('doc-b')), /PERMISSION_DENIED|PRECONDITION_FAILED|INVALID/);
+  assert.equal(f.state.posts, 0);
 });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
