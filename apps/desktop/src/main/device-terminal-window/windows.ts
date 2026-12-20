@@ -128,7 +128,12 @@ export class DeviceTerminalWindows {
         existing.controller.open(sender);
         return;
       }
-      const entry = existing ?? this.create();
+      if (existing) {
+        this.entries.delete(existing);
+        this.endSession(existing);
+        existing.controller.dispose();
+      }
+      const entry = this.create();
       this.bind(entry, { ...remote.target, alias: '' });
       entry.remote = remote;
       entry.controller.open(sender);

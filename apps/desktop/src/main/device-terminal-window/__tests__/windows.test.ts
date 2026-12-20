@@ -366,3 +366,48 @@ it('does not fall back to local ssh when an attached terminal loses its Host', a
   expect(fixture.spawns).toEqual([]);
   expect(fixture.windows).toEqual([]);
 });
+
+it('opens a fresh terminal document for the same device after the opener reloads', async () => {
+  let opener = new AbortController();
+  const retired = new Set<string>();
+  const documents = new Map<number, AbortController>();
+  const starts: AbortSignal[] = [];
+  const proxy = {
+    retireDocument(id: string) { retired.add(id); },
+    captureEvent: () => async () => {},
+    async invoke(entry: { channel: string }, _args: readonly unknown[], doc?: { id?: string; signal: AbortSignal }) {
+      if (entry.channel === DEVICE_TERMINAL.OPEN) return 'ticket';
+      if (!doc?.id || retired.has(doc.id)) throw new Error('Retired terminal document');
+      starts.push(doc.signal);
+      return 'instance';
+    },
+  };
+  const stream = { streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {}, terminal: vi.fn() };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document(sender) {
+      if (sender === mainSender) return { id: 'source', signal: opener.signal };
+      const controller = documents.get(sender.id) ?? new AbortController();
+      documents.set(sender.id, controller);
+      return { id: 'terminal-' + sender.id, signal: controller.signal };
+    },
+  } });
+  const open = () => call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const start = (win: typeof fixture.windows[number]) =>
+    call(DEVICE_TERMINAL.START, win, call(DEVICE_TERMINAL.STATE, win).generation, 80, 24);
+  await open();
+  const first = fixture.windows[0];
+  await start(first);
+  await open();
+  expect(fixture.windows).toHaveLength(1);
+  opener.abort();
+  expect(retired.has('terminal-' + first.webContents.id)).toBe(true);
+  expect(first.isDestroyed()).toBe(false);
+  opener = new AbortController();
+  await open();
+  await start(fixture.windows.at(-1));
+  expect(first.isDestroyed()).toBe(true);
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).not.toBe(starts[0]);
+  expect(fixture.spawns).toEqual([]);
+});
