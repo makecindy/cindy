@@ -106,7 +106,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
   const files = sshDirectoryPaths(directory.profileDir, directory.homeDir);
   const preferences = () => readSshHostPrefsSnapshot(directory.profileDir, quiet, true);
 
-  return async function mutate(change: Change, raw: unknown) {
+  async function commit(change: Change, raw: unknown) {
     guards.check();
     ports.assertSettingsIdentity?.();
     if (!directory.captureLaunchFence) throw new SshDirectoryWriteUnavailableError('disabled');
@@ -228,5 +228,17 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       autoConnect: pref?.autoConnect === true,
       agentProxy: pref?.agentProxy?.enabled ? pref.agentProxy : null,
     } };
+  }
+
+  return async function mutate(change: Change, raw: unknown) {
+    try {
+      return await commit(change, raw);
+    } catch (error) {
+      if (!(error instanceof SshDirectoryWriteUnavailableError)) throw error;
+      if (error.reason === 'busy') throwIpcError('SSH_CONFIG_CONCURRENT_MODIFICATION', 'Another Cindy process is writing the SSH directory');
+      if (error.reason === 'disabled' || error.reason === 'legacy-writer')
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'This Host cannot write the SSH directory');
+      throw error;
+    }
   };
 }

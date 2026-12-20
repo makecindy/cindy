@@ -304,7 +304,7 @@ export function createHostConfirmations(options: {
     return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
-  function selectPromptDocument(): HostPromptDocumentTarget | null {
+  function selectPromptDocument(mainOnly = false): HostPromptDocumentTarget | null {
     if (!current()) return null;
     let fallback: HostPromptDocumentTarget | null = null;
     let preferredMain: HostPromptDocumentTarget | null = null;
@@ -320,7 +320,7 @@ export function createHostConfirmations(options: {
       fallback = candidate;
       if (connection.windowRole === 'main') preferredMain = candidate;
     }
-    return preferredMain ?? fallback;
+    return mainOnly ? preferredMain : preferredMain ?? fallback;
   }
 
   return {
@@ -333,7 +333,8 @@ export function createHostConfirmations(options: {
       const id = documentConnectionId(registration);
       if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
     },
-    selectPromptDocument,
+    selectPromptDocument: () => selectPromptDocument(),
+    selectMainPromptDocument: () => selectPromptDocument(true),
     captureDocument: documents.capture,
     confirmDocument: (
       scope: RequestDocumentScope,
