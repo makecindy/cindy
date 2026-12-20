@@ -91,6 +91,7 @@ export class WakeWordService {
   private generation = 0;
   private captureEpoch = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
   private listeningListener: ((listening: boolean) => void) | null = null;
   private resumeAccountAfterRefresh = false;
   private observedMainWindow: BrowserWindow | null = null;
@@ -114,6 +115,7 @@ export class WakeWordService {
   }
 
   applySettings(settings: VoiceInputSettings, options?: { resumeAccount?: boolean }): void {
+    if (this.stopped) return;
     this.settings = settings;
     if (options?.resumeAccount) this.resumeAccountAfterRefresh = true;
     this.scheduleRefresh();
@@ -121,7 +123,7 @@ export class WakeWordService {
 
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
-    if (!changed) return;
+    if (!changed || this.stopped) return;
     if (paused && reason === 'account') this.resumeAccountAfterRefresh = false;
     if (paused) this.paused.add(reason);
     this.syncCapture();
@@ -156,25 +158,38 @@ export class WakeWordService {
   }
 
   shutdown(): void {
+    this.stopped = true;
+    this.clearRefreshTimer();
     this.generation += 1;
     this.invalidateDetections();
     this.engine.stop('quit');
     this.detachMainWindowLoadListener();
+    if (this.status.listening) this.updateStatus({ listening: false });
+  }
+
+  private clearRefreshTimer(): void {
+    if (!this.refreshTimer) return;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
   }
 
   private scheduleRefresh(): void {
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.clearRefreshTimer();
+    if (this.stopped) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      void this.refresh().catch((error) => {
-        this.fail('engine', error instanceof Error ? error.message : String(error));
+      const generation = ++this.generation;
+      void this.refresh(generation).catch((error) => {
+        if (generation === this.generation) {
+          this.fail('engine', error instanceof Error ? error.message : String(error));
+        }
       });
     }, REFRESH_DEBOUNCE_MS);
     this.refreshTimer.unref?.();
   }
 
-  private async refresh(): Promise<void> {
-    const generation = ++this.generation;
+  private async refresh(generation: number): Promise<void> {
+    if (generation !== this.generation) return;
     this.invalidateDetections();
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
@@ -357,7 +372,7 @@ export class WakeWordService {
   }
 
   private canCapture(): boolean {
-    return this.status.enabled && this.status.error === null && this.paused.size === 0;
+    return !this.stopped && this.status.enabled && this.status.error === null && this.paused.size === 0;
   }
 
   private isCaptureActive(): boolean {
@@ -379,6 +394,10 @@ export class WakeWordService {
   }
 
   private syncCapture(): void {
+    if (this.stopped) {
+      this.sendCapture(false);
+      return;
+    }
     const listening = this.canCapture();
     if (!listening) this.invalidateDetections();
     if (this.status.listening === listening && !listening) {

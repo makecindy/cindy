@@ -478,6 +478,61 @@ describe('WakeWordService', () => {
     expect(m.keywordSources).toEqual([[{ botId: 'bot-active', phrase: 'hi 小明' }]]);
   });
 
+  it('ignores failures from superseded target refreshes', async () => {
+    const service = new WakeWordService();
+    let rejectFirst: ((error: Error) => void) | undefined;
+    const firstRows = () => new Promise<unknown[]>((_, reject) => { rejectFirst = reject; });
+    const secondRows = async () => botRows;
+    m.dbClient = fakeDbClient(firstRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    m.dbClient = fakeDbClient(secondRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus()).toMatchObject({ enabled: true, listening: true, error: null });
+
+    rejectFirst?.(new Error('stale query failed'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(service.getStatus()).toMatchObject({ enabled: true, listening: true, error: null });
+    expect(m.engineStops).not.toContain('engine');
+  });
+
+  it('cancels queued refreshes once shutdown starts', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+
+    service.shutdown();
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(m.engineStarts).toHaveLength(0);
+    expect(service.getStatus().listening).toBe(false);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)).toBe(false);
+  });
+
+  it('keeps capture disabled after shutdown when pause reasons change', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    service.shutdown();
+    service.setPaused('dictation', true);
+    service.setPaused('dictation', false);
+
+    expect(service.getStatus().listening).toBe(false);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(false);
+  });
+
   it('replays capture after the loading main window becomes ready', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);
