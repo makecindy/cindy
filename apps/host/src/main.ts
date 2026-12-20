@@ -326,6 +326,7 @@ import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { settingsObservationRuntimeFor } from './assembly/device-link-settings-observation-runtime.js';
+import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
 import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -6178,6 +6179,10 @@ function startDeviceLink(): void {
       eventHub.publish({ type: 'companion_roster_changed' });
       return pinnedAt;
     },
+    createCompanion: createHostRemoteCompanionCreator({
+      route: ipcRoute, instance: instanceId, owner: getActiveDataOwnerPushStamp,
+      rosterChanged: () => eventHub.publish({ type: 'companion_roster_changed' }),
+    }),
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {

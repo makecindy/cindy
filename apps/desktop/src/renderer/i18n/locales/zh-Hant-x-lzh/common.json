@@ -27922,6 +27922,8 @@
     "pluginLoginBusy": "方登入，請俟其畢。",
     "pluginLoginUnsupported": "法器不支援此登入之法。",
     "pluginLoginInvalidSecret": "法器不能用此金鑰，請核而重試。",
+    "pluginLoginFailed": "法器登入未成，請重試。",
+    "pluginLoginUnconfirmed": "法器報登入已成，然帳號狀態未明。請重試。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",

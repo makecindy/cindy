@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,9 +33,18 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
+import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
+import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
+const MEDIA_TABLES = `
+  CREATE TABLE media_blobs (hash TEXT PRIMARY KEY NOT NULL, ext TEXT NOT NULL, mime_type TEXT NOT NULL,
+    bytes INTEGER NOT NULL, is_cache INTEGER DEFAULT 0 NOT NULL, created_at INTEGER NOT NULL, last_access_at INTEGER NOT NULL);
+  CREATE TABLE media_refs (id TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL REFERENCES media_blobs(hash) ON DELETE CASCADE,
+    ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT,
+    created_at INTEGER NOT NULL);
+`;
 const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: pipe fixture hold';
 const silentLog = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
@@ -48,7 +58,9 @@ interface SubstitutePage {
 
 function installSandboxSubstitute(t: TestContext) {
   const pages: SubstitutePage[] = [];
-  const delivered: Array<{ type?: string; callId?: string }> = [];
+  const delivered: Array<{ type?: string; callId?: string; entryLoaded?: boolean }> = [];
+  let entryGate: Promise<void> | null = null;
+  let entryHeld: (() => void) | null = null;
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   let contexts = 0;
   let contextsClosed = 0;
@@ -77,6 +89,7 @@ function installSandboxSubstitute(t: TestContext) {
             let loadUrl = '';
             let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
             let scriptCalls = 0;
+            let entryLoaded = false;
             const frame = { url: () => loadUrl };
             const page = {
               on() {},
@@ -88,11 +101,16 @@ function installSandboxSubstitute(t: TestContext) {
               async goto(url: string) { loadUrl = url; },
               async addScriptTag() {
                 scriptCalls += 1;
-                if (scriptCalls === 2) notifyLoaded(page);
+                if (scriptCalls === 2) {
+                  if (entryGate) entryHeld?.();
+                  await entryGate;
+                  entryLoaded = true;
+                  notifyLoaded(page);
+                }
               },
               async evaluateHandle() {
                 return { async evaluate(_deliver: unknown, envelope: { type?: string; callId?: string }) {
-                  if (envelope && typeof envelope === 'object') delivered.push(envelope);
+                  if (envelope && typeof envelope === 'object') delivered.push({ ...envelope, entryLoaded });
                   return true;
                 } };
               },
@@ -112,6 +130,12 @@ function installSandboxSubstitute(t: TestContext) {
   return {
     pages,
     delivered,
+    holdEntryScripts() {
+      let release!: () => void;
+      entryGate = new Promise(resolve => { release = resolve; });
+      const held = new Promise<void>(resolve => { entryHeld = resolve; });
+      return { held, release: () => { entryGate = null; entryHeld = null; release(); } };
+    },
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -129,7 +153,9 @@ async function createRuntimeFixture(
     maintenance?: { closed: boolean; assertAccepting(): void };
     assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
+    changeChecks?: boolean | 'on-demand';
     windowOpens?: boolean;
+    media?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -164,6 +190,7 @@ async function createRuntimeFixture(
              ('sess-archived', 'archived', 'desktop', NULL),
              ('sess-worker', 'active', 'desktop', 'worker');
   `);
+  if (opts.media) db.exec(MEDIA_TABLES);
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, ownerId);
   cleanup.after(() => { clearCurrentDbClient(dbClient); db.close(); });
@@ -187,12 +214,30 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(opts.media ? { cindy: { media: ['deposit'] } } : {}),
+    ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
-  const installed = await manager.install(archive, { namespace: 'local', uiCapabilityApproved: true });
+  const installed = await manager.install(archive, {
+    namespace: 'local', uiCapabilityApproved: true, ...(opts.changeChecks ? { checksCapabilityApproved: true } : {}),
+  });
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
+  let providerId: string | null = null;
+  if (opts.changeChecks) {
+    db.exec(`CREATE TABLE messages (
+      id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT
+    )`);
+    const provider = await manager.install(await writeTestCindyPackage(path.join(profile, 'check-provider.cindy'), {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'check-provider', name: 'Check Provider', kind: 'chip',
+      version: '1.0.0', entry: 'main.js', launch: opts.changeChecks === 'on-demand' ? 'on-demand' : 'resident', panel: { html: 'panel.html' },
+      agent: { checks: true, checkSources: ['inbox'] },
+    }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' }),
+    { namespace: 'local', uiCapabilityApproved: true, checksCapabilityApproved: true });
+    assert.ok('ghost' in provider && provider.ghost, JSON.stringify(provider));
+    providerId = installedGhostStoragePart(provider.ghost);
+  }
 
   let desktopHeld = false;
   const pushes: Array<{ channel: string; payload: unknown }> = [];
@@ -258,6 +303,7 @@ async function createRuntimeFixture(
     runtime,
     id,
     ghost: installed.ghost,
+    providerId,
     pushes,
     windowPushes,
     openWindow,
@@ -1379,6 +1425,137 @@ test('pending origin belongs to one endorsed call and is retired with the dispat
   }
 });
 
+async function changeCheckPages(t: TestContext, f: Awaited<ReturnType<typeof createRuntimeFixture>>, browser: ReturnType<typeof installSandboxSubstitute>) {
+  const loaded = browser.waitForPage(2);
+  await f.runtime.reconcile();
+  await loaded;
+  const pageOf = async (id: string | null) => {
+    for (const page of browser.pages) {
+      if ((await page.send('ping') as { id?: string }).id === id) return page;
+    }
+    return assert.fail(`no page for ${id}`);
+  };
+  const caller = await pageOf(f.id);
+  const provider = await pageOf(f.providerId);
+  const checks = createGhostPageBridge({ ping: () => caller.send('ping') as never, send: payload => caller.send('send', payload) }).api.checks;
+  const nextPush = async (seen: number) => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const pushes = browser.delivered.filter(item => item.type === 'change-check') as Array<{ requestId: string; source: string }>;
+      if (pushes.length > seen) return pushes[seen]!;
+      t.signal.throwIfAborted();
+      if (Date.now() > deadline) return assert.fail('the provider was never asked');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  };
+  return { caller, provider, checks, nextPush };
+}
+
+test('plugin change checks ask the provider once and accept only its own answer', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { caller, provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const at = Date.now() - 600_000;
+  f.db.prepare('INSERT INTO messages (id, session_id, role, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, NULL, ?)')
+    .run('m1', 'sess-active', 'user', at, '{}');
+
+  const listed = await checks.list() as { ok: boolean; providers: Array<{ providerId: string; sources: string[] }> };
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.providers.find(item => item.providerId === f.providerId)?.sources, ['inbox']);
+  assert.deepEqual(listed.providers.find(item => item.providerId === '@cindy/local-history')?.sources, ['cindy']);
+
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: iso(at - 60_000), to: iso(at + 60_000) };
+  const history = { providerId: '@cindy/local-history', source: 'cindy', from: iso(at - 60_000), to: iso(at + 60_000) };
+  const quiet = { ...history, from: iso(at + 60_000), to: iso(at + 120_000) };
+  const probing = checks.probe([inbox, history, quiet, inbox]);
+  const push = await nextPush(0);
+  assert.equal(push.source, 'inbox');
+  assert.deepEqual(await caller.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }), { ok: true },
+    'another plugin cannot answer for the provider');
+  assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }), { ok: true });
+  assert.deepEqual(await probing, { ok: true, results: [
+    { ...inbox, state: 'changed' }, { ...history, state: 'changed' }, { ...quiet, state: 'unchanged' }, { ...inbox, state: 'changed' },
+  ] });
+  assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }), { ok: true });
+  assert.equal(browser.delivered.filter(item => item.type === 'change-check').length, 1, 'the same check reaches the provider once');
+  assert.deepEqual(await checks.probe([inbox]), { ok: false, errorCode: 'RATE_LIMITED' });
+});
+
+test('pending plugin change checks end as unknown at once when Desktop takes over the profile', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  const push = await nextPush(0);
+  const started = Date.now();
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  const settled = await probing as { ok?: boolean; results?: Array<{ state: string }> };
+  assert.ok(Date.now() - started < 10_000, 'the caller is released without waiting for the 20 second timeout');
+  assert.ok(settled.ok !== true || settled.results?.[0]?.state === 'unknown', JSON.stringify(settled));
+  await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }).catch(() => undefined);
+  assert.equal(browser.delivered.filter(item => item.type === 'change-check').length, 1, 'nothing is asked again after the takeover');
+  assertSlowFsObserved(t);
+});
+
+test('pending plugin change checks end as unknown at once when the account switches', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  await nextPush(0);
+  const started = Date.now();
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const settled = await probing as { ok?: boolean; results?: Array<{ state: string }> };
+    assert.ok(Date.now() - started < 10_000, 'the caller is released without waiting for the 20 second timeout');
+    assert.ok(settled.ok !== true || settled.results?.[0]?.state === 'unknown', JSON.stringify(settled));
+  } finally {
+    releaseBoundary();
+  }
+});
+
+test('plugin change checks refuse a caller without the checks approval', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const checks = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) }).api.checks;
+  assert.deepEqual(await checks.list(), { ok: false, errorCode: 'PERMISSION_DENIED' });
+  assert.deepEqual(await page.send('send', { type: 'change-check-result', requestId: 'nope', state: 'changed' }), { ok: true });
+  assert.equal(browser.delivered.some(item => item.type === 'change-check'), false);
+});
+
+test('the Cindy history change check never reads another account database', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks } = await changeCheckPages(t, f, browser);
+  const other = new Database(':memory:');
+  other.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    INSERT INTO sessions VALUES ('other-session', 'active', 'desktop', NULL);
+  `);
+  const at = Date.now() - 600_000;
+  other.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run('o1', 'other-session', 'user', at, '{}');
+  const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
+  setCurrentDbClient(otherClient, 'someone-else');
+  try {
+    const history = { providerId: '@cindy/local-history', source: 'cindy',
+      from: new Date(at - 60_000).toISOString(), to: new Date(at + 60_000).toISOString() };
+    assert.deepEqual(await checks.probe([history]), { ok: true, results: [{ ...history, state: 'unknown' }] });
+  } finally {
+    clearCurrentDbClient(otherClient);
+    setCurrentDbClient(f.dbClient, f.ownerId);
+    other.close();
+  }
+});
+
 test('plugin schedule, task view and preview requests open once in the original main window with its focused task', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t, { windowOpens: true });
@@ -1460,12 +1637,219 @@ test('plugin window opens fail closed without the original main window, under a 
   f.runtime.noteDocumentFocus('doc-main-2', 'sess-active');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
 
-  beginAppSessionBoundary();
-  const switching = await bridge.api.taskView().then(value => value, error => error);
-  assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const switching = await bridge.api.taskView().then(value => value, error => error);
+    assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  } finally {
+    releaseBoundary();
+  }
   reopened.retire();
 
   assert.deepEqual(f.windowPushes.map(push => `${push.document}:${push.channel}`), ['doc-main-2:ghosts:task-view-open'],
     'only the request with a live original main window reached a window, exactly once');
   assertSlowFsObserved(t);
+});
+
+test('checks sent together to a provider that has not started yet all wait until it is ready', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: 'on-demand' });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const caller = await loaded;
+  assert.equal((await caller.send('ping') as { id?: string }).id, f.id);
+  const checks = createGhostPageBridge({ ping: () => caller.send('ping') as never, send: payload => caller.send('send', payload) }).api.checks;
+
+  const entry = browser.holdEntryScripts();
+  const providerStarted = browser.waitForPage(2);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const at = Date.now() - 600_000;
+  const first = { providerId: f.providerId!, source: 'inbox', from: iso(at - 60_000), to: iso(at) };
+  const second = { providerId: f.providerId!, source: 'inbox', from: iso(at), to: iso(at + 60_000) };
+  const probing = checks.probe([first, second]);
+  await entry.held;
+  entry.release();
+  const provider = await providerStarted;
+
+  const deadline = Date.now() + 10_000;
+  let pushes: Array<{ requestId: string; entryLoaded?: boolean }> = [];
+  while ((pushes = browser.delivered.filter(item => item.type === 'change-check') as typeof pushes).length < 2) {
+    if (Date.now() > deadline) return assert.fail('both checks must reach the started provider');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(pushes.every(push => push.entryLoaded), 'every check arrives after the provider can handle it');
+  for (const push of pushes) {
+    assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }), { ok: true });
+  }
+  assert.deepEqual(await probing, { ok: true, results: [{ ...first, state: 'changed' }, { ...second, state: 'changed' }] });
+});
+
+const pngBytes = (seed: number) => Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from(`plugin deposit ${seed}`),
+]);
+const depositRefs = (db: Database.Database) => db.prepare(
+  "SELECT hash, ref_id AS refId, label FROM media_refs WHERE ref_kind = 'ghost-deposit' ORDER BY created_at",
+).all() as Array<{ hash: string; refId: string; label: string | null }>;
+
+test('plugin media deposits land once in this account library and release only the plugin copy', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { media: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const deposit = (seed: number, extra: Record<string, unknown> = {}) => page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: pngBytes(seed).toString('base64'), ...extra,
+  }) as Promise<Record<string, unknown>>;
+
+  const first = await deposit(1, { label: 'cover' });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.deduplicated, false);
+  assert.equal(first.bytes, pngBytes(1).byteLength);
+  assert.equal(first.quotaUsedBytes, pngBytes(1).byteLength);
+  assert.match(String(first.url), /^cindy-media:\/\/blobs\/[a-f0-9]{64}\.png$/);
+  assert.deepEqual(depositRefs(f.db), [{ hash: first.hash, refId: f.id, label: 'cover' }]);
+
+  const again = await page.send('send', {
+    type: 'model-request', kind: 'deposit_media', data: pngBytes(1).toString('base64'),
+  }) as Record<string, unknown>;
+  assert.equal(again.ok, true);
+  assert.equal(again.hash, first.hash);
+  assert.equal(again.deduplicated, true);
+  assert.equal(again.quotaUsedBytes, pngBytes(1).byteLength, 'the same bytes count once against the quota');
+
+  const text = await page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: Buffer.from('not media').toString('base64'),
+  }) as Record<string, unknown>;
+  assert.equal(text.ok, false);
+  assert.equal(depositRefs(f.db).length, 2, 'unrecognised bytes never reach the media library');
+
+  f.db.prepare(`INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('gallery', ?, 'ghost-gallery', ?, 1)`)
+    .run(first.hash, f.id);
+  const released = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
+  assert.deepEqual([released.ok, released.released, released.quotaUsedBytes], [true, true, 0]);
+  assert.deepEqual(depositRefs(f.db), []);
+  assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM media_refs WHERE ref_kind = 'ghost-gallery'").get() as { n: number }).n, 1,
+    'releasing a deposit leaves the plugin gallery copy alone');
+  const twice = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
+  assert.deepEqual([twice.ok, twice.released], [true, false]);
+
+  for (const kind of ['oneshot_text', 'generate_image', 'embed_text', 'query_job', 'media_request']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} stays with Desktop until the Host can serve it`);
+  }
+  assertSlowFsObserved(t);
+});
+
+test('plugin media deposits never write into another account or under a Desktop hold', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { media: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const deposit = (seed: number) => page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: pngBytes(seed).toString('base64'),
+  }) as Promise<Record<string, unknown>>;
+  const kept = await deposit(1);
+  assert.equal(kept.ok, true);
+
+  const other = new Database(':memory:');
+  other.exec(MEDIA_TABLES);
+  const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
+  const original = hostMediaIngest.ingestMedia;
+  t.mock.method(hostMediaIngest, 'ingestMedia', async (...args: Parameters<typeof original>) => {
+    setCurrentDbClient(otherClient, 'someone-else');
+    return original(...args);
+  });
+  const switched = await deposit(2);
+  assert.equal(switched.ok, false, 'an account switch during the write discards the deposit');
+  assert.equal(depositRefs(f.db).length, 1, 'the original account keeps only its earlier deposit');
+  assert.equal(depositRefs(other).length, 0, 'nothing lands in the account that took over');
+  other.prepare("INSERT INTO media_blobs VALUES (?, 'png', 'image/png', 8, 0, 1, 1)").run(kept.hash);
+  other.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('theirs', ?, 'ghost-deposit', ?, 1)")
+    .run(kept.hash, f.id);
+  const release = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: kept.hash }) as Record<string, unknown>;
+  assert.equal(release.ok, false, 'a release while another account is active is refused');
+  assert.equal(depositRefs(f.db).length, 1);
+  assert.equal(depositRefs(other).length, 1, 'the other account keeps its own deposit of the same bytes');
+  t.mock.restoreAll();
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  other.close();
+
+  f.setHeld(true);
+  await assert.rejects(deposit(3), /HOST_PROFILE_IN_USE_BY_DESKTOP|PLUGIN_PAGE_UNAVAILABLE/);
+  f.setHeld(false);
+  assert.equal(depositRefs(f.db).length, 1);
+
+  t.mock.method(hostMediaIngest, 'ingestMedia', async (...args: Parameters<typeof original>) => {
+    f.setHeld(true);
+    return original(...args);
+  });
+  const heldMidway = await deposit(4);
+  t.mock.restoreAll();
+  f.setHeld(false);
+  assert.equal(heldMidway.ok, false, 'Desktop taking the profile during the write discards the deposit');
+  assert.equal(depositRefs(f.db).length, 1);
+  assert.equal((await deposit(5)).ok, true, 'deposits resume once Desktop hands the profile back');
+});
+
+const journalStage = (dir: string, db: Database.Database) => {
+  if (depositRefs(db).length === 0) return 'before-insert';
+  const markers = fsSync.existsSync(dir) ? fsSync.readdirSync(dir) : [];
+  if (markers.some(name => name.endsWith('.committed.json'))) return 'committed';
+  return markers.some(name => name.endsWith('.pending.json')) ? 'inserted' : 'collected';
+};
+for (const [label, stage] of [
+  ['right after the reference is inserted', 'inserted'],
+  ['right after the journal commit', 'committed'],
+  ['at the final check after the journal is collected', 'collected'],
+] as const) {
+  test(`a deposit is rolled back when Desktop takes the profile ${label}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const f = await createRuntimeFixture(t, { media: true });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    const capture = hostMediaJournal.captureMediaRefCompensationScope;
+    let reached = false;
+    t.mock.method(hostMediaJournal, 'captureMediaRefCompensationScope', (...args: Parameters<typeof capture>) => {
+      const scope = capture(...args);
+      return { journalDir: scope.journalDir, ownerStorageKey: scope.ownerStorageKey, assertStillValid() {
+        if (!reached && journalStage(scope.journalDir, f.db) === stage) {
+          reached = true;
+          f.setHeld(true);
+        }
+        scope.assertStillValid();
+      } };
+    });
+    const result = await page.send('send', {
+      type: 'cindy-request', kind: 'deposit_media', data: pngBytes(7).toString('base64'),
+    }).then(value => value as Record<string, unknown>, (error: unknown): Record<string, unknown> => ({ rejected: String(error) }));
+    t.mock.restoreAll();
+    f.setHeld(false);
+    assert.ok(reached, `the compensation journal was checked at the ${stage} stage`);
+    assert.notEqual(result.ok, true, 'a deposit that lost write rights is never reported as stored');
+    assert.deepEqual(depositRefs(f.db), [], 'the reference written before Desktop took over is rolled back');
+  });
+}
+
+test('a release is refused when the request can no longer write just before the delete', async () => {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(MEDIA_TABLES);
+  const db = drizzle(sqlite, { schema });
+  const hash = 'a'.repeat(64);
+  sqlite.prepare("INSERT INTO media_blobs VALUES (?, 'png', 'image/png', 8, 0, 1, 1)").run(hash);
+  sqlite.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('kept', ?, 'ghost-deposit', 'plugin', 1)").run(hash);
+  const unused = () => { throw new Error('not used by release'); };
+  const requests = createHostPluginCindyRequests({
+    getGhost: () => ({ enabled: true, manifest: { cindy: { media: ['deposit'] } } }) as never,
+    owner: () => ({ key: 'owner:1', db }),
+    ingest: unused, compensationScope: unused, sniff: () => null,
+  });
+  const refused = await requests.handle('plugin', { kind: 'release_media', hash }, () => false) as Record<string, unknown>;
+  assert.equal(refused.ok, false);
+  assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM media_refs').get() as { n: number }).n, 1, 'nothing is deleted once the request lost write rights');
+  const released = await requests.handle('plugin', { kind: 'release_media', hash }, () => true) as Record<string, unknown>;
+  assert.deepEqual([released.ok, released.released], [true, true]);
+  sqlite.close();
 });

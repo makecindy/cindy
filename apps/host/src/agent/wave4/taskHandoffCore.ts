@@ -1,0 +1,177 @@
+import { lstatSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseTaskMigrationRequest, TASK_MIGRATION_CHANNEL,
+  type TaskMigrationView,
+} from '@cindy/device-link';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { migrationScope, type IncomingMigration, type MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
+import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
+import { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
+import { copyDirectory, reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { assertCopyRequest, providers, receiveDeviceCopy } from './taskReceiveCore.js';
+import type { BatchTwoPorts } from './runtimeOwners.js';
+
+export interface TaskDeviceAdmission {
+  controllerDeviceId: string;
+  signal: AbortSignal;
+  assertWritable(): void;
+  assertDelivery(): void;
+}
+
+type Receipt = TaskMigrationView & {
+  handoff?: { digest?: string; id: string; sourceDeviceId: string; sourceSessionId: string };
+};
+
+function revoked(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
+function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
+function unsupported(): never { throw new Error('MIGRATION_UNSUPPORTED'); }
+
+function permitted(id: string) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !isSharedTaskPeer(id) && !isScopedPeer(id) && !isProviderSharePeer(id);
+}
+
+function receipt(deviceId: string, record: IncomingMigration): Receipt {
+  const { id, sourceSessionId, sourceDeviceId, stage } = record;
+  return {
+    supported: true, deviceId, stage,
+    handoff: {
+      id, sourceSessionId, sourceDeviceId,
+      ...(stage === 'active' && record.copyProof && { digest: record.copyProof.digest }),
+    },
+  };
+}
+
+export async function requestDeviceSettlement(raw: unknown, admission: TaskDeviceAdmission, input: {
+  profile: string; owner: string; source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority'>;
+  verify(): void; writable(): void;
+}): Promise<Receipt> {
+  const caller = getDeviceLinkInvokeContext() ?? revoked();
+  const peer = admission.controllerDeviceId;
+  const self = input.source.device() ?? revoked();
+  const db = getCurrentDbClientSnapshot() ?? revoked();
+  function authorize() {
+    admission.signal.throwIfAborted();
+    input.verify();
+    if (caller !== getDeviceLinkInvokeContext() || caller.sharedTask || caller.channel !== TASK_MIGRATION_CHANNEL ||
+        caller.controllerDeviceId !== peer || !permitted(peer) || !permitted(self) || peer === self ||
+        db.userId !== input.owner || db !== getCurrentDbClientSnapshot() || self !== input.source.device()) revoked();
+    admission.assertDelivery();
+  }
+  authorize();
+  const authority = input.source.captureDeviceAuthority(peer, 'write', authorize) ?? revoked();
+  const journal = migrationScope({ repair: false });
+  const root = ownerScopedPath(input.profile, input.owner, 'task-copies');
+  if (journal.root !== root) revoked();
+  const pins = new Map<string, string>();
+  const paths = [path.join(input.profile, 'owners'), path.dirname(root), root, path.join(root, 'receipts')];
+  function delivery() {
+    authorize();
+    authority.assertDeliveryCurrent();
+    journal.assertCurrent();
+    for (const dir of paths) {
+      const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+      if (!stat && !pins.has(dir) && (dir === root || dir === paths[3])) continue;
+      if (!stat?.isDirectory() || !stat.ino) revoked();
+      const key = stat.dev + ':' + stat.ino;
+      if (pins.has(dir) && pins.get(dir) !== key) revoked();
+      pins.set(dir, key);
+    }
+  }
+  const scope = createMoveScope({
+    journal, db: db.client, currentDb: tryGetDbClient, caller, isSharedTaskPeer,
+    executor: self, currentExecutor: input.source.device,
+    assertController(id) {
+      if (id !== peer) revoked();
+      delivery();
+      input.writable();
+      admission.assertWritable();
+      authority.check();
+    },
+  });
+  const request = structuredClone(parseTaskMigrationRequest(raw));
+  const receiver = createTaskReceiver({
+    fs, getSelfDeviceId: () => self,
+    getPath(name) {
+      if (name !== 'temp') unsupported();
+      return tmpdir();
+    },
+  });
+  if (request.action === 'caps') {
+    const acpProviders = [...providers()];
+    delivery();
+    return { supported: true, deviceId: self, projects: [], agents: acpProviders.length ? ['acp'] : [], acpProviders };
+  }
+  if (request.action === 'preflight') {
+    if (request.targetProject !== null || request.resources.repositoryBytes || request.resources.transcriptBytes) unsupported();
+    await receiver.checkTargetResources(scope, null, scope.root, request.resources);
+    delivery();
+    return { supported: true, deviceId: self };
+  }
+  if (request.action !== 'receipt' && request.action !== 'cancel-receive' && request.action !== 'receive') unsupported();
+  if (request.action === 'receive') assertCopyRequest(request, peer, self);
+  async function discardUnsent(current: { assertCurrent(): void }, record: IncomingMigration, base: string) {
+    if (path.dirname(record.workingDir) !== base || !path.basename(record.workingDir).startsWith('project-')) conflict();
+    current.assertCurrent();
+    if (!lstatSync(record.workingDir, { bigint: true, throwIfNoEntry: false })) return;
+    if (copyDirectory(record.workingDir) !== record.copyProof?.directory) conflict();
+    current.assertCurrent();
+    await fs.rm(record.workingDir, { recursive: true, force: true });
+    current.assertCurrent();
+  }
+  const result = await receiver.withIncomingLock(scope, request.id, async () => {
+    const file = path.join(root, 'receipts', request.id + '.json');
+    function revision() {
+      scope.assertCurrent();
+      if (lstatSync(file + '.bak', { bigint: true, throwIfNoEntry: false })) conflict();
+      const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!info) return;
+      if (!info.isFile() || !info.ino || info.nlink !== 1n) conflict();
+      return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    }
+    let initial = revision();
+    const checkJournal = () => { if (initial !== revision()) conflict(); };
+    const save = (value: MigrationRecord) => {
+      checkJournal();
+      scope.save(value);
+    };
+    const guarded = { ...scope, save(value: MigrationRecord) {
+      save(value);
+      initial = revision();
+      if (!initial || !isDeepStrictEqual(journal.readIncoming(request.id), value)) conflict();
+    } };
+    let record = receiver.incomingRecord(scope, request, peer);
+    if (!!initial !== !!record || (record && record.receiverDeviceId !== self)) conflict();
+    if (record && (record.move || record.workers || (record.stage !== 'cancelled' && !record.copyProof))) conflict();
+    const unsent = record?.copyProof && record.stage === 'receiving' && record.commitPending === false ? record : null;
+    if (record?.copyProof && !unsent) {
+      const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery);
+      delivery();
+      return receipt(self, confirmed);
+    }
+    const confirmed = await receiver.committedImport(scope, request.id, record);
+    checkJournal();
+    if (unsent && !confirmed && request.action !== 'receipt') await discardUnsent(scope, unsent, root);
+    if ((!record || (unsent && !confirmed)) && request.action === 'receive') {
+      record = await receiveDeviceCopy(guarded, receiver, request, peer, self, admission.signal, delivery, checkJournal);
+      checkJournal();
+      return receipt(self, await reconcilePeerCopy(scope, request, record, peer, () => self, delivery));
+    }
+    if (confirmed) conflict();
+    if (revision() !== initial) conflict();
+    if (record?.stage === 'cancelled') return receipt(self, record);
+    if (request.action === 'receive') unsupported();
+    if (request.action === 'receipt') return {
+      supported: true as const, deviceId: self,
+      handoff: { id: request.id, sourceDeviceId: peer, sourceSessionId: request.sourceSessionId },
+    };
+    return receipt(self, await receiver.saveCancellation({ ...scope, save }, request, peer, record));
+  });
+  delivery();
+  return result;
+}

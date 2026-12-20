@@ -1,3 +1,4 @@
+import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
@@ -1336,7 +1337,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...guardedGroupOps,
       },
     });
-    const collection = createTeammatesCollection({ settings: true });
+    const collection = createTeammatesCollection({ settings: true,
+      create: deps.companionEntry?.collection.actions?.some(action => action.id === 'open-create') === true });
     resources.register({
       collection,
       list: (context, request) => deps.companionEntry?.list(context, request)
@@ -2930,7 +2932,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     : undefined;
   taskCopyInbound = createTaskMigrationInboundHandler({
-    handler: () => deps.requestTaskMigration,
+    handler: () => deps.requestTaskMigration ?? captureTaskCopyReceiver(runtime),
     current,
     canRegister: () => deps.canRegister(),
     selfDeviceId: () => client.getSelfDeviceId() ?? null,
@@ -3321,7 +3323,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       committed.assertCurrent(capture);
     },
   } : null;
-  return {
+  const runtime = {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
@@ -3873,4 +3875,5 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       stopSettled = true;
     },
   };
+  return runtime;
 }

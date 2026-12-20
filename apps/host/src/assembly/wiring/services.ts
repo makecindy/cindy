@@ -111,7 +111,7 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly ownerConfirmations?: Pick<
     ReturnType<typeof createHostConfirmations>,
     'captureDocument' | 'sendToDocument'
@@ -753,6 +753,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
   auxiliary: HostAuxiliaryModels;
   members: BatchTwoPorts['members'];
   setupLink?: BatchTwoPorts['setupLink'];
+  taskLink?: BatchTwoPorts['taskLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
   captureSharedTaskTransport?: () => ReturnType<ReturnType<typeof createHostDeviceLink>['captureSharedTaskTransport']>;
   configDir?: string;
@@ -799,6 +800,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
+    taskLink: source.taskLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
