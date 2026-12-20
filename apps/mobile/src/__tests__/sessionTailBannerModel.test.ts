@@ -52,7 +52,7 @@ describe('resolveSessionTailBanner — error-tail', () => {
       reason: 'worktree-reservation-conflict', message: 'Unable to continue in an isolated checkout.',
     })] }));
     expect(state).toMatchObject({
-      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
+      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
     });
   });
 

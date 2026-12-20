@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
-import { ReservationConflictError } from './errorClassifier.js';
+import { ReservationConflictError } from '@cindy/maker-shared/worktree-paths';
 import { gitExec } from './gitExec.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { physicalWorktreeKey } from './resourceLock.js';

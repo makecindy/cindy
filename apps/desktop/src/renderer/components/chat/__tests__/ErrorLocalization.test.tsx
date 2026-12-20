@@ -53,7 +53,7 @@ it('shows how to unblock a reserved workspace in the live and saved error and ke
   const { rerender } = render(<I18nextProvider i18n={i18n}>
     <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="original" onRetry={retry} />
   </I18nextProvider>);
-  expect(screen.getByText(/已全部保留.*隐藏.*保留 \.git.*移出.*重试/)).toBeTruthy();
+  expect(screen.getByText(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/)).toBeTruthy();
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledWith('original');
   rerender(<I18nextProvider i18n={i18n}>

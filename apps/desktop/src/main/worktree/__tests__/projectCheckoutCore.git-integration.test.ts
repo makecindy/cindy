@@ -205,6 +205,30 @@ it.each(['.DS_Store', 'keep.txt', 'during-unlink', 'during-rmdir'])(
   }, 30_000,
 );
 
+it('withholds recovery guidance when the marker changes as the extra file is discovered', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const extra = path.join(meta.path, 'keep.txt');
+  await fs.writeFile(extra, 'keep');
+  const readdir = fs.readdir.bind(fs);
+  let replaced = false;
+  const read = vi.spyOn(fs, 'readdir').mockImplementation(async (...args) => {
+    if (!replaced && args[0] === meta.path) {
+      replaced = true;
+      await fs.writeFile(file, 'replacement');
+    }
+    return readdir(...args);
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    expect(replaced).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement');
+    expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+  } finally {
+    read.mockRestore();
+  }
+}, 30_000);
+
 it.each(['abort', 'failure'])('allows retry after %s while provisioning the checkout', async mode => {
   const { id, repo, meta, head, snapshot } = await reserve();
   const controller = new AbortController();

@@ -24716,7 +24716,7 @@
       "registrationFailed": "Creation failed. Try again later.",
       "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
       "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
-      "worktreeReservationConflict": "The reserved workspace contains extra files or folders. All were kept. On the computer running this session, check for hidden items, leave .git in place and move the other items out before retrying.",
+      "worktreeReservationConflict": "Extra files or folders blocked checkout. All were kept. Only if this session’s workspace is still awaiting checkout, check hidden items on the computer running the session. Leave .git in place, move only confirmed extras out and retry.",
       "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
       "outputLimit": "The model reached its output limit, so the reply may be incomplete. Send “Continue” or ask for the answer in parts.",
       "outputLimitReasoning": "Reasoning used most of the output budget, so the reply may be incomplete. Ask the model to start with just the first step.",

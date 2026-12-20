@@ -796,7 +796,7 @@
     "dismissNotice": "关闭提示",
     "ignore": "忽略",
     "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
-    "worktreeReservationConflict": "任务的预留工作区里有额外文件或文件夹，已全部保留。请在执行任务的电脑上检查隐藏项目，保留 .git，核对并移出其他项目后重试。",
+    "worktreeReservationConflict": "额外文件或文件夹阻止了检出，内容已全部保留。仅当本任务的预留工作区仍未检出时，请在执行电脑上检查隐藏项目，保留 .git，只移出确认多余的项目后重试。",
     "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
     "codexReconnectStalled": "模型连接在 2 分钟内未能恢复。",
     "reconnectAutoResumeDisabled": "自动续跑已关闭。",

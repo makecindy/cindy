@@ -2,7 +2,13 @@ export const MANAGED_WORKTREE_DIR_NAME = '.cindy-worktrees';
 
 export const WORKTREE_RESERVATION_CONFLICT_REASON = 'worktree-reservation-conflict';
 export const WORKTREE_RESERVATION_CONFLICT_MESSAGE =
-  'The reserved directory contains files. They were kept. Check for hidden items, leave .git in place, move the extra items out and retry.';
+  'The reserved directory contains files. All were kept. Only if this workspace is still awaiting checkout, check hidden items, leave .git in place and move confirmed extras out before retrying.';
+
+export class ReservationConflictError extends Error {
+  constructor() {
+    super(WORKTREE_RESERVATION_CONFLICT_MESSAGE);
+  }
+}
 
 export const LEGACY_MANAGED_WORKTREE_DIR_NAME = '.xdt-worktrees';
 
