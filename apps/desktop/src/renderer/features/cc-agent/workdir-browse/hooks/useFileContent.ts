@@ -200,7 +200,7 @@ export function useFileContent(
     if (!visible) {
       setAwaitingVerification(true);
       preserveViewOnRead.current = true;
-      if (relPath && !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateCachedFile(contentCacheScope, relPath);
+      if (relPath && !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateWorkdirCache(contentCacheScope);
       return;
     }
     const resumeInPlace = preserveViewOnRead.current && lastReadScope.current === contentCacheScope;
