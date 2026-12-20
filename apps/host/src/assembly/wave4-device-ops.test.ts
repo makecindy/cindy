@@ -63,6 +63,7 @@ import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fi
 import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
 import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
+import { getMemorySettingsStore } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -1822,6 +1823,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     events: [] as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationProgress[],
     onConfirm: async () => {}, confirmAnswer: true, dropReply: false, onAnswer: async (_action: string) => {},
     onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {},
+    beforeContinue: async () => {}, continued: 0,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
     const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
@@ -1845,7 +1847,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       };
       if (mode === 'absent') second.setupExecution = undefined;
       if (mode === 'old-window') second.setupExecution = (ports, source) =>
-        production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: 2 } : op) }, source);
+        production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: 1 } : op) }, source);
       if (mode === 'one-key') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, selection: undefined } : op) }, source);
     },
@@ -1911,6 +1913,12 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
   const desktopProfile = () => resolveAttachedServiceProfile(mode === 'wrong-root' ? otherProfile : f.profile);
   assert.equal(ownerScopedPath(f.profile, dataOwner()!), f.account);
   const desktop = { fence: createSetupApplyFence(() => f.account), service: undefined as unknown as ReturnType<typeof createSetupMigrationService> };
+  const settingsPath = path.join(f.account, 'portable.json');
+  const openSettings = () => createOverrideSettingsFile({
+    filePath: () => settingsPath, label: 'setup-continuation', defaults: { limit: 1 },
+    normalize: raw => ({ limit: (raw as { limit: number }).limit }), log: { info() {}, warn() {} },
+  });
+  const settings = portableOverrideSettings(openSettings());
   const start = () => {
     const fence = desktop.fence = createSetupApplyFence(() => f.account);
     const service = desktop.service = createSetupMigrationService({
@@ -1918,10 +1926,11 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       executionRoot: () => f.account, executionWriter: () => fence.assertWriter(),
       targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
       localSkills: setupLocalSkillState(() => list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
-      builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
+      builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: async () => new Set(),
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
       looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
-      listDevices: unused, invokeRemote: unused, settingsGroups: [],
+      listDevices: unused, invokeRemote: unused,
+      settingsGroups: [{ id: 'collaboration', settings }, { id: 'memory', settings: portableOverrideSettings(getMemorySettingsStore(f.account)) }],
       readState: () => store.readStrict(), writeState: unused,
       updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
         { assertWritable: check, preserveDefaults: true, publishLocked }),
@@ -2013,8 +2022,14 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
           effects.progress.push(item.phase);
           effects.events.push(item);
         };
-        return dispatchSetupApply(event, raw, emit, () => desktop.fence.admit(() =>
-          desktop.service.applyWindowRequest(raw, id, unused, emit)));
+        return dispatchSetupApply(event, raw, emit, async continuation => {
+          if (continuation) {
+            effects.continued++;
+            await effects.beforeContinue();
+          }
+          return await desktop.fence.admit(() =>
+            desktop.service.applyWindowRequest(continuation?.request ?? raw, id, unused, emit, continuation?.token));
+        });
       },
     };
   }
@@ -2037,7 +2052,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
     await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\n${text}\n`);
   }
-  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair,
+  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair, openSettings,
     async revoked() {
       for (let attempt = 0; attempt < 3000; attempt++) {
         try { admission!(); } catch { return; }
@@ -2344,6 +2359,104 @@ test('setup apply hands two local Skills selected together to Host in one run', 
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [2, 0, 2, 1]);
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present'], ['skill:second', 'present']]);
+});
+
+async function mixedSelection(f: Awaited<ReturnType<typeof hostExecution>>) {
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    settings: [{ id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), [['settings:collaboration', 'ready']]);
+  return { planId: plan.planId, keys: ['skill:notes', 'settings:collaboration'], approvedPluginKeys: [] };
+}
+
+test('setup apply hands the local Skill of a mixed selection to Host and finishes the rest on Desktop once', async t => {
+  const f = await hostExecution(t);
+  const request = await mixedSelection(f);
+  const answer = await f.a.apply(request);
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:collaboration', outcome: 'done' }]);
+  assert.deepEqual(answer.handledKeys, []);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.continued], [1, 0, 1, 1]);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual([...new Set(f.effects.events.map(item => item.planId))], [request.planId]);
+  assert.ok(f.effects.events.some(item => item.key === 'settings:collaboration' && item.phase === 'done'));
+  assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  const again = await f.a.plan();
+  assert.deepEqual([again.skills.map(item => item.state), again.settings.map(item => item.state)], [['present'], ['present']]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [1, 0, 1]);
+});
+
+test('setup apply keeps a mixed selection whole on Desktop when Host does not accept before sealing', async t => {
+  for (const mode of ['absent', 'old-window'] as const) {
+    await t.test(mode, async t => {
+      const f = await hostExecution(t, mode);
+      const answer = await f.a.apply(await mixedSelection(f));
+      assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(),
+        [['settings:collaboration', 'done'], ['skill:notes', 'done']]);
+      assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [0, 1, 0]);
+      assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+    });
+  }
+});
+
+test('setup apply moves memory settings to Host with or without a Skill instead of skipping them on Desktop', async t => {
+  for (const withSkill of [true, false]) {
+    await t.test(withSkill ? 'with a Skill' : 'alone', async t => {
+      const f = await hostExecution(t);
+      f.session.value = snapshot({ skills: withSkill ? [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }] : [],
+        settings: [{ id: 'memory', values: { maker: false } }, { id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+      const plan = await f.a.plan();
+      assert.deepEqual(plan.settings.map(item => [item.key, item.state]),
+        [['settings:memory', 'ready'], ['settings:collaboration', 'ready']]);
+      const keys = [...(withSkill ? ['skill:notes'] : []), 'settings:memory', 'settings:collaboration'];
+      const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+      assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+      assert.equal(getMemorySettingsStore(f.account).readStrict().maker, false);
+      assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+      assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [withSkill ? 1 : 0, 0, 1]);
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+      const again = await f.a.plan();
+      assert.deepEqual(again.settings.map(item => item.state), ['present', 'present']);
+    });
+  }
+});
+
+test('setup apply keeps a selection whole on Desktop when the rest also needs the source computer to confirm a transfer', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    sshHosts: [{ id: 'box', displayName: 'Box', hostname: 'box.invalid', port: 22, user: 'me', hostKey: null }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.sshHosts.map(item => [item.key, item.state]), [['ssh:box', 'ready']]);
+  const answer = await f.a.apply({ planId: plan.planId, keys: ['skill:notes', 'ssh:box'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results.find(item => item.key === 'skill:notes'), { key: 'skill:notes', outcome: 'done' });
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [0, 1, 0]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+});
+
+test('setup apply keeps the Host result and reports the rest as failed when Desktop cannot continue', async t => {
+  const f = await hostExecution(t);
+  f.effects.beforeContinue = async () => { f.hold(); };
+  const request = await mixedSelection(f);
+  const answer = await f.a.apply(request);
+  assert.deepEqual(answer.results.map(item => [item.key, item.outcome]),
+    [['skill:notes', 'done'], ['settings:collaboration', 'failed']]);
+  assert.ok(answer.results[1].code);
+  assert.deepEqual(answer.handledKeys, ['settings:collaboration']);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 1 });
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [1, 0, 1]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  f.state.held = false;
+  f.effects.beforeContinue = async () => {};
+  f.restart();
+  const later = await f.window(2);
+  const plan = await later.plan();
+  assert.deepEqual([plan.skills.map(item => item.state), plan.settings.map(item => item.state)], [['present'], ['ready']]);
+  const retry = await later.apply({ planId: plan.planId, keys: ['settings:collaboration'], approvedPluginKeys: [] });
+  assert.deepEqual(retry.results, [{ key: 'settings:collaboration', outcome: 'done' }]);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.continued], [1, 0, 1, 1]);
 });
 
 test('setup apply keeps two Skills on Desktop when Host only accepts one', async t => {
