@@ -43,6 +43,7 @@ function setup() {
     hostAborts: 0,
     teamBroken: false,
     teamFailures: 0,
+    refusePreflights: 0,
     now: 1_000_000,
   };
   const observe = () => {
@@ -177,6 +178,10 @@ function setup() {
       },
       async handover(identity, gate, operationId, epoch) {
         const prior = await link.request(identity, 'query', operationId, epoch + 1, true);
+        if (state.refusePreflights > 0) {
+          state.refusePreflights -= 1;
+          deny('Regional IM Host preflight refused');
+        }
         if (prior && prior.phase !== 'prepare') return prior;
         return gate.handover(operationId, epoch);
       },
@@ -462,6 +467,29 @@ describe('attached Desktop regional IM recovery after interrupted handovers', ()
     expect(f.coordinator.isHostServing()).toBe(true);
     expect(f.state.desktopLive).toBe(0);
     await expect(a.invoke()).resolves.toEqual({ ok: true, channel: 'wecomBot:get-status' });
+    expect(f.state.overlaps).toBe(0);
+  });
+
+  it('drops a local handover that failed before the Desktop drained once its window reloads, then hands over', async () => {
+    const f = setup();
+    const seed = f.openWindow('seed');
+    f.state.hostReady = false;
+    await f.kick();
+    expect(f.servedBy()).toBe('desktop');
+    f.state.hostReady = true;
+
+    f.state.refusePreflights = 1;
+    await expect(seed.invoke()).rejects.toThrow(/preflight refused/);
+    expect(f.gate.phase()).toBe('local');
+    expect(f.servedBy()).toBe('desktop');
+
+    seed.close();
+    const b = f.openWindow('b');
+    await f.kick();
+    expect(f.servedBy()).toBe('host');
+    expect(f.coordinator.isHostServing()).toBe(true);
+    expect(f.state.desktopLive).toBe(0);
+    await expect(b.invoke()).resolves.toEqual({ ok: true, channel: 'wecomBot:get-status' });
     expect(f.state.overlaps).toBe(0);
   });
 

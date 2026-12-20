@@ -268,6 +268,14 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     if (hostFailures > 0 && now() < hostRetryAt) unavailable('Regional IM Host start failed; retrying later');
   }
 
+  function dropUnstartedHandover(pending: PendingHandover): boolean {
+    if (pendingHandover !== pending || pending.kind !== 'handover' || ports.gate.phase() !== 'local') return false;
+    const last = ports.gate.ledgerTail();
+    if (!last || last.holder !== 'desktop' || last.phase !== 'active' || last.epoch !== pending.fromEpoch) return false;
+    pendingHandover = null;
+    return true;
+  }
+
   function localControl(ctx: ReturnType<typeof snapshotContext>) {
     const guard = createLifetimeGuard(ctx.ownerStamp, ctx.realm, ctx.profile, ctx.stream.instance);
     return {
@@ -348,6 +356,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       && pending.streamId === ctx.stream.id
       && pending.connectionId === link.control.connectionId;
     if (!sameAudience && depth === 0 && !linkAlive(pending.link)) {
+      if (dropUnstartedHandover(pending)) {
+        await runHandoverStep(link, ctx, depth + 1);
+        return;
+      }
       await recoverLocally(ctx);
       await runHandoverStep(link, ctx, depth + 1);
       return;
@@ -490,7 +502,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
           profile: ctx.profile,
           instanceId: ctx.stream.instance,
         };
-        pendingHandover = {
+        const moving: PendingHandover = pendingHandover = {
           kind: 'handover',
           ownerKey: ctx.ownerKey,
           owner: ctx.ownerStamp,
@@ -504,7 +516,13 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
           identity: ctx.identity,
           link,
         };
-        const drained = await link.handover(ctx.identity, ports.gate, moveOp, currentEpoch);
+        let drained: RegionalReceipt;
+        try {
+          drained = await link.handover(ctx.identity, ports.gate, moveOp, currentEpoch);
+        } catch (error) {
+          dropUnstartedHandover(moving);
+          throw error;
+        }
         const taken = requireTake(await link.request(ctx.identity, 'take', moveOp, drained.epoch));
         const activated = requireReceipt(await link.request(ctx.identity, 'active', moveOp, taken.epoch), 'active');
         commitActive(link, ctx, ctx.identity, moveOp, activated.epoch);
@@ -577,7 +595,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     const expectedEpoch = ports.gate.inspectBootEpoch();
     const bootReceipt = await ports.gate.reclaim(bootOp, expectedEpoch, { skipStart: true });
     const moveOp = `move-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    pendingHandover = {
+    const booting: PendingHandover = pendingHandover = {
       kind: 'handover',
       ownerKey: ctx.ownerKey,
       owner: ctx.ownerStamp,
@@ -591,7 +609,13 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       identity: ctx.identity,
       link,
     };
-    const drained = await link.handover(ctx.identity, ports.gate, moveOp, bootReceipt.epoch);
+    let drained: RegionalReceipt;
+    try {
+      drained = await link.handover(ctx.identity, ports.gate, moveOp, bootReceipt.epoch);
+    } catch (error) {
+      dropUnstartedHandover(booting);
+      throw error;
+    }
     const taken = requireTake(await link.request(ctx.identity, 'take', moveOp, drained.epoch));
     const activated = requireReceipt(await link.request(ctx.identity, 'active', moveOp, taken.epoch), 'active');
     commitActive(link, ctx, ctx.identity, moveOp, activated.epoch);
