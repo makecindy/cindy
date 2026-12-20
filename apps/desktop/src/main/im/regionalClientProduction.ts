@@ -33,6 +33,9 @@ export interface DesktopRegionalClientCoordinatorPorts {
   readonly receiveRegionalPush: (channel: string, payload: unknown, ownerStamp: unknown) => boolean;
   readonly enableHandoff: (ports: Pick<RegionalClientPorts, 'identity' | 'lifetime' | 'control' | 'proxy'>) => void;
   readonly startLocal?: () => Promise<void>;
+  readonly now?: () => number;
+  readonly hostRetryBaseMs?: number;
+  readonly hostRetryMaxMs?: number;
 }
 
 interface ActiveHandoverState {
@@ -116,6 +119,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
   let handoverFlight: Promise<void> | null = null;
   let recoveryFlight: Promise<void> | null = null;
   let hostDocument: { readonly link: RegionalLink; readonly signal: AbortSignal } | null = null;
+  let hostFailures = 0;
+  let hostRetryAt = 0;
+  let activeSince = 0;
+  const now = () => ports.now?.() ?? Date.now();
 
   const proxy = createRegionalClientProxy({
     captureDocument: ports.captureDocument,
@@ -220,6 +227,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
   ): void {
     pendingHandover = null;
     recoverableHandover = null;
+    activeSince = now();
     boundScope = {
       ownerKey: ctx.ownerKey,
       profile: ctx.profile,
@@ -236,6 +244,28 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       epoch,
       opId,
     };
+  }
+
+  function hostCooldown(): number {
+    const base = Math.max(1, ports.hostRetryBaseMs ?? 1_000);
+    const max = Math.max(base, ports.hostRetryMaxMs ?? 60_000);
+    return Math.min(max, base * 2 ** Math.min(hostFailures - 1, 30));
+  }
+
+  function noteHostReleased(): void {
+    hostFailures += 1;
+    hostRetryAt = now() + hostCooldown();
+  }
+
+  function noteHostStable(): void {
+    if (hostFailures > 0 && now() - activeSince >= hostCooldown()) {
+      hostFailures = 0;
+      hostRetryAt = 0;
+    }
+  }
+
+  function assertHostRetryAllowed(): void {
+    if (hostFailures > 0 && now() < hostRetryAt) unavailable('Regional IM Host start failed; retrying later');
   }
 
   function localControl(ctx: ReturnType<typeof snapshotContext>) {
@@ -434,6 +464,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     if (phase === 'booting' || phase === 'draining' || phase === 'quarantined') {
       unavailable(`Regional IM handover busy (${phase})`);
     }
+    if (phase === 'local' || phase === 'idle') assertHostRetryAllowed();
 
     if (phase === 'local') {
       if (
@@ -519,6 +550,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       && boundScope.instanceId === ctx.stream.instance
     ) {
       if (depth > 0) unavailable('Regional IM remote handover state unknown');
+      assertHostRetryAllowed();
       await recoverLocally(ctx);
       await runHandoverStep(link, ctx, depth + 1);
       return;
@@ -613,6 +645,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       await recoveryFlight;
       return activeHandover !== null && pendingHandover === null;
     }
+    let released = false;
     const job = (async () => {
       const ctx = snapshotContext();
       if (
@@ -641,6 +674,12 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
         link: current.controlLink,
       };
       activeHandover = null;
+      if (await releasedByHost(current).catch(() => false)) {
+        if (pendingHandover?.opId === resumeOp) pendingHandover = null;
+        noteHostReleased();
+        released = true;
+        return;
+      }
       const taken = requireTake(await current.controlLink.request(current.identity, 'take', resumeOp, nextEpoch));
       const activated = requireReceipt(await current.controlLink.request(current.identity, 'active', resumeOp, taken.epoch), 'active');
       commitActive(current.controlLink, ctx, current.identity, resumeOp, activated.epoch);
@@ -648,12 +687,51 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     recoveryFlight = job;
     try {
       await job;
-      return true;
     } catch {
       return false;
     } finally {
       if (recoveryFlight === job) recoveryFlight = null;
     }
+    return !released;
+  }
+
+  async function releasedByHost(current: ActiveHandoverState): Promise<boolean> {
+    const known = await current.controlLink.request(current.identity, 'query', current.opId, current.epoch, false);
+    return known?.phase === 'abort' && known.holder === 'host'
+      && known.operationId === current.opId && known.epoch === current.epoch;
+  }
+
+  async function settleHostRelease(current: ActiveHandoverState): Promise<void> {
+    while (handoverFlight || recoveryFlight) {
+      await handoverFlight?.catch(() => undefined);
+      await recoveryFlight?.catch(() => undefined);
+    }
+    if (activeHandover !== current || pendingHandover || ports.gate.phase() !== 'remote') return;
+    noteHostReleased();
+    const job = recoverLocally(snapshotContext());
+    handoverFlight = job;
+    try {
+      await job;
+    } finally {
+      if (handoverFlight === job) handoverFlight = null;
+    }
+  }
+
+  async function probeHost(): Promise<boolean> {
+    const current = activeHandover;
+    if (!current || pendingHandover || recoveryFlight || handoverFlight || !isHostServing()) return isHostServing();
+    let released: boolean;
+    try {
+      released = await releasedByHost(current);
+    } catch {
+      return isHostServing();
+    }
+    if (!released) {
+      if (activeHandover === current) noteHostStable();
+      return isHostServing();
+    }
+    await settleHostRelease(current);
+    return isHostServing();
   }
 
   async function invokePreparedHost(
@@ -852,6 +930,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     ensureHandoverForWindow,
     ensureServed,
     serveLocally,
+    probeHost,
     invokeWindowCall,
     handbackToDesktop,
     isRemoteActive,

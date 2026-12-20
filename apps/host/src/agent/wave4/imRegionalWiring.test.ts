@@ -386,7 +386,7 @@ test('regional drain alone never starts or admits teammates without a full drain
   assert.equal(f.state.writes, 0);
 });
 
-test('a missing teammate transport prevents readiness and drains the partially started team', async t => {
+test('a missing teammate transport after active drains the team, writes abort and releases the lease without a peer abort', async t => {
   const f = await fixture(t);
   const row = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
   f.state.failTransport = true;
@@ -394,12 +394,15 @@ test('a missing teammate transport prevents readiness and drains the partially s
   await f.a.request('active');
   await assert.rejects(f.center.whenTeammatesReady(), new RegExp('IM_CONNECTION_START_FAILED discord ' + row.id));
   await assert.rejects(f.a.call('list'));
-  await f.a.request('abort');
   assert.ok(f.state.events.includes('start failed'));
   assert.equal(f.state.stopped, 1);
   assert.ok(!getImOrchestrator('discord#' + row.id));
+  const released = await f.a.request('query');
+  assert.equal(released.phase, 'abort');
+  assert.equal(released.holder, 'host');
   await f.gate.reclaim('restore', 2);
   assert.equal(f.state.live, 3);
+  assert.equal(f.gate.phase(), 'local');
 });
 
 test('failed pause drain preserves the wired session and lease across premature resume until retry pause or close succeeds', async t => {

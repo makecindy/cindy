@@ -11,6 +11,7 @@ export interface RegionalClientKeeperPorts {
   driver(): RegionalClientDriver | null;
   isHostServing(): boolean;
   hostSignal?(): AbortSignal | null;
+  probeHost?(): Promise<boolean>;
   ensureServed(driver: RegionalClientDriver): Promise<void>;
   serveWithoutDriver?(): Promise<boolean>;
   schedule(run: () => void, delayMs: number): () => void;
@@ -23,6 +24,7 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
   const minDelay = Math.max(1, ports.minDelayMs ?? 1_000);
   const maxDelay = Math.max(minDelay, ports.maxDelayMs ?? 30_000);
   let delay = minDelay;
+  let probeDelay = minDelay;
   let stopped = false;
   let flight: Promise<void> | null = null;
   let again = false;
@@ -54,6 +56,36 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
     }, wait);
   }
 
+  function probeLater(): void {
+    if (stopped || cancelRetry) return;
+    const wait = probeDelay;
+    probeDelay = Math.min(maxDelay, probeDelay * 2);
+    cancelRetry = ports.schedule(() => {
+      cancelRetry = null;
+      kick();
+    }, wait);
+  }
+
+  async function confirmHost(): Promise<boolean> {
+    if (!ports.probeHost) {
+      delay = minDelay;
+      return true;
+    }
+    const settledWait = probeDelay >= maxDelay;
+    let serving: boolean;
+    try {
+      serving = await ports.probeHost();
+    } catch (error) {
+      ports.warn(`regional IM Host probe failed: ${error instanceof Error ? error.message : String(error)}`);
+      serving = ports.isHostServing();
+    }
+    if (!serving) return false;
+    watch(ports.hostSignal?.());
+    if (settledWait) delay = minDelay;
+    probeLater();
+    return true;
+  }
+
   async function attempt(): Promise<void> {
     if (stopped) return;
     const ready = ports.ready();
@@ -62,7 +94,8 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
     if (driver) watch(driver.document.signal);
     if (ports.isHostServing()) {
       watch(ports.hostSignal?.());
-      delay = minDelay;
+      if (await confirmHost()) return;
+      retryLater();
       return;
     }
     if (!driver) {
@@ -83,7 +116,10 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
       await ports.ensureServed(driver);
       if (ports.isHostServing()) {
         watch(ports.hostSignal?.());
-        delay = minDelay;
+        if (ports.probeHost) {
+          probeDelay = minDelay;
+          probeLater();
+        } else delay = minDelay;
       } else retryLater();
     } catch (error) {
       ports.warn(`regional IM handover pending: ${error instanceof Error ? error.message : String(error)}`);

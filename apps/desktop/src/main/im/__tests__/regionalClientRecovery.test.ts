@@ -41,6 +41,9 @@ function setup() {
     overlaps: 0,
     hostTakes: 0,
     hostAborts: 0,
+    teamBroken: false,
+    teamFailures: 0,
+    now: 1_000_000,
   };
   const observe = () => {
     if (state.desktopLive > 0 && state.hostLive > 0) state.overlaps += 1;
@@ -114,6 +117,7 @@ function setup() {
       async request(_identity, operation, operationId, epoch) {
         link.control.assertCurrent();
         if (!state.hostReady) deny();
+
         if (operation === 'query' || operation === 'drained') return hostOwnership.query(hostControl, operationId);
         if (operation === 'take') {
           const known = hostOwnership.query(hostControl, operationId);
@@ -151,6 +155,16 @@ function setup() {
           if (host.session?.op === operationId) {
             host.session.active = true;
             host.session.row = row;
+          }
+          if (state.teamBroken && host.session?.op === operationId) {
+            const failed = host.session;
+            void Promise.resolve().then(() => {
+              if (host.session !== failed) return;
+              host.session = null;
+              state.hostLive = 0;
+              state.teamFailures += 1;
+              if (!hostOwnership.retireCleanly()) hostOwnership.releaseRetired();
+            });
           }
           if (state.dropActiveReplies > 0) {
             state.dropActiveReplies -= 1;
@@ -228,7 +242,10 @@ function setup() {
     receiveRegionalPush: () => true,
     enableHandoff,
     startLocal: async () => { await gate.startLocal(); },
-  });
+    now: () => state.now,
+    hostRetryBaseMs: 1_000,
+    hostRetryMaxMs: 8_000,
+  } as Parameters<typeof createDesktopRegionalClientCoordinator>[0]);
 
   const timers: Array<{ run: () => void; delayMs: number; cancelled: boolean }> = [];
   const keeper = createRegionalClientKeeper({
@@ -239,6 +256,9 @@ function setup() {
     },
     isHostServing: () => coordinator.isHostServing(),
     hostSignal: () => coordinator.hostSignal?.() ?? null,
+    probeHost: (coordinator as { probeHost?: () => Promise<boolean> }).probeHost
+      ? () => (coordinator as unknown as { probeHost: () => Promise<boolean> }).probeHost()
+      : undefined,
     ensureServed: driver => coordinator.ensureServed(driver.sender, driver.document),
     serveWithoutDriver: coordinator.serveLocally ? () => coordinator.serveLocally() : undefined,
     schedule(run, delayMs) {
@@ -391,6 +411,57 @@ describe('attached Desktop regional IM recovery after interrupted handovers', ()
     expect(f.servedBy()).toBe('host');
     expect(f.state.desktopLive).toBe(0);
     expect(f.coordinator.isHostServing()).toBe(true);
+    expect(f.state.overlaps).toBe(0);
+  });
+
+  it('serves locally when a Host teammate fails to start after active, backs off, and returns to the Host once it starts', async () => {
+    const f = setup();
+    const a = f.openWindow('a');
+    f.state.teamBroken = true;
+    await f.kick();
+    await Promise.resolve();
+    expect(f.state.teamFailures).toBe(1);
+    expect(f.servedBy()).toBe('none');
+    expect(f.timers.some(timer => !timer.cancelled)).toBe(true);
+
+    await f.fireNextTimer();
+    expect(f.servedBy()).toBe('desktop');
+    expect(f.gate.phase()).toBe('local');
+    expect(f.coordinator.isHostServing()).toBe(false);
+    expect(f.state.overlaps).toBe(0);
+
+    const takes = f.state.hostTakes;
+    await expect(a.invoke()).rejects.toThrow(/retrying later/);
+    const delays: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const pending = f.timers.find(timer => !timer.cancelled);
+      expect(pending).toBeDefined();
+      delays.push(pending!.delayMs);
+      await f.fireNextTimer();
+    }
+    expect(f.state.hostTakes).toBe(takes);
+    expect(delays[1]).toBeGreaterThan(delays[0]);
+    expect(delays[2]).toBeGreaterThan(delays[1]);
+    expect(f.servedBy()).toBe('desktop');
+    expect(f.state.overlaps).toBe(0);
+
+    f.state.now += 1_500;
+    await f.fireNextTimer();
+    await Promise.resolve();
+    expect(f.state.hostTakes).toBe(takes + 1);
+    expect(f.state.teamFailures).toBe(2);
+    await f.fireNextTimer();
+    expect(f.servedBy()).toBe('desktop');
+    f.state.now += 1_500;
+    await expect(a.invoke()).rejects.toThrow(/retrying later/);
+    expect(f.state.hostTakes).toBe(takes + 1);
+
+    f.state.teamBroken = false;
+    f.state.now += 10_000;
+    while (f.servedBy() !== 'host') await f.fireNextTimer();
+    expect(f.coordinator.isHostServing()).toBe(true);
+    expect(f.state.desktopLive).toBe(0);
+    await expect(a.invoke()).resolves.toEqual({ ok: true, channel: 'wecomBot:get-status' });
     expect(f.state.overlaps).toBe(0);
   });
 

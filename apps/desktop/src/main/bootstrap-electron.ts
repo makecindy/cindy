@@ -2247,6 +2247,7 @@ function installHostClientMode(): boolean {
     },
     isHostServing: () => regionalClient.isHostServing(),
     hostSignal: () => regionalClient.hostSignal(),
+    probeHost: () => regionalClient.probeHost(),
     ensureServed: ({ sender, document }) => regionalClient.ensureServed(sender, document),
     serveWithoutDriver: () => regionalClient.serveLocally(),
     schedule: (run, delayMs) => {

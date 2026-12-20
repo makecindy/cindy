@@ -236,6 +236,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           if (session?.term === term && !stopping) {
             failedStartup = error;
             await drain().catch(() => {});
+            releaseFailedStartup();
           }
           throw error;
         });
@@ -379,6 +380,17 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
     },
   };
+  function releaseFailedStartup() {
+    if (session || stopping || closing || closed || holdPaused || connectionDraining) return;
+    previous = undefined;
+    previousConnectionLost = false;
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
+    host = handover();
+  }
   async function handleConnectionLost() {
     if (closing || closed || !session?.term) return;
     connectionDraining = true;
