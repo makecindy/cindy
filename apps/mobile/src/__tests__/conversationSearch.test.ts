@@ -229,6 +229,27 @@ describe('cached Home filters after a device ID change', () => {
     }
   });
 
+  it.each([
+    { selectedDeviceId: null, revoked: ['legacy'], expected: ['current'] },
+    { selectedDeviceId: 'legacy', revoked: [], expected: ['cached'] },
+    { selectedDeviceId: 'legacy', revoked: ['legacy'], expected: [] },
+    { selectedDeviceId: 'dev-a', revoked: ['dev-a'], expected: [] },
+  ])('checks each session sharing a canonical origin (%#)', ({ selectedDeviceId, revoked, expected }) => {
+    const rows = [...sessions, session({
+      id: 'current', title: 'Current', agentKind: 'codex', deviceLinkDeviceId: 'dev-a', canonicalDeviceId: 'dev-a',
+    })];
+    const deviceScope = { selectedDeviceId, revokedDeviceIds: new Set(revoked) };
+    const cachedOrigins = cachedHomeSearchOrigins(rows, devices, { ...options, ...deviceScope });
+    const projects = listConversationSearchProjects(rows, new Set(cachedOrigins.map(o => o.deviceId)), undefined, deviceScope);
+    const sessionFilter = createHomeSearchSessionFilter([], { agentKind: 'codex' }, Date.now(), {
+      projects: 'all', cachedOrigins, deviceScope,
+    });
+    expect(rows.filter(sessionFilter).map(row => row.id)).toEqual(expected);
+    expect(projects.map(p => [p.key, p.count])).toEqual(expected.length ? [['dev-a:/repo', 1]] : []);
+    const home = buildMobileHomePresentation({ sessions: rows, devices, selectedDeviceId, searchQuery: '', sessionFilter });
+    expect(home.projects.flatMap(group => group.sessions.map(item => item.session.id))).toEqual(expected);
+  });
+
   it.each(['legacy', 'dev-a'])('limits the selected ID %s to its own cached device', selectedDeviceId => {
     const unrelated = session({ id: 'second', title: 'Second', deviceLinkDeviceId: 'different', canonicalDeviceId: 'dev-b' });
     const cached = cachedHomeSearchOrigins([...sessions, unrelated], devices, { ...options, selectedDeviceId });

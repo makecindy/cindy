@@ -2682,22 +2682,25 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       unresponsiveDeviceIds: unresponsiveDevices,
     },
   ), [deviceModels, selectedDeviceId, unresponsiveDevices]);
+  const searchDeviceScope = useMemo(() => ({
+    selectedDeviceId, revokedDeviceIds: revokedDevices,
+  }), [selectedDeviceId, revokedDevices]);
   const cachedSearchOrigins = useMemo(() => cachedHomeSearchOrigins(
     excludeOrcaWorkerSessions(sessions), deviceModels, {
       rosterState: deviceRosterState,
       budgetExpired: directoryBudgetObservedExpired,
-      selectedDeviceId,
-      revokedDeviceIds: revokedDevices,
+      ...searchDeviceScope,
     },
-  ), [sessions, deviceModels, deviceRosterState, directoryBudgetObservedExpired, selectedDeviceId, revokedDevices]);
+  ), [sessions, deviceModels, deviceRosterState, directoryBudgetObservedExpired, searchDeviceScope]);
   const homeSearchOrigins = useMemo(() => [...searchOrigins, ...cachedSearchOrigins], [searchOrigins, cachedSearchOrigins]);
   const searchProjects = useMemo(
     () => listConversationSearchProjects(
       excludeOrcaWorkerSessions(sessions),
       new Set(homeSearchOrigins.map((origin) => origin.deviceId)),
       projectAliases,
+      searchDeviceScope,
     ),
-    [homeSearchOrigins, sessions, projectAliases],
+    [homeSearchOrigins, sessions, projectAliases, searchDeviceScope],
   );
   const indexedSearch = useConversationSearch({
     enabled: true,
@@ -2734,10 +2737,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       status: searchStatusFilter,
     }, searchFilterTick || Date.now(), {
       owned: sharedSearchOwners, projects: indexedSearch.projectSelection, cachedOrigins: scopedCachedOrigins,
+      deviceScope: searchDeviceScope,
     })
     : undefined,
   [filterWithoutQuery, indexedSearch.scopedOrigins, indexedSearch.agentFilter,
-    indexedSearch.lastActivityFilter, indexedSearch.projectSelection, sharedSearchOwners, scopedCachedOrigins, searchStatusFilter, searchFilterTick]);
+    indexedSearch.lastActivityFilter, indexedSearch.projectSelection, sharedSearchOwners, scopedCachedOrigins, searchDeviceScope, searchStatusFilter, searchFilterTick]);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
   const searchFilterA11y = t('devices.list.search.filterAria', {
