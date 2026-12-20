@@ -381,6 +381,7 @@ import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspac
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
+import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1961,6 +1962,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
+    cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess, holdGeneration: () => inputQueue.profileHoldGeneration() }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),

@@ -1,5 +1,5 @@
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { readPriorUserRoundCost } from '../localDb/ipc/messages.js';
+import { readPriorUserRoundCost } from '../localDb/ipc/localHistoryViewReader.js';
 import {
   userRoundCostProjection,
   asValueEstimateMoney,
