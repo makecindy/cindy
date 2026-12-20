@@ -627,6 +627,29 @@ describe('outboundFetch', () => {
     expect(headers.get('authorization')).toBe('Bearer k');
   });
 
+  it('keeps half-duplex stream bodies streaming through the proxy path when redirects are not followed', async () => {
+    resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+    });
+    await outboundFetch('https://files.example.com/upload', {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+      redirect: 'error',
+    } as RequestInit);
+    const [, init] = undiciState.fetch.mock.calls[0] as unknown as [
+      string,
+      { body: unknown; duplex?: string },
+    ];
+    expect(Buffer.isBuffer(init.body)).toBe(false);
+    expect(init.body).toBeInstanceOf(ReadableStream);
+    expect(init.duplex).toBe('half');
+  });
+
   it('follows redirects itself, re-resolving the proxy for every hop', async () => {
     resolverState.resolve.mockImplementation(async (target: string) =>
       new URL(target).origin === 'https://oauth.example.com' ? 'http://127.0.0.1:7890' : null,

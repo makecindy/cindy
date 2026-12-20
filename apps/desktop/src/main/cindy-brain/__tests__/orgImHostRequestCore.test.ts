@@ -29,6 +29,8 @@ describe('orgImPluginDiscoverUrl', () => {
   it.each([
     [DEV_WS, 'https://feishu-hook-dev.cindy.com.cn/wecom/plugin/discover'],
     ['wss://feishu-hook.cindy.app/wecom', 'https://feishu-hook.cindy.app/wecom/plugin/discover'],
+    ['wss://feishu-hook.cindy.app/dingtalk', 'https://feishu-hook.cindy.app/dingtalk/plugin/discover'],
+    ['wss://feishu-hook-dev.cindy.com.cn/dingtalk', 'https://feishu-hook-dev.cindy.com.cn/dingtalk/plugin/discover'],
     ['ws://127.0.0.1:8794/wecom', 'http://127.0.0.1:8794/wecom/plugin/discover'],
     ['wss://feishu-hook.cindy.app/wecom/', 'https://feishu-hook.cindy.app/wecom/plugin/discover'],
     ['wss://feishu-hook.cindy.app/wecom///', 'https://feishu-hook.cindy.app/wecom/plugin/discover'],
@@ -76,7 +78,10 @@ describe('sanitizeOrgImBotName', () => {
 });
 
 describe('readOrgImStatus', () => {
-  afterEach(() => setOrgImLaneSource('wecom', null));
+  afterEach(() => {
+    setOrgImLaneSource('wecom', null);
+    setOrgImLaneSource('dingtalk', null);
+  });
 
   it('reports a linked WeCom (organization) bot with its sanitized name', () => {
     expect(readOrgImStatus({ type: 'host-request', kind: 'org-im-status', provider: 'wecom' }, () => lane({
@@ -139,6 +144,25 @@ describe('readOrgImStatus', () => {
     expect(readLane).not.toHaveBeenCalled();
   });
 
+  it('reads the DingTalk (organization) lane on its own, with the /dingtalk discover URL', () => {
+    setOrgImLaneSource('wecom', () => lane());
+    setOrgImLaneSource('dingtalk', () => lane({
+      url: 'wss://feishu-hook.cindy.app/dingtalk',
+      binding: { state: 'confirmed', scopeName: '钉钉助手' },
+    }));
+    expect(readOrgImStatus({ provider: 'dingtalk' }, readRegisteredOrgImLane)).toEqual({
+      ok: true,
+      provider: 'dingtalk',
+      discoverUrl: 'https://feishu-hook.cindy.app/dingtalk/plugin/discover',
+      enabled: true,
+      linked: true,
+      botName: '钉钉助手',
+    });
+    setOrgImLaneSource('dingtalk', null);
+    expect(readOrgImStatus({ provider: 'dingtalk' }, readRegisteredOrgImLane)).toEqual({ ok: false, errorCode: 'HOST_NOT_READY' });
+    expect(readOrgImStatus({ provider: 'wecom' }, readRegisteredOrgImLane)).toMatchObject({ ok: true, provider: 'wecom' });
+  });
+
   it('reads the lane registered by hook-control at request time', () => {
     let current: OrgImLaneSnapshot | null = null;
     setOrgImLaneSource('wecom', () => current);
@@ -182,6 +206,16 @@ describe('openOrgImSettings', () => {
     const p = ports();
     expect(openOrgImSettings('wecom', { provider: 'wecom', intent: 'connect' }, p)).toEqual({ ok: true });
     expect(p.open).toHaveBeenCalledWith('imBot.cindy.wecom', 'wecom');
+  });
+
+  it('lets only the official DingTalk plugin ask the DingTalk (organization) card for a link code', () => {
+    const dingtalk = { ...approved, manifest: { id: 'dingtalk' } };
+    const p = ports({ getGhost: vi.fn(() => dingtalk) });
+    expect(openOrgImSettings('dingtalk', { provider: 'dingtalk', intent: 'connect' }, p)).toEqual({ ok: true });
+    expect(p.open).toHaveBeenCalledWith('imBot.cindy.dingtalk', 'dingtalk');
+    const wecomAsking = ports();
+    expect(openOrgImSettings('wecom', { provider: 'dingtalk', intent: 'connect' }, wecomAsking)).toEqual({ ok: true });
+    expect(wecomAsking.open).toHaveBeenCalledWith('imBot.cindy.dingtalk', null);
   });
 
   it.each([

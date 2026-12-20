@@ -126,6 +126,18 @@ describe("DiagramDocumentPreview", () => {
     expect(state.readDrawio).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("disposes draw.io until retry and ignores stale errors (didCrash=%s)", didCrash => {
+    render("flow.drawio", "<mxGraphModel />");
+    const first = state.webview.mock.lastCall![0];
+    const node = host.querySelector('[data-testid="drawio"]');
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+    expect(host.querySelector('[data-testid="drawio"]')).toBeNull();
+    act(() => host.querySelector("button")!.click());
+    act(() => { first.onError(); first.onRenderProcessGone(); });
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBe(node);
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
+  });
+
   it("retains draw.io failure/retry and rejects external navigation", () => {
     render("flow.drawio", "<mxGraphModel />");
     const props = state.webview.mock.lastCall![0];

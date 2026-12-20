@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -232,6 +232,10 @@ describe('模型列表里供应商组的标题', () => {
     renderLocalTaskPanel();
     fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑', 'A Plain']);
+    const modelRow = within(list()).getByText('A Model').closest('[role="option"]') as HTMLElement;
+    expect(within(modelRow).getByText('A Local', { exact: true })).toBeTruthy();
+    expect(modelRow.textContent).not.toContain('供应商组');
+    expect(modelRow.textContent).not.toContain('2 台电脑');
     for (const row of within(list()).getAllByRole('option')) {
       expect(row.textContent).not.toContain('供应商组');
     }

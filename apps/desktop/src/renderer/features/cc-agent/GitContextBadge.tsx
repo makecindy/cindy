@@ -48,6 +48,8 @@ import {
   PrSummaryPopoverContent,
 } from './PrSummaryPopoverContent';
 
+const PR_CHIP_ROUNDING_TOLERANCE_PX = 0.01;
+
 type PrSummary = string | null;
 
 export function GitContextBadge({ session }: { session: Session }) {
@@ -95,7 +97,7 @@ function GitContextBadgeContent({ session }: { session: Session }) {
       const end = badge.getBoundingClientRect().right;
       const overflow = chips.findIndex((chip) => {
         const rect = chip.getBoundingClientRect();
-        return !rect.width || rect.right > end;
+        return !rect.width || rect.right - end > PR_CHIP_ROUNDING_TOLERANCE_PX;
       });
       setVisibleCount(overflow < 0 ? chips.length : overflow);
     };

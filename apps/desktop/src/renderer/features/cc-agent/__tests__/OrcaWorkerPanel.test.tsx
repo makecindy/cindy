@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -127,7 +128,7 @@ vi.mock('../RemoteWorkerSessionPane', () => ({
 vi.mock('../RolePillDropdown', () => ({
   WorkerListToolbar: (props: Record<string, unknown>) => {
     mocks.toolbarProps = props;
-    return null;
+    return props.trailingActions as ReactNode;
   },
 }));
 vi.mock('../hooks/useOrcaWorkerSelection', () => ({
@@ -210,6 +211,39 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('keeps the old primary in the secondary pane when focusing the secondary among three Workers', () => {
+    const primary = { workerId: 'a', sessionId: 'session-a', role: 'Primary', focused: true };
+    const secondary = { workerId: 'b', sessionId: 'session-b', role: 'Secondary', focused: false };
+    const third = { workerId: 'c', sessionId: 'session-c', role: 'Third', focused: false };
+    const handleSwitchFocus = vi.fn();
+    mocks.selection = {
+      workers: [secondary, third, primary],
+      focusedWorker: primary,
+      selectedWorkerRecord: primary,
+      selectedWorkerId: 'a',
+      workerSessionId: 'session-a',
+      handleSwitchFocus,
+    };
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+    fireEvent.click(view.getByRole('button', { name: 'orca.split.expandSplitWorkers' }));
+    expect(view.getByText('Primary').compareDocumentPosition(view.getByText('Secondary')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    act(() => (mocks.toolbarProps.onSwitchFocus as (id: string) => void)('b'));
+    expect(handleSwitchFocus).toHaveBeenCalledExactlyOnceWith('b');
+    mocks.selection = {
+      ...mocks.selection,
+      selectedWorkerRecord: secondary,
+      selectedWorkerId: 'b',
+      workerSessionId: 'session-b',
+    };
+    view.rerender(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+    expect(view.getByText('Secondary').compareDocumentPosition(view.getByText('Primary')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(view.queryByText('Third')).toBeNull();
+    mocks.selection = {};
+    mocks.sessionViewProps = null;
   });
 
   it('opens the existing create dialog only from the visible collaboration panel', async () => {

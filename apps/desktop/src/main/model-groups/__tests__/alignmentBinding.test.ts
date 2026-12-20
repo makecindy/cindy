@@ -161,6 +161,40 @@ describe('persisted alignment', () => {
     if (cause === 'alignment') expect(readModelGroupSessionBinding('session')?.alignedAt).toBeGreaterThan(0);
   });
 
+  it.each([
+    { savedFastMode: false, movable: true },
+    { savedFastMode: true, movable: false },
+  ])('plans moves only for a no-op saved schedule baseline (%j)', async ({ savedFastMode, movable }) => {
+    const id = 'scheduled-task';
+    expect(bindModelGroupSession(id, selection, fromKey, now - 10)).toBe(true);
+    expect(bindModelGroupSession('control', selection, fromKey, now - 10)).toBe(true);
+    owner.rows = [{
+      ...row, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'saved', agentDeviceId: null, effort: 'high', fastMode: savedFastMode, permissionMode: 'ask',
+      }),
+    }, {
+      ...row, id: 'control', title: 'control', lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'control-saved', agentDeviceId: null, effort: 'high', fastMode: true, permissionMode: 'ask',
+      }),
+    }];
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(movable ? [id] : []);
+    expect(plan.blocked).toEqual(movable ? [] : ['pending']);
+  });
+
   it('keeps a merged source in the distribution when only its last member is off', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const parent = { id: 'combined', name: 'Combined', model: from.model };
@@ -390,6 +424,41 @@ describe('persisted alignment', () => {
       expect(next.details.sources.find(source => source.retiring)?.projected).toBe(0);
     },
   );
+
+  it('keeps a preview applicable after renaming routes but rejects it after a weight change', async () => {
+    owner.rows = ['first', 'second'].map(id => {
+      expect(bindModelGroupSession(id, selection, fromKey, now - 10)).toBe(true);
+      return {
+        ...row, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+        contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null, scheduledBaseline: null,
+      };
+    });
+    const candidates: ModelGroupCandidate[] = [
+      { ...from, weight: 1 },
+      { ...to, via: { key: 'group-b', strategy: 'order', name: 'Group B', weight: 1 } },
+    ];
+    const original: ModelGroupsConfig = { routes: [{ ...config.routes[0]!, candidates }] };
+    const renamed = structuredClone(original);
+    renamed.routes[0]!.name = 'Renamed route';
+    renamed.routes[0]!.candidates[1]!.via!.name = 'Renamed group B';
+    const reweighted = structuredClone(renamed);
+    reweighted.routes[0]!.candidates[0]!.weight = 2;
+    vi.mocked(readModelGroupsConfigForSelected)
+      .mockReturnValueOnce(original).mockReturnValueOnce(renamed).mockReturnValueOnce(reweighted).mockReturnValueOnce(renamed);
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves).toHaveLength(1);
+    await expect(runtime.plan(selection.id)).resolves.toMatchObject({ planId: plan.planId });
+    await expect(runtime.apply(selection.id, plan.planId)).rejects.toThrow('Alignment plan changed');
+    await expect(runtime.apply(selection.id, plan.planId)).resolves.toEqual({ planId: plan.planId, pending: 1 });
+  });
 
   it.each(['1', '3', '7'] as const)('uses the %s-day activity range and keeps applied moves until their own expiry', async activityWindow => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');

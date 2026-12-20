@@ -243,7 +243,7 @@ describe('GitContextBadge', () => {
     }
   });
 
-  it('Windows 按徽标区实际余宽收起后续 PR，宽度恢复后按原顺序显示', () => {
+  it('Windows 忽略缩放舍入误差，按徽标区实际余宽收起和恢复 PR', () => {
     const observers = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
       readonly measure: () => void;
@@ -277,10 +277,13 @@ describe('GitContextBadge', () => {
       resize();
       expect(visible()).toEqual([triggers[0]]);
       expect(screen.queryByRole('dialog')).toBeNull();
-      end = 282;
+      end = 281.99998;
       resize();
       expect(visible()).toEqual(triggers);
       secondWidth = 112;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      end = 179.99998;
       resize();
       expect(visible()).toEqual([triggers[0]]);
       fireEvent.click(triggers[0]);

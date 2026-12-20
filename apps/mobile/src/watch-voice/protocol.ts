@@ -1700,8 +1700,12 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
   }
 }
 
-export function encodeBytesToBase64(bytes: Uint8Array): string {
-  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_CANONICAL_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_BINARY_CHUNK_SIZE = 0x2000;
+
+function encodeBase64Manually(bytes: Uint8Array): string {
+  const table = BASE64_ALPHABET;
   let out = '';
   for (let i = 0; i < bytes.length; i += 3) {
     const a = bytes[i]!;
@@ -1716,8 +1720,8 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
-export function decodeBase64ToBytes(base64: string): Uint8Array {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function decodeBase64Manually(base64: string): Uint8Array {
+  const alphabet = BASE64_ALPHABET;
   const clean = base64.replace(/[\r\n\s]+/g, '').replace(/=+$/, '');
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
   let buffer = 0;
@@ -1734,4 +1738,25 @@ export function decodeBase64ToBytes(base64: string): Uint8Array {
     }
   }
   return offset === out.length ? out : out.subarray(0, offset);
+}
+
+export function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa !== 'function') return encodeBase64Manually(bytes);
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += BASE64_BINARY_CHUNK_SIZE) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + BASE64_BINARY_CHUNK_SIZE)));
+  }
+  return btoa(parts.join(''));
+}
+
+export function decodeBase64ToBytes(base64: string): Uint8Array {
+  if (typeof atob === 'function' && BASE64_CANONICAL_PATTERN.test(base64)) {
+    const binary = atob(base64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+  return decodeBase64Manually(base64);
 }

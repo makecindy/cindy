@@ -153,7 +153,7 @@ function startRuntime(t, db, cloudActor = {}, otherActor = {}) {
     endpoint: 'https://chat.invalid', selfDeviceId: SELF, token: () => 'fixture-token',
     refreshToken: async () => {}, request, current: () => live,
     readProfiles: async () => [{ id: BOT, status: 'active', canonicalSessionId: SESSION }, { id: OTHER, status: 'active' }],
-    changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {},
+    changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     deliverClaimed: async () => assert.fail('No work is delivered in this fixture'),
     syncProfile: async () => {},
     host: {

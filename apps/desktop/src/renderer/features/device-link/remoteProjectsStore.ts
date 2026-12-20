@@ -1,3 +1,5 @@
+import type { SchedulerInflightRunPolicy } from '@cindy/maker-scheduler';
+import type { ScheduleEventRunPatch } from '@cindy/maker-shared/schedule-events';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
@@ -57,7 +59,36 @@ const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
 let recentWorkdirsByDevice: ReadonlyMap<string, readonly RecentWorkdirRow[]> = new Map();
 let initialRecentWorkdirsLoads: ReadonlyMap<string, symbol> = new Map();
-const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
+const pendingScheduleIndexReads = new Map<string, {
+  timings: Map<string, number>;
+  runChanges: Map<string, string | null>;
+}>();
+const inflightRunsByDevice = new Map<string, Map<string, string>>();
+let runningScheduleRows: ReadonlySet<string> = new Set();
+
+const runningScheduleListeners = new Set<() => void>();
+
+function subscribeRunningSchedules(listener: () => void) {
+  runningScheduleListeners.add(listener);
+  return () => { runningScheduleListeners.delete(listener); };
+}
+
+function syncRunningScheduleRows(): void {
+  const rows = new Set<string>();
+  for (const [deviceLinkDeviceId, runs] of inflightRunsByDevice) {
+    for (const id of runs.values()) rows.add(sessionRowKey({ id, deviceLinkDeviceId }));
+  }
+  if (rows.size === runningScheduleRows.size && [...rows].every(key => runningScheduleRows.has(key))) return;
+  runningScheduleRows = rows;
+  runningScheduleListeners.forEach(fn => fn());
+}
+
+function setInflightRuns(deviceId: string, runs?: Map<string, string>): void {
+  if (runs?.size) inflightRunsByDevice.set(deviceId, runs);
+  else if (!inflightRunsByDevice.delete(deviceId)) return;
+  syncRunningScheduleRows();
+}
+
 const remoteScheduleReadQueue = createPendingRemoteReadQueue({
   current: () => getDataOwnerGeneration(),
   isCurrent: owner => isDataOwnerGenerationCurrent(owner),
@@ -212,7 +243,8 @@ function snapshotEpochKey(deviceId: string, status: RemoteSessionStatus): string
 }
 
 function invalidateDeviceSnapshotEpochs(deviceId: string): void {
-  pendingScheduleIndexTimings.delete(deviceId);
+  pendingScheduleIndexReads.delete(deviceId);
+  setInflightRuns(deviceId);
   if (detailDeviceEpoch.has(deviceId)) {
     detailDeviceEpoch.set(deviceId, detailDeviceEpoch.get(deviceId)! + 1);
   }
@@ -225,7 +257,7 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
 
 function knownDeviceIds(): Set<string> {
   return new Set([
-    ...shards.keys(), ...detailDeviceEpoch.keys(),
+    ...shards.keys(), ...detailDeviceEpoch.keys(), ...inflightRunsByDevice.keys(),
     ...scheduleSnapshotEpoch.keys(),
     ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
     ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds, ...initialRecentWorkdirsLoads.keys(),
@@ -730,7 +762,9 @@ function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId
     }
     return;
   }
-  pendingScheduleIndexTimings.clear();
+  pendingScheduleIndexReads.clear();
+  inflightRunsByDevice.clear();
+  syncRunningScheduleRows();
   for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
   for (const [k, v] of scheduleSnapshotEpoch) scheduleSnapshotEpoch.set(k, v + 1);
   for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
@@ -865,12 +899,37 @@ const actions = {
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
     return shards.get(deviceId)?.scheduleBindings?.get(sessionId) ?? EMPTY_SCHEDULE_BINDINGS;
   },
+  applyScheduleRunPatch(deviceId: string, patch: ScheduleEventRunPatch): void {
+    const { runId, status } = patch;
+    if (!runId || (status !== 'bound' && status !== 'terminal' && status !== 'deferred')) return;
+    const sessionId = status === 'bound' ? patch.sessionId : null;
+    const connection = shards.get(deviceId)?.connectionStatus;
+    if (sessionId && connection && connection !== 'connected') return;
+    pendingScheduleIndexReads.get(deviceId)?.runChanges.set(runId, sessionId);
+    const runs = inflightRunsByDevice.get(deviceId) ?? new Map<string, string>();
+    if (sessionId) runs.set(runId, sessionId);
+    else if (!runs.delete(runId)) return;
+    setInflightRuns(deviceId, runs);
+  },
   beginDeviceScheduleIndexRead(deviceId: string) {
     const timings = new Map<string, number>();
-    pendingScheduleIndexTimings.set(deviceId, timings);
+    const runChanges = new Map<string, string | null>();
+    pendingScheduleIndexReads.set(deviceId, { timings, runChanges });
     return {
-      commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
-        if (pendingScheduleIndexTimings.get(deviceId) !== timings) return false;
+      commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>, policies?: readonly SchedulerInflightRunPolicy[]) {
+        if (pendingScheduleIndexReads.get(deviceId)?.timings !== timings) return false;
+        if (Array.isArray(policies)) {
+          const runs = new Map<string, string>();
+          for (const policy of policies) {
+            if (typeof policy?.runId === 'string' && typeof policy.sessionId === 'string' && policy.sessionId)
+              runs.set(policy.runId, policy.sessionId);
+          }
+          for (const [id, session] of runChanges) {
+            if (session) runs.set(id, session);
+            else runs.delete(id);
+          }
+          setInflightRuns(deviceId, runs);
+        }
         const authoritativeUnread = new Set<string>();
         for (const info of index.values()) {
           for (const runId of info.unreadRunIds) authoritativeUnread.add(runId);
@@ -888,13 +947,13 @@ const actions = {
         return true;
       },
       release() {
-        if (pendingScheduleIndexTimings.get(deviceId) === timings)
-          pendingScheduleIndexTimings.delete(deviceId);
+        if (pendingScheduleIndexReads.get(deviceId)?.timings === timings)
+          pendingScheduleIndexReads.delete(deviceId);
       },
     };
   },
   clearPendingDeviceScheduleTiming(deviceId: string, scheduleId?: string): void {
-    const timings = pendingScheduleIndexTimings.get(deviceId);
+    const timings = pendingScheduleIndexReads.get(deviceId)?.timings;
     if (scheduleId === undefined) timings?.clear();
     else timings?.delete(scheduleId);
   },
@@ -909,7 +968,7 @@ const actions = {
         return false;
       }
     }
-    pendingScheduleIndexTimings.get(deviceId)?.set(patch.scheduleId, patch.nextFireAt);
+    pendingScheduleIndexReads.get(deviceId)?.timings.set(patch.scheduleId, patch.nextFireAt);
     const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch.nextFireAt]]));
     if (next !== shard.scheduleIndex) {
       shard.scheduleIndex = next;
@@ -1278,7 +1337,9 @@ const actions = {
       if (initialDiscoveryChanged) subs.forEach((fn) => fn());
       return;
     }
-    pendingScheduleIndexTimings.clear();
+    pendingScheduleIndexReads.clear();
+    inflightRunsByDevice.clear();
+    syncRunningScheduleRows();
     if (recentWorkdirsByDevice.size > 0) recentWorkdirsByDevice = new Map();
     const initialRecentWorkdirsLoadingCleared = initialRecentWorkdirsLoads.size > 0;
     if (initialRecentWorkdirsLoadingCleared) initialRecentWorkdirsLoads = new Map();
@@ -1936,6 +1997,10 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
     () => mergedScheduleIndex,
     () => mergedScheduleIndex,
   );
+}
+
+export function useRemoteRunningScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeRunningSchedules, () => runningScheduleRows, () => runningScheduleRows);
 }
 
 export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {

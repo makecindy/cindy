@@ -668,6 +668,28 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
+it('shows provider-group model cooling with model name and local reset time without claiming full-pool exhaustion', async () => {
+  const until = Date.now() + 4 * 86_400_000;
+  const error = `LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=${until}`;
+  await i18n.changeLanguage('zh-CN');
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('claude-fable-5-2');
+  expect(host.textContent).toContain('正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('REMOTE_AGENT_GROUP_COOLING');
+  expect(host.textContent).not.toContain('resetAtMs=');
+  expect(host.textContent).not.toContain('已达上限');
+
+  await i18n.changeLanguage('en');
+  const enText = localizeUnclassifiedAgentError(error);
+  expect(enText).toContain('claude-fable-5-2');
+  expect(enText).toContain('cooling down');
+  expect(enText).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(enText).not.toContain('usage limit');
+});
+
 it('localizes bound-account exhaustion and old ambiguous startup errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=1900000000000';

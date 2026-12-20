@@ -30,7 +30,11 @@ import {
   selectAdvertisedComputerDriverArgs,
   type ComputerDriverToolSchema,
 } from './computer-contract.js';
-import { computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget, isUnavailableDesktopObservation, isUnavailableWindowObservation } from '@cindy/mcps/computer';
+import {
+  computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
+  isTextEntryStep, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
+} from '@cindy/mcps/computer';
+import { probeWindowsInputTarget } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
 import {
@@ -286,6 +290,7 @@ const DRIVER_SESSION_ARG_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_desktop_state',
   'list_windows',
   'get_window_state',
+  'zoom',
   'verify_state',
   'click',
   'double_click',
@@ -2270,6 +2275,8 @@ function splitTypeTextChunks(text: string, chunkChars = TYPE_TEXT_CHUNK_CHARS): 
   return chunks;
 }
 
+const MISSING_APP_RE = /^(?:No installed macOS app found (?:for |with )?name\b|App "[^\n]*" was not found in shell:AppsFolder\b)/i;
+const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
@@ -2608,9 +2615,11 @@ async function callCuaMcpTool(
     throw new ComputerDriverError(
       failure.message,
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
-        && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
+        && MISSING_APP_RE.test(message)
         ? 'APP_NOT_INSTALLED'
-        : reportedCode,
+        : reportedCode === 'tool_invocation_failed' && MISSING_WINDOW_RE.test(message)
+          ? 'window_id_not_found'
+          : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
         details?.code === 'type_text_incomplete' ||
@@ -2623,6 +2632,37 @@ async function callCuaMcpTool(
     throw new ComputerDriverError(parsed);
   }
   return parsed;
+}
+
+function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unknown>): boolean {
+  if (name !== 'hotkey' || !Array.isArray(args.keys)) return isTextEntryStep(name, args);
+  if (isTextEntryStep(name, args)) return true;
+  const modifiers: string[] = [];
+  let key: string | undefined;
+  for (const part of args.keys) {
+    if (typeof part !== 'string') continue;
+    if (/^(ctrl|control|shift|alt|win|windows|cmd|command)$/i.test(part)) modifiers.push(part);
+    else key = part;
+  }
+  return isTextEntryStep('press_key', { key, modifiers });
+}
+
+function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES) {
+  return {
+    ok: false, code, message: SECURE_FIELD_MESSAGES[code],
+    hint: 'Leave this window as it is and ask the user to enter the text manually.',
+  };
+}
+
+async function resolveWindowsInputWindow(entry: CuaMcpSessionEntry, pid: number, signal?: AbortSignal) {
+  const args = applyDriverSessionArgs('list_windows', { pid }, entry.driverSessionId, entry.toolSchemas);
+  const result = await callCuaMcpTool(entry, 'list_windows', args, getCuaMcpToolTimeoutMs('list_windows'), signal);
+  const windows = objectValue(result)?.windows;
+  if (!Array.isArray(windows) || !computerResultOutcome('list_windows', result).ok) return undefined;
+  const matches = windows.filter(window => objectValue(window)?.pid === pid);
+  if (matches.length > 1) return 'ambiguous';
+  const id = objectValue(matches[0])?.window_id;
+  return typeof id === 'number' ? id : undefined;
 }
 
 async function callCuaMcpToolWithTypeTextChunks(
@@ -2638,10 +2678,35 @@ async function callCuaMcpToolWithTypeTextChunks(
   signal?.throwIfAborted();
   const initialActive = assertActive();
   if (initialActive) await initialActive;
-  const dispatch = async (input: Record<string, unknown>) => {
+  const checkFocus = process.platform === 'win32' && isWindowsTextEntry(name, args)
+    && name !== 'set_value' && args.element_token === undefined && args.element_index === undefined;
+  let target: { pid: number; windowId: number } | undefined;
+  if (checkFocus) {
+    if (typeof args.pid !== 'number' || args.target !== undefined || args.x !== undefined || args.y !== undefined) {
+      return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+    }
+    const windowId = args.window_id === undefined
+      ? await resolveWindowsInputWindow(entry, args.pid, signal).catch(() => undefined)
+      : args.window_id;
     signal?.throwIfAborted();
+    if (windowId === 'ambiguous') {
+      return { ok: false, code: 'ambiguous_window_target', message: 'Multiple windows match this pid. Specify window_id.' };
+    }
+    if (typeof windowId !== 'number') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+    target = { pid: args.pid, windowId };
+    args = { ...args, window_id: windowId };
+  }
+  const dispatch = async (input: Record<string, unknown>, markAttempted?: () => void) => {
+    signal?.throwIfAborted();
+    if (target) {
+      const verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
+      signal?.throwIfAborted();
+      if (verdict === 'password') return windowsInputRefusal('SECURE_FIELD');
+      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+    }
     const dispatchActive = assertActive();
     if (dispatchActive) await dispatchActive;
+    markAttempted?.();
     onDispatch();
     try {
       return await callCuaMcpTool(entry, name, input, timeoutMs, signal);
@@ -2675,8 +2740,7 @@ async function callCuaMcpToolWithTypeTextChunks(
       signal?.throwIfAborted();
       const chunkActive = assertActive();
       if (chunkActive) await chunkActive;
-      attempted = true;
-      lastResult = await dispatch({ ...args, text: chunk });
+      lastResult = await dispatch({ ...args, text: chunk }, () => { attempted = true; });
     } catch (error) {
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
         outcomeUnknown: attempted || inserted > 0,

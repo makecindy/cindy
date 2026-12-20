@@ -862,7 +862,7 @@ describe('hook task model selection on next send', () => {
     expect(h.readImDefaultSettings).toHaveBeenCalledWith();
   });
 
-  it.each(['discord', 'wecom'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
+  it.each(['discord', 'wecom', 'dingtalk'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
     h.useActualDefaults = true;
     h.isSharedPrefsAdopted.mockReturnValue(false);
     h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
@@ -1670,6 +1670,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['feishu', 'feishu:dm:cli_app:ou_user:g0', 'feishu-hook', 'feishu'],
     ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
     ['wecom', 'wecom:dm:aib-bot-1:member-1:g0', 'wecom-hook', 'wecom-hook'],
+    ['dingtalk', 'dingtalk:dm:dingrobot1:staff-1:g0', 'dingtalk-hook', 'dingtalk-hook'],
   ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
@@ -1752,6 +1753,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['feishu', { kind: 'hook', source: 'feishu' }],
     ['discord', { kind: 'hook', source: 'discord' }],
     ['wecom', { kind: 'hook', source: 'wecom' }],
+    ['dingtalk', { kind: 'hook', source: 'dingtalk' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -1884,6 +1886,35 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       expect(h.createMessage).toHaveBeenCalledOnce();
     } finally {
       writeFile.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('passes a Telegram download to the session as a file under the host attachment root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-'));
+    try {
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const ref = { size: 2_000_000_000, id: 'example' };
+      const read = vi.fn(async (requestId: string, item: typeof ref, target: string) => {
+        expect(requestId).toBe('dispatch');
+        expect(item).toEqual(ref);
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await runner.run(baseReq({
+        source: { im: 'telegram', userText: 'review' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachments: [{ name: '../../clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(read).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+      const target = content.find(block => block.type === 'file')?.path;
+      expect(path.dirname(target!)).toBe(path.join(root, 'sess-new'));
+      expect(path.basename(target!)).toMatch(/-clip\.mp4$/);
+      expect(await fs.readFile(target!, 'utf8')).toBe('sample');
+      expect(cindyMock.ingestMedia).not.toHaveBeenCalled();
+    } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -2995,7 +3026,7 @@ describe('进度快照(turn.progress 链路)', () => {
     expect(session.setPermissionModeTracked).not.toHaveBeenCalled();
   });
 
-  it.each(['telegram', 'discord', 'wecom'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
+  it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -6893,7 +6924,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
   ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
 
-  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'x'] as const)(
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const)(
     'degrades cindy-ui final replies for official %s while keeping native session events intact',
     async (im) => {
       const manual = makeManualSession('sess-new');
