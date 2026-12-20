@@ -22,6 +22,7 @@ const FAST_WINDOW_US: u64 = 2_000;
 const FAST_WINDOW_BYTES: u64 = 10_000;
 const FAST_RATE: u32 = (FAST_WINDOW_BYTES * 8_000_000 / FAST_WINDOW_US) as u32;
 const KEYFRAME_BURST_BYTES: usize = 256_000;
+const PACING_BATCH: Duration = Duration::from_millis(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Burst {
@@ -340,16 +341,21 @@ impl Schedule {
             self.keyframes = Budget::default();
         }
         if let (Some(rate), Burst::Fast) = (rate, burst) {
-            if idr {
-                return self.keyframes.charge(
+            let fast = rate.max(FAST_RATE);
+            let wait = if idr {
+                self.keyframes.charge(
                     now,
-                    transmission_time(bytes, rate),
-                    transmission_time(KEYFRAME_BURST_BYTES, rate),
-                );
-            }
-            return self
-                .budget
-                .reserve(now, bytes, Some(rate.max(FAST_RATE)), true);
+                    transmission_time(bytes, fast),
+                    transmission_time(KEYFRAME_BURST_BYTES, fast),
+                )
+            } else {
+                self.budget.reserve(now, bytes, Some(fast), true)
+            };
+            return if wait.is_zero() {
+                wait
+            } else {
+                wait.max(PACING_BATCH)
+            };
         }
         self.budget
             .reserve(now, bytes, rate, burst != Burst::Limited)
@@ -626,6 +632,46 @@ mod tests {
         );
         assert!(s.reserve(later, 5000, rate, Burst::Limited, true) > Duration::ZERO);
         assert!(s.reserve(later, 1250, rate, Burst::Limited, false) > Duration::ZERO);
+    }
+
+    #[test]
+    fn fast_keyframes_batch_timer_wakeups_without_borrowing_the_next_frame_budget() {
+        let start = Instant::now();
+        let mut now = start;
+        let mut s = Schedule::default();
+        let mut wakeups = 0;
+        for _ in 0..556 {
+            let wait = s.reserve(now, 1000, Some(6_000_000), Burst::Fast, true);
+            if !wait.is_zero() {
+                wakeups += 1;
+                now += wait;
+            }
+        }
+        assert_eq!(now.duration_since(start), Duration::from_millis(60));
+        assert_eq!(wakeups, 20);
+        assert_eq!(
+            s.reserve(now, 40_000, Some(6_000_000), Burst::Fast, false),
+            Duration::ZERO
+        );
+        assert!(s.reserve(now, 10_000, Some(6_000_000), Burst::Fast, false) > Duration::ZERO);
+    }
+
+    #[test]
+    fn slow_and_congested_links_keep_one_shared_packet_budget_without_batching() {
+        let now = Instant::now();
+        for burst in [Burst::Normal, Burst::Limited] {
+            let mut s = Schedule::default();
+            let rate = Some(2_000_000);
+            assert_eq!(s.reserve(now, 2500, rate, burst, true), Duration::ZERO);
+            assert_eq!(
+                s.reserve(now, 125, rate, burst, false),
+                Duration::from_micros(500)
+            );
+            assert_eq!(
+                s.reserve(now, 1250, rate, burst, true),
+                Duration::from_micros(5500)
+            );
+        }
     }
 
     #[test]

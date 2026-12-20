@@ -131,8 +131,24 @@ fn windows_capture_rates(
 }
 
 #[cfg(any(target_os = "windows", test))]
+struct WindowsWrite {
+    id: u64,
+    requested: bool,
+    task: JoinHandle<(CaptureClock, FrameOutcome)>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Drop for WindowsWrite {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 #[derive(Default)]
 struct WindowsFrameDelivery {
+    pending: Option<WindowsWrite>,
+    clock: CaptureClock,
     last_sent: Option<u64>,
     failures: u32,
 }
@@ -143,8 +159,46 @@ impl WindowsFrameDelivery {
         if require_frame {
             None
         } else {
-            self.last_sent
+            self.pending
+                .as_ref()
+                .map(|write| write.id)
+                .or(self.last_sent)
         }
+    }
+
+    fn start<F>(&mut self, id: u64, requested: bool, write: impl FnOnce(CaptureClock) -> F)
+    where
+        F: std::future::Future<Output = (CaptureClock, FrameOutcome)> + Send + 'static,
+    {
+        assert!(self.pending.is_none());
+        self.pending = Some(WindowsWrite {
+            id,
+            requested,
+            task: tokio::spawn(write(std::mem::take(&mut self.clock))),
+        });
+    }
+
+    async fn finish(
+        &mut self,
+        stop: &tokio::sync::Notify,
+        keyframe: &AtomicBool,
+    ) -> Result<bool, &'static str> {
+        let Some(mut write) = self.pending.take() else {
+            return Ok(true);
+        };
+        let Some(result) = until_windows_capture_stops(stop, &mut write.task).await else {
+            write.task.abort();
+            let _ = (&mut write.task).await;
+            return Ok(false);
+        };
+        let (clock, outcome) = result.map_err(|_| "windows-write-failed")?;
+        self.clock = clock;
+        let usable = matches!(outcome, FrameOutcome::Sent)
+            || (matches!(outcome, FrameOutcome::Skipped) && !write.requested);
+        if let Some(reason) = self.record(write.id, outcome, write.requested, keyframe) {
+            return Err(reason);
+        }
+        Ok(usable)
     }
 
     fn record(
@@ -1384,7 +1438,6 @@ impl MediaHost {
                                     };
                                 let mut deadline = std::time::Instant::now();
                                 let mut delivery = WindowsFrameDelivery::default();
-                                let mut clock = CaptureClock::default();
                                 let interaction_started = input_order.blocking_lock().interaction_started.clone();
                                 let mut consecutive_errors: u32 = 0;
                                 while !stopped_ref.load(Ordering::SeqCst) {
@@ -1427,7 +1480,7 @@ impl MediaHost {
                                         bitrate
                                     };
                                     let mut uhd_surface = false;
-                                    match capturer.video_frame(skip_id, |surface| {
+                                    let captured = capturer.video_frame(skip_id, |surface| {
                                         uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
                                         hardware.encode(
                                             Input::Surface(surface),
@@ -1435,7 +1488,18 @@ impl MediaHost {
                                             encoder_rate,
                                             force_kf,
                                         )
-                                    }) {
+                                    });
+                                    if delivery.pending.is_some() {
+                                        match runtime.block_on(delivery.finish(&stop_capture, &kf_ref)) {
+                                            Ok(true) => {}
+                                            Ok(false) => continue,
+                                            Err(reason) => {
+                                                fail_session(&failure_tx, &stopped_ref, reason);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    match captured {
                                         Ok(frame) => {
                                             consecutive_errors = 0;
                                             if let Some(cursor) = frame.cursor {
@@ -1475,23 +1539,15 @@ impl MediaHost {
                                                 if stopped_ref.load(Ordering::SeqCst) {
                                                     break;
                                                 }
-                                                let Some(outcome) = runtime.block_on(
-                                                    until_windows_capture_stops(
-                                                        &stop_capture,
-                                                        write_captured_frame(
-                                                            &track_ref, &mut clock, encoded, frame_dur,
-                                                        ),
-                                                    ),
-                                                ) else {
-                                                    break;
-                                                };
-                                                written.record(&outcome, direct_uhd);
-                                                if let Some(reason) =
-                                                    delivery.record(id, outcome, force_kf, &kf_ref)
-                                                {
-                                                    fail_session(&failure_tx, &stopped_ref, reason);
-                                                    break;
-                                                }
+                                                let track = Arc::clone(&track_ref);
+                                                let writes = Arc::clone(&written);
+                                                delivery.start(id, force_kf, move |mut clock| async move {
+                                                    let outcome = write_captured_frame(
+                                                        &track, &mut clock, encoded, frame_dur,
+                                                    ).await;
+                                                    writes.record(&outcome, direct_uhd);
+                                                    (clock, outcome)
+                                                });
                                             }
                                         }
                                         Err(_) => {
@@ -2008,6 +2064,87 @@ mod tests {
             windows_capture_rates(60, true, false, true, false),
             (60, 60)
         );
+    }
+
+    #[tokio::test]
+    async fn windows_capture_can_prepare_one_successor_while_a_write_is_paced() {
+        let (resume, gate) = tokio::sync::oneshot::channel();
+        let (prepared, ready) = tokio::sync::oneshot::channel();
+        let capture = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Handle::current();
+            let mut delivery = WindowsFrameDelivery::default();
+            let stop = tokio::sync::Notify::new();
+            let keyframe = AtomicBool::new(false);
+            let t = std::time::Instant::now();
+            let frame = Duration::from_millis(16);
+            delivery.start(7, false, move |mut clock| async move {
+                gate.await.unwrap();
+                assert_eq!(clock.advance(t, frame), None);
+                (clock, FrameOutcome::Sent)
+            });
+            assert_eq!(delivery.skip_id(false), Some(7));
+            assert_eq!(delivery.skip_id(true), None);
+            assert_eq!(delivery.last_sent, None);
+            prepared.send(()).unwrap();
+            assert!(runtime.block_on(delivery.finish(&stop, &keyframe)).unwrap());
+            assert_eq!(delivery.last_sent, Some(7));
+            delivery.start(8, false, move |mut clock| async move {
+                assert_eq!(clock.advance(t + frame * 3, frame), Some(frame * 2));
+                (clock, FrameOutcome::Sent)
+            });
+            assert!(runtime.block_on(delivery.finish(&stop, &keyframe)).unwrap());
+            assert_eq!(delivery.last_sent, Some(8));
+            assert!(!keyframe.load(Ordering::SeqCst));
+        });
+        tokio::time::timeout(Duration::from_secs(2), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        resume.send(()).unwrap();
+        capture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_failed_reference_rejects_the_prepared_frame_and_requests_an_idr() {
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        let stop = tokio::sync::Notify::new();
+        for outcome in [
+            FrameOutcome::WriteFailed,
+            FrameOutcome::EncodeFailed,
+            FrameOutcome::Skipped,
+        ] {
+            delivery.start(9, true, move |clock| async move { (clock, outcome) });
+            assert!(!delivery.finish(&stop, &keyframe).await.unwrap());
+            assert!(keyframe.swap(false, Ordering::SeqCst));
+            assert_eq!(delivery.skip_id(false), None);
+        }
+        delivery.start(
+            9,
+            false,
+            |clock| async move { (clock, FrameOutcome::Skipped) },
+        );
+        assert!(delivery.finish(&stop, &keyframe).await.unwrap());
+        assert!(!keyframe.load(Ordering::SeqCst));
+        assert_eq!(delivery.skip_id(false), None);
+    }
+
+    #[tokio::test]
+    async fn windows_shutdown_cancels_the_blocked_write_before_returning() {
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        let stop = tokio::sync::Notify::new();
+        let (cancelled, done) = tokio::sync::oneshot::channel::<()>();
+        delivery.start(7, false, move |clock| async move {
+            std::future::pending::<()>().await;
+            cancelled.send(()).unwrap();
+            (clock, FrameOutcome::Sent)
+        });
+        stop.notify_one();
+        assert!(!delivery.finish(&stop, &keyframe).await.unwrap());
+        assert!(done.await.is_err());
+        assert!(delivery.pending.is_none());
+        assert_eq!(delivery.last_sent, None);
     }
 
     #[test]
