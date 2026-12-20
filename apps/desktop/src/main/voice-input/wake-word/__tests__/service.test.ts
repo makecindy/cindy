@@ -18,7 +18,16 @@ const m = vi.hoisted(() => ({
   sendResults: [] as boolean[],
   detected: null as ((label: string) => void) | null,
   focus: vi.fn(),
-  mainWindow: null as { webContents: Record<string, unknown> } | null,
+  mainWindow: null as {
+    isDestroyed?: () => boolean;
+    webContents: {
+      isDestroyed?: () => boolean;
+      isLoading?: () => boolean;
+      send?: (channel: string, payload: unknown) => void;
+      once?: (event: string, listener: () => void) => void;
+      removeListener?: (event: string) => void;
+    };
+  } | null,
   logInfo: vi.fn(),
   logWarn: vi.fn(),
   engineStartError: null as Error | null,
@@ -60,6 +69,7 @@ vi.mock('../../../deepLink.js', () => ({
   focusMainWindow: (...args: unknown[]) => m.focus(...args),
   getDeepLinkMainWindow: () => m.mainWindow,
   sendMainWindowMessage: (channel: string, payload: unknown) => {
+    if (m.mainWindow?.webContents.isLoading?.()) return false;
     const delivered = m.sendResults.length > 0 ? m.sendResults.shift()! : true;
     if (delivered) m.sent.push({ channel, payload });
     return delivered;
@@ -610,7 +620,6 @@ describe('WakeWordService', () => {
       },
     };
     m.mainWindow = win;
-    m.sendResults.push(false);
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
     await vi.advanceTimersByTimeAsync(250);
 
@@ -622,6 +631,33 @@ describe('WakeWordService', () => {
     expect(m.sent).toContainEqual({
       channel: WAKE_WORD_CHANNELS.capture,
       payload: { enabled: true, epoch: expect.any(Number) },
+    });
+  });
+
+  it('delivers capture-stop commands immediately while the main window is loading', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const send = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => true,
+        send,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+      },
+    };
+    m.mainWindow = win;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: false });
+
+    expect(send).toHaveBeenCalledWith(WAKE_WORD_CHANNELS.capture, {
+      enabled: false,
+      epoch: service.getStatus().epoch,
     });
   });
 

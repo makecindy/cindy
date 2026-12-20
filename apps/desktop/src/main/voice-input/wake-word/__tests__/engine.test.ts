@@ -34,7 +34,11 @@ const m = vi.hoisted(() => {
         return worker.on(event, wrapped);
       },
       emit(event, ...args) {
-        for (const listener of [...(worker.listeners.get(event) ?? [])]) listener(...args);
+        const listeners = [...(worker.listeners.get(event) ?? [])];
+        if (event === 'error' && listeners.length === 0) {
+          throw Object.assign(new Error('Unhandled error event'), { code: 'ERR_UNHANDLED_ERROR' });
+        }
+        for (const listener of listeners) listener(...args);
       },
       postMessage(message) {
         worker.posted.push(message);
@@ -146,5 +150,25 @@ describe('WakeWordEngine', () => {
     const engine = new WakeWordEngine(vi.fn(), vi.fn());
     expect(() => engine.reset()).not.toThrow();
     expect(m.workers).toHaveLength(0);
+  });
+
+  it('routes utility process errors through cleanup and onError', async () => {
+    const keywordsPath = path.join(dir, 'keywords.txt');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');
+    const onError = vi.fn();
+    const engine = new WakeWordEngine(vi.fn(), onError);
+    const starting = engine.start(spec, keywordsPath, 0.25).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(() => m.workers[0].emit('error', new Error('V8 fatal'))).not.toThrow();
+
+    const startError = await starting;
+    expect(startError).toBeInstanceOf(Error);
+    expect((startError as Error).message).toContain('wake word worker error');
+    expect(onError).toHaveBeenCalledWith('worker_error');
+    m.workers[0].emit('exit', 1);
+    expect(onError).toHaveBeenCalledOnce();
   });
 });

@@ -194,10 +194,7 @@ export class WakeWordService {
     this.engine.stop('quit');
     this.detachMainWindowLoadListener();
     if (this.status.listening) this.updateStatus({ listening: false });
-    sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, {
-      enabled: false,
-      epoch: this.captureEpoch,
-    });
+    this.sendCapture(false);
   }
 
   private clearRefreshTimer(): void {
@@ -451,8 +448,17 @@ export class WakeWordService {
   }
 
   private sendCapture(enabled: boolean): void {
-    if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled, epoch: this.captureEpoch })) return;
+    const payload = { enabled, epoch: this.captureEpoch };
+    if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, payload)) return;
+    if (!enabled && this.sendCaptureStopNow(payload)) return;
     this.awaitMainWindowReady();
+  }
+
+  private sendCaptureStopNow(payload: { enabled: boolean; epoch: number }): boolean {
+    const win = getDeepLinkMainWindow();
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false;
+    win.webContents.send(WAKE_WORD_CHANNELS.capture, payload);
+    return true;
   }
 
   private notifyTriggerFailure(target: WakeWordTarget, reason: WakeWordTriggerError['reason']): void {

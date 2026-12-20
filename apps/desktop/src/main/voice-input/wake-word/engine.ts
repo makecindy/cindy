@@ -128,6 +128,13 @@ export class WakeWordEngine {
       this.rejectAll(new Error(`wake word worker exited (${code})`));
       this.onError(`worker_exit_${code}`);
     });
+    worker.on('error', () => {
+      if (this.worker !== worker) return;
+      this.worker = null;
+      this.signature = '';
+      this.rejectAll(new Error('wake word worker error'));
+      this.onError('worker_error');
+    });
     this.worker = worker;
     return worker;
   }
