@@ -44,8 +44,7 @@ type Win = { name: string; main: boolean };
 type Dialog = { window: string; title: string; message: string; settle(pick?: string | null): void };
 type Confirm = { sessionId: string; payload: GhostGrantConfirmPayload; resolve(decision: GhostGrantConfirmDecision): void };
 
-async function openTaskDatabase(t: TestContext, root: string) {
-  const cleanup = lifoCleanup(t);
+async function openTaskDatabase(cleanup: Pick<TestContext, 'after'>, root: string) {
   configureHostOwner({ userDataDir: root, ownerId: null });
   commitVolatileAppSession('local', null, true);
   configureAppDataDir(path.join(root, 'app-data'));
@@ -70,8 +69,13 @@ async function openTaskDatabase(t: TestContext, root: string) {
 
 async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolean; storedPrefs?: boolean } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-workspace-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const db = await openTaskDatabase(t, root);
+  const cleanup = lifoCleanup(t);
+  let database: Database.Database | undefined;
+  cleanup.after(() => {
+    assert.notEqual(database?.open, true, 'the task database is closed before its folder is removed, as Windows requires');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const db = database = await openTaskDatabase(cleanup, root);
   const target = path.join(root, 'project');
   const source = path.join(root, 'source');
   const outside = path.join(root, 'outside');
@@ -150,7 +154,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
       return forge ? { ...reply, nonce: '00000000-0000-0000-0000-000000000000' } : reply;
     },
   });
-  t.after(() => { rpc.close(); bridge.close(); server.close(); });
+  cleanup.after(() => { rpc.close(); bridge.close(); server.close(); });
   await bridge.call({ method: 'ready' });
 
   const registrationControl = new AbortController();
@@ -186,7 +190,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
     now: () => state.now,
     log: { info() {}, warn(message) { warnings.push(message); } },
   });
-  t.after(() => requests.close());
+  cleanup.after(() => requests.close());
 
   const callFor = (id: string): HostPluginWorkspaceCall => ({
     signal: new AbortController().signal,
