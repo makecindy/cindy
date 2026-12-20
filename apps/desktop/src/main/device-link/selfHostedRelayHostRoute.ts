@@ -1,11 +1,12 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcProxy } from '../host-ipc-proxy.js';
-import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { SELF_HOSTED_RELAY_IPC } from '../../shared/selfHostedRelay.js';
 import {
+  createRelayAttachLoop,
   createSelfHostedRelayHostRoute,
   type RelayHostHandoverReply,
   type RelayRouteDocument,
@@ -63,6 +64,7 @@ export function superviseSelfHostedRelayHost(input: {
   };
   const route = createSelfHostedRelayHostRoute({
     owner: () => (isAppSessionBoundaryPending() ? null : getActiveAppSession().dataOwnerId ?? null),
+    scope: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
     handoverPort: selfHostedRelayHandoverPort,
     idle: selfHostedRelayIdle,
     handOver: owner => handOverSelfHostedRelayHost({ owner }),
@@ -88,38 +90,25 @@ export function superviseSelfHostedRelayHost(input: {
     view: route.view,
     reclaim: route.reclaim,
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let active: AbortSignal | undefined;
-  let attempt = 0;
-  let stopped = false;
-  function kick() {
-    clearTimeout(timer);
-    timer = undefined;
-    if (stopped) return;
-    const document = windowDocument();
-    if (!document || document.signal.aborted || active === document.signal) return;
-    active = document.signal;
-    void route.attach(document).then(outcome => outcome === 'retry', error => {
-      input.warn('relay handover to Host will retry', { reason: (error as { code?: unknown } | null)?.code ?? 'FAILED' });
-      return true;
-    }).then(retry => {
-      if (active === document.signal) active = undefined;
-      if (!retry) attempt = 0;
-      if (!retry || stopped || document.signal.aborted) return;
-      timer = setTimeout(kick, Math.min(1_000 * 2 ** attempt++, 30_000));
+  const loop = createRelayAttachLoop({
+    attach: route.attach,
+    document: windowDocument,
+    schedule(run, delayMs) {
+      const timer = setTimeout(run, delayMs);
       timer.unref?.();
-    });
-  }
+      return () => clearTimeout(timer);
+    },
+    warn: input.warn,
+  });
   return {
-    kick,
+    kick: loop.kick,
     receive(channel: string, payload: unknown, stamp: unknown): boolean {
       if (channel !== SELF_HOSTED_RELAY_IPC.CHANGED) return false;
       if (input.ownerMatches(stamp)) route.receive(payload);
       return true;
     },
     async stop() {
-      stopped = true;
-      clearTimeout(timer);
+      loop.stop();
       try {
         await route.quit();
       } finally {

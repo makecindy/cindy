@@ -29,6 +29,7 @@ export interface RelayHostFacts {
 
 export interface RelayHostRoutePorts {
   owner(): string | null;
+  scope(): string | null;
   handoverPort(): number | null;
   idle(): boolean;
   handOver(owner: string): Promise<RelayDesktopHandOver>;
@@ -44,15 +45,20 @@ export interface RelayHostRoutePorts {
   warn?(message: string, fields?: Record<string, unknown>): void;
 }
 
+interface Owner {
+  readonly id: string;
+  readonly scope: string;
+}
+
 interface Held {
-  readonly owner: string;
+  readonly owner: Owner;
   readonly handoverId: string;
   readonly document: RelayRouteDocument;
   facts: RelayHostFacts;
 }
 
 interface Target {
-  readonly owner: string;
+  readonly owner: Owner;
   readonly handoverId: string;
   readonly document: RelayRouteDocument | null;
 }
@@ -83,10 +89,20 @@ function codeOf(error: unknown): unknown {
 export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
   let held: Held | null = null;
   let attaching: Promise<RelayAttachOutcome> | null = null;
-  let returning: { handoverId: string; done: Promise<boolean> } | null = null;
+  let returning: { handoverId: string; resume: boolean; done: Promise<boolean> } | null = null;
   let running = 0;
   let closed = false;
   const pending = new Set<() => void>();
+
+  function currentOwner(): Owner | null {
+    const id = ports.owner();
+    const scope = ports.scope();
+    return id && scope ? { id, scope } : null;
+  }
+
+  function owns(owner: Owner): boolean {
+    return ports.owner() === owner.id && ports.scope() === owner.scope;
+  }
 
   function phaseOf(handoverId: string): 'desktop' | 'returned' | 'open' | 'unknown' {
     const status = ports.handoverStatus();
@@ -101,7 +117,7 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
     const current = held;
     if (!current) return null;
     const status = ports.handoverStatus();
-    if (current.owner !== ports.owner() || current.document.signal.aborted || status.status !== 'record' ||
+    if (!owns(current.owner) || current.document.signal.aborted || status.status !== 'record' ||
         status.handoverId !== current.handoverId || status.phase !== 'host-running') {
       return null;
     }
@@ -129,6 +145,7 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
 
   async function giveBack(target: Target, resume: boolean): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
+      if (!owns(target.owner)) return false;
       const phase = phaseOf(target.handoverId);
       if (phase === 'desktop' || phase === 'returned') break;
       if (phase === 'unknown' || attempt >= RELAY_HAND_BACK_ATTEMPTS) return false;
@@ -147,16 +164,18 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
     }
     if (held?.handoverId === target.handoverId) held = null;
     if (!resume) return true;
-    if (ports.owner() !== target.owner) return false;
+    if (!owns(target.owner)) return false;
     return (await ports.reclaim(target.handoverId)) === 'resumed';
   }
 
   function returnToDesktop(target: Target, resume = true): Promise<boolean> {
-    if (returning?.handoverId === target.handoverId) return returning.done;
-    const done = giveBack(target, resume).finally(() => {
+    const current = returning?.handoverId === target.handoverId ? returning : null;
+    if (current && (current.resume || !resume)) return current.done;
+    const start = current ? current.done.catch(() => false).then(() => giveBack(target, resume)) : giveBack(target, resume);
+    const done = start.finally(() => {
       if (returning?.done === done) returning = null;
     });
-    returning = { handoverId: target.handoverId, done };
+    returning = { handoverId: target.handoverId, resume, done };
     return done;
   }
 
@@ -201,28 +220,30 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
   }
 
   async function attachOnce(document: RelayRouteDocument): Promise<RelayAttachOutcome> {
-    const owner = ports.owner();
-    if (closed || !owner || document.signal.aborted || returning) return 'skipped';
+    const owner = currentOwner();
+    if (closed || !owner || document.signal.aborted) return 'skipped';
+    if (returning) return 'retry';
     const holder = holding();
     if (holder) return await confirmHeld(holder, document, { type: 'state' }) ? 'held' : 'retry';
     held = null;
     const status = ports.handoverStatus();
     if (status.status === 'unreadable') return 'skipped';
     if (status.status === 'record' && status.phase !== 'stopping') {
+      let returned = false;
       running += 1;
       try {
-        await returnToDesktop({ owner, handoverId: status.handoverId, document });
+        returned = await returnToDesktop({ owner, handoverId: status.handoverId, document });
       } finally {
         running -= 1;
       }
-      return 'retry';
+      return returned && ports.handoverStatus().status !== 'none' ? 'skipped' : 'retry';
     }
     if (running > 0 || !ports.idle()) return 'retry';
     const port = ports.handoverPort();
     if (port === null || !await ports.supported()) return 'skipped';
-    if (closed || ports.owner() !== owner || document.signal.aborted || ports.handoverPort() !== port) return 'skipped';
+    if (closed || !owns(owner) || document.signal.aborted || ports.handoverPort() !== port) return 'skipped';
     if (running > 0 || !ports.idle()) return 'retry';
-    const released = await ports.handOver(owner);
+    const released = await ports.handOver(owner.id);
     if (released.status === 'busy') return 'retry';
     if (released.status === 'refused') return 'skipped';
     const target: Target = { owner, handoverId: released.handoverId, document };
@@ -259,32 +280,38 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
     return run;
   }
 
-  async function ensureDesktopHolds(): Promise<void> {
+  function assertOwns(owner: Owner | null): asserts owner is Owner {
+    if (!owner || !owns(owner)) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
+  }
+
+  async function ensureDesktopHolds(owner: Owner | null): Promise<void> {
+    assertOwns(owner);
     await attaching?.catch(() => undefined);
-    const owner = ports.owner();
-    if (!owner) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
+    assertOwns(owner);
     const status = ports.handoverStatus();
     if (status.status === 'none') return;
     if (status.status === 'unreadable') throwIpcError('PRECONDITION_FAILED', 'The local relay handover record is unreadable');
-    const document = held?.handoverId === status.handoverId && held.owner === owner ? held.document : null;
+    const document = held?.handoverId === status.handoverId && owns(held.owner) ? held.document : null;
     const returned = await returnToDesktop({ owner, handoverId: status.handoverId, document });
-    if (ports.owner() !== owner) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
+    assertOwns(owner);
     if (!returned) throwIpcError('PRECONDITION_FAILED', 'The local relay is still held by Host');
   }
 
   async function command(raw: unknown, document: RelayRouteDocument | null,
     local: () => Promise<SelfHostedRelayCommandResult>): Promise<SelfHostedRelayCommandResult> {
+    const owner = currentOwner();
     const type = commandType(raw);
     if (type !== null && RELAY_DESKTOP_READS.has(type)) {
       const holder = holding();
       if (holder && type === 'state') {
         await confirmHeld(holder, document && !document.signal.aborted ? document : holder.document, raw);
+        if (owner) assertOwns(owner);
       }
       return local();
     }
     running += 1;
     try {
-      await ensureDesktopHolds();
+      await ensureDesktopHolds(owner);
       return await local();
     } finally {
       running -= 1;
@@ -301,9 +328,10 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
   }
 
   async function reclaim(): Promise<void> {
+    const owner = currentOwner();
     running += 1;
     try {
-      await ensureDesktopHolds();
+      await ensureDesktopHolds(owner);
     } finally {
       running -= 1;
     }
@@ -328,3 +356,51 @@ export function createSelfHostedRelayHostRoute(ports: RelayHostRoutePorts) {
 }
 
 export type SelfHostedRelayHostRoute = ReturnType<typeof createSelfHostedRelayHostRoute>;
+
+export function createRelayAttachLoop(input: {
+  attach(document: RelayRouteDocument): Promise<RelayAttachOutcome>;
+  document(): RelayRouteDocument | null;
+  schedule(run: () => void, delayMs: number): () => void;
+  warn(message: string, fields?: Record<string, unknown>): void;
+}) {
+  let cancel: (() => void) | null = null;
+  let active: AbortSignal | undefined;
+  let again = false;
+  let attempt = 0;
+  let stopped = false;
+  function kick(): void {
+    cancel?.();
+    cancel = null;
+    if (stopped) return;
+    const document = input.document();
+    if (!document || document.signal.aborted) return;
+    if (active === document.signal) {
+      again = true;
+      return;
+    }
+    active = document.signal;
+    again = false;
+    void input.attach(document).then(outcome => outcome === 'retry', error => {
+      input.warn('relay handover to Host will retry', { reason: (error as { code?: unknown } | null)?.code ?? 'FAILED' });
+      return true;
+    }).then(retry => {
+      if (active === document.signal) active = undefined;
+      if (again && !stopped) {
+        again = false;
+        kick();
+        return;
+      }
+      if (!retry) attempt = 0;
+      if (!retry || stopped || document.signal.aborted) return;
+      cancel = input.schedule(kick, Math.min(1_000 * 2 ** attempt++, 30_000));
+    });
+  }
+  return {
+    kick,
+    stop(): void {
+      stopped = true;
+      cancel?.();
+      cancel = null;
+    },
+  };
+}

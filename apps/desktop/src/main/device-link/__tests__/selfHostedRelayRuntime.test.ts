@@ -270,7 +270,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import {
   agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc,
-  resumeSelfHostedRelayHost,
+  resumeSelfHostedRelayHost, setSelfHostedRelayHostRoute,
 } from '../selfHostedRelayRuntime';
 import { ensureOwnerAgentNetBootstrap } from '../agentNetRuntime.js';
 import { readRelayHandover, writeRelayHandover, type RelayHandoverRecord } from '../selfHostedRelayHandoverCore.js';
@@ -2328,4 +2328,68 @@ it('in client mode all 26 relay commands still reach Desktop through the real pr
   expect({ ...client.remote, heldBefore: undefined }).toEqual({ ...standalone.remote, heldBefore: undefined });
   expect(standalone.remote).toMatchObject({ heldBefore: false, phase: 'none', hostRunning: true, startedOnDesktop: true });
   expect(client.remote.heldBefore).toBe(true);
+});
+
+it('runs a command routed through Host only for the account that sent it, refusing it after a switch or a switch back', async () => {
+  const dispatched: string[] = [];
+  h.onDispatch = type => { dispatched.push(`${type}:${h.owner}`); };
+  let gate = deferred<void>();
+  const stop = setSelfHostedRelayHostRoute({
+    async command(_raw, _event, local) {
+      await gate.promise;
+      return local();
+    },
+    view: () => null,
+    async reclaim() {},
+  });
+  try {
+    const switched = command({ type: 'disable-host' });
+    await switchOwner('account-b');
+    gate.resolve();
+    await expect(switched).rejects.toThrow('OWNER_CHANGED');
+
+    gate = deferred<void>();
+    const switchedBack = command({ type: 'disable-host' });
+    await switchOwner('account-a');
+    await switchOwner('account-b');
+    gate.resolve();
+    await expect(switchedBack).rejects.toThrow('OWNER_CHANGED');
+    expect(dispatched).toEqual([]);
+
+    gate = deferred<void>();
+    const kept = command({ type: 'disable-host' });
+    gate.resolve();
+    await kept;
+    expect(dispatched).toEqual(['disable-host:account-b']);
+  } finally {
+    stop();
+    h.onDispatch = null;
+  }
+});
+
+it('after a Desktop restart, taking back a handover Host left behind clears it and starts the relay again', async () => {
+  // reset-modules: the leftover handover is found by a freshly started Desktop process that has not armed its own return watch
+  vi.resetModules();
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  writeRelayHandover(handoverFile(), { version: 1, handoverId: 'left-by-host', owner: 'account-a', phase: 'host-running',
+    desktopInstance: 'previous-desktop', hostInstance: 'previous-host', updatedAt: Date.now() });
+  h.relayLock.held = true;
+  h.secureStorage = false;
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  const { runtime, dispose } = await isolatedRuntime();
+  try {
+    expect(h.startServer).not.toHaveBeenCalled();
+    h.secureStorage = true;
+    hostReturns();
+    h.relayLock.held = false;
+    expect(await runtime.reclaimSelfHostedRelayHost('left-by-host')).toBe('resumed');
+    expect(h.startServer).toHaveBeenCalledOnce();
+    expect(runtime.getState().host.running).toBe(true);
+    expect(handoverPhase()).toBe('none');
+    expect(h.relayLock.held).toBe(true);
+    expect(await runtime.reclaimSelfHostedRelayHost('left-by-host')).toBe('resumed');
+    expect(h.startServer).toHaveBeenCalledOnce();
+  } finally {
+    await dispose();
+  }
 });

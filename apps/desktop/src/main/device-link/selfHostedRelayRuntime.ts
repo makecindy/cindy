@@ -551,9 +551,9 @@ export function selfHostedRelayHostChanged(): void {
 }
 
 export async function reclaimSelfHostedRelayHost(handoverId: string): Promise<DesktopRelayResumeResult> {
-  if (hostHandoverOwner !== null) return resumeSelfHostedRelayHost(handoverId);
   await hostStarting?.catch(() => undefined);
-  return 'resumed';
+  if (hostHandoverOwner === null && relayHandover.status().status === 'none') return 'resumed';
+  return resumeSelfHostedRelayHost(handoverId);
 }
 
 function stopWatchingReturn(): void {
@@ -2253,11 +2253,12 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     if (relayAlive(life)) emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
+    const scope = activeOwnerScopeKey(), epoch = ownerEpoch;
     const local = () => runRelayCommand(raw, {
       remote: () => !!getDeviceLinkInvokeContext(),
       capture() {
         assertTrustedAppRendererEvent(event);
-        const frame = event.senderFrame, scope = activeOwnerScopeKey(), epoch = ownerEpoch, runnerEpoch = hostRunnerEpoch;
+        const frame = event.senderFrame, runnerEpoch = hostRunnerEpoch;
         return () => {
           assertTrustedAppRendererEvent(event);
           if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
