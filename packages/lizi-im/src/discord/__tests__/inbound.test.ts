@@ -1434,6 +1434,60 @@ describe('DiscordIM inbound pipeline', () => {
       expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
     });
 
+    it('still sends the online notice for a manual reconnect that overlaps the previous one', async () => {
+      const { host, im, sent, channel, gateway } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+
+      let openDm!: (dm: typeof channel) => void;
+      const next = makeClient(channel);
+      next.users.fetch.mockImplementationOnce(async () => ({
+        createDM: vi.fn(() => new Promise<typeof channel>((resolve) => { openDm = resolve; })),
+      }));
+      gateway.setClient(next);
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      releaseFirst({ id: 'm-first' });
+      await flushMicrotasks();
+      openDm(channel);
+      await flushMicrotasks();
+
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      await im.dispose();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('goes back to silent after a manual notice even when another notice was still sending', async () => {
+      const { host, im, sent, channel, resume } = setup({ preference: 'true', automatic: false });
+      let releaseManual!: (value: { id: string }) => void;
+      let releaseResume!: (value: { id: string }) => void;
+      channel.send
+        .mockImplementationOnce(() => new Promise((resolve) => { releaseManual = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { releaseResume = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(im.setLifecycleAnnouncement(false)).toBe(true);
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      releaseManual({ id: 'm-manual' });
+      await flushMicrotasks();
+      releaseResume({ id: 'm-resume' });
+      await flushMicrotasks();
+
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      const count = sent().length;
+      await resume();
+      expect(sent()).toHaveLength(count);
+    });
+
     it('drops a manual permission when the manual reconnect fails before it connects', async () => {
       const { im, sent, gateway, resume } = setup({ preference: 'true', automatic: false });
 
@@ -2426,10 +2480,13 @@ function makeGateway(options: { client?: unknown } = {}) {
   let onDmMessage: ((m: never) => void) | null = null;
   let onStatus: ((s: IMStatus) => void) | null = null;
   let appId = 'app-1';
-  const client = options.client ?? null;
+  let client: unknown = options.client ?? null;
   return {
     get client() {
       return client as never;
+    },
+    setClient(next: unknown) {
+      client = next;
     },
     get appId() {
       return appId;

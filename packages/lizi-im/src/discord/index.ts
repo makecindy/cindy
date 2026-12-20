@@ -467,6 +467,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
     this.allowLifecycleNotices(this.acceptLifecycleSource(source));
     if (source?.announce === true) {
+      this.runtimeOnlineNotice = null;
       this.runtimeOnlineAnnounced = false;
       this.suppressNextOnlineNotice = false;
     }
@@ -804,10 +805,16 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   private finishManualLifecycleNotice(): void {
     this.manualLifecycleNotice = false;
-    const revert = () => {
-      if (!this.manualLifecycleNotice) this.allowLifecycleNotices(this.opts.automaticLifecycleNotices ?? true);
-    };
     const notice = this.runtimeOnlineNotice;
+    const revert = (): void => {
+      if (this.manualLifecycleNotice) return;
+      const pending = this.runtimeOnlineNotice;
+      if (pending && pending !== notice) {
+        void pending.finally(revert);
+        return;
+      }
+      this.allowLifecycleNotices(this.opts.automaticLifecycleNotices ?? true);
+    };
     if (notice) void notice.finally(revert);
     else revert();
   }
