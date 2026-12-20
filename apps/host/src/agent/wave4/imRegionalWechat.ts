@@ -257,7 +257,7 @@ export function createImRegionalWechat(ports: Ports) {
                   if (bound.isCompatibilityDisabled()) closed();
                   claim?.assertCurrent();
                 }
-                if (binding && !client.withMemberDatabase?.(db => db.prepare(
+                if (binding && !isStop && !client.withMemberDatabase?.(db => db.prepare(
                   'SELECT 1 FROM wechat_sync_state WHERE is_active = 1 AND binding_epoch = ?',
                 ).get(binding.bindingEpoch))) closed();
                 init.signal?.throwIfAborted();

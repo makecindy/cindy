@@ -204,6 +204,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   readonly #activeTasks = new Map<string, ActiveTask>();
   readonly #pendingInteractions = new Map<string, PendingWechatInteraction>();
   #state: Omit<WechatBotState, 'bound'> = { phase: 'disconnected', queuedTasks: 0 };
+  #deferredPollState: { phase: WechatBotPhase; errorCode?: string } | null = null;
   #hasBinding = false;
   #store: WechatTaskStore | null = null;
   #turnRuntime: TurnRuntime | null = null;
@@ -579,7 +580,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     this.#authorizationAbort?.abort();
     this.#authorizationAbort = null;
     if (this.#state.phase === 'authorizing' || this.#state.phase === 'waiting_confirmation') {
-      const next = { ...this.#state, phase: authorizationCancelPhase(Boolean(this.#epoch), this.#hasBinding) };
+      const deferred = this.#epoch ? this.#deferredPollState : null;
+      this.#deferredPollState = null;
+      const next = deferred
+        ? { ...this.#state, phase: deferred.phase, errorCode: deferred.errorCode }
+        : { ...this.#state, phase: authorizationCancelPhase(Boolean(this.#epoch), this.#hasBinding) };
       try { original?.assertCurrent(); } catch { this.#state = next; return; }
       this.#setState(next);
     }
@@ -1279,10 +1284,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         cursor = result.cursor;
         failures = 0;
         if (this.#state.phase === 'reconnecting') {
-          this.#setState({ ...this.#state, phase: 'connected', errorCode: undefined });
+          this.#setPollState({ ...this.#state, phase: 'connected', errorCode: undefined });
         }
         if (result.messages.length > 0) {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'connected',
             lastInboundAt: now,
@@ -1296,7 +1301,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         const safe = asWechatIlinkError(error);
         if (safe.code === 'AUTH_REPLACED' || safe.code === 'AUTH_EXPIRED') {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'needs_reauth',
             errorCode: safe.code.toLowerCase(),
@@ -1304,14 +1309,14 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           return;
         }
         if (!safe.retryable) {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'error',
             errorCode: safe.code.toLowerCase(),
           });
           return;
         }
-        this.#setState({
+        this.#setPollState({
           ...this.#state,
           phase: 'reconnecting',
           errorCode: safe.code.toLowerCase(),
@@ -2175,6 +2180,16 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   #isGenerationCurrent(generation: number): boolean {
     return this.#deps.isAccountGenerationCurrent(generation);
+  }
+
+  #setPollState(state: Omit<WechatBotState, 'bound'>): void {
+    if (!this.#authorizationAbort) {
+      this.#deferredPollState = null;
+      this.#setState(state);
+      return;
+    }
+    this.#deferredPollState = { phase: state.phase, errorCode: state.errorCode };
+    this.#setState({ ...state, phase: this.#state.phase, errorCode: this.#state.errorCode });
   }
 
   #setState(state: Omit<WechatBotState, 'bound'>): void {

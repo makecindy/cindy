@@ -1530,6 +1530,11 @@ async function createProductionFactoryFixture(
     wechatQrCalls: 0,
     wechatPollStep: 0,
     wechatConfirmReady: false,
+    wechatExpireNext: false,
+    wechatFlakyToken: '',
+    wechatFlakyPolls: 0,
+    wechatFlakyRecoveries: 0,
+    wechatPollTokens: new Set<string>(),
     hostSocketConnects: 0,
     warnings: [] as string[],
   };
@@ -1724,6 +1729,10 @@ async function createProductionFactoryFixture(
         });
       }
       check?.();
+      if (state.wechatExpireNext) {
+        state.wechatExpireNext = false;
+        return Response.json({ status: 'expired' });
+      }
       return Response.json({
         status: 'confirmed',
         bot_token: `tok-prod-wx-${state.wechatQrCalls}`,
@@ -1742,6 +1751,14 @@ async function createProductionFactoryFixture(
       return Response.json({ ret: 0 });
     }
     if (parsed.origin === WECHAT_ILINK_ORIGIN && parsed.pathname === '/ilink/bot/getupdates') {
+      const bearer = new Headers(init?.headers).get('authorization') ?? '';
+      state.wechatPollTokens.add(bearer);
+      if (state.wechatFlakyToken && bearer === `Bearer ${state.wechatFlakyToken}`) {
+        state.wechatFlakyPolls += 1;
+        if (state.wechatFlakyPolls % 2 === 1) throw new TypeError('fetch failed');
+        state.wechatFlakyRecoveries += 1;
+        return Response.json({ ret: 0, get_updates_buf: `flaky-${state.wechatFlakyPolls}`, msgs: [] });
+      }
       await new Promise<void>((_resolve, reject) => {
         if (init?.signal?.aborted) { reject(init.signal.reason ?? new Error('aborted')); return; }
         init?.signal?.addEventListener('abort', () => reject(init?.signal?.reason ?? new Error('aborted')), { once: true });
@@ -2310,6 +2327,11 @@ async function createProductionFactoryFixture(
       wechatConfirmWaiter?.();
       wechatConfirmWaiter = undefined;
     },
+    expireWechatQr() {
+      state.wechatExpireNext = true;
+      wechatConfirmWaiter?.();
+      wechatConfirmWaiter = undefined;
+    },
     getDesktopCounters: () => ({
       personalStarted: desktopPersonalStartedCount,
       personalClosed: desktopPersonalClosedCount,
@@ -2461,6 +2483,40 @@ test('real production factories: attached Desktop drains local writers before Ho
   assert.equal(f.state.maxWechat, 1);
   assert.equal(f.state.maxPersonalWecom, 1);
   assert.equal(f.state.maxTeamWecom, 1);
+});
+
+test('real production factories: WeChat re-authorization through the Host refreshes the QR and activates while the old binding keeps reconnecting', async t => {
+  const f = await createProductionFactoryFixture(t, { withPublicKey: true });
+  const winA = f.createWindow('A');
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 2);
+  f.state.wechatFlakyToken = 'tok-prod-wx-2';
+  f.confirmWechat();
+  await waitUntil(() => f.state.regionalWechatLive === 1 && f.wechatAuthDelivery.size() === 0);
+  assert.equal(f.gate.phase(), 'remote');
+  await waitUntil(() => f.state.wechatFlakyRecoveries >= 2, 10_000);
+
+  f.state.wechatConfirmReady = false;
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 3);
+  const atQr = f.state.wechatFlakyRecoveries;
+  await waitUntil(() => f.state.wechatFlakyRecoveries >= atQr + 2, 10_000);
+  assert.equal(f.wechatAuthDelivery.size(), 1);
+  f.expireWechatQr();
+  await waitUntil(() => f.openedWechatUrls.length === 4);
+  assert.deepEqual(f.openedWechatUrls.slice(2), [
+    'https://ilinkai.weixin.qq.com/qr/prod-3',
+    'https://ilinkai.weixin.qq.com/qr/prod-4',
+  ]);
+  const atRefresh = f.state.wechatFlakyRecoveries;
+  await waitUntil(() => f.state.wechatFlakyRecoveries >= atRefresh + 2, 10_000);
+  f.confirmWechat();
+  await waitUntil(() => f.state.wechatPollTokens.has('Bearer tok-prod-wx-4') && f.wechatAuthDelivery.size() === 0);
+  const state = await winA.invoke<{ phase: string; bound: boolean }>('wechatBot:get-state', []);
+  assert.equal(state.phase, 'connected');
+  assert.equal(state.bound, true);
+  assert.equal(f.state.regionalWechatLive, 1);
+  assert.equal(f.state.maxWechat, 1);
 });
 
 test('real production factories: pure hold + auto-recovery, SSE disconnect fencing, and cross-owner switch succeed under slow fs', async t => {
