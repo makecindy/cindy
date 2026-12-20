@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { fstatSync, openSync } from 'node:fs';
+import { devNull } from 'node:os';
 import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -336,6 +338,34 @@ it('formats validated 32-bit X11 mask window IDs for the privacy helper and igno
     '--mask-windows',
     '41943041,41943050',
   ]);
+});
+
+it.each([false, true])('closes the macOS lock signal writer after spawn, failure=%s', async (fail) => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  const writeFd = openSync(devNull, 'w');
+  const watchLock = vi.fn(() => true);
+  const spawn = vi.fn(() => {
+    if (fail) throw new Error('spawn failure');
+    return f.runtime.spawn();
+  });
+  const starting = watchAwayGuardInput(vi.fn(), undefined, {
+    ...f.runtime,
+    openSignal: () => ({ writeFd, watchLock }),
+    spawn,
+  });
+  await Promise.resolve();
+  expect(spawn).toHaveBeenCalledWith('/helper', writeFd);
+  expect(() => fstatSync(writeFd)).toThrow(/EBADF/);
+  if (fail) {
+    await expect(starting).rejects.toThrow('spawn failure');
+  } else {
+    f.line('ready\n');
+    const monitor = await starting;
+    expect(monitor.watchLock).toBe(watchLock);
+    f.child.emit('close');
+  }
+  expect(isSystemLockShortcutHeld()).toBe(false);
 });
 
 it('releases the macOS system lock shortcut while the away guard helper is alive', async () => {

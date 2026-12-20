@@ -34,6 +34,47 @@ static NSWindow *OwnedWindow(void *bytes) {
   }
   return nil;
 }
+static napi_value BindAwayMask(napi_env env, napi_callback_info info) {
+  size_t argc = 1, length = 0;
+  napi_value handle, result;
+  void *data = nullptr, *bytes = nullptr;
+  bool isBuffer = false;
+  napi_get_cb_info(env, info, &argc, &handle, nullptr, &data);
+  bool armed = argc == 1 && napi_is_buffer(env, handle, &isBuffer) == napi_ok && isBuffer &&
+    napi_get_buffer_info(env, handle, &bytes, &length) == napi_ok && length == sizeof(void *) &&
+    WatchAwayMask(OwnedWindow(bytes), (__bridge CindyAwaySignal *)data, ^NSDictionary *{
+      return CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    });
+  napi_get_boolean(env, armed, &result);
+  return result;
+}
+
+static void FinalizeAwaySignal(napi_env, void *data, void *) {
+  (void)CFBridgingRelease(data);
+}
+
+static napi_value OpenAwaySignal(napi_env env, napi_callback_info) {
+  napi_value result, bind, descriptor, unavailable;
+  napi_get_null(env, &unavailable);
+  CindyAwaySignal *signal = [CindyAwaySignal new];
+  void *ref = (__bridge_retained void *)signal;
+  if (napi_create_function(env, "watchLock", NAPI_AUTO_LENGTH, BindAwayMask, ref, &bind) != napi_ok ||
+      napi_add_finalizer(env, bind, ref, FinalizeAwaySignal, nullptr, nullptr) != napi_ok) {
+    FinalizeAwaySignal(env, ref, nullptr);
+    return unavailable;
+  }
+  int writer = [signal openWriter];
+  if (writer < 0) return unavailable;
+  if (napi_create_object(env, &result) != napi_ok ||
+      napi_create_int32(env, writer, &descriptor) != napi_ok ||
+      napi_set_named_property(env, result, "writeFd", descriptor) != napi_ok ||
+      napi_set_named_property(env, result, "watchLock", bind) != napi_ok) {
+    close(writer);
+    return unavailable;
+  }
+  return result;
+}
+
 static NSColor *CornerMaskBackground() {
   // AppKit disables the WindowServer corner mask for a completely clear
   // background. Keep its native mask (including resize/fullscreen geometry)
@@ -332,15 +373,14 @@ static napi_value InspectFullscreen(napi_env env, napi_callback_info info) {
 // drops to popUpMenu + 1 so the system Touch ID / password sheet shows above
 // the cover while the Dock and menu bar stay covered.
 static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
-  size_t argc = 3, length = 0;
-  napi_value args[3], result;
+  size_t argc = 2, length = 0;
+  napi_value args[2], result;
   void *bytes = nullptr;
-  bool isBuffer = false, lowered = false, away = false;
+  bool isBuffer = false, lowered = false;
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc < 2 || napi_is_buffer(env, args[0], &isBuffer) != napi_ok || !isBuffer ||
+  if (argc != 2 || napi_is_buffer(env, args[0], &isBuffer) != napi_ok || !isBuffer ||
       napi_get_buffer_info(env, args[0], &bytes, &length) != napi_ok || length != sizeof(void *) ||
-      napi_get_value_bool(env, args[1], &lowered) != napi_ok ||
-      (argc == 3 && napi_get_value_bool(env, args[2], &away) != napi_ok)) {
+      napi_get_value_bool(env, args[1], &lowered) != napi_ok) {
     napi_throw_type_error(env, nullptr, "Invalid privacy mask handle or lowered flag");
     return nullptr;
   }
@@ -362,9 +402,7 @@ static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
       window.level = lowered
         ? (NSInteger)CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) + 1
         : (NSInteger)CGShieldingWindowLevel();
-      applied = !away || WatchAwayMask(window, ^NSDictionary *{
-        return CFBridgingRelease(CGSessionCopyCurrentDictionary());
-      });
+      applied = true;
     }
   }
   napi_get_boolean(env, applied, &result);
@@ -474,6 +512,7 @@ NAPI_MODULE_INIT() {
     {"apply", nullptr, Apply, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setSidebar", nullptr, SetSidebar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"inspectFullscreen", nullptr, InspectFullscreen, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"openAwaySignal", nullptr, OpenAwaySignal, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"configurePrivacyMask", nullptr, ConfigurePrivacyMask, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);

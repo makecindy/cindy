@@ -3,6 +3,8 @@
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 
 static bool OwnSessionLocked(NSDictionary *session) {
   NSNumber *uid = session[(__bridge NSString *)kCGSessionUserIDKey];
@@ -11,6 +13,51 @@ static bool OwnSessionLocked(NSDictionary *session) {
     [session[(__bridge NSString *)kCGSessionLoginDoneKey] boolValue] &&
     [session[@"CGSSessionScreenIsLocked"] boolValue];
 }
+
+@interface CindyAwaySignal : NSObject
+- (int)openWriter;
+- (bool)lockedWithFallback:(NSDictionary *(^)())session;
+@end
+
+@implementation CindyAwaySignal {
+  int reader;
+  bool confirmed;
+}
+- (instancetype)init {
+  if ((self = [super init])) reader = -1;
+  return self;
+}
+- (int)openWriter {
+  int pair[2];
+  if (reader >= 0 || pipe(pair) != 0) return -1;
+  if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0 ||
+      fcntl(pair[0], F_SETFL, O_NONBLOCK) < 0) {
+    close(pair[0]);
+    close(pair[1]);
+    return -1;
+  }
+  reader = pair[0];
+  return pair[1];
+}
+- (bool)lockedWithFallback:(NSDictionary *(^)())session {
+  @synchronized (self) {
+    if (confirmed) return true;
+    if (reader >= 0) {
+      uint8_t byte = 0;
+      ssize_t count = read(reader, &byte, 1);
+      if (count < 0 && (errno == EAGAIN || errno == EINTR)) return false;
+      close(reader);
+      reader = -1;
+      confirmed = count == 1 && byte == 1;
+    }
+    if (!confirmed) confirmed = OwnSessionLocked(session());
+    return confirmed;
+  }
+}
+- (void)dealloc {
+  if (reader >= 0) close(reader);
+}
+@end
 
 @interface CindyAwayMask : NSObject
 @property(nonatomic, strong) dispatch_source_t timer;
@@ -29,7 +76,7 @@ static bool OwnSessionLocked(NSDictionary *session) {
 - (void)dealloc { [self stop]; }
 @end
 
-static bool WatchAwayMask(NSWindow *window, NSDictionary *(^session)()) {
+static bool WatchAwayMask(NSWindow *window, CindyAwaySignal *signal, NSDictionary *(^session)()) {
   static char key;
   using ConnectionID = uint32_t (*)();
   using OrderWindow = int32_t (*)(uint32_t, uint32_t, int32_t, uint32_t);
@@ -38,10 +85,11 @@ static bool WatchAwayMask(NSWindow *window, NSDictionary *(^session)()) {
   static auto connection = library ? (ConnectionID)dlsym(library, "CGSMainConnectionID") : nullptr;
   static auto order = library ? (OrderWindow)dlsym(library, "CGSOrderWindow") : nullptr;
   if (!window || !connection || !order || window.windowNumber <= 0) return false;
-  if (objc_getAssociatedObject(window, &key)) return true;
+  CindyAwayMask *previous = objc_getAssociatedObject(window, &key);
   const uint32_t cid = connection();
   const uint32_t wid = (uint32_t)window.windowNumber;
   if (!cid) return false;
+  [previous stop];
   CindyAwayMask *watch = [CindyAwayMask new];
   __weak CindyAwayMask *weak = watch;
   watch.close = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
@@ -54,7 +102,7 @@ static bool WatchAwayMask(NSWindow *window, NSDictionary *(^session)()) {
     @autoreleasepool {
       CindyAwayMask *current = weak;
       if (!current) return;
-      if (!confirmed && !OwnSessionLocked(session())) return;
+      if (!confirmed && ![signal lockedWithFallback:session]) return;
       @synchronized (current) {
         if (!current.timer) return;
         if (!confirmed) {

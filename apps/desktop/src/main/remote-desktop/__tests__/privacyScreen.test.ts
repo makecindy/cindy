@@ -158,6 +158,7 @@ import {
 } from '../../../shared/awayGuard';
 import {
   coverRemoteDesktopExit,
+  isAwayCoverUp,
   registerAwayGuardIpc,
   setLinuxPrivacyAvailable,
   startAwayGuard,
@@ -254,22 +255,28 @@ it.each(['hidden', 'lowered', 'bounds', 'replaced'] as const)(
 
 it('arms independent lock cleanup for each macOS away mask including added displays only', async () => {
   usePlatform('darwin');
-  configureMacMask.mockClear();
-  const monitor = { confirm: vi.fn(), resume: vi.fn(), stop: vi.fn(async () => {}) };
-  const masks = new PrivacyScreen(vi.fn(), vi.fn(), async () => async () => {},
-    async () => monitor, { nonActivating: true });
-  const remote = fixture();
+  const watchLock = vi.fn(() => true);
+  const monitor = { confirm: vi.fn(), resume: vi.fn(), stop: vi.fn(async () => {}), watchLock };
+  const watch = async () => monitor;
+  const masks = new PrivacyScreen(vi.fn(), vi.fn(), async () => async () => {}, watch, { nonActivating: true });
+  const remote = new PrivacyScreen(vi.fn(), vi.fn(), async () => async () => {}, watch);
   try {
     await masks.set(true, () => true);
     state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
     await masks.extend();
-    for (const win of state.windows) expect(configureMacMask).toHaveBeenCalledWith(win, false, true);
     expect(state.windows).toHaveLength(2);
-    configureMacMask.mockClear();
-    await remote.masks.set(true, () => true);
-    expect(configureMacMask).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
+    expect(watchLock).toHaveBeenCalledTimes(2);
+    for (const win of state.windows) expect(watchLock).toHaveBeenCalledWith(win.getNativeWindowHandle());
+    await masks.releaseInput();
+    watchLock.mockClear();
+    await masks.rearmInput();
+    expect(watchLock).toHaveBeenCalledTimes(2);
+    for (const win of state.windows) expect(watchLock).toHaveBeenCalledWith(win.getNativeWindowHandle());
+    watchLock.mockClear();
+    await remote.set(true, () => true);
+    expect(watchLock).not.toHaveBeenCalled();
   } finally {
-    remote.masks.stop();
+    remote.stop();
     masks.stop();
   }
 });
@@ -1091,6 +1098,41 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
 
     enabled = true;
+    await coverRemoteDesktopExit();
+    const previousCover = state.windows.at(-1);
+    const previousHelper = away.ended;
+    previousHelper(true);
+    await settle();
+    await coverRemoteDesktopExit();
+    const replacement = state.windows.at(-1);
+    expect.soft(replacement.id).not.toBe(previousCover.id);
+    expect.soft(away.ended).not.toBe(previousHelper);
+    previousHelper(true);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect.soft(replacement.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+
+    await coverRemoteDesktopExit();
+    let finishOldLock!: () => void;
+    away.lock.mockImplementationOnce(() => new Promise<void>(resolve => { finishOldLock = resolve; }));
+    away.ended(false, 'timeout');
+    await settle();
+    expect(finishOldLock).toBeDefined();
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await coverRemoteDesktopExit();
+    const afterUnlock = state.windows.at(-1);
+    expect(isAwayCoverUp()).toBe(true);
+    finishOldLock();
+    await settle();
+    expect.soft(isAwayCoverUp()).toBe(true);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+    expect.soft(afterUnlock.destroyed).toBe(true);
+
     await coverRemoteDesktopExit();
     const covered = state.windows.at(-1);
     expect(covered.destroyed).toBe(false);

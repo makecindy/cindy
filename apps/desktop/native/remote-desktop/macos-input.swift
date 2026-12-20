@@ -1570,6 +1570,7 @@ func systemLockScreen() -> (@convention(c) () -> Int32)? {
     let symbol = dlsym(handle, "SACLockScreenImmediate") else { return nil }
   return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)
 }
+let lockShortcutGate = NSLock()
 func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
   func awaitLock(_ seconds: TimeInterval) -> SessionLockFailure? {
     let deadline = Date().addingTimeInterval(seconds)
@@ -1590,8 +1591,10 @@ func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
     if failure != .timeout { return failure }
   }
   guard AXIsProcessTrusted() else { return system == nil ? .permission : .timeout }
-  key(59, true); key(55, true); key(12, true)
-  key(12, false); key(55, false); key(59, false)
+  lockShortcutGate.withLock {
+    key(59, true); key(55, true); key(12, true)
+    key(12, false); key(55, false); key(59, false)
+  }
   return awaitLock(3)
 }
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
@@ -1866,8 +1869,14 @@ final class AwayGuard {
     self.callerAlive = callerAlive
   }
   func releaseUnderLock() -> Never {
-    if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
-    print("locked"); fflush(stdout); exit(0)
+    lockShortcutGate.withLock {
+      if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+      if CommandLine.arguments.last == "--lock-signal" {
+        var confirmed: UInt8 = 1
+        while write(3, &confirmed, 1) < 0 && errno == EINTR {}
+      }
+      print("locked"); fflush(stdout); exit(0)
+    }
   }
   func finish(lock: Bool, reason: String) {
     if ended { return }
@@ -1896,7 +1905,8 @@ final class AwayGuard {
     }
   }
 }
-if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
+if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] ||
+  CommandLine.arguments == [CommandLine.arguments[0], "--away-guard", "--lock-signal"] {
   let away = AwayGuard(
     lockSession: { lockOwnedSession(requireCaller: false) },
     callerAlive: { inputCaller.code() != nil }

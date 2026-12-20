@@ -1,6 +1,5 @@
 #import "away-mask.h"
 #include <cassert>
-#include <atomic>
 
 static NSPanel *MakePanel(CGFloat x) {
   NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(x, 3, 12, 12)
@@ -37,36 +36,49 @@ int main() {
       assert(!OwnSessionLocked(invalid));
     }
     puts("PASS only a locked, logged-in session on the current user's console qualifies");
+    NSDictionary *(^unlocked)() = ^NSDictionary *{ return nil; };
+    CindyAwaySignal *failed = [CindyAwaySignal new];
+    int pipe = [failed openWriter];
+    assert(pipe >= 0);
+    close(pipe);
+    assert(![failed lockedWithFallback:unlocked]);
+    assert([failed lockedWithFallback:^NSDictionary *{ return locked; }]);
+    CindyAwaySignal *invalid = [CindyAwaySignal new];
+    pipe = [invalid openWriter];
+    uint8_t unverified = 0;
+    assert(write(pipe, &unverified, 1) == 1);
+    close(pipe);
+    assert(![invalid lockedWithFallback:unlocked]);
+    puts("PASS helper exit or invalid signal alone never counts as a lock");
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     NSPanel *first = MakePanel(3), *second = MakePanel(18), *control = MakePanel(33);
-    NSPanel *cancelled = MakePanel(48);
+    NSPanel *cancelled = MakePanel(48), *rebound = MakePanel(63);
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
-    assert(OnScreen(first) && OnScreen(second) && OnScreen(control));
-    auto observed = dispatch_semaphore_create(0);
-    static std::atomic_bool confirmed(false);
-    NSDictionary *(^session)() = ^NSDictionary *{
-      if (!confirmed.load()) return nil;
-      dispatch_semaphore_signal(observed);
-      return locked;
-    };
-    assert(WatchAwayMask(first, session));
-    assert(WatchAwayMask(second, session));
-    assert(WatchAwayMask(cancelled, ^NSDictionary *{ abort(); }));
+    assert(OnScreen(first) && OnScreen(second) && OnScreen(control) && OnScreen(rebound));
+    CindyAwaySignal *signal = [CindyAwaySignal new];
+    int writer = [signal openWriter];
+    assert(writer >= 0);
+    assert(WatchAwayMask(first, signal, unlocked));
+    assert(WatchAwayMask(second, signal, unlocked));
+    assert(WatchAwayMask(rebound, signal, unlocked));
+    assert(WatchAwayMask(cancelled, [CindyAwaySignal new], ^NSDictionary *{ abort(); }));
     [cancelled close];
     usleep(850000);
     assert(OnScreen(first) && OnScreen(second));
     puts("PASS no lock confirmation keeps both covers up, closed cover cancels observation");
-    confirmed.store(true);
-    for (int i = 0; i < 2; i++)
-      assert(!dispatch_semaphore_wait(observed, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)));
-    confirmed.store(false);
-    assert(OnScreen(first) && OnScreen(second));
+    uint8_t verified = 1;
+    assert(write(writer, &verified, 1) == 1);
+    close(writer);
+    usleep(850000);
+    assert(OnScreen(first) && OnScreen(second) && OnScreen(rebound));
+    assert(WatchAwayMask(rebound, [CindyAwaySignal new], unlocked));
     for (int i = 0; i < 40 && (OnScreen(first) || OnScreen(second)); i++) usleep(100000);
-    assert(!OnScreen(first) && !OnScreen(second) && OnScreen(control));
-    puts("PASS stalled main thread and immediate unlock release both stale covers only");
+    assert(!OnScreen(first) && !OnScreen(second) && OnScreen(control) && OnScreen(rebound));
+    puts("PASS short lock while main is blocked clears both old covers only, preserves rebound cover");
     [first close];
     [second close];
     [control close];
+    [rebound close];
   }
 }

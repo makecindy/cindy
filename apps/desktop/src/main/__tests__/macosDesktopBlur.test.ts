@@ -198,28 +198,27 @@ describe('Mac desktop blur application', () => {
       configurePrivacyMask: vi.fn(() => true),
     };
 
-    expect(configureMacPrivacyMask(win, false, false, () => native, 'darwin')).toBe(true);
-    expect(native.configurePrivacyMask).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), false, false);
-    expect(configureMacPrivacyMask(win, true, true, () => native, 'darwin')).toBe(true);
-    expect(native.configurePrivacyMask).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), true, true);
-    expect(configureMacPrivacyMask(win, false, false, () => native, 'win32')).toBe(false);
+    expect(configureMacPrivacyMask(win, false, () => native, 'darwin')).toBe(true);
+    expect(native.configurePrivacyMask).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), false);
+    expect(configureMacPrivacyMask(win, true, () => native, 'darwin')).toBe(true);
+    expect(native.configurePrivacyMask).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), true);
+    expect(configureMacPrivacyMask(win, false, () => native, 'win32')).toBe(false);
     expect(
       configureMacPrivacyMask(
         win,
-        false,
         false,
         () => ({ apply: vi.fn(() => true), setSidebar: vi.fn(() => true) }),
         'darwin',
       ),
     ).toBe(false);
-    expect(configureMacPrivacyMask(win, false, false, () => null, 'darwin')).toBe(false);
+    expect(configureMacPrivacyMask(win, false, () => null, 'darwin')).toBe(false);
 
     native.configurePrivacyMask.mockImplementationOnce(() => {
       throw new Error('native boom');
     });
-    expect(configureMacPrivacyMask(win, false, false, () => native, 'darwin')).toBe(false);
+    expect(configureMacPrivacyMask(win, false, () => native, 'darwin')).toBe(false);
 
     first.isDestroyed.mockReturnValue(true);
-    expect(configureMacPrivacyMask(win, false, false, () => native, 'darwin')).toBe(false);
+    expect(configureMacPrivacyMask(win, false, () => native, 'darwin')).toBe(false);
   });
 });
