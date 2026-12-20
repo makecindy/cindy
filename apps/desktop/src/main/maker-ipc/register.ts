@@ -1666,6 +1666,7 @@ import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { resolveSessionUsageReset } from './sessionUsageReset.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import {
   readAccountUsageLimit,
   readRemoteAccountUsageLimit,
@@ -2335,6 +2336,7 @@ async function resolveSessionUsageResetAt(
     now: () => Date.now(),
     scopeKey: activeOwnerScopeKey,
     localFamilyOf: subscriptionFamilyOf,
+    readLocalPlanLimit: route => readZhipuLimitAfterError(route.sessionId, route.agentKind, route.providerId, route.modelId),
     readRemoteProviders: (deviceId) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteLimit: async (route, family) => {
       const scope = activeOwnerScopeKey();
