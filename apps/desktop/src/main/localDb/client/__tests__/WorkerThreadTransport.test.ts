@@ -136,7 +136,7 @@ describe('WorkerThreadTransport', () => {
         drizzleDir,
         betterSqliteModulePath: require.resolve('better-sqlite3'),
       });
-      const rows = await transport.send('worktreeReferences');
+      const rows = await transport.send('worktreeReferences') as Array<{ id: string }>;
       expect(rows).toHaveLength(1);
       expect(rows[0]).toEqual({
         id: 'peer-task', status: 'archived', source: 'desktop',
