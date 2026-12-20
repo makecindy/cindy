@@ -227,6 +227,27 @@ describe('useFileTree refresh scheduling', () => {
     tree.unmount();
   });
 
+  it.each(['rejected', 'ready'])('reuses text across visible file switches only with a confirmed watch (%s)', async (startup) => {
+    const workdir = '/visible-switch-' + startup;
+    if (startup === 'rejected') mocks.startWatchFor.mockRejectedValueOnce(new Error('ENOSPC'));
+    mocks.listDir.mockResolvedValue([]);
+    let version = 'old';
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const view = renderHook(({ file }) => {
+      useFileTree({ workdir });
+      return useFileContent(workdir, file);
+    }, { initialProps: { file: 'a.txt' } });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: 'old' }));
+    await act(async () => { view.rerender({ file: 'b.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'b.txt', content: 'old' });
+    if (startup === 'rejected') version = 'new';
+    await act(async () => { view.rerender({ file: 'a.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: version });
+    expect(mocks.readFile).toHaveBeenCalledTimes(startup === 'rejected' ? 3 : 2);
+    view.unmount();
+  });
+
   it('ignores a late watch acknowledgement after a failed remount and isolates other devices', async () => {
     const workdir = '/watch-remount';
     const previous = deferred<undefined>();
