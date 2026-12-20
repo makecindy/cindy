@@ -22,6 +22,7 @@ export const providerCustomFamily = {
     return providerCustomIpcBindings(
       { ...(ports as HostProviderCustomAssemblyPorts), assertWritable: () => ctx.assertWritable() },
       ports?.providerSettingsQueues ?? createProviderSettingsQueues(),
+      (caller, receipt, id, agent) => ctx.providerDocument(caller).diagnostics.consumeListingReceipt(caller, receipt, id, agent),
     );
   },
   replyChannels: [

@@ -557,8 +557,9 @@ export function PluginScheduleDraft({
           scope: JSON.stringify([owner.accountKey, deviceId]),
           agents: ["claude-code", "codex", "pi"],
           ...(scheduleModelGroupOptions ? { modelGroups: scheduleModelGroupOptions } : {}),
-          loadCapabilities: (kind) => loadMobileAgentCapabilities({
+          loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
             deviceId,
+            isCurrent: isOpen,
             agentKind: kind,
             openLink: link.openLink,
             getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),

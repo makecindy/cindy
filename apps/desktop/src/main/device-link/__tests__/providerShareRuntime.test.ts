@@ -1264,6 +1264,20 @@ describe('provider share approval follows the computer that generated the link',
 });
 
 describe('provider share guest routing', () => {
+  it('rechecks a missing share on explicit catalog retry without refreshing ordinary lookups', async () => {
+    state.received = [];
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockClear();
+    state.received = [received('active')];
+    await expect(resolveRemoteAgentTargetWhenReady('share:share-1')).rejects.toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
+    expect(list).not.toHaveBeenCalled();
+    const retry = () => resolveRemoteAgentTargetWhenReady('share:share-1', { retryDirectory: true });
+    const target = providerShareHostPeer('share-1', 'owner-mac');
+    await expect(Promise.all([retry(), retry()])).resolves.toEqual([target, target]);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers an unavailable share on an explicit catalog retry and joins concurrent retries', async () => {
     state.received = [received('active')];
     const list = vi.spyOn(providerShareApi, 'listReceived');
@@ -2406,6 +2420,264 @@ it('does not postpone Host failure retry backoff during repeated markProviderSha
 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('exposes remaining grace deadline via ProviderShareListContinuity.nextExpiryMs with exclusion support', () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const continuity = new ProviderShareListContinuity(vi.fn());
+  try {
+    expect(continuity.nextExpiryMs()).toBeUndefined();
+    const wall = Date.now(), mono = performance.now();
+    continuity.update(
+      Object.assign([], {
+        shareBudgets: [
+          { shareId: 'share-short', remainingMs: 25_000 },
+          { shareId: 'share-long', remainingMs: 120_000 },
+        ],
+      }),
+      wall,
+      mono,
+    );
+    expect(continuity.nextExpiryMs()).toBe(25_000);
+    expect(continuity.nextExpiryMs(new Set(['share-short']))).toBe(120_000);
+    vi.advanceTimersByTime(10_000);
+    expect(continuity.nextExpiryMs()).toBe(15_000);
+    expect(continuity.nextExpiryMs(new Set(['share-short']))).toBe(110_000);
+    vi.advanceTimersByTime(15_000);
+    expect(continuity.nextExpiryMs()).toBe(95_000);
+    expect(continuity.nextExpiryMs(new Set(['share-long']))).toBeUndefined();
+  } finally {
+    continuity.stop();
+    vi.useRealTimers();
+  }
+});
+
+it('proactively refreshes retained Host shares before 120s grace expires even when listing retryAfterMs is 60s', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  let phase: 'healthy' | 'retained' | 'recovered' = 'healthy';
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => {
+    if (phase === 'retained') {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      return Object.assign([row], {
+        authorityIncomplete: true as const,
+        retainedShareIds: [row.shareId],
+        shareBudgets: [{ shareId: row.shareId, remainingMs: 59_000 }],
+        retryAfterMs: 60_000,
+        authoritySource: () => 'fixture',
+      });
+    }
+    return Object.assign([row], {
+      shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+      authoritySource: () => 'fixture',
+    });
+  });
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    phase = 'retained';
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ev.revoked).not.toHaveBeenCalled();
+
+    phase = 'recovered';
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(ev.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    expect(ownedProviderShareGuestDenial(guest('m1'))).toBeNull();
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('clamps Host transient failure backoff before 120s grace expires so a recovering authority does not revoke active guests', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  let offline = false;
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => {
+    if (offline) throw new Error('offline');
+    return Object.assign([row], {
+      shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+      authoritySource: () => 'fixture',
+    });
+  });
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    offline = true;
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(ev.revoked).not.toHaveBeenCalled();
+
+    offline = false;
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(ev.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    expect(ownedProviderShareGuestDenial(guest('m1'))).toBeNull();
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('revokes fail-closed after full 120s grace during prolonged outage with bounded retry cadence', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  let offline = false;
+  const callTimes: number[] = [];
+  const startWall = Date.now();
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => {
+    callTimes.push(Date.now() - startWall);
+    if (offline) throw new Error('offline');
+    return Object.assign([row], {
+      shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+      authoritySource: () => 'fixture',
+    });
+  });
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    callTimes.length = 0;
+    ev.revoked.mockClear();
+
+    offline = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(ev.revoked).toHaveBeenCalledExactlyOnceWith({ shareId: row.shareId, memberId: 'm1' }, false);
+    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(callTimes.length).toBeLessThanOrEqual(8);
+    for (let i = 1; i < callTimes.length; i += 1) {
+      expect(callTimes[i]! - callTimes[i - 1]!).toBeGreaterThanOrEqual(5_000);
+    }
+
+    const callsAtExpiry = callTimes.length;
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(callTimes.length - callsAtExpiry).toBe(3);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps healthy idle Host polling at 60s with zero extra polls, honours explicit revocation, and stops timers on stop', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  let currentRow = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([currentRow], {
+    shareBudgets: [{ shareId: currentRow.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(ev.revoked).not.toHaveBeenCalled();
+
+    currentRow = share([member('m1', 'paused')]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ev.revoked).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-1', memberId: 'm1' }, false);
+    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+
+    stopProviderShareHost();
+    list.mockClear();
+    ev.revoked.mockClear();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(list).not.toHaveBeenCalled();
+    expect(ev.revoked).not.toHaveBeenCalled();
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('ignores already-unavailable shares when clamping Host grace refresh delay', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const healthy = share([member('m1')]);
+  const unavailableRow = { ...share([member('m2')]), shareId: 'share-unavailable' };
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([healthy, unavailableRow], {
+    authorityIncomplete: true as const,
+    unavailableShareIds: [unavailableRow.shareId],
+    shareBudgets: [
+      { shareId: healthy.shareId, remainingMs: 120_000 },
+      { shareId: unavailableRow.shareId, remainingMs: 10_000 },
+    ],
+    authoritySource: (id: string) => id,
+  }));
+  try {
+    startProviderShareHost(events());
+    await refreshProviderShareHost('start');
+    list.mockClear();
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('pulls a pending slow Host poll earlier when an authority observation narrows remaining grace', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    publishProviderShareAuthorityObservation({
+      received: false,
+      incomplete: false,
+      shareIds: new Set(),
+      isCurrent: () => true,
+      owned: {
+        sourceKey: 'fixture',
+        previousShareIds: new Set([row.shareId]),
+        shares: [row],
+        confirmedAt: { wall: Date.now() - 85_000, mono: performance.now() - 85_000 },
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ev.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
   } finally {
     stopProviderShareHost();
     list.mockRestore();

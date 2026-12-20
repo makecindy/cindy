@@ -1089,6 +1089,28 @@ describe('pending_send 渲染接线', () => {
     expect(isPendingSendItemSelected(item, expanded.pendingSendSelectedClientId)).toBe(true);
   });
 
+  it('carries a paused flag and the pause or resume action onto queued bubbles only', () => {
+    const actions = {
+      moveUp: { disabled: true, disabledReason: null, targetIndex: null },
+      moveDown: { disabled: true, disabledReason: null, targetIndex: null },
+      remove: { disabled: false, disabledReason: null },
+      edit: { disabled: false, disabledReason: null },
+      steer: { disabled: true, disabledReason: 'paused' },
+    };
+    const holdAction = { kind: 'release' as const, disabled: false, disabledReason: null };
+    const [paused, plain] = build({
+      queue: [{ ...queued('paused'), held: true as const }, queued('plain')],
+      presentationByClientId: new Map([
+        ['paused', { actions, hint: null, holdAction }],
+        ['plain', { actions, hint: null, holdAction: null }],
+      ]),
+    });
+
+    expect(paused).toMatchObject({ held: true, holdAction });
+    expect(plain).not.toHaveProperty('held');
+    expect(plain).not.toHaveProperty('holdAction');
+  });
+
 
 });
 

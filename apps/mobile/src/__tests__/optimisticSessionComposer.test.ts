@@ -18,7 +18,10 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
     expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
-    expect(remove).toContain("await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain("const cancellation = { cancelRequested: true, state: 'confirming' } as const");
+    expect(remove).toContain('await mobileDurableOutbox.update(latest, cancellation)');
+    expect(remove).toContain("error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()");
+    expect(remove).toContain('await mobileDurableOutbox.update(current, cancellation)');
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -26,7 +29,8 @@ describe('mobile optimistic composer while session is not ready', () => {
     const send = source.slice(source.indexOf('  async function send(options:'));
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
-    expect(source).toContain('reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([');
+    const recovery = source.match(/void reconcileMobileOutboxDrafts[^\n]*/)?.[0];
+    expect(recovery).toBe("void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([");
   });
 
   it('keeps the composer out of the read-only slot while gating remote controls separately', () => {

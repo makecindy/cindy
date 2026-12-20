@@ -2,7 +2,7 @@ import { confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation, McpAppWin
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { MCP_APP_VIEW_PACKAGE_MAX_BYTES } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
 import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
 import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
@@ -14,6 +14,12 @@ import { RemoteViewPackageCache } from './remoteViewPackage.js';
 import { assetPrefix, createPageAssets } from './pluginAssets.js';
 
 const id = z.string().min(1).max(256);
+const fileBlockSchema = z.object({
+  offset: z.number().int().nonnegative(),
+  size: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES),
+  mimeType: z.string().max(128),
+  data: z.string().max(Math.ceil(MCP_APP_FILE_BLOCK_BYTES / 3) * 4),
+});
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const documentSchema = z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
@@ -29,6 +35,7 @@ const documentSchema = z.object({
   viewPackage: z.object({ format: z.literal('tar+gzip'), ticket: id, entry: id,
     size: z.number().int().min(1).max(MCP_APP_VIEW_PACKAGE_MAX_BYTES), sha256: digest, installSha256: digest }).strict().optional(),
   readyWhen: z.literal('document-load').optional().catch(undefined),
+  files: z.literal(1).optional().catch(undefined),
   policy: z.object({
     connectDomains: z.array(z.string()).optional(), resourceDomains: z.array(z.string()).optional(),
     frameDomains: z.array(z.string()).optional(), baseUriDomains: z.array(z.string()).optional(),
@@ -60,6 +67,7 @@ interface Opening {
 interface RemoteView extends Opening {
   localId: string; remoteId: string; links: Map<string, string>; linkEpoch: number; closing?: Promise<void>;
   stopPackageWatch?: () => void;
+  files?: true;
 }
 
 export class RemoteMcpAppViews {
@@ -80,7 +88,7 @@ export class RemoteMcpAppViews {
       assertCurrent();
     };
     preSend();
-    if (input.op === 'open' || input.op === 'open-session' || input.op === 'poll')
+    if (input.op === 'open' || input.op === 'open-session' || input.op === 'poll' || input.op === 'file-read')
       return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, { noResultCache: true });
     return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, options);
   }
@@ -186,7 +194,8 @@ export class RemoteMcpAppViews {
       const context = { ...input.context, [MCP_APP_CINDY_LINKS]: this.deps.cindyLinks && !isSharedTaskPeer(deviceId) ? true : undefined };
       const { viewPackage: _offer, ...openInput } = input;
       const document = await this.sdkCache.open(owner, deviceId, { ...openInput, context, openId: entry.remoteOpenId,
-        ...(usePackage ? { viewPackage: 1 } : {}) }, async request => {
+        ...(usePackage ? { viewPackage: 1 } : {}),
+        ...(openInput.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: 1 } : {}) }, async request => {
         const opening = request.op === 'open' || request.op === 'open-session';
         const raw = await this.call(entry, request, opening ? assertCurrent : undefined);
         if (!opening) {
@@ -204,7 +213,8 @@ export class RemoteMcpAppViews {
       });
       assertCurrent();
       remoteId = document.viewId;
-      const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0 };
+      const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0,
+        ...(document.files === 1 && openInput.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: true as const } : {}) };
       const readyWhen = input.op === 'open-session' ? document.readyWhen : undefined;
       const descriptor = document.viewPackage;
       if (descriptor) {
@@ -231,7 +241,7 @@ export class RemoteMcpAppViews {
           () => this.dispose(view), input.context, assets, display);
       } else {
         view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw, assertDisplayCurrent) => this.frame(view, raw, assertDisplayCurrent),
-          () => this.dispose(view), input.context, undefined, display);
+          () => this.dispose(view), input.context, undefined, display, view.files);
       }
       this.views.set(view.localId, view);
       mounted = view;
@@ -303,7 +313,71 @@ export class RemoteMcpAppViews {
       }
     }
     if (input.op === 'link-result') view.links.delete(input.linkId);
+    if (input.op === 'poll' && view.files)
+      return rewriteMcpAppFileUrls(result, (_url, token) => mcpAppFileUrlPrefix(view.localId) + token, view.remoteId);
     return result;
+  }
+
+  hasFiles(localId: string): boolean {
+    return this.views.get(localId)?.files === true;
+  }
+
+  async readFile(localId: string, token: string, request: Request): Promise<Response> {
+    const view = this.views.get(localId);
+    if (!view?.files || view.closing || !['GET', 'HEAD'].includes(request.method) || !/^[0-9a-f-]{36}$/.test(token))
+      return new Response(null, { status: 404 });
+    let known: { size: number; mimeType: string } | undefined;
+    const read = async (offset: number) => {
+      const block = fileBlockSchema.parse(await this.forward(view, { op: 'file-read', token, offset }));
+      const bytes = Buffer.from(block.data, 'base64');
+      const mimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(block.mimeType) ? block.mimeType : 'application/octet-stream';
+      if (block.offset !== offset || offset >= Math.max(block.size, 1) ||
+          bytes.length !== Math.min(MCP_APP_FILE_BLOCK_BYTES, block.size - offset) ||
+          (known && (known.size !== block.size || known.mimeType !== mimeType)))
+        throw new Error('MCP_APP_INVALID_FILE_BLOCK');
+      known = { size: block.size, mimeType };
+      return bytes;
+    };
+    try {
+      const range = parseByteRange(request.headers.get('range'));
+      if (range === null) return new Response(null, { status: 416 });
+      const blockOf = (position: number) => Math.floor(position / MCP_APP_FILE_BLOCK_BYTES) * MCP_APP_FILE_BLOCK_BYTES;
+      const probeOffset = range && 'start' in range ? blockOf(range.start) : 0;
+      const probe = await read(probeOffset).catch(async (error: unknown) => {
+        if (probeOffset === 0) throw error;
+        await read(0);
+        if (known!.size > probeOffset) throw error;
+        return undefined;
+      });
+      const { size, mimeType } = known!;
+      const start = !range ? 0 : 'start' in range ? range.start : Math.max(0, size - range.suffix);
+      const end = Math.min(size - 1, range && 'end' in range && range.end !== undefined ? range.end : size - 1);
+      if (range && (start >= size || end < start))
+        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+      const headers: Record<string, string> = {
+        'Content-Type': mimeType, 'Accept-Ranges': 'bytes', 'Content-Length': String(size ? end - start + 1 : 0),
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+      };
+      if (request.method === 'HEAD' || size === 0) return new Response(null, { status: range ? 206 : 200, headers });
+      let next = blockOf(start);
+      let pending: Buffer | undefined = next === probeOffset ? probe : undefined;
+      const body = new ReadableStream<Uint8Array>({
+        pull: async controller => {
+          if (next > end) { controller.close(); return; }
+          const bytes = pending ?? await read(next);
+          pending = undefined;
+          const from = Math.max(start, next) - next;
+          const to = Math.min(end + 1, next + bytes.length) - next;
+          controller.enqueue(bytes.subarray(from, to));
+          next += MCP_APP_FILE_BLOCK_BYTES;
+          if (next > end) controller.close();
+        },
+      });
+      return new Response(body, { status: range ? 206 : 200, headers });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
   }
 
   private cancel(entry: Opening): Promise<unknown> {
@@ -342,4 +416,15 @@ export class RemoteMcpAppViews {
     for (const view of this.views.values()) if (view.caller === caller) unmountRemoteAppDocument(view.localId, caller);
     await Promise.allSettled(pending);
   }
+}
+
+function parseByteRange(header: string | null): { start: number; end?: number } | { suffix: number } | undefined | null {
+  if (!header) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  if (!match[1]) return { suffix: Number(match[2]) };
+  const start = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : undefined;
+  if (!Number.isSafeInteger(start) || (end !== undefined && (!Number.isSafeInteger(end) || end < start))) return null;
+  return end === undefined ? { start } : { start, end };
 }

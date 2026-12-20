@@ -257,7 +257,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
                 target.assertCurrent();
                 if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
                   || bindings.isProviderGroupReleased(id, { providerId })) refused();
-              });
+              }, expected);
               expected = bindings.readProviderGroupBinding(id);
               if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
             }

@@ -15,6 +15,7 @@ import { PROVIDER_SHARE_ACTIONABLE_CODES, isTransientProviderListFailure, remain
   from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryRetryDeadline }
   from '../../../desktop/src/main/device-link/directoryThrottle.js';
+import { classifyAgentNetSharingError } from '../../../desktop/src/main/device-link/agentNetSharingDiagnostics.js';
 import { createProviderShareGuestCore, type ProviderShareGuestCrossRegion } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import type { createHostServerApi } from '../server-api.js';
 
@@ -133,7 +134,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         if (!isTransientProviderListFailure(result.reason)) { next.confirmed = undefined; next.evidenceRevision = revision; }
         log.warn('provider share authority read failed', { source: 'device-link', received: true,
           failureDurationMs: Math.max(0, Date.now() - next.failed.wall, performance.now() - next.failed.mono),
-          retainedSnapshot: remainingAuthorityGraceMs(next.confirmed) > 0 });
+          retainedSnapshot: remainingAuthorityGraceMs(next.confirmed) > 0, ...classifyAgentNetSharingError(result.reason) });
       }
       current.health.set(key, next);
       if (result.status === 'fulfilled') current.lists.set(key, result.value);

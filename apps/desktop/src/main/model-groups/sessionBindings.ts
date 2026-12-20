@@ -586,6 +586,7 @@ export function projectModelGroupSessionBinding(params: {
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
   includeAlignment?: boolean;
+  includeRemoteAlignmentTarget?: boolean;
 }): ModelGroupSessionBindingView | null {
   const { binding: entry, config, current, pending, deferredRoute, deferredEffort, deferredFastMode } = params;
   const selection = deferredRoute ?? entry?.selection;
@@ -637,7 +638,7 @@ export function projectModelGroupSessionBinding(params: {
   }
   if (!matchedCurrent) return null;
   const now = Date.now();
-  const planned = params.includeAlignment !== false && entry.alignment && !current?.agentDeviceId
+  const planned = params.includeAlignment !== false && entry.alignment && !current?.remoteHostId
     && !modelGroupAlignmentExpired(entry.alignment, now)
     ? modelGroupAlignmentTarget(config, entry.selection, entry.alignment.targetKey, now) : null;
   return {
@@ -645,9 +646,10 @@ export function projectModelGroupSessionBinding(params: {
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
-    ...(planned ? { alignmentTarget: {
+    ...(planned && (!planned.agentDeviceId || params.includeRemoteAlignmentTarget) ? { alignmentTarget: {
       agentKind: planned.agentKind, providerId: planned.providerId, model: planned.model,
       ...(planned.accountId ? { accountId: planned.accountId } : {}),
+      ...(planned.agentDeviceId ? { agentDeviceId: planned.agentDeviceId } : {}),
     } } : {}),
     ...currentAccountFields,
     ...taskEffortFields,

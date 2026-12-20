@@ -29,12 +29,24 @@ export function remainingAuthorityGraceMs(
   return remaining;
 }
 
+const RELAY_TRANSITION_FAILURES = new Set([
+  'AGENT_NET_SHARING_MEMBER_UNAVAILABLE',
+  'INVALID_SHARING_RESPONSE',
+  'AGENT_NET_NETWORK_ERROR',
+  'AGENT_NET_REQUEST_TIMEOUT',
+]);
+
+function isRelayTransitionFailure(row: { code?: string; message?: string } | null | undefined): boolean {
+  return RELAY_TRANSITION_FAILURES.has(row?.code ?? '') || RELAY_TRANSITION_FAILURES.has(row?.message ?? '');
+}
+
 export function isTransientProviderListFailure(error: unknown): boolean {
   const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string; name?: string; message?: string } | null | undefined;
   const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
   if (status === 401 || status === 403) return false;
   return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
     || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
+    || status === undefined && isRelayTransitionFailure(row)
     || status === 0 || status === 408 || status === 429 || status !== undefined && status >= 500 && status < 600;
 }
 
@@ -42,12 +54,7 @@ export function providerListConfirmationAfterFailure(
   confirmed: ProviderListConfirmed | undefined,
   error: unknown,
 ): ProviderListConfirmed | undefined {
-  if (!confirmed || !isTransientProviderListFailure(error)) return undefined;
-  if (confirmed.suspendedMs === undefined) return confirmed;
-  const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string } | undefined;
-  const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
-  if (row?.code !== 'RATE_LIMITED' && (status === undefined || status === 0)) return confirmed;
-  return { ...confirmed, suspendedMs: undefined };
+  return isTransientProviderListFailure(error) ? confirmed : undefined;
 }
 
 export const PROVIDER_SHARE_ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {

@@ -11,6 +11,7 @@ import { getMemorySettingsStore } from '../maker-host/memory-settings-store.js';
 import { getClaudeCompactionSettingsStore, getCodexCompactionSettingsStore, getPiCompactionSettingsStore, inspectPiCompactionSettings, sealExplicitPiCompactionChoice } from '../maker-host/compaction-settings-store.js';
 import { getSilentEncryptedRetrySettingsStore } from '../maker-host/silent-encrypted-retry-store.js';
 import { getLspSettingsStore } from '../maker-host/lsp-mode-store.js';
+import { getActiveAttachedClientData } from '../attachedClientDataCore.js';
 import { getAnalyticsSettingsStore } from '../analytics-settings-store.js';
 import { getLogUploadSettingsStore } from '../log-upload/logUploadSettingsStore.js';
 import { getWindowBehaviorSettingsStore } from '../window-behavior-settings-store.js';
@@ -93,6 +94,7 @@ export async function readAdditionalSettings(domain: AdditionalSettingsDomain, w
 }
 export async function commitAdditionalSettings(domain: AdditionalSettingsDomain, change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions, workspaceId?: string): Promise<State & { status: 'ready'; applicationFailed?: boolean }> {
   options.assertCurrent?.();
+  if (domain === 'privacy' && getActiveAttachedClientData()) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   if (retiredDomains.has(domain)) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   if (inspectAdditionalSettings(domain, workspaceId).status !== 'ready') throw new HostSettingsError('UNREADABLE');
   if (domain === 'imWorkspaceProviders') {

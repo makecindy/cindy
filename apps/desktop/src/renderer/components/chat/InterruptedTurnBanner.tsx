@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -87,6 +88,7 @@ export function ErrorTailErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled,
   onForkStripEncrypted,
   forkStripEncryptedRunning,
@@ -94,9 +96,11 @@ export function ErrorTailErrorBanner({
   onDiagnose,
   errorReason,
   errorCreatedAt,
+  usageResetAt,
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  actionRequired,
   onSilentStopContinue,
   sessionSource,
   className,
@@ -121,6 +125,7 @@ export function ErrorTailErrorBanner({
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
@@ -128,9 +133,11 @@ export function ErrorTailErrorBanner({
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
   errorCreatedAt?: string | number | null;
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  actionRequired?: AcpActionRequiredDetails;
   onSilentStopContinue?: () => void;
   sessionSource?: string | null;
   className?: string;
@@ -148,10 +155,11 @@ export function ErrorTailErrorBanner({
       {
         message: errorText,
         ...(errorReason ? { reason: errorReason } : {}),
+        usageResetAt,
       },
       anchorMs,
     );
-  }, [errorText, errorReason, errorCreatedAt]);
+  }, [errorText, errorReason, errorCreatedAt, usageResetAt]);
 
   return (
     <ErrorBanner
@@ -166,6 +174,7 @@ export function ErrorTailErrorBanner({
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
+      actionRequired={actionRequired}
       retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onRetry={() => void onContinue()}
       onCancel={onDismiss}
@@ -181,6 +190,7 @@ export function ErrorTailErrorBanner({
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}
+      errorSourceProviderName={errorSourceProviderName}
       silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
       onForkStripEncrypted={onForkStripEncrypted}
       forkStripEncryptedRunning={forkStripEncryptedRunning}

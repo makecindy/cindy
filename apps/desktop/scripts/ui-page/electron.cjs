@@ -14,7 +14,7 @@ app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('Cindy UI Check');
 app.commandLine.appendSwitch('force-device-scale-factor', '2');
-const origin = 'http://cindy-ui.test';
+const origin = 'https://cindy-ui.test';
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -72,7 +72,7 @@ app.whenReady().then(() => {
       cancel: !['about:', 'data:', 'blob:'].includes(url.protocol) && url.origin !== origin,
     });
   });
-  ownSession.protocol.handle('http', async (request) => {
+  ownSession.protocol.handle('https', async (request) => {
     const url = new URL(request.url);
     const pathname = decodeURIComponent(url.pathname);
     const [base, relative] = pathname.startsWith('/__evidence/')

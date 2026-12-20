@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 const h = vi.hoisted(() => ({
   getProfile: vi.fn(),
@@ -11,7 +12,7 @@ const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   around: vi.fn(),
   list: vi.fn(),
-  pushListeners: new Set<(payload: { sessionId: string }) => void>(),
+  pushListeners: new Set<(payload: { sessionId: string; message?: { clientId: string } }) => void>(),
   running: new Map(),
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
@@ -51,7 +52,9 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
-  BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
+  BotGroupTimelineItem: ({ message, ownBubble }: { message: { content: string }; ownBubble?: boolean }) => (
+    <p data-own-bubble={String(ownBubble)}>{message.content}</p>
+  ),
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
@@ -89,7 +92,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
       bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
-      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
+      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string; message?: { clientId: string } }) => void) => {
         h.pushListeners.add(listener);
         return () => h.pushListeners.delete(listener);
       } },
@@ -329,6 +332,25 @@ describe('private topic panel resize', () => {
       await act(async () => pending.resolve([{ rootClientId: 'c1', replyCount: 99 }]));
       expect(h.list).toHaveBeenCalledTimes(4);
       expect(screen.getAllByText('3 replies')).toHaveLength(2);
+
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 4 }]);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'different-chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}other` } });
+          listener({ sessionId: 'chat', message: { clientId: 'ordinary-message' } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}one` } });
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}two` } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(5);
+      expect(screen.getAllByText('4 replies')).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -389,5 +411,40 @@ describe('private topic panel resize', () => {
     expect(panel.style.width).toBe('464px');
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(panel.style.width).toBe('448px');
+  });
+
+  it('passes ownBubble only for personal user topic roots and excludes plugin-origin roots', () => {
+    h.snapshots.set('chat', {
+      messages: [
+        { clientId: 'personal', role: 'user', content: 'Personal question' },
+        { clientId: 'plugin-root', role: 'user', content: 'From plugin', sourcePlugin: { pluginId: 'ext-im' } },
+        { clientId: 'assistant-root', role: 'assistant', content: 'Bot reply' },
+      ],
+    });
+    const renderRoot = (rootClientId: string) => render(
+      <BotDmThreadPanel
+        embedded
+        visible
+        bot={{ id: 'bot', name: 'Cindy' }}
+        rootSessionId="chat"
+        rootClientId={rootClientId}
+        state={{ kind: 'ready', sessionId: 'thread-1' }}
+        mentions={[]}
+        lastAssistantAt={null}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+
+    const personal = renderRoot('personal');
+    expect(personal.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('true');
+    personal.unmount();
+
+    const pluginOrigin = renderRoot('plugin-root');
+    expect(pluginOrigin.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
+    pluginOrigin.unmount();
+
+    const assistantRoot = renderRoot('assistant-root');
+    expect(assistantRoot.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
   });
 });

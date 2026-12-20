@@ -20,7 +20,7 @@ export interface PendingCindyFileInstall {
 export type CindyFileOpenRequest = string | { pendingInstallId: string };
 
 export type CindyFileOpenResult =
-  | { type: 'plugin' }
+  | { type: 'plugin'; selection?: { filePath: string; packageSha256: string } }
   | { type: 'theme'; names: string[] }
   | { type: 'unsupported' | 'invalid' | 'failed' | 'cancelled' };
 

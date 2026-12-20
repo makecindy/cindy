@@ -123,6 +123,7 @@ void mountPage({
         }),
         onProvidersChanged: subscription('providers'),
       },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       botImConnection: {
         list: async () => connectionList(),
         remove: forbid('botImConnection.remove'),

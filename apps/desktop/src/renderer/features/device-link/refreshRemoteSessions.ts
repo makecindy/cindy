@@ -155,11 +155,12 @@ export interface RefreshOptions {
   maxAttempts?: number;
   snapshotMode?: 'replace' | 'merge';
   status?: RemoteSessionStatus;
+  archivedRead?: { automatic: boolean; canAttempt: (attempt: number) => boolean };
   coalescingMode?: 'strong' | 'weak';
   background?: boolean;
 }
 
-export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up';
+export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up' | 'deferred';
 
 type RemoteScheduleIndex = ReturnType<typeof projectScheduleSidebarIndex>;
 
@@ -254,7 +255,7 @@ export async function readRemoteScheduleIndex(
       );
   const snapshot = raw as Partial<ScheduleSidebarIndexSnapshot> | null;
   if (!Array.isArray(snapshot?.runs)) throw new Error('Invalid remote schedule index');
-  return projectScheduleSidebarIndex(snapshot.runs);
+  return { index: projectScheduleSidebarIndex(snapshot.runs), policies: snapshot.inflightPolicies };
 }
 
 export type ReadAndSyncRemoteScheduleIndexResult =
@@ -339,12 +340,14 @@ async function refreshRemoteDeviceSessionsOnly(
     }
     const requestedSnapshotMode = opts.snapshotMode ?? 'merge';
     if (opts.coalescingMode === 'weak') return existing.promise;
+    if (opts.archivedRead?.automatic && !existing.opts.archivedRead?.automatic) return existing.promise;
 
     existing.rerun = true;
     existing.name = name ?? existing.name;
     existing.opts = {
       ...existing.opts,
       ...opts,
+      archivedRead: opts.archivedRead,
       scope: 'sessions',
       snapshotMode:
         (existing.opts.snapshotMode ?? 'merge') === 'replace' || requestedSnapshotMode === 'replace'
@@ -587,6 +590,9 @@ async function runRefreshRemoteDeviceSessions(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+    if (opts.archivedRead && !opts.archivedRead.canAttempt(attempt)) {
+      return 'deferred';
+    }
     let listRejection: unknown;
     try {
       if (opts.scope !== 'schedule') {
@@ -711,13 +717,13 @@ async function runRefreshRemoteDeviceSchedule(
         const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
         try {
           const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
-          const index = await readRemoteScheduleIndex(
+          const { index, policies } = await readRemoteScheduleIndex(
             deviceId,
             opts.background !== undefined ? { background: opts.background } : undefined,
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
-          if (!pendingIndex.commit(index)) return { result: 'superseded' };
+          if (!pendingIndex.commit(index, policies)) return { result: 'superseded' };
           committedIndex = index;
           if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
             lastScheduleIndexRead.set(deviceId, indexRead);

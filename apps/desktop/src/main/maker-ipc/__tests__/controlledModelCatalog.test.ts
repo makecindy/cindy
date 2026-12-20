@@ -357,4 +357,47 @@ describe('controlled model catalogs', () => {
       { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
     ]);
   });
+
+  it('does not coalesce in-flight op=locations reads across account switches', async () => {
+    let releaseA!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    let releaseB!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    const locations = vi
+      .fn<ControlledModelCatalogDeps['locations']>(async () => ({
+        status: 'complete',
+        locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }],
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseA = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseB = resolve; }));
+    const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
+    let account = 1;
+    const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
+      locations,
+      invoke,
+      assertCaller: vi.fn(),
+      retryShareDirectory: vi.fn(async () => ({})),
+      captureOwner: () => {
+        const owner = account;
+        return () => { if (account !== owner) throw new Error('account changed'); };
+      },
+    });
+
+    const readA = read({ op: 'locations' });
+    account = 2;
+    const readB1 = read({ op: 'locations' });
+    const readB2 = read({ op: 'locations' });
+    expect(locations).toHaveBeenCalledTimes(2);
+
+    releaseA({ status: 'complete', locations: [{ agentDeviceId: 'device-account-a', name: 'Account A' }] });
+    await expect(readA).rejects.toThrow('account changed');
+
+    releaseB({ status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] });
+    await expect(Promise.all([readB1, readB2])).resolves.toEqual([
+      { status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] },
+    ]);
+
+    await expect(read(request('device-account-a'))).rejects.toThrow('PRECONDITION_FAILED');
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });

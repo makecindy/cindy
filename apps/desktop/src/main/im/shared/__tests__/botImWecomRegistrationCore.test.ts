@@ -6,22 +6,44 @@ const lizi = vi.hoisted(() => ({
   request: vi.fn(),
   poll: vi.fn(),
   creds: null as unknown,
+  order: [] as string[],
+  sdkLoaded: {} as Record<string, unknown> | undefined,
+  sdkGate: null as { promise: Promise<unknown>; resolve: (value: unknown) => void } | null,
+  loadSdk: vi.fn(async () => {
+    if (lizi.sdkGate) await lizi.sdkGate.promise;
+    lizi.sdkLoaded = {};
+    return lizi.sdkLoaded;
+  }),
   writeCredentials: vi.fn((creds: unknown) => { lizi.creds = creds; return true; }),
-  clearAll: vi.fn(),
+  clearAll: vi.fn(() => { lizi.order.push('storage.clearAll'); lizi.creds = null; }),
+  clearOwner: vi.fn(() => { lizi.order.push('ownerGuard.clear'); }),
+  emitRendererStatus: vi.fn(() => { lizi.order.push('emitRendererStatus'); }),
   onStop: (_reason?: string) => {},
   cancelStops: [] as unknown[],
   start: vi.fn(async () => 'connected' as const),
 }));
+vi.mock('../../../../../../../packages/lizi-im/src/feishu/sdk.js', () => ({
+  getFeishuSdk: () => lizi.sdkLoaded,
+  loadFeishuSdk: lizi.loadSdk,
+}));
 vi.mock('../../../../../../../packages/lizi-im/src/feishu/wsClient.js', () => ({
   getCurrentStatus: () => 'idle', getCurrentError: () => undefined, start: lizi.start,
-  stop: async (options?: { reason?: string; beforeTeardown?: () => void; afterTeardown?: () => void }) => { if (options?.reason === 'registration-cancelled') lizi.cancelStops.push(options); lizi.onStop(options?.reason); options?.beforeTeardown?.(); options?.afterTeardown?.(); },
-  emitRendererStatus: vi.fn(), setLifecycleAnnouncement: vi.fn(), clearOrphanRetriesForCredentialClear: vi.fn(),
+  stop: async (options?: { reason?: string; beforeTeardown?: () => void; afterTeardown?: () => void }) => {
+    if (options?.reason === 'registration-cancelled') {
+      lizi.cancelStops.push(options);
+      lizi.order.push('stop:registration-cancelled');
+    }
+    lizi.onStop(options?.reason);
+    options?.beforeTeardown?.();
+    options?.afterTeardown?.();
+  },
+  emitRendererStatus: lizi.emitRendererStatus, setLifecycleAnnouncement: vi.fn(), clearOrphanRetriesForCredentialClear: vi.fn(),
 }));
 vi.mock('../../../../../../../packages/lizi-im/src/feishu/storage.js', () => ({
   readCredentials: () => lizi.creds, readOwnerOpenId: () => null, readLifecycleAnnouncement: () => true,
   writeCredentials: lizi.writeCredentials, writeOwnerOpenId: () => true, clearAll: lizi.clearAll, writeLifecycleAnnouncement: vi.fn(),
 }));
-vi.mock('../../../../../../../packages/lizi-im/src/feishu/ownerGuard.js', () => ({ loadFromDisk: vi.fn(), firstAllowed: () => null, clear: vi.fn() }));
+vi.mock('../../../../../../../packages/lizi-im/src/feishu/ownerGuard.js', () => ({ loadFromDisk: vi.fn(), firstAllowed: () => null, clear: lizi.clearOwner }));
 vi.mock('../../../../../../../packages/lizi-im/src/feishu/appRegistration.js', () => ({
   requestAppRegistration: lizi.request, pollAppRegistration: lizi.poll,
 }));
@@ -31,7 +53,7 @@ function deferred<T>() {
   return { promise: new Promise<T>(done => { resolve = done; }), resolve };
 }
 
-beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); lizi.creds = null; lizi.onStop = () => {}; lizi.cancelStops = []; });
+beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); lizi.creds = null; lizi.order = []; lizi.sdkLoaded = {}; lizi.sdkGate = null; lizi.onStop = () => {}; lizi.cancelStops = []; });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('WeCom registration landing (T3)', () => {
@@ -185,6 +207,48 @@ describe('Feishu personal registration landing (T3)', () => {
     expect(lizi.start).toHaveBeenCalledTimes(1);
   });
 
+  it('prevents late credential writes when cold SDK loading is suspended across cancel or lease revocation', async () => {
+    lizi.sdkLoaded = undefined;
+    lizi.sdkGate = deferred<unknown>();
+    const cancelled = await begin({ assertWritable: () => {} });
+    await cancelled.land();
+    expect(lizi.loadSdk).toHaveBeenCalledTimes(1);
+    expect(lizi.writeCredentials).not.toHaveBeenCalled();
+    await handlers.get('feishuBot:registration-cancel')!({ runId: cancelled.runId });
+    lizi.sdkGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lizi.writeCredentials).not.toHaveBeenCalled();
+    expect(lizi.start).not.toHaveBeenCalled();
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
+    expect(lizi.clearAll).not.toHaveBeenCalled();
+
+    lizi.sdkLoaded = undefined;
+    lizi.sdkGate = deferred<unknown>();
+    let leased = true;
+    const revoked = await begin({ assertWritable: () => { if (!leased) throw new Error('lease revoked'); } });
+    await revoked.land();
+    expect(lizi.loadSdk).toHaveBeenCalledTimes(2);
+    expect(lizi.writeCredentials).not.toHaveBeenCalled();
+    leased = false;
+    lizi.sdkGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lizi.writeCredentials).not.toHaveBeenCalled();
+    expect(lizi.start).not.toHaveBeenCalled();
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
+    expect(lizi.clearAll).not.toHaveBeenCalled();
+
+    lizi.sdkLoaded = undefined;
+    lizi.sdkGate = deferred<unknown>();
+    const allowed = await begin({ assertWritable: () => {} });
+    await allowed.land();
+    expect(lizi.loadSdk).toHaveBeenCalledTimes(3);
+    expect(lizi.writeCredentials).not.toHaveBeenCalled();
+    lizi.sdkGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lizi.writeCredentials).toHaveBeenCalledTimes(1);
+    expect(lizi.start).toHaveBeenCalledTimes(1);
+  });
+
   it('clears only its own login attempt when a cancelled registration is rolled back', async () => {
     const { saveAndConnect } = await import('../../../../../../../packages/lizi-im/src/feishu/ipc.js');
     const cancelDuringSave = (run: { runId: number }, after = () => {}) => lizi.start.mockImplementationOnce(async () => {
@@ -196,30 +260,58 @@ describe('Feishu personal registration landing (T3)', () => {
     cancelDuringSave(relogin);
     lizi.onStop = reason => { if (reason === 'registration-cancelled') { lizi.onStop = () => {}; void saveAndConnect('cli_x', 'sec', 'feishu'); } };
     await relogin.land();
+    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: false })]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
     expect(lizi.clearAll).not.toHaveBeenCalled();
+    lizi.cancelStops = [];
     let leased = true;
     const revoked = await begin({ assertWritable: () => { if (!leased) throw new Error('lease revoked'); } });
     cancelDuringSave(revoked);
     lizi.onStop = reason => { if (reason === 'registration-cancelled') leased = false; };
     await revoked.land();
+    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: false })]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
     expect(lizi.clearAll).not.toHaveBeenCalled();
     lizi.onStop = () => {};
     lizi.cancelStops = [];
+    const switchedDuringStop = await begin();
+    cancelDuringSave(switchedDuringStop);
+    lizi.onStop = reason => { if (reason === 'registration-cancelled') token += 1; };
+    await switchedDuringStop.land();
+    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: false })]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
+    expect(lizi.clearAll).not.toHaveBeenCalled();
+    lizi.onStop = () => {};
+    lizi.cancelStops = [];
+    const switchedBeforeRollback = await begin();
+    cancelDuringSave(switchedBeforeRollback, () => { token += 1; });
+    await switchedBeforeRollback.land();
+    expect(lizi.cancelStops).toEqual([]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
+    expect(lizi.clearAll).not.toHaveBeenCalled();
     const successor = await begin();
     cancelDuringSave(successor, () => { void saveAndConnect('cli_x', 'sec', 'feishu'); });
     await successor.land();
+    expect(lizi.cancelStops).toEqual([]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
+    expect(lizi.clearAll).not.toHaveBeenCalled();
     leased = true;
     const lost = await begin({ assertWritable: () => { if (!leased) throw new Error('lease revoked'); } });
     cancelDuringSave(lost, () => { leased = false; });
     await lost.land();
-    expect(lizi.cancelStops).toEqual([]);
+    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: false })]);
+    expect(lizi.clearOwner).not.toHaveBeenCalled();
     expect(lizi.clearAll).not.toHaveBeenCalled();
+    lizi.cancelStops = [];
+    lizi.order = [];
     lizi.creds = null;
     const own = await begin();
     cancelDuringSave(own);
     await own.land();
-    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: true })]);
+    expect(lizi.cancelStops).toEqual([expect.objectContaining({ announceOffline: false, clearOwnerBeforeIdle: false, discardPendingTopicLeases: true })]);
+    expect(lizi.clearOwner).toHaveBeenCalledTimes(1);
     expect(lizi.clearAll).toHaveBeenCalledTimes(1);
+    expect(lizi.order).toEqual(['stop:registration-cancelled', 'ownerGuard.clear', 'storage.clearAll', 'emitRendererStatus']);
   });
 
   it('keeps the run of A alive when B cancels it', async () => {

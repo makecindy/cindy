@@ -22,12 +22,14 @@ export const SettingsPaneProvider = SettingsPaneContext.Provider;
 
 export function SettingsPaneHeader({
   backTestID,
+  leadingInset,
   onBack,
   right,
   title,
   titleTestID,
 }: {
   backTestID?: string;
+  leadingInset?: number;
   onBack?: () => void;
   right?: ReactNode;
   title: string;
@@ -37,7 +39,7 @@ export function SettingsPaneHeader({
   const { t } = useTranslation();
   const navigationSurface = useWallpaperReadingSurface(useAppWallpaper());
   return (
-    <View style={[styles.paneHeader, navigationSurface]}>
+    <View style={[styles.paneHeader, navigationSurface, leadingInset !== undefined && { paddingLeft: leadingInset }]}>
       <View style={styles.paneHeaderSide}>
         {onBack ? <NativeChromeBackButton label={t('shared.back')} onPress={onBack} testID={backTestID ?? 'settings.pane.back'} /> : null}
       </View>

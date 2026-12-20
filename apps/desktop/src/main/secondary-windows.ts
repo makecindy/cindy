@@ -6,6 +6,8 @@ import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
@@ -265,6 +267,7 @@ function createSecondaryBrowserWindow(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,

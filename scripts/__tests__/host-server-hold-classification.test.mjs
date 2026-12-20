@@ -14,6 +14,8 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
   }
   const classified = {
     'startsWith:/api/': 'service',
+    '/api/ghosts/confirm/resolve': 'service: the original document may answer a pending prompt during desktop hold, never during owner drain',
+    '/api/ghosts/install-consent/resolve': 'service: desktop hold allows only decline or cancellation, owner drain refuses both',
     'startsWith:/api/auth/': 'service',
     'startsWith:/api/relaunch/': 'service',
     '/api/auth/enter-local': 'refused: the local transition holds a profile write admission lease and re-checks it before every profile read and write',

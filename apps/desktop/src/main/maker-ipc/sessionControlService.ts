@@ -240,7 +240,7 @@ export interface SessionControlServiceDeps {
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
-  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
   createId(): string;
 }
 
@@ -511,6 +511,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     async releaseQueueHold(params: {
       callerSessionId?: string;
       targetSessionId: string;
+      queuedMessageId?: string;
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
@@ -521,11 +522,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return {
           ok: false,
           errorCode: 'NOT_AUTHORIZED',
-          message: 'only the session that owns the queue can release its stop point',
+          message: 'only the session that owns the queue can resume its paused messages',
         };
       }
       return queueControl.releaseHold({
         sessionId: params.targetSessionId,
+        ...(params.queuedMessageId !== undefined ? { queuedMessageId: params.queuedMessageId } : {}),
         beforeMutation: combineInputGuards(
           params.beforeMutation,
           assertTaskActionCurrent,
@@ -839,6 +841,7 @@ export function sessionQueueOriginForDispatcher(params: {
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
+  dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -854,5 +857,8 @@ export function sessionQueueOriginForDispatcher(params: {
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+    ...(params.dispatchReceipt
+      ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
+      : {}),
   };
 }

@@ -5,7 +5,9 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { syncPublishedMaintenanceLedger } from './maintenanceLedgerSyncCore.js';
 import { createMaintenanceEvidenceStore } from './maintenance-exit-proof.ts';
 import { createFixedMaintenanceControl } from './maintenance-control.ts';
 import { createMaintenanceSpawn, createMaintenanceWriterCheck, type BoundReceipt } from './maintenance-launch.ts';
@@ -50,7 +52,7 @@ function observe() {
 
 async function fixture(t: TestContext, endpoint = async () => false) {
   const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
-  const reopen = () => createMaintenanceEvidenceStore(directory, async () => {}, process.platform === 'win32' ? async () => {} : undefined);
+  const reopen = () => createMaintenanceEvidenceStore(directory, async () => {});
   const store = reopen();
   const observation = observe();
   let retirement: Promise<boolean> | undefined;
@@ -129,7 +131,7 @@ test('ordinary exit after registration preserves early descendants and permits o
 test('ordinary launcher arms coverage before the first Host runs and cannot reuse the fresh-profile path for pending work', async t => {
   const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const store = createMaintenanceEvidenceStore(directory, async () => {}, process.platform === 'win32' ? async () => {} : undefined);
+  const store = createMaintenanceEvidenceStore(directory, async () => {});
   let observation: ReturnType<typeof prepareTreeObservation> | undefined;
   const events: string[] = [];
   const launch = createMaintenanceSpawn({
@@ -470,6 +472,16 @@ test('creator killed after a durable claim loses only its parked child and two r
   });
   creator.child.kill('SIGKILL');
   await creator.exit;
+  while (true) {
+    try {
+      process.kill(original.pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') break;
+      throw error;
+    }
+    // real-wait: The detached Host is a grandchild whose exit event the test cannot observe.
+    await delay(20, undefined, { signal: t.signal });
+  }
   const successor = start('open');
   const ready = await successor.result;
   assert.ok(ready.started && ready.instanceId !== original.instanceId);
@@ -479,4 +491,21 @@ test('creator killed after a durable claim loses only its parked child and two r
   await joiner.exit;
   assert.deepEqual([joined.started, joined.instanceId, joined.pid], [false, ready.instanceId, ready.pid]);
   assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\narm\nresume\n');
+});
+
+test('the ledger sync follows the published file and rejects a same-size replacement', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'maintenance-ledger-sync-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const temporary = join(dir, 'new.tmp');
+  const published = join(dir, 'ledger.json');
+  await fs.writeFile(temporary, 'one', { flag: 'wx', mode: 0o600 });
+  const expected = await fs.lstat(temporary, { bigint: true });
+  await fs.rename(temporary, published);
+  await syncPublishedMaintenanceLedger(published, expected);
+  await fs.rename(published, temporary);
+  await fs.writeFile(published, 'two', { flag: 'wx', mode: 0o600 });
+  await assert.rejects(syncPublishedMaintenanceLedger(published, expected), /proof file changed/);
+  assert.equal(await fs.readFile(published, 'utf8'), 'two');
+  await fs.unlink(published);
+  await assert.rejects(syncPublishedMaintenanceLedger(published, expected), { code: 'ENOENT' });
 });

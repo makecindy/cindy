@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.js';
+import { syncPublishedMaintenanceLedger } from './maintenanceLedgerSyncCore.js';
 import { isValidMaintenanceTarget, type MaintenanceTarget } from './maintenance-restart.js';
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -85,9 +86,15 @@ async function syncParent(directory: string) {
 }
 
 export function createMaintenanceEvidenceStore(
-  directory: string, assertPrivateDirectory: () => Promise<void>, flushDirectory = syncParent,
+  directory: string, assertPrivateDirectory: () => Promise<void>, flushDirectory?: (directory: string) => Promise<void>,
 ) {
   const file = path.join(directory, 'maintenance-generations.json');
+
+  async function flushLedger(expected: BigIntStats) {
+    if (flushDirectory) return flushDirectory(directory);
+    if (process.platform === 'win32') return syncPublishedMaintenanceLedger(file, expected);
+    return syncParent(directory);
+  }
 
   async function checkDirectory() {
     await assertPrivateDirectory();
@@ -122,7 +129,7 @@ export function createMaintenanceEvidenceStore(
       const entries = z.record(digest, recordSchema).parse(JSON.parse(await handle.readFile('utf8')));
       for (const [key, value] of Object.entries(entries))
         if (value.stamp.receipt !== key) throw new Error('Maintenance receipt mismatch');
-      await flushDirectory(directory);
+      await flushLedger(stat);
       return entries;
     } finally { await handle.close(); }
   }
@@ -137,12 +144,14 @@ export function createMaintenanceEvidenceStore(
     const temporary = path.join(directory, randomUUID() + '.tmp');
     const handle = await fs.open(temporary, 'wx', 0o600);
     try {
+      let published: BigIntStats;
       try {
         await handle.writeFile(contents);
         await handle.sync();
+        published = await handle.stat({ bigint: true });
       } finally { await handle.close(); }
       await fs.rename(temporary, file);
-      await flushDirectory(directory);
+      await flushLedger(published);
     } finally { await fs.rm(temporary, { force: true }); }
   }
 

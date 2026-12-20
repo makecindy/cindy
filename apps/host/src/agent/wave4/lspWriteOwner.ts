@@ -36,7 +36,7 @@ function revision(file: string) {
 export function createLspWriteOwner(ports: LspWritePorts) {
   const profile = ports.profileDir;
   const file = path.join(profile, 'lsp-mode-settings.json');
-  const settings = createLspSettingsOwner(() => profile, ports.log);
+  const settings = createLspSettingsOwner(() => profile, ports.log, 'host');
 
   return async (ctx: HostIpcHandlerContext, scope: SessionRequestScope, enabled: unknown) => {
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'lsp mode enabled required (boolean)');

@@ -3,17 +3,39 @@ import { describe, expect, it } from 'vitest';
 import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
 import {
   buildNativeMediaCargoPlan,
+  macH264CaptureClangArgs,
   macNativeMediaTargets,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
 
 describe('build-native-media cargo targeting', () => {
-  it('targets macOS 12 by default for both Swift architectures and honors deployment overrides', () => {
+  it('targets macOS 12 by default for both Swift and clang architectures and honors deployment overrides', () => {
     expect(macNativeMediaTargets('arm64', {}).swiftTarget).toEqual(['-target', 'arm64-apple-macos12.0']);
     expect(macNativeMediaTargets('x64', {}).swiftTarget).toEqual(['-target', 'x86_64-apple-macos12.0']);
     expect(macNativeMediaTargets('x64', { MACOSX_DEPLOYMENT_TARGET: '13.3' }).swiftTarget)
       .toEqual(['-target', 'x86_64-apple-macos13.3']);
+
+    expect(macNativeMediaTargets('arm64', {}).clangTarget).toEqual(['-arch', 'arm64', '-mmacosx-version-min=12.0']);
+    expect(macNativeMediaTargets('x64', {}).clangTarget).toEqual(['-arch', 'x86_64', '-mmacosx-version-min=12.0']);
+    expect(macNativeMediaTargets('x64', { MACOSX_DEPLOYMENT_TARGET: '13.3' }).clangTarget)
+      .toEqual(['-arch', 'x86_64', '-mmacosx-version-min=13.3']);
+
+    const defaultArgs = macH264CaptureClangArgs('arm64', '/src/capture.m', '/out/capture', {});
+    expect(defaultArgs.slice(0, 5)).toEqual([
+      'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0', '/src/capture.m',
+    ]);
+    expect(defaultArgs.slice(-2)).toEqual(['-o', '/out/capture']);
+
+    const overrideArgs = macH264CaptureClangArgs(
+      'x64',
+      '/src/capture.m',
+      '/out/capture',
+      { MACOSX_DEPLOYMENT_TARGET: '13.3' },
+    );
+    expect(overrideArgs.slice(0, 5)).toEqual([
+      'clang', '-arch', 'x86_64', '-mmacosx-version-min=13.3', '/src/capture.m',
+    ]);
   });
 
   it('isolates Darwin releases by target and bundle while sharing the desktop version', () => {
@@ -76,7 +98,10 @@ describe('build-native-media cargo targeting', () => {
         hasCargoConfig: true,
       });
       expect(plan.cargoTarget).toBe(targetTriple);
-      expect(plan.mediaArgs).toEqual(['build', '--release', '--target', targetTriple]);
+      expect(plan.mediaArgs).toEqual([
+        'build', '--release', '--target', targetTriple,
+        '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+      ]);
       expect(plan.mediaBuiltPath).toBe(
         path.join(nativeMediaDir, 'target', targetTriple, 'release', 'cindy-remote-media.exe'),
       );
@@ -114,6 +139,16 @@ describe('build-native-media cargo targeting', () => {
       );
     },
   );
+
+  it('requires the shared static runtime config only for Windows releases', () => {
+    const directories = { nativeMediaDir: 'native-media', desktopNativeDir: 'remote-desktop', arch: 'x64' } as const;
+    expect(() => buildNativeMediaCargoPlan({ ...directories, platform: 'win32', hasCargoConfig: false }))
+      .toThrow('Missing Windows static runtime cargo config');
+    for (const platform of ['darwin', 'linux'] as const) {
+      const plan = buildNativeMediaCargoPlan({ ...directories, platform, hasCargoConfig: true });
+      expect(plan.mediaArgs).not.toContain('--config');
+    }
+  });
 
   it('keeps default release layout on Linux and resolves cargo.exe on Windows', () => {
     const plan = buildNativeMediaCargoPlan({
