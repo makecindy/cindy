@@ -189,7 +189,7 @@ vi.mock('@/theme', async () => {
   };
 });
 
-import McpSettingsScreen from '../../app/settings/mcp';
+import McpSettingsScreen, { mcpCandidateSignature } from '../../app/settings/mcp';
 
 const OPEN_DESKTOP_OK = {
   version: 1,
@@ -1098,5 +1098,661 @@ describe('McpSettingsScreen', () => {
       },
     ]);
     expect(byTestID('settings.mcp.editorSheet')).toBeNull();
+  });
+});
+
+describe('McpSettingsScreen reload orchestration', () => {
+  function countOpenInvokes(deviceId: string): number {
+    return h.invoke.mock.calls.filter((call) => {
+      const req = (call[2] as Array<{ op: string }> | undefined)?.[0];
+      return call[0] === deviceId && req?.op === 'open';
+    }).length;
+  }
+
+  function mockRelayListSuccess() {
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string } } } | undefined;
+      if (req?.op === 'open') return OPEN_DESKTOP_OK;
+      return makeMcpPage(1, 'Linear');
+    });
+  }
+
+  async function rerenderWithPresenceTick() {
+    h.presenceVersion += 1;
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+  }
+
+  async function advanceDebounceWindow() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    await flush();
+  }
+
+  it('fetches the first view immediately on mount without a debounce delay', async () => {
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(h.readDeviceList).toHaveBeenCalledTimes(1);
+    expect(byTestID('settings.mcp.device.desktop-1')).not.toBeNull();
+  });
+
+  it('collapses five presence ticks with unchanged candidate set into a single inventory fetch', async () => {
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+
+    for (let i = 0; i < 5; i += 1) {
+      await rerenderWithPresenceTick();
+      await flush();
+    }
+    await advanceDebounceWindow();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads exactly once after the debounce window when a device comes online during bursts', async () => {
+    let deviceOnline = false;
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [{ ...makeDesktopDevice('desktop-1', 'Mac Studio'), online: deviceOnline }],
+    }));
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    expect(countOpenInvokes('desktop-1')).toBe(0);
+
+    deviceOnline = true;
+    await rerenderWithPresenceTick();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await rerenderWithPresenceTick();
+    await flush();
+    expect(countOpenInvokes('desktop-1')).toBe(0);
+
+    await advanceDebounceWindow();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(byTestID('settings.mcp.device.desktop-1')).not.toBeNull();
+  });
+
+  it('reloads immediately on account change without waiting for the debounce window', async () => {
+    h.devicesByAccount.set(1, [makeDesktopDevice('desktop-a1', 'Account One Mac')]);
+    h.devicesByAccount.set(2, [makeDesktopDevice('desktop-a2', 'Account Two Mac')]);
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: h.devicesByAccount.get(h.accountGeneration) ?? [],
+    }));
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    expect(countOpenInvokes('desktop-a1')).toBe(1);
+
+    h.accountGeneration = 2;
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.device.desktop-a2')).not.toBeNull();
+    expect(countOpenInvokes('desktop-a2')).toBe(1);
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops scheduling inventory reloads once the screen is unmounted', async () => {
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+
+    await rerenderWithPresenceTick();
+    await act(async () => {
+      root.unmount();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(h.readDeviceList).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the empty state idle when a triggered reload finds no candidates again', async () => {
+    h.readDeviceList.mockImplementation(async () => ({ devices: [] }));
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.emptyDevices')).not.toBeNull();
+    expect((byTestID('settings.mcp.refresh') as HTMLButtonElement).disabled).toBe(false);
+
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+    expect.soft(byTestID('settings.mcp.emptyDevices')).not.toBeNull();
+    expect.soft((byTestID('settings.mcp.refresh') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('lets the in-flight snapshot land when an overlapping triggered reload is skipped', async () => {
+    let releaseSnapshot: (() => void) | null = null;
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string } } } | undefined;
+      if (req?.op === 'open') return OPEN_DESKTOP_OK;
+      if (req?.command?.command.operation === 'list') {
+        await new Promise<void>((resolve) => {
+          releaseSnapshot = resolve;
+        });
+      }
+      return makeMcpPage(1, 'Linear');
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(host.textContent).toContain('settings.mcp.loading');
+
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+
+    await act(async () => {
+      releaseSnapshot?.();
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+    expect.soft(host.textContent).not.toContain('settings.mcp.loading');
+  });
+
+  it('performs a new inventory load on the next trigger after a failed one', async () => {
+    let failReads = false;
+    h.readDeviceList.mockImplementation(async () => {
+      if (failReads) throw new Error('roster unavailable');
+      return { devices: [makeDesktopDevice('desktop-1', 'Mac Studio')] };
+    });
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+
+    failReads = true;
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(byTestID('settings.mcp.errorNotice')?.textContent).toContain('settings.mcp.errors.loadDevicesFailed');
+
+    failReads = false;
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(h.readDeviceList).toHaveBeenCalledTimes(3);
+    expect(countOpenInvokes('desktop-1')).toBe(2);
+    expect(byTestID('settings.mcp.errorNotice')).toBeNull();
+  });
+
+  it('clears the load error when a reload already waiting on the device list lands after a failed refresh', async () => {
+    let gateReads = false;
+    let releaseRead: (() => void) | null = null;
+    h.readDeviceList.mockImplementation(async (options?: { fresh?: boolean }) => {
+      if (options?.fresh) throw new Error('roster unavailable');
+      if (gateReads) {
+        await new Promise<void>((resolve) => {
+          releaseRead = resolve;
+        });
+      }
+      return { devices: [makeDesktopDevice('desktop-1', 'Mac Studio')] };
+    });
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+
+    gateReads = true;
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      (byTestID('settings.mcp.refresh') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.errorNotice')?.textContent).toContain('settings.mcp.errors.loadDevicesFailed');
+
+    await act(async () => {
+      releaseRead?.();
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.errorNotice')).toBeNull();
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+  });
+
+  it('defers a debounced reload that comes due while a save is in flight in the editor', async () => {
+    let deviceName = 'Mac Studio';
+    let releaseRun: (() => void) | null = null;
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', deviceName)],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; operationId?: string } } } | undefined;
+      if (req?.op === 'open') return OPEN_DESKTOP_OK;
+      const cmd = req?.command?.command;
+      if (cmd?.operation === 'list') return makeMcpPage(1, 'Linear');
+      if (cmd?.operation === 'run') {
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+        });
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' } };
+      }
+      if (cmd?.operation === 'status') {
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'succeeded' } };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    deviceName = 'Mac Studio Pro';
+    await rerenderWithPresenceTick();
+
+    await act(async () => {
+      (byTestID('settings.mcp.server.desktop-1.s1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    expect((byTestID('settings.mcp.editor.submit') as HTMLButtonElement).disabled).toBe(true);
+
+    await advanceDebounceWindow();
+
+    await act(async () => {
+      releaseRun?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.editorSheet')).toBeNull();
+    expect.soft(byTestID('settings.mcp.feedback')?.textContent).toBe('settings.mcp.feedback.saved');
+    expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(byTestID('settings.mcp.device.desktop-1')?.getAttribute('data-title')).toBe('Mac Studio Pro');
+  });
+
+  it('defers a triggered reload whose device list lands while a save is in flight in the editor', async () => {
+    let deviceName = 'Mac Studio';
+    let releaseRead: (() => void) | null = null;
+    let releaseRun: (() => void) | null = null;
+    let reads = 0;
+    h.readDeviceList.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 2) await new Promise<void>((resolve) => { releaseRead = resolve; });
+      return { devices: [makeDesktopDevice('desktop-1', deviceName)] };
+    });
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; operationId?: string } } } | undefined;
+      if (req?.op === 'open') return OPEN_DESKTOP_OK;
+      const cmd = req?.command?.command;
+      if (cmd?.operation === 'list') return makeMcpPage(1, 'Linear');
+      if (cmd?.operation === 'run') {
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+        });
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' } };
+      }
+      if (cmd?.operation === 'status') {
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'succeeded' } };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    deviceName = 'Mac Studio Pro';
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+    expect(releaseRead).toBeTypeOf('function');
+
+    await act(async () => {
+      (byTestID('settings.mcp.server.desktop-1.s1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    expect((byTestID('settings.mcp.editor.submit') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      releaseRead?.();
+    });
+    await act(async () => {
+      releaseRun?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.editorSheet')).toBeNull();
+    expect.soft(byTestID('settings.mcp.feedback')?.textContent).toBe('settings.mcp.feedback.saved');
+    expect(byTestID('settings.mcp.device.desktop-1')?.getAttribute('data-title')).toBe('Mac Studio Pro');
+  });
+
+  it('reloads on a later trigger after an online desktop only returned an unavailable snapshot', async () => {
+    let openReply: unknown = null;
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string } } } | undefined;
+      if (req?.op === 'open') return openReply;
+      if (req?.command?.command?.operation === 'list') return makeMcpPage(1, 'Linear');
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(countOpenInvokes('desktop-1')).toBe(1);
+    expect(byTestID('settings.mcp.server.desktop-1.s1')).toBeNull();
+
+    openReply = OPEN_DESKTOP_OK;
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(countOpenInvokes('desktop-1')).toBe(2);
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+  });
+
+  it('keeps the newest roster when two manual refreshes overlap and the older reply lands first', async () => {
+    let releaseOlder: (() => void) | null = null;
+    let releaseNewer: (() => void) | null = null;
+    let reads = 0;
+    h.readDeviceList.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 2) {
+        await new Promise<void>((resolve) => { releaseOlder = resolve; });
+        return { devices: [makeDesktopDevice('desktop-1', 'Older Name')] };
+      }
+      if (reads === 3) {
+        await new Promise<void>((resolve) => { releaseNewer = resolve; });
+        return { devices: [makeDesktopDevice('desktop-1', 'Newest Name')] };
+      }
+      return { devices: [makeDesktopDevice('desktop-1', 'Initial Name')] };
+    });
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    const title = () => byTestID('settings.mcp.device.desktop-1')?.getAttribute('data-title');
+    expect(title()).toBe('Initial Name');
+
+    await act(async () => {
+      (byTestID('settings.mcp.refresh') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.refresh') as HTMLButtonElement).click();
+    });
+    expect(releaseNewer).toBeTypeOf('function');
+
+    await act(async () => {
+      releaseOlder?.();
+    });
+    await flush();
+
+    await act(async () => {
+      releaseNewer?.();
+    });
+    await flush();
+    expect(title()).toBe('Newest Name');
+  });
+
+  it('defers a manual refresh whose device list lands while a save is in flight in the editor and runs it after the editor closes', async () => {
+    let releaseRead: (() => void) | null = null;
+    let releaseRun: (() => void) | null = null;
+    let reads = 0;
+    const freshFlags: boolean[] = [];
+    const names = ['Initial Name', 'Held Refresh', 'Deferred Refresh'];
+    h.readDeviceList.mockImplementation(async (options?: { fresh?: boolean }) => {
+      const index = reads;
+      reads += 1;
+      freshFlags.push(Boolean(options?.fresh));
+      if (index === 1) await new Promise<void>((resolve) => { releaseRead = resolve; });
+      return { devices: [makeDesktopDevice('desktop-1', names[Math.min(index, names.length - 1)])] };
+    });
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; operationId?: string } } } | undefined;
+      if (req?.op === 'open') return OPEN_DESKTOP_OK;
+      const cmd = req?.command?.command;
+      if (cmd?.operation === 'list') return makeMcpPage(1, 'Linear');
+      if (cmd?.operation === 'run') {
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+        });
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' } };
+      }
+      if (cmd?.operation === 'status') {
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'succeeded' } };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+    const title = () => byTestID('settings.mcp.device.desktop-1')?.getAttribute('data-title');
+    expect(title()).toBe('Initial Name');
+
+    await act(async () => {
+      (byTestID('settings.mcp.refresh') as HTMLButtonElement).click();
+    });
+    expect(releaseRead).toBeTypeOf('function');
+
+    await act(async () => {
+      (byTestID('settings.mcp.server.desktop-1.s1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    expect((byTestID('settings.mcp.editor.submit') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      releaseRead?.();
+    });
+    await act(async () => {
+      releaseRun?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.editorSheet')).toBeNull();
+    expect.soft(byTestID('settings.mcp.feedback')?.textContent).toBe('settings.mcp.feedback.saved');
+    expect(title()).toBe('Deferred Refresh');
+    expect(freshFlags.slice(0, 3)).toEqual([false, true, true]);
+  });
+
+  it('reloads on a later trigger after a post-save reload only returned an unavailable snapshot', async () => {
+    let openFails = false;
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; operationId?: string } } } | undefined;
+      if (req?.op === 'open') return openFails ? null : OPEN_DESKTOP_OK;
+      const cmd = req?.command?.command;
+      if (cmd?.operation === 'list') return makeMcpPage(1, 'Linear');
+      if (cmd?.operation === 'run') {
+        openFails = true;
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' } };
+      }
+      if (cmd?.operation === 'status') {
+        return { ok: true, management: { kind: 'operation', operationId: cmd.operationId, phase: 'succeeded' } };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+
+    await act(async () => {
+      (byTestID('settings.mcp.server.desktop-1.s1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.editorSheet')).toBeNull();
+    expect(byTestID('settings.mcp.feedback')?.textContent).toBe('settings.mcp.feedback.saved');
+    expect(byTestID('settings.mcp.server.desktop-1.s1')).toBeNull();
+    const opensAfterSave = countOpenInvokes('desktop-1');
+
+    openFails = false;
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+
+    expect(countOpenInvokes('desktop-1')).toBe(opensAfterSave + 1);
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+  });
+
+  it('ignores an older directory failure that lands after a newer trigger read found nothing changed', async () => {
+    let releaseOlder: (() => void) | null = null;
+    let reads = 0;
+    h.readDeviceList.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 2) {
+        await new Promise<void>((resolve) => { releaseOlder = resolve; });
+        throw new Error('roster unavailable');
+      }
+      return { devices: [makeDesktopDevice('desktop-1', 'Mac Studio')] };
+    });
+    mockRelayListSuccess();
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+    expect(releaseOlder).toBeTypeOf('function');
+
+    await rerenderWithPresenceTick();
+    await advanceDebounceWindow();
+    expect(h.readDeviceList).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      releaseOlder?.();
+    });
+    await flush();
+
+    expect.soft(byTestID('settings.mcp.errorNotice')).toBeNull();
+    expect(byTestID('settings.mcp.server.desktop-1.s1')?.textContent).toBe('Linear');
+  });
+});
+
+describe('mcpCandidateSignature', () => {
+  it('tracks candidate identity, name, online and remote-control state but ignores busy flips', () => {
+    const base = [makeDesktopDevice('desktop-1', 'Mac Studio')];
+    expect(mcpCandidateSignature([{ ...makeDesktopDevice('desktop-1', 'Mac Studio'), busy: true }]))
+      .toBe(mcpCandidateSignature(base));
+    expect(mcpCandidateSignature([{ ...makeDesktopDevice('desktop-1', 'Mac Studio'), name: 'Renamed' }]))
+      .not.toBe(mcpCandidateSignature(base));
+    expect(mcpCandidateSignature([{ ...makeDesktopDevice('desktop-1', 'Mac Studio'), online: false }]))
+      .not.toBe(mcpCandidateSignature(base));
+    expect(mcpCandidateSignature([{ ...makeDesktopDevice('desktop-1', 'Mac Studio'), remoteControlEnabled: false }]))
+      .not.toBe(mcpCandidateSignature(base));
+    expect(mcpCandidateSignature([makeDesktopDevice('desktop-2', 'Mac Studio')]))
+      .not.toBe(mcpCandidateSignature(base));
+    expect(mcpCandidateSignature([
+      makeDesktopDevice('desktop-1', 'Mac Studio'),
+      makeDesktopDevice('desktop-2', 'Mac Studio'),
+    ])).not.toBe(mcpCandidateSignature(base));
   });
 });
