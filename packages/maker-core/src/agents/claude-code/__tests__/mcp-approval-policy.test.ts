@@ -348,6 +348,40 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     await handle.close();
   });
 
+  it('preserves only host question tools and their caller restrictions in a Plan turn', async () => {
+    const { handle, hooks, canUseTool, seen } = await startSession(() => 'auto-approve', {
+      mcpServerNames: ['cindy_helper'], permissionMode: 'acceptEdits',
+    });
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    const pre = async (tool_name: string, agent_id?: string) => Promise.all(
+      hooks!.PreToolUse.filter(({ matcher }) => !matcher || matcher === tool_name)
+        .flatMap(({ hooks }) => hooks.map((hook) => hook({
+          hook_event_name: 'PreToolUse', tool_name, agent_id, tool_input: {}, permission_mode: 'plan',
+        }))),
+    );
+    const denied = expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) });
+    for (const tool of ['mcp__cindy_helper__ask_user_question_async', 'mcp__cindy_helper__manage_user_questions']) {
+      expect(await pre(tool)).not.toContainEqual(denied);
+      expect(await pre(tool, 'child')).toContainEqual(denied);
+      expect(await canUseTool(tool, {}, { toolUseID: tool })).toMatchObject({ behavior: 'allow' });
+    }
+    for (const tool of ['mcp__cindy_helper__call_tool', 'mcp__other__manage_user_questions', 'Edit']) {
+      expect(await canUseTool(tool, {}, { toolUseID: tool })).toMatchObject({ behavior: 'deny' });
+    }
+    expect(seen).toHaveLength(0);
+    await handle.close();
+  });
+
+  it('does not trust a question tool name without a host helper in a Plan turn', async () => {
+    const { handle, canUseTool } = await startSession(() => 'auto-approve', {
+      mcpServerNames: [], initMcpServerNames: ['cindy_helper'], permissionMode: 'bypassPermissions',
+    });
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    expect(await canUseTool('mcp__cindy_helper__ask_user_question_async', {}, { toolUseID: 'other' }))
+      .toMatchObject({ behavior: 'deny' });
+    await handle.close();
+  });
+
   it('injects the local route as a PreToolUse guard even in Full access', async () => {
     const capabilityRouting = {
       overrides: [
@@ -1323,6 +1357,60 @@ describe('fail-closed still precedes the MCP policy', () => {
 });
 
 describe('remote sessions share the same permission semantics', () => {
+  it.each(['ask', 'default', 'acceptEdits', 'auto'] as const)(
+    'blocks SSH writes before ordinary approval in a %s Plan turn',
+    async (permissionMode) => {
+      const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'auto-approve', {
+        permissionMode,
+        attachResolver: (req) => req.kind === 'plan_review'
+          ? { kind: 'plan_review', behavior: 'allow' } : { kind: 'permission', behavior: 'allow' },
+      });
+      await handle.send({ type: 'user', content: 'Update README.md' }, { planMode: true });
+      const write = { kind: 'permission', toolName: 'Write', input: { file_path: 'README.md' } };
+      expect(await onApprovalRequest({ ...write, requestId: 'blocked' })).toMatchObject({ behavior: 'deny' });
+      expect(seen).toHaveLength(0);
+      expect(await onApprovalRequest({ requestId: 'approve', kind: 'plan_review', plan: 'Edit README.md' })).toMatchObject({ behavior: 'allow' });
+      expect(await onApprovalRequest({ ...write, requestId: 'approved' })).toMatchObject({ behavior: 'allow' });
+      await handle.close();
+    },
+  );
+
+  it('keeps SSH question tools available without authorizing other helper actions during planning', async () => {
+    const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'auto-approve', {
+      mcpServerNames: ['cindy_helper'], permissionMode: 'acceptEdits',
+      attachResolver: () => ({ kind: 'permission', behavior: 'allow' }),
+    });
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    const use = (toolName: string) => onApprovalRequest({ requestId: toolName, kind: 'permission', toolName, input: {} });
+    expect(await use('mcp__cindy_helper__ask_user_question_async')).toMatchObject({ behavior: 'allow' });
+    expect(await use('mcp__cindy_helper__manage_user_questions')).toMatchObject({ behavior: 'allow' });
+    expect(await use('mcp__cindy_helper__call_tool')).toMatchObject({ behavior: 'deny' });
+    expect(await use('Write')).toMatchObject({ behavior: 'deny' });
+    expect(seen).toHaveLength(0);
+    await handle.close();
+  });
+
+  it('discards an SSH Auto approval that arrives after a Plan turn starts', async () => {
+    let finish!: () => void;
+    const pendingReview = new Promise<void>((resolve) => { finish = resolve; });
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => {
+      await pendingReview;
+      return { verdict: 'allow' };
+    });
+    const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'prompt', {
+      permissionMode: 'auto', reviewAutoPermissionAction: review,
+      attachResolver: () => ({ kind: 'permission', behavior: 'allow' }),
+    });
+    await handle.send({ type: 'user', content: 'Run tests' });
+    const pending = onApprovalRequest({ requestId: 'run', kind: 'permission', toolName: 'Bash', input: { command: 'npm test' } });
+    await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    finish();
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    expect(seen).toHaveLength(0);
+    await handle.close();
+  });
+
   it('remote Full Access respects the active Plan turn until explicit plan approval', async () => {
     const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'auto-approve', {
       permissionMode: 'bypassPermissions',
