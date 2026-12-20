@@ -4,7 +4,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { File, Paths } from 'expo-file-system';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
-import { synchronize, type Snapshot, type Library, type Reader } from './history';
+import { isRecapComputer, synchronize, type Snapshot, type Library, type Reader } from './history';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 
@@ -61,8 +61,8 @@ export function refreshLibrary(
     async function list() {
       if (availability.status !== 'online') throw new Error('Offline');
       const roster = await reader.list();
-      const devices = roster.devices.filter((d) => !isScopedPeer(d.deviceId));
-      for (const d of devices) if (d.online) peers.add(d.deviceId);
+      const devices = roster.devices.filter((d) => !isScopedPeer(d.deviceId) && !d.deviceId.startsWith('share:'));
+      for (const d of devices) if (d.online && isRecapComputer(d)) peers.add(d.deviceId);
       return { ...roster, devices };
     }
     try {
@@ -75,8 +75,7 @@ export function refreshLibrary(
       return { snapshots: items, partial: true, online: [] };
     }
     if (!current()) throw new Error('Expired');
-    const matched = new Set(result.snapshots.map((s) => s.id));
-    const library = { ...result, online: [...peers].filter((id) => matched.has(digest(id))) };
+    const library = { ...result, online: [...peers] };
     try {
       const file = store(key);
       if (!result.snapshots.length) {

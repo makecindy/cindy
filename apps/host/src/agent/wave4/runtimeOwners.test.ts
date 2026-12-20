@@ -1211,7 +1211,10 @@ const wave4Keys = {
   ],
   workerLifecycle: [
     'maker:set-extra-dirs', 'maker:session:disable-orca', 'maker:worker:dispatch-ui-assignment',
-    'maker:rewind:commit', 'maker:schedule:generate-pre-run-hook',
+    'maker:schedule:generate-pre-run-hook',
+  ],
+  sessionHistory: [
+    'maker:navigate-session-tree', 'maker:rewind:commit',
   ],
   deviceOps: [
     'cindy-files:open',
@@ -1265,7 +1268,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 70 named operations and preserves the original batch', async t => {
+test('batch two binds only the 71 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1277,7 +1280,7 @@ test('batch two binds only the 70 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 70);
+  assert.equal(keys.size, 71);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));
@@ -1288,7 +1291,7 @@ test('batch two binds only the 70 named operations and preserves the original ba
   await assert.rejects(access.operation('workerLifecycle', 'maker:set-extra-dirs')!([null, []]), /directory list/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:session:disable-orca')!(['task']), /Orca unavailable/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:worker:dispatch-ui-assignment')!([]), /Orca unavailable/);
-  await assert.rejects(access.operation('workerLifecycle', 'maker:rewind:commit')!([]), /sessionId/);
+  await assert.rejects(access.operation('sessionHistory', 'maker:rewind:commit')!([]), /sessionId/);
   await assert.rejects(access.operation('plugins', 'ghosts:library-overview')!(['missing']));
   await assert.rejects(access.operation('credentials', 'maker:llamacpp:files')!(['../invalid']));
   assert.partialDeepStrictEqual(await access.operation('workerLifecycle', 'maker:schedule:generate-pre-run-hook')!(

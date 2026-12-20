@@ -1,6 +1,7 @@
 import { localSshAccessEntry } from './sshAccess.js';
 import { SSH_PROJECT_DIRECTORY_IPC } from './sshProjectDirectory.js';
-import type { HostIpcEntry } from '../hostIpcRegistry.js';
+import { SSH_HOST_SNAPSHOT_SCHEMA } from './closedRemoteSshManagement.js';
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const native = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
   nativeOnly: true, documentScope: 'connection' } as const;
@@ -27,6 +28,18 @@ const keyAction = { ...write, timeoutMs: 45_000,
     { type: 'object', properties: { requestId, settled: { ...bool, literal: true } } },
   ] } } as const;
 
+const port = { type: 'number', integer: true } as const;
+const agentProxy = { type: 'oneOf', optional: true, nullable: true, variants: [
+  { type: 'object', properties: { enabled: bool, mode: phase('env'), proxyUrl: text } },
+  { type: 'object', properties: { enabled: bool, mode: phase('tunnel'), localHost: text, localPort: port, remotePort: port } },
+] } as const;
+const hostInput = (extra: Record<string, HostIpcSchema> = {}) => [{ type: 'object', properties: {
+  id, displayName: { ...text, optional: true }, hostname: text, port: { ...port, optional: true }, user: text,
+  authMethod: { ...phase('agent', 'key'), optional: true }, identityFile: { ...text, optional: true }, agentProxy, ...extra,
+} }] as const;
+const okResult = { type: 'object', properties: { ok: { ...bool, literal: true } } } as const;
+const savedHost = { type: 'oneOf', variants: [{ type: 'object', properties: { host: SSH_HOST_SNAPSHOT_SCHEMA } }, okResult] } as const;
+
 export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...native, access: 'read', channel: 'git-context:get-for-ssh-draft',
     params: [{ type: 'object', properties: {
@@ -42,6 +55,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
         shortSha: { ...text, nullable: true },
       },
     } },
+  { ...write, channel: 'maker:remote-ssh:add', params: hostInput(), result: savedHost },
   { ...keyAction, channel: 'maker:remote-ssh:add-key-to-agent' },
   { ...read, channel: 'maker:remote-ssh:build-install-cmd',
     params: [{ type: 'object', properties: { id, pubkeyPath } }],
@@ -66,7 +80,10 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'maker:remote-ssh:read-pubkey',
     params: [{ type: 'object', properties: { pubkeyPath } }],
     result: { type: 'object', properties: { content: text } } },
+  { ...write, channel: 'maker:remote-ssh:remove', params: [{ type: 'object', properties: { id } }], result: okResult },
   statPath,
+  { ...write, channel: 'maker:remote-ssh:update',
+    params: hostInput({ identityFileUnchanged: { ...bool, optional: true } }), result: savedHost },
   localSshAccessEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],

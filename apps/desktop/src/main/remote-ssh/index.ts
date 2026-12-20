@@ -11,6 +11,7 @@ export { buildRemotePiQuickTestModelsJson } from './remoteSshAgentTransportCore.
 import { createSshAgentActions } from './remoteSshActionsCore.js';
 import { reconcileSshDirectory, remoteConnectionFieldsChanged, reloadSshDirectory, SshHostOwnershipConflictError } from './remoteSshReloadCore.js';
 import { normalizeAddInput, captureSshConfigAdmission } from './sshDirectoryActionsCore.js';
+import { withSshDirectoryWriterLock } from './sshDirectoryWriterLockCore.js';
 import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
@@ -220,6 +221,8 @@ const keyOperations = createSshKeyOperations({
   list: listLocalSshKeys, generate: generateNewKey, load: addKeyToAgent,
 });
 const remoteHostHydrationQueue = new RemoteHostHydrationQueue();
+const runSshDirectoryWrite = <T>(work: () => Promise<T>) =>
+  remoteHostHydrationQueue.run(() => withSshDirectoryWriterLock(work));
 let sshConfigWarnings: string[] = [];
 let sshConfigDiagnostic: SshConfigDiagnostic | null = null;
 let remoteFileBrowserEndpointInvalidator: ((hostId: string) => Promise<void>) | null = null;
@@ -797,7 +800,7 @@ export async function addRemoteSshHost(
   await ensureHydrated();
   const alias = input.id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     if (getPool().get(input.id)) {
       throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
@@ -919,7 +922,7 @@ export async function updateRemoteSshHost(
   await ensureHydrated();
   const alias = requireString(requireObject(rawHost).id, 'id');
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const raw = requireObject(rawHost, 'host');
     const id = requireString(raw.id, 'id');
@@ -1057,7 +1060,7 @@ export async function removeRemoteSshHost(
   await ensureHydrated();
   const alias = id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const host = getPool().get(id);
     if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
@@ -1186,7 +1189,7 @@ export async function upsertPinnedDeviceHost(
   options: { expectPresent: boolean },
 ): Promise<PinnedDeviceHostOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === spec.alias);
     if (!existing && options.expectPresent) return 'missing';
@@ -1273,7 +1276,7 @@ export async function renamePinnedDeviceHost(
   spec: PinnedDeviceHostSpec,
 ): Promise<PinnedDeviceHostRenameOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === fromAlias);
     if (!existing?.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias) return 'missing';

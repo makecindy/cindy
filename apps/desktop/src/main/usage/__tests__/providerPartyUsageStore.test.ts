@@ -66,6 +66,29 @@ describe('provider party usage store', () => {
     expect(reloaded.query('openai', 'all').local?.models[0]).toMatchObject({ model: 'gpt' });
   });
 
+  it('counts only positive own usage, collapses login clones and never exposes provider or member names', async () => {
+    let now = new Date(2025, 11, 31, 12).getTime();
+    const file = path.join(dir, 'summary.json');
+    const store = createProviderPartyUsageStore(file, { now: () => now });
+    const usage = (providerId: string, input = 1) => ({
+      providerId, kind: 'pi', memberKey: 'secret', samples: [sample('model', input, 0)],
+    });
+    store.record({ kind: 'local' }, usage('xai'));
+    now = new Date(2026, 0, 1, 12).getTime();
+    store.record({ kind: 'local' }, usage('xai-01234567'));
+    store.record({ kind: 'device', deviceId: 'other' }, usage('xai-89abcdef'));
+    store.record({ kind: 'relay', deviceId: 'someone' }, usage('other-provider'));
+    store.record({ kind: 'group', deviceId: 'group' }, usage('external'));
+    store.record({ kind: 'local' }, usage('empty', 0));
+    expect(store.providerYears()[2026]).toHaveLength(1);
+    expect(store.providerYears()[2026]).not.toEqual(store.providerYears()[2025]);
+    store.record({ kind: 'local' }, usage('acp-plugin:cindy-antigravity-acp:agy'));
+    expect(store.providerYears()[2026]).toHaveLength(2);
+    expect(JSON.stringify(store.providerYears())).not.toMatch(/xai|acp|secret/);
+    await store.flush();
+    expect(createProviderPartyUsageStore(file, { now: () => now }).providerYears()).toEqual(store.providerYears());
+  });
+
   it('reads rows written before parties and group computers were recorded', () => {
     const file = path.join(dir, 'usage.json');
     const old = (deviceId: string | null) => ({

@@ -283,6 +283,9 @@ export async function readInputDeliveryReceipts(
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
       provisional.add(item.clientId);
+      if (Array.isArray(item.mergedDeliveryClientIds)) {
+        for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') provisional.add(id);
+      }
     }
     if (Array.isArray(item.mergedDeliveryClientIds)) {
       for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
@@ -605,7 +608,7 @@ export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recov
     value.createOpts.agentKind === 'claude-code' ||
     value.createOpts.agentKind === 'codex' ||
     value.createOpts.agentKind === 'pi' ||
-    (scope === 'network-recovery' && value.createOpts.agentKind === 'acp')
+    (value.createOpts.agentKind === 'acp' && (scope === undefined || scope === 'network-recovery'))
   );
 }
 
