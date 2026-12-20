@@ -5,6 +5,7 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
   createFileReadQueue,
+  isScopedPeer,
   createPeerTransferCooldown,
   canUsePeerInvoke,
   type InvokeResultPayload,
@@ -1401,7 +1402,9 @@ async function receivePeerFile(
       track(id, peer, false);
       const lifetime = caps.result as { idleMs?: unknown; sessionBound?: unknown };
       connections.get(id)!.idleMs = filePeerReuseMs(lifetime.idleMs, lifetime.sessionBound);
-      const useStream = (caps.result as { streamTransport?: unknown }).streamTransport === true && streamTransport(peer);
+      const sessionStream = streamTransport(peer);
+      const useStream = (caps.result as { streamTransport?: unknown }).streamTransport === true
+        && (sessionStream || (out.taskCopy && out.rpc && !isScopedPeer(peer)));
       if (resume?.range && (!useStream || !out.rpc)) return null;
       if (out.taskCopy && !useStream) return null;
       if (useStream) {
@@ -1416,7 +1419,7 @@ async function receivePeerFile(
         out.stream = true;
         Object.assign(connections.get(id)!, { stream: true, remote, send: invoke });
         if (signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-        log.debug(`connected peer=${short(peer)} setupMs=${Date.now() - startedAt} transport=agent-net-session`);
+        log.debug(`connected peer=${short(peer)} setupMs=${Date.now() - startedAt} transport=${sessionStream ? 'agent-net-session' : 'device-link'}`);
       } else {
         const [, servers] = await Promise.all([prepareHost(id), iceServers()]);
         const offer = await command({
@@ -1672,10 +1675,10 @@ async function requestPeerAttachmentCaps(
   };
 }
 
-async function taskCopyPeerPartLimit(peer: string, invoke: Invoke): Promise<number | null> {
+async function taskCopyPeerPartLimit(peer: string, invoke: Invoke, signal?: AbortSignal): Promise<number | null> {
   refreshCooldownOwner();
   if (cooldown.remaining(taskCopyCooldownKey(peer))) return null;
-  const caps = await requestPeerAttachmentCaps(peer, invoke, true).catch(() => undefined);
+  const caps = await untilAborted(requestPeerAttachmentCaps(peer, invoke, true), signal).catch(() => undefined);
   return caps?.taskCopy && caps.taskMaxBytes ? caps.taskMaxBytes : null;
 }
 
@@ -1745,8 +1748,9 @@ async function tryUploadPeerAttachment(
       const sha256 = hash.digest('hex');
       await untilAborted(receivePeerFile(peer, null, invoke, signal, undefined, undefined, undefined,
         purpose === 'task-copy' ? 'task-copy' : purpose === 'plugin-package'), signal);
-      checkActive();
       const out = outgoing.get(peer);
+      if (out?.taskCopy || out?.pluginPackages) active = out;
+      checkActive();
       if (!out?.remote || !supports(out, size)) return null;
       active = out;
       out.busy = true;

@@ -470,7 +470,7 @@ async function completeInboxAttachment(params: {
   ) {
     throw migrationError('FILE_PEER_DENIED', 'Cannot finish missing, foreign, expired, or already completed attachment');
   }
-  const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const handle = await fs.open(filePath, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
   const hash = createHash('sha256');
   let readBytes = 0;
   try {

@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
   exported: vi.fn(),
   uploadedProgress: vi.fn(),
   stallUpload: undefined as undefined | (() => void),
+  stallPartLimitProbe: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
   afterImport: undefined as (() => void) | undefined,
@@ -198,7 +199,14 @@ vi.mock('../../device-link', () => ({
 vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
   state.peerUploadAttempts.push([args[0], args[6]]);
   return null;
-}, taskCopyPeerPartLimit: async () => state.peerPartLimit }));
+}, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
+  if (state.stallPartLimitProbe) {
+    state.stallPartLimitProbe();
+    await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    return null;
+  }
+  return state.peerPartLimit;
+} }));
 vi.mock('../../device-link/mediaTransfer.desktop', () => ({
   MAX_MEDIA_BYTES: 2 * 1024 ** 3,
   removeRemote: (key: string) => state.remove(key),
@@ -541,6 +549,7 @@ describe('resumable cross-computer copy', () => {
     state.exported.mockClear();
     state.uploadedProgress.mockReset();
     state.stallUpload = undefined;
+    state.stallPartLimitProbe = undefined;
     state.root = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-migration-service-')),
     );
@@ -1205,6 +1214,25 @@ describe('resumable cross-computer copy', () => {
       fs.stat(path.join(state.root, 'A', 'task-copies', 'outgoing', status.targetSessionId!)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     state.stallUpload = undefined;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+  });
+  it('cancelling while the Host part-limit probe is stalled stops the copy without waiting for the probe', async () => {
+    let probing!: () => void;
+    const stalled = new Promise<void>((resolve) => (probing = resolve));
+    state.stallPartLimitProbe = () => probing();
+    expect((await start()).cancellable).toBe(true);
+    await stalled;
+    expect(await requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).toMatchObject({
+      running: true,
+      cancelling: true,
+    });
+    const status = await settled();
+    expect(status.stage).toBe('cancelled');
+    expect(status.error).toBeUndefined();
+    expect(state.peerUploadAttempts).toEqual([]);
+    expect(state.files.size).toBe(0);
+    state.stallPartLimitProbe = undefined;
     await start();
     expect((await settled()).stage).toBe('complete');
   });

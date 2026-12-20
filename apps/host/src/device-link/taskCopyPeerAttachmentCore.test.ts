@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { AgentNetSessionLinks, type AgentNetSessionLinksOptions } from '@cindy/agent-net';
 import {
   FILE_PEER_CHANNEL, PROTOCOL_VERSION, buildAttachmentOssRef, buildPeerAttachmentRef,
-  parsePeerAttachmentRef, type Envelope, type InvokePayload,
+  parsePeerAttachmentRef, type DeviceLinkClient, type Envelope, type InvokePayload,
 } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createFilePeerCore } from '../../../desktop/src/main/device-link/filePeerCore.js';
+import { filePeerSessionStream } from '../../../desktop/src/main/device-link/filePeerSessionRoute.js';
+import type { TransferGuard } from '../../../desktop/src/main/device-link/remoteAttachmentCore.js';
 import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -846,26 +850,45 @@ test('reclaims stale and completed unclosed leases after repeated lost-finish WS
   assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
 });
 
-function createDesktopSender(root: string, via: { invokeRemoteWorker(peer: string, channel: string, args: unknown[]): Promise<unknown> }) {
+function createDesktopSender(
+  root: string,
+  via: { invokeRemoteWorker(peer: string, channel: string, args: unknown[]): Promise<unknown> },
+  options: { agentNetSession?: boolean; captureGuard?: (peer: string) => TransferGuard } = {},
+) {
   const unused = async (): Promise<never> => { throw new Error('receive path is not part of this sender'); };
   const core = createFilePeerCore({
     tempRoot: () => path.join(root, 'desktop-sender-tmp'),
     readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
     resolveAuthorizedMedia: unused,
     handlePeerAttachment: unused,
+    ...(options.captureGuard ? { captureGuard: options.captureGuard } : {}),
   });
-  core.setFilePeerStreamTransport(() => true);
+  const liveSession = { closedReason: null } as unknown as ReturnType<AgentNetSessionLinksOptions['session']>;
+  const sessionLinks = new AgentNetSessionLinks({
+    session: () => (options.agentNetSession ? liveSession : null),
+    connectionEpoch: () => 0,
+    selfDeviceId: () => 'device-alpha',
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  const idleDeviceLink = {
+    isLinkReady: () => false,
+    needsLinkRecovery: () => false,
+    getReliableSendQueueDepth: () => 0,
+  } as unknown as DeviceLinkClient;
+  const sessionStream = filePeerSessionStream(idleDeviceLink, sessionLinks);
+  core.setFilePeerStreamTransport(sessionStream);
   const sent: Array<Record<string, unknown>> = [];
   const invoke = async (peer: string, channel: string, args: unknown[]) => {
     if (channel === FILE_PEER_CHANNEL) sent.push({ ...(args[0] as Record<string, unknown>) });
     return await via.invokeRemoteWorker(peer, channel, args) as { ok: boolean; result?: unknown };
   };
-  return { core, invoke, sent };
+  return { core, invoke, sent, sessionStream };
 }
 
 test('Desktop task-copy sender lands attachments on a Host without a plugin package channel while untagged and old-style uploads leave nothing', async t => {
   const env = await setupPair(t, 'owner-desktop-sender');
   const desktop = createDesktopSender(env.root, env.hostAlpha);
+  assert.equal(desktop.sessionStream('device-beta'), false);
   const body = randomBytes(1024 * 1024 + 4097);
 
   const caps = await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'caps' }]);
@@ -921,4 +944,134 @@ test('Desktop task-copy sender lands attachments on a Host without a plugin pack
   for (const connection of leases) {
     assert.equal((await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'close', connection }])).ok, true);
   }
+});
+
+test('Desktop task-copy sender streams whenever the Host negotiates stream-rpc, with or without an Agent-Net session, and falls back only when neither exists', async t => {
+  const env = await setupPair(t, 'owner-desktop-stream-route');
+  const body = randomBytes(256 * 1024 + 17);
+  const landed: string[] = [];
+  for (const agentNetSession of [false, true]) {
+    const desktop = createDesktopSender(env.root, env.hostAlpha, { agentNetSession });
+    assert.equal(desktop.sessionStream('device-beta'), agentNetSession);
+    const ref = await desktop.core.tryUploadPeerAttachment(
+      'device-beta', body, 'application/octet-stream', desktop.invoke, undefined, undefined, 'task-copy');
+    assert.equal(typeof ref, 'string', `agentNetSession=${agentNetSession}`);
+    const parsed = parsePeerAttachmentRef(ref!);
+    assert.ok(parsed);
+    assert.deepEqual(desktop.sent.filter(r => r.action === 'stream-open' || r.action === 'offer'),
+      [{ action: 'stream-open', purpose: 'task-copy' }]);
+    const stored = await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket));
+    assert.equal(sha256Hex(stored), sha256Hex(body));
+    landed.push(parsed.ticket);
+    await until(() => desktop.sent.some(r => r.action === 'close'));
+  }
+
+  const withoutStreamRpc = createDesktopSender(env.root, {
+    invokeRemoteWorker: async (peer, channel, args) => {
+      const reply = await env.hostAlpha.invokeRemoteWorker(peer, channel, args) as { ok: boolean; result?: Record<string, unknown> };
+      if ((args[0] as { action?: unknown }).action !== 'caps' || !reply.result) return reply;
+      const { streaming: _streaming, streamTransport: _streamTransport, ...result } = reply.result;
+      return { ...reply, result };
+    },
+  });
+  assert.equal(withoutStreamRpc.sessionStream('device-beta'), false);
+  const fallback = await withoutStreamRpc.core.tryUploadPeerAttachment(
+    'device-beta', body, 'application/octet-stream', withoutStreamRpc.invoke, undefined, undefined, 'task-copy');
+  assert.equal(fallback, null);
+  assert.deepEqual(withoutStreamRpc.sent.filter(r => r.action !== 'caps'), []);
+  const inbox = await listInboxFiles(env.profileBeta, env.ownerId);
+  assert.deepEqual(inbox.filter(name => !name.endsWith('.json')).sort(), [...landed].sort());
+});
+
+test('a task-copy upload cancelled right after its stream opens closes the Host lease and leaves the peer free for the next upload', async t => {
+  const env = await setupPair(t, 'owner-desktop-cancel-after-open');
+  let transfer = new AbortController();
+  let cancelAfterOpen = true;
+  const desktop = createDesktopSender(env.root, env.hostAlpha, {
+    agentNetSession: true,
+    captureGuard: () => ({ signal: transfer.signal, assertCurrent() {}, assertDeliveryCurrent() {} }),
+  });
+  const cancellingInvoke: typeof desktop.invoke = async (peer, channel, args) => {
+    const reply = await desktop.invoke(peer, channel, args);
+    if (cancelAfterOpen && (args[0] as { action?: unknown }).action === 'stream-open') transfer.abort();
+    return reply;
+  };
+  const body = randomBytes(64 * 1024 + 5);
+  await assert.rejects(desktop.core.tryUploadPeerAttachment(
+    'device-beta', body, 'application/octet-stream', cancellingInvoke, undefined, undefined, 'task-copy'));
+  assert.ok(desktop.sent.some(r => r.action === 'stream-open'));
+  await until(() => desktop.sent.some(r => r.action === 'close'));
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  const leases: string[] = [];
+  await until(async () => {
+    const opened = await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'stream-open', purpose: 'task-copy' }]);
+    if (opened.ok) leases.push((opened.result as { connection: string }).connection);
+    return leases.length === 2;
+  });
+  for (const connection of leases) {
+    assert.equal((await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'close', connection }])).ok, true);
+  }
+
+  cancelAfterOpen = false;
+  transfer = new AbortController();
+  desktop.sent.length = 0;
+  const ref = await desktop.core.tryUploadPeerAttachment(
+    'device-beta', body, 'application/octet-stream', desktop.invoke, undefined, undefined, 'task-copy');
+  assert.equal(typeof ref, 'string');
+  assert.deepEqual(desktop.sent.filter(r => r.action === 'caps' || r.action === 'stream-open').map(r => r.action),
+    ['caps', 'caps', 'stream-open']);
+  const parsed = parsePeerAttachmentRef(ref!);
+  assert.ok(parsed);
+  const stored = await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket));
+  assert.equal(sha256Hex(stored), sha256Hex(body));
+});
+
+test('the task-copy part-limit probe returns as soon as the copy is cancelled instead of waiting for a stalled Host', async t => {
+  const env = await setupPair(t, 'owner-desktop-probe-cancel');
+  const desktop = createDesktopSender(env.root, env.hostAlpha);
+  const stalled = deferred();
+  const release = deferred();
+  const stallingInvoke: typeof desktop.invoke = async (peer, channel, args) => {
+    stalled.resolve();
+    await release.promise;
+    return desktop.invoke(peer, channel, args);
+  };
+  const cancel = new AbortController();
+  let settled = false;
+  const probing = desktop.core.taskCopyPeerPartLimit('device-beta', stallingInvoke, cancel.signal);
+  void probing.finally(() => { settled = true; });
+  await stalled.promise;
+  cancel.abort();
+  await until(() => settled);
+  release.resolve();
+  assert.equal(await probing, null);
+  assert.equal(await desktop.core.taskCopyPeerPartLimit('device-beta', desktop.invoke), 72 * 1024 * 1024);
+});
+
+test('finishing an upload syncs through a writable handle so a Windows Host, which refuses fdatasync on read-only handles, still lands it', async t => {
+  const env = await setupPair(t, 'owner-windows-datasync');
+  const open = fs.open.bind(fs);
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    const flags = args[1] ?? 'r';
+    const writable = typeof flags === 'number'
+      ? (flags & (constants.O_WRONLY | constants.O_RDWR)) !== 0
+      : /[wa+]/.test(flags);
+    if (!writable) {
+      handle.datasync = async () => {
+        throw Object.assign(new Error('EPERM: operation not permitted, fdatasync'), { code: 'EPERM', syscall: 'fdatasync' });
+      };
+    }
+    return handle;
+  });
+  const payload = randomBytes(42 * 1024 + 13);
+  const ref = await env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  const parsed = parsePeerAttachmentRef(ref);
+  assert.ok(parsed);
+  const stored = await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket));
+  assert.equal(sha256Hex(stored), sha256Hex(payload));
 });

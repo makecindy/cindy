@@ -750,7 +750,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   ): Promise<MigrationFile> {
     const space = await fs.statfs(path.dirname(file));
     const peerLimit = await ports.taskCopyPeerPartLimit?.(device, (deviceId, channel, args) =>
-      remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }));
+      remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }), signal);
     scope.assertCurrent();
     const partBytes = Math.floor(
       Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4, peerLimit ?? Infinity),

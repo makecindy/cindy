@@ -13,7 +13,8 @@
 
   后续的 `stream-rpc`、`attachment` 与 `close` 按连接归属分派。准入仍限同账号普通控制端、远程控制开启、未撤销，私有自建中转、仅加密或直连偏好下拒绝。
 - 桌面端任务复制发送附件时，`caps` 与 `stream-open` 都带这个字段：
-  - 收到带同一 `purpose` 的回复，才按任务附件处理。这时忽略 `pluginPackages`、只走会话流，上传结束即关闭连接，其他文件流量不复用这条连接。
+  - 收到带同一 `purpose` 的回复，才按任务附件处理。这时忽略 `pluginPackages`、只走 `stream-open` 流，上传结束、失败或取消都关闭连接并释放 Node Host 租约，其他文件流量不复用这条连接。
+  - 回复同时声明 `streaming` 与 `streamTransport` 就走流，不要求先有 Agent-Net 会话：有会话时经会话，没有时经普通 Device Link `invoke` 承载 `stream-rpc`。两者都没有才回退 relay-OSS。
   - 回复不带 `purpose` 时，完全沿用原判断：桌面到桌面照旧，遇到 `pluginPackages` 就回退 relay-OSS。
   - 每个文件发送前，先用带 `purpose` 的 `caps` 读出 Node Host 声明的 `taskAttachmentMaxBytes`，按它切分片段；超限片段不开租约。回复不带 `purpose` 时，片段大小照旧。
   - 任务复制的失败退避单独计算，和同一对端的普通文件读取、插件安装互不影响。
@@ -27,5 +28,6 @@
 - 回归入口：
   - Host `apps/host/src/device-link/taskCopyPeerAttachmentCore.test.ts`：无插件包通道，用真实桌面端发送端；
   - Host `apps/host/src/plugins/remote-management.test.mjs`：有插件包通道，Agent-Net，插件安装与任务附件并行；
-  - Desktop `task-migration/__tests__/service.test.ts`：`sendPart` 带 `purpose`；
+  - Desktop `task-migration/__tests__/service.test.ts`：`sendPart` 带 `purpose`，取消能打断分片上限探测；
+  - Desktop `device-link/__tests__/filePeer.test.ts`：建流后被拒的任务附件连接会释放，紧接着的插件上传照常；
   - device-link `__tests__/filePeer.test.ts`：解析。
