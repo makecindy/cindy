@@ -298,11 +298,30 @@ it('reports a removal instead of opening a connection every computer of the acco
   } finally { off(); useDeviceLinkDeviceList(async () => null); }
 });
 const relayId = '11111111-1111-4111-8111-111111111111';
-beforeEach(() => { state.owner = 'membership-a'; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.removed = false; state.writes = [];
+beforeEach(() => { state.owner = 'membership-a'; state.generation = 0; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.removed = false; state.writes = [];
   state.diagnostics.mockClear();
   state.official = false; state.officialBase = 'https://agent-net.example.test'; state.officialApi = null; state.officialEnsure.mockReset(); state.relayCredential = 'unit';
   resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
+
+it('does not store a refusal from a connection attempt that crosses a session generation', async () => {
+  state.official = true;
+  state.owner = 'stale-refusal-account';
+  let rejectEnsure!: (error: unknown) => void;
+  state.officialEnsure.mockImplementation(() => new Promise((_resolve, reject) => { rejectEnsure = reject; }));
+  const legacy = vi.fn(async () => 'device-link-socket');
+
+  const attempt = createAgentNetOrLegacySocket(legacy);
+  await Promise.resolve();
+  state.generation += 1;
+  rejectEnsure(new Error('AGENT_NET_IDENTITY_UNREADABLE'));
+
+  await expect(attempt).rejects.toThrow('AGENT_NET_IDENTITY_UNREADABLE');
+  expect(agentNetIdentityRefused()).toBe(false);
+  expect(agentNetIdentityUnreadable()).toBe(false);
+  expect(isAgentNetActive()).toBe(true);
+  expect(legacy).not.toHaveBeenCalled();
+});
 it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
   const host = generateIdentity('PRIVATE_HOST'), guest = generateIdentity('PRIVATE_GUEST');
   const { bootstrap } = createPrivateNetwork('Unit sharing diagnostics', host);
