@@ -55,8 +55,23 @@ export const inviteTokenValue = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const inviteExpiry = z.string().refine(value => Number.isFinite(Date.parse(value))).nullable();
 export const inviteFields = { expiresAt: inviteExpiry, reusable: z.boolean().optional() };
 export const validInvite = (value: { expiresAt: string | null; reusable?: boolean }) => value.expiresAt !== null || value.reusable === true;
-const tokenPreview = z.object({ groupId: id, name: z.string(), inviterName: z.string(), ...inviteFields, joined: z.boolean() }).refine(validInvite);
-const addressPreview = z.object({ groupId: id, name: z.string(), joined: z.boolean() });
+const pendingRequestSummary = z.object({
+  id: z.string().min(1),
+  status: z.literal('pending'),
+  note: z.string().nullable().optional(),
+  createdAt: z.string(),
+  expiresAt: inviteExpiry,
+});
+const previewJoinFields = {
+  joinScope: z.enum(['any', 'org_only']).optional(),
+  joinVerification: z.enum(['open', 'external_approval', 'approval_required', 'closed']).optional(),
+  requiresApproval: z.boolean().optional(),
+  orgName: z.string().nullable().optional(),
+  externalNotice: z.boolean().optional(),
+  pendingRequest: pendingRequestSummary.nullable().optional(),
+};
+const tokenPreview = z.object({ groupId: id, name: z.string(), inviterName: z.string(), ...inviteFields, joined: z.boolean(), ...previewJoinFields }).refine(validInvite);
+const addressPreview = z.object({ groupId: id, name: z.string(), joined: z.boolean(), ...previewJoinFields });
 const readersReply = z.object({
   messageId: id, eligibleCount: z.number().int().min(0),
   readCount: z.number().int().min(0).optional(), listed: z.boolean().optional(),

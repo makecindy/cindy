@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   REMOTE_DESKTOP_CONNECTION_ROUTES,
+  supportsRemoteDesktopPrivacyStart,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
@@ -123,6 +124,10 @@ export function RemoteDesktopViewerWindow() {
     const id = toast.info(t(`remoteDesktop.${clipboardNotice}`), { duration: 4000 });
     return () => toast.dismiss(id);
   }, [clipboardNotice, clipboardNoticeVersion, t]);
+  const fileNotice = state?.fileNotice;
+  useEffect(() => {
+    if (fileNotice) toast.info(t(`remoteDesktop.viewer.${fileNotice.key}`), { duration: 4000 });
+  }, [fileNotice, t]);
   const clipboardAttempt = useRef(0);
   const handoffView = !!state?.target?.handoff;
   const showClipboardPanel =
@@ -393,8 +398,10 @@ export function RemoteDesktopViewerWindow() {
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
     : 'remoteDesktop.lockOnExitHint';
-  const privacyStartUnavailable =
-    state?.caps?.platform === 'win32' && state.caps.privacyScreenOnStart !== true && !state.safety.privacyActive;
+  const windowsPrivacy = state?.caps?.platform === 'win32';
+  const privacyStartUnavailable = windowsPrivacy && !supportsRemoteDesktopPrivacyStart(state.caps);
+  const privacyActiveKey = windowsPrivacy ? 'remoteDesktop.windowsPrivacyActive' : 'remoteDesktop.privacyActive';
+  const privacyHintKey = windowsPrivacy ? 'remoteDesktop.windowsPrivacyScreenHint' : 'remoteDesktop.privacyScreenHint';
   const preference = (key: 'privacyScreen' | 'hostMute' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
@@ -406,7 +413,8 @@ export function RemoteDesktopViewerWindow() {
             disabled={
               !state.ready ||
               state.closing ||
-              (!state.caps?.[key] && !state.preferences[key]) ||
+              ((!state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)) &&
+                !state.preferences[key]) ||
               (key !== 'lockOnExit' && !state.controlling && !state.preferences[key])
             }
             onCheckedChange={(enabled) => void controller.current?.preference({ [key]: enabled })}
@@ -418,8 +426,8 @@ export function RemoteDesktopViewerWindow() {
               ? 'remoteDesktop.loadingSettings'
               : !state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)
                 ? 'remoteDesktop.settingUnsupported'
-                : key === 'privacyScreen' && state.safety.privacyActive
-                  ? 'remoteDesktop.privacyActive'
+                : key === 'privacyScreen'
+                  ? state.safety.privacyActive ? privacyActiveKey : privacyHintKey
                   : key === 'lockOnExit'
                     ? exitHintKey
                     : `remoteDesktop.${key}Hint`,
@@ -1088,6 +1096,32 @@ export function RemoteDesktopViewerWindow() {
           spellCheck={false}
           aria-label={t('remoteDesktop.viewer.inputHint')}
         />
+        <div id="file-target" className="remote-file-target" hidden>
+          {t('remoteDesktop.viewer.fileDropHere')}
+        </div>
+        {state?.caps?.desktopFileStream && state.controlling && state.safety.filePaused !== undefined && (
+          <div className="remote-viewer-feedback" role="status">
+            <span>{t(state.safety.filePausedDirect ? 'remoteDesktop.viewer.filePausedDirect' : 'remoteDesktop.viewer.filePaused')} · {Math.floor(state.safety.filePaused * 100)}%</span>
+            <Button variant="secondary" onClick={() => controller.current?.resumeFileTransfer()}>
+              {t('remoteDesktop.viewer.fileResume')}
+            </Button>
+            <Button variant="secondary" onClick={() => controller.current?.cancelFileTransfer()}>
+              {t('commonUi.confirmDialog.cancel')}
+            </Button>
+          </div>
+        )}
+        {state?.caps?.desktopFiles && state.controlling && state.safety.fileProgress !== undefined && (
+          <div className="remote-viewer-feedback" role="status">
+            <span>{t('remoteDesktop.viewer.fileTransfer')}</span>
+            <progress aria-label={t('remoteDesktop.viewer.fileTransfer')} max={1} value={state.safety.fileProgress} />
+            <span>{Math.floor(state.safety.fileProgress * 100)}%</span>
+            {state.safety.fileProgress < 1 && (
+              <Button variant="secondary" onClick={() => controller.current?.cancelFileTransfer()}>
+                {t('commonUi.confirmDialog.cancel')}
+              </Button>
+            )}
+          </div>
+        )}
         <div id="mouse-buttons" hidden>
           <Button variant="secondary" id="mouse-left" />
           <Button variant="secondary" id="mouse-right" />
@@ -1170,7 +1204,7 @@ export function RemoteDesktopViewerWindow() {
           <div className="remote-viewer-network-overlay">{network}</div>
         )}
         <span className="sr-only" role="status">
-          {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}
+          {state?.safety.privacyActive ? t(privacyActiveKey) : ''}
         </span>
         {windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
           <div className="remote-viewer-feedback" role="status">

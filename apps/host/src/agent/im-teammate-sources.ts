@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
+  isBotImConnectionId, listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
   addBotImConnectionRecord,
   removeBotImConnectionRecord,
   updateBotImConnectionRecord,
 } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import type { BotImConnectionAddPorts } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 
-import { BLUEBUBBLES_SECRET_KEYS, requestFeishuAppRegistration, pollFeishuAppRegistration,
+import { getImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
+import type { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { parseBlueBubblesConfig, BLUEBUBBLES_SECRET_KEYS, requestFeishuAppRegistration, pollFeishuAppRegistration,
   requestWecomAppRegistration, pollWecomAppRegistration } from '@cindy/im';
 import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 import {
@@ -20,7 +22,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { WecomRegistrationPorts } from '../../../desktop/src/main/im/shared/botImWecomRegistrationCore.js';
 import type { HostTeammateConnections } from '../assembly/im-personal.js';
-import type { BotImChannel } from '../../../desktop/src/shared/botImConnection.js';
+import type { BotImChannel, BotImConnectionListPayload } from '../../../desktop/src/shared/botImConnection.js';
 import { captureImOwnerDatabase } from './im-personal-sources.js';
 
 export function createTeammateAddLedger(assertWritable: () => void, assertOriginalWriter: () => void):
@@ -42,12 +44,16 @@ const keys: Record<BotImChannel, readonly string[]> = {
 };
 
 export interface TeammateRuntime {
+  captureCurrent?(): () => void;
+  captureRollback?(): () => void;
   live: BotImConnectionAddPorts['live'];
+  liveCommitted?: BotImConnectionAddPorts['live'];
   instantiate(record: Parameters<BotImConnectionAddPorts['instantiate']>[0], assertWrite: () => void): ReturnType<BotImConnectionAddPorts['instantiate']>;
   release(id: string, transport: NonNullable<ReturnType<BotImConnectionAddPorts['live']>>): Promise<void>;
   readSecret(key: string): string | null;
-  removeSecret(key: string): void;
+  removeSecret(key: string, assertWritable?: () => void): void;
   broadcast(): void;
+  broadcastCommitted?(payload: BotImConnectionListPayload): void;
   postForm: Parameters<typeof requestFeishuAppRegistration>[0];
   getJson: Parameters<typeof requestWecomAppRegistration>[0];
   feishuStatus: HostTeammateConnections['feishuRegistration']['onStatus'];
@@ -134,10 +140,93 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     isOwnerBoundaryPending: () => !valid(write),
     isCommittedOwner: () => valid(check),
     addConnection: (input: Parameters<typeof core.add>[0], options: Parameters<typeof core.add>[1]) =>
-      serializeTeammateChange(() => core.add(input, { ...options, assertCurrent: write, assertCommittedOwner: check, canRollback: () => valid(assertWriter) })),
-    removeConnection: (id: string) => serializeTeammateChange(() => removeConnection({
-      ...removal, assertCurrent: assertWriter, assertWritable: assertWriter, removeRecord: ledger.removeRecord,
-    }, id)),
+      serializeTeammateChange(() => {
+        write();
+        let committed = false;
+        const live = runtime.captureCurrent?.();
+        const rollback = runtime.captureRollback?.();
+        const postCommit = live ? () => { account.assertOwner(); live(); } : write;
+        const rollbackGuard = rollback && live ? () => { rollback(); postCommit(); } : assertWriter;
+        const committedListPayload = () => {
+          check();
+          const reply = personalFeishuReply();
+          const lookup = runtime.liveCommitted ?? runtime.live;
+          return {
+            connections: listBotImConnections().map(record => connectionViewOf(record, lookup(record.id))),
+            ...(reply ? { personalFeishuReply: reply } : {}),
+          };
+        };
+        const add = createBotImConnectionAdd({
+          ...connections,
+          listPayload: () => (committed ? committedListPayload() : listPayload()),
+          removeRecord: id => removeBotImConnectionRecord(id, rollbackGuard),
+          broadcast: () => {
+            if (committed) {
+              if (!valid(check)) return;
+              if (runtime.broadcastCommitted) runtime.broadcastCommitted(committedListPayload());
+              else runtime.broadcast();
+              return;
+            }
+            if (valid(rollbackGuard)) runtime.broadcast();
+          },
+          purgeSecrets(record) {
+            for (const key of keys[record.channel]) {
+              rollbackGuard();
+              runtime.removeSecret(secretKeyPrefixFor(record.id) + key, rollback && live ? rollbackGuard : undefined);
+            }
+          },
+          async release(id) {
+            rollbackGuard();
+            const transport = runtime.live(id);
+            if (transport) await runtime.release(id, transport);
+          },
+          instantiate(record) {
+            write();
+            return runtime.instantiate(record, live ? () => (committed ? postCommit() : write()) : write);
+          },
+        });
+        return add.add(input, {
+          ...options,
+          assertCurrent: write,
+          assertCommittedOwner() { check(); committed = true; },
+          canRollback: () => valid(rollbackGuard),
+        });
+      }),
+    removeConnection: (id: string) => serializeTeammateChange(() => {
+      const rollback = runtime.captureRollback?.();
+      const live = runtime.captureCurrent?.();
+      const guard = rollback && live ? () => { rollback(); account.assertOwner(); live(); } : assertWriter;
+      return removeConnection({
+        ...removal,
+        assertCurrent: guard,
+        assertWritable: guard,
+        assertCommittedOwner: guard,
+        live(target) {
+          guard();
+          const transport = runtime.live(target);
+          return transport && { transport, release: async () => {
+            guard();
+            if (runtime.live(target) === transport) await runtime.release(target, transport);
+          } };
+        },
+        archiveLanes: async routeKeyPrefix => {
+          guard();
+          const result = await account.client.tx<{ archivedSessionIds: string[] }>('bots.archiveChannelLanes', {
+            routeKey: null, routeKeyPrefix, now: Date.now(),
+          }, undefined, guard);
+          guard();
+          return result.archivedSessionIds;
+        },
+        purgeSecrets(record) {
+          for (const key of keys[record.channel]) {
+            guard();
+            runtime.removeSecret(secretKeyPrefixFor(record.id) + key, rollback && live ? guard : undefined);
+          }
+        },
+        broadcastChanged: () => { if (valid(guard)) runtime.broadcast(); },
+        removeRecord: target => removeBotImConnectionRecord(target, guard),
+      }, id);
+    }),
   };
   const personal: HostTeammateConnections = {
     listPayload, removal,
@@ -186,4 +275,111 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     onStatus: (owner, status) => { if (valid(status.status === 'success' ? check : write) && owner.split('\u0000')[0] === account.ownerKey) runtime.wecomStatus(owner, status); },
   };
   return { connections, personal, wecom };
+}
+
+export const regionalLiveOperations: ReadonlySet<string> = new Set([
+  'botImConnection:list-discord-channels', 'botImConnection:list-groups',
+  'botImConnection:get-imessage-config', 'botImConnection:update-imessage-config',
+]);
+
+type RegionalRead = Pick<ReturnType<typeof createOwnerScopedImSecretStore>, 'revision' | 'secrets'>;
+
+export function readRegionalIMessageConfig(store: Pick<RegionalRead['secrets'], 'readResult'>, key: string) {
+  const result = store.readResult?.(key);
+  if (!result || result.kind === 'error') throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_SECRET_UNAVAILABLE');
+  if (result.kind === 'missing') throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_CONFIG_MISSING');
+  try { return parseBlueBubblesConfig(JSON.parse(result.value)); }
+  catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_INVALID_CONFIG'); }
+}
+
+export function captureRegionalLive(name: string, payload: unknown, runtime: TeammateRuntime,
+  store: RegionalRead, write: () => void, deliver: () => void) {
+  write();
+  const { id, config } = (payload ?? {}) as { id?: string; config?: unknown };
+  if (!isBotImConnectionId(id)) throwIpcError('INVALID_PARAMS', 'Invalid connection id');
+  const record = readBotImConnection(id);
+  const discord = name === 'botImConnection:list-discord-channels';
+  const groups = name === 'botImConnection:list-groups';
+  const edit = name === 'botImConnection:update-imessage-config';
+  if (!record || (discord ? record.channel !== 'discord' : !groups && record.channel !== 'imessage'))
+    throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  const original = runtime.live(id);
+  if (!original || original.kind !== record.channel)
+    throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_NOT_LIVE');
+  const changed = (): never => throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_CHANGED');
+  const account = captureImOwnerDatabase();
+  const key = secretKeyPrefixFor(id) + 'bluebubbles-config';
+  const version = () => {
+    try { return discord || groups ? null : store.revision(key); }
+    catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_SECRET_UNAVAILABLE'); }
+  };
+  const readConfig = () => readRegionalIMessageConfig(store.secrets, key);
+  let revision = version();
+  let saving = false, superseded = false;
+  let published: string | undefined;
+  const identity = () => {
+    deliver();
+    account.assertOwner();
+    const current = readBotImConnection(id);
+    if (!current || current.channel !== record.channel || current.botId !== record.botId || current.createdAt !== record.createdAt ||
+        getImOrchestrator(record.channel + '#' + id)?.adapter !== original.orchestrator.adapter) changed();
+    if (!saving && !isDeepStrictEqual(current, record)) changed();
+    if (discord || groups) {
+      if (original.im.getStatus().kind !== 'connected') throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_OFFLINE');
+      if (original.kind === 'telegram' && (!record.botContextId || original.im.botContextId !== record.botContextId)) changed();
+    }
+  };
+  const check = () => {
+    write();
+    identity();
+    if (superseded || runtime.live(id) !== original || (!saving && revision !== version())) changed();
+  };
+  const receipt = () => { identity(); if (revision !== version()) changed(); };
+  check();
+  const previous = revision === null ? null : readConfig();
+  const input = structuredClone(config);
+  const { connections } = createTeammateSources(runtime, check, check, identity);
+  const core = createBotImConnectionAdd(connections);
+  return {
+    receipt,
+    beforeSave() {
+      check();
+      const now = version();
+      if (now && now !== revision) published ??= now;
+      return () => {
+        if (version() !== now) superseded = true;
+        check();
+        saving = true;
+      };
+    },
+    async run() {
+      check();
+      if (discord) return core.listDiscordChannels(id);
+      if (groups) return core.listGroups(id, receipt);
+      if (!edit) return previous;
+      return serializeTeammateChange(async () => {
+        check();
+        const live = new Map(listBotImConnections().map(row => [row.id, runtime.live(row.id)]));
+        const update = createBotImConnectionAdd({ ...connections,
+          broadcast() {
+            try { runtime.broadcast(); } catch { identity(); }
+          },
+          listPayload() {
+            const reply = personalFeishuReply();
+            return { connections: listBotImConnections().map(row => connectionViewOf(row, live.get(row.id))),
+              ...(reply ? { personalFeishuReply: reply } : {}) };
+          },
+        });
+        return update.updateIMessageConfig(id, input, check, () => {
+          identity();
+          const actual = readConfig();
+          const expected = parseBlueBubblesConfig({ ...input as object, groupAliases: previous!.groupAliases });
+          if (Object.entries(expected).some(([key, value]) =>
+            !isDeepStrictEqual(actual[key as keyof typeof actual], value))) changed();
+          revision = published ?? changed();
+          receipt();
+        });
+      });
+    },
+  };
 }

@@ -224,6 +224,36 @@ afterEach(() => {
 });
 
 describe('local history during clear', () => {
+  it.each(['input', 'fallback'])('keeps prior history when handover rejects the %s clear', async source => {
+    const s = sid();
+    await openSession(s);
+    const clear = vi.mocked(window.electronAPI.maker.input.clearSession);
+    const write = vi.mocked(sessionService.update);
+    const conflict = new Error('[PRECONDITION_FAILED] COMPANION_HOME_CHANGING');
+    vi.useFakeTimers();
+    try {
+      if (source === 'input') clear.mockRejectedValueOnce(conflict);
+      else {
+        clear.mockReturnValueOnce(new Promise(() => {}));
+        write.mockRejectedValueOnce(conflict);
+      }
+      const clearing = makerChatStore.clearSession(s);
+      await vi.advanceTimersByTimeAsync(500);
+      await clearing;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledTimes(source === 'input' ? 0 : 1);
+      expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer']);
+      rowsBySession.set(s, []);
+      await makerChatStore.clearSession(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(clear).toHaveBeenCalledTimes(2);
+      expect(renderedClientIds(s)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   const oldRow = (s: string) => dbMessage(s, 'old', 'Before clear', new Date(Date.now() - 60_000).toISOString(), 'user');
 
   it('defers refresh across a repeated clear and re-entry until the local boundary is stored', async () => {

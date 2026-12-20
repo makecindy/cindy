@@ -11,7 +11,8 @@ import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { base64ToUint8Array } from '@/utils/gzipBase64';
 import { loadRecapRuntime } from '@/session/webviewRuntimeAssets';
-import type { aggregate, ConnectionCounts } from './history';
+import type { aggregate } from './history';
+import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
 import { recapDocument } from './document';
 
 type Action = 'save' | 'poster' | 'share';
@@ -41,6 +42,7 @@ export default function Studio({ connections, history, year, partial, single, cl
     year,
     locale: i18n.language,
     source,
+    partial,
     reduced,
     copy: { templates: tr('templates'), done: tr('done') },
   }));

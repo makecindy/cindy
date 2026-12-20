@@ -21,8 +21,13 @@ import {
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
+import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
+import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
+import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -68,14 +73,24 @@ export interface HostPluginPipePorts {
   getSession(sessionId: string): Pick<Session, 'agentKind' | 'readCurrentContext'> | undefined;
   readDbSessionRows(sessionIds: string[]): ReturnType<typeof readGhostSessionStateRows>;
   isDbOwnerCurrent(): boolean;
+  isBoundaryPending?(): boolean;
+  queries?: HostPluginPipeQueries;
   appContext(): GhostAppContextResult;
   hostCapabilities?(ghost: InstalledGhost): GhostHostCapabilitiesResult;
   hostVersion?: string;
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'liveScreens' | 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
+  windowOpens?: HostPluginWindowOpens;
+  pickDialogs?: {
+    dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
+    call: Omit<HostPluginPickCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
+  cindyRequests?: HostPluginCindyRequests;
+  focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
+  changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
   handleNotify(id: string, payload: unknown): unknown;
   handleBadge(id: string, payload: unknown): unknown;
   replaceRecommendations(id: string, items: unknown): { ok: boolean; [key: string]: unknown };
@@ -155,7 +170,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         card: true,
         mcpApps: true,
         nativeUi: Boolean(ports.nativeUi),
-        pick: false,
+        pick: ports.pickDialogs?.dialogs.available() === true,
         form: Boolean(ports.pluginWindowPrompts),
         mobileRelay: true,
       },
@@ -223,6 +238,12 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
     }
     const isLive = makeLiveGuard(ghost, id, signal, capturedEpoch);
     const canWrite = () => isLive() && isWritable();
+    const queryCtx = {
+      isLive,
+      canWrite,
+      isDbOwnerCurrent: ports.isDbOwnerCurrent,
+      isBoundaryPending: () => ports.isBoundaryPending?.() === true,
+    };
     if (type === 'card-update') {
       const cardRefusal = () => {
         const paused = ports.pauseFailure();
@@ -318,6 +339,21 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       if (type === 'host-request' && request?.kind === 'capabilities') {
         return buildCapabilities(ghost);
       }
+      if (type === 'host-request' && ports.queries) {
+        return ports.queries.handleHostRequest(id, payload, queryCtx);
+      }
+      if (type === 'observe-request' && ports.queries) {
+        return await ports.queries.handleObserveRequest(id, payload, queryCtx);
+      }
+      if (type === 'companions-request' && ports.queries) {
+        return await ports.queries.handleCompanionsRequest(id, payload, queryCtx);
+      }
+      if (type === 'targets-request' && ports.queries) {
+        return await ports.queries.handleTargetsRequest(id, payload, queryCtx);
+      }
+      if (type === 'tasks-request' && ports.queries) {
+        return await ports.queries.handleTasksRequest(id, payload, queryCtx);
+      }
       if (type === 'notify') {
         if (!isLive()) throw new Error(rejectionMessage());
         return ports.handleNotify(id, payload);
@@ -326,11 +362,35 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!canWrite()) throw new Error(rejectionMessage());
         return ports.handleBadge(id, payload);
       }
+      if (type === 'live-screen-view-request') {
+        return ports.pluginWindowPrompts?.liveScreens?.handle(id, ghost, payload, canWrite)
+          ?? { ok: false, errorCode: 'HOST_NOT_READY' };
+      }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);
       }
+      if (type === 'confirm-request' && ports.pluginWindowPrompts) {
+        return await ports.pluginWindowPrompts.handleConfirmRequest(id, payload, isLive);
+      }
       if (type === 'model-picker-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleModelPickerRequest(id, payload, isLive);
+      }
+      if ((type === 'schedule-request' || type === 'task-view-request' || type === 'preview-request') && ports.windowOpens) {
+        if (!(type === 'schedule-request' ? canWrite() : isLive())) throw new Error(rejectionMessage());
+        const call = {
+          getGhost: (pluginId: string) => ports.getGhost(pluginId),
+          isLive,
+          canWrite,
+          focusedSessionOf: (document: string) => ports.focusedSessionOf?.(document) ?? null,
+        };
+        if (type === 'schedule-request') return ports.windowOpens.handleScheduleRequest(id, payload, call);
+        if (type === 'task-view-request') return ports.windowOpens.handleTaskViewRequest(id, payload, call);
+        return ports.windowOpens.handlePreviewRequest(id, payload, call);
+      }
+      if (type === 'pick-request' && ports.pickDialogs) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.pickDialogs.dialogs.handlePickRequest(id, payload,
+          { ...ports.pickDialogs.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
       }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
@@ -341,6 +401,19 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.cindyRequests.handle(id, payload, canWrite, signal);
+      }
+      if ((type === 'change-checks-request' || type === 'change-check-result') && ports.changeChecks) {
+        if (!isLive()) throw new Error(rejectionMessage());
+        if (type === 'change-check-result') {
+          ports.changeChecks.result(id, payload);
+          return { ok: true };
+        }
+        const checked = await ports.changeChecks.request(id, payload);
+        return isLive() ? checked : { ok: false, errorCode: 'PERMISSION_DENIED' };
       }
       if (type === 'ui-state-update' && ports.nativeUi) {
         if (!canWrite()) throw new Error(rejectionMessage());
@@ -356,6 +429,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
   }
 
   async function drain(id?: string, timeoutMs?: number): Promise<boolean> {
+    ports.queries?.revalidate();
     const deadline = timeoutMs !== undefined ? Date.now() + Math.max(0, timeoutMs) : undefined;
     const waitStep = async (work: Promise<unknown>): Promise<boolean> => {
       if (deadline === undefined) {
@@ -382,6 +456,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!await waitStep(Promise.allSettled(active))) return false;
         continue;
       }
+      const pendingTasks = ports.queries?.flushTaskWrites?.(id);
+      if (pendingTasks) {
+        if (!await waitStep(pendingTasks)) return false;
+        continue;
+      }
       const pendingCardWrites = ports.flushCardWrites?.(id);
       if (pendingCardWrites) {
         if (!await waitStep(pendingCardWrites)) return false;
@@ -402,10 +481,12 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
     },
     pause() {
       epoch += 1;
+      ports.queries?.pause();
     },
     close() {
       closed = true;
       epoch += 1;
+      ports.queries?.close();
     },
     drain,
   };

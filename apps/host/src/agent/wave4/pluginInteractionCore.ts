@@ -14,11 +14,15 @@ import type { createHostPluginGateway } from '../../plugins/gateway.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 import { createHostScheduleAgentLocation } from '../scheduler-agent-location.js';
-import { createPluginAnswerSource } from './plugin43/answers.js';
+import { createPluginAnswerSource, type PluginAnswerPorts } from './plugin43/answers.js';
 import { createPluginCards } from './plugin43/cards.js';
 import { createPluginMailRemoteSource } from './plugin43/mailRemote.js';
 import { createPluginTaskRouteRuntime, type TaskRouteCatalog, type TaskRouteUsage } from './plugin43/taskRoute.js';
 import { createPluginUsageRuntime } from './plugin43/usage.js';
+import {
+  createPluginCardMailPickerCore,
+  type CardActionDispatchResult,
+} from './pluginCardMailPickerCore.js';
 
 type HostPluginRuntime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 type HostDeviceLink = ReturnType<typeof createHostDeviceLink>;
@@ -41,12 +45,22 @@ export interface PluginInteractionCorePorts {
   device(): LiveDevice;
   gateway(): HostPluginGateway | null;
   capturePluginAnswer: SharedWiringServices['capturePluginAnswer'];
+  captureTaskSource?: PluginAnswerPorts['captureTaskSource'];
   getLiveSession(id: string): { readonly instanceId: string } | undefined;
   localViews(scope: GhostNewTaskReadScope): Promise<ProviderView[]>;
   localAgents(): readonly string[];
   pluginBaseUrl(): string;
   onViewUsageRecorded?(event: PluginViewUsageActivation & { subjectId: string }): void;
   onTaskRouteUsageRecorded?(usage: TaskRouteUsage): void;
+  onCardActionAccepted?(event: {
+    pluginId: string;
+    kind: string;
+    clickId: string;
+    sessionId: string | null;
+    subjectId: string;
+  }): void;
+  cardMailTempDir?(): string;
+  now?(): number;
   warn(message: string, fields: Record<string, unknown>): void;
 }
 
@@ -87,6 +101,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     const generation = ports.getLiveSession(id)?.instanceId ?? record;
     return {
       id: row.id,
+      active: row.status === 'active',
       remoteHostId: row.remoteHostId ?? null,
       clearedAt: row.clearedAt ?? null,
       sharedTask: isSessionSharedTaskActive(id),
@@ -214,7 +229,23 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     warn: (message, fields) => ports.warn(message, fields),
   });
 
+  const answered = new WeakSet<HostIpcHandlerContext>();
   const answer = createPluginAnswerSource({
+    captureTaskSource(request, registration, id, instance) {
+      const grant = grants.get(request);
+      if (!grant || grant.registration !== registration) unavailable();
+      const source = ports.captureTaskSource?.(request, registration, id, instance);
+      if (!source) return null;
+      return {
+        lease: source.lease,
+        assertCurrent() {
+          grant.assertBeforeCommit();
+          const row = readSession(id);
+          if (!row?.active || row.instance !== instance) unavailable();
+          source.assertCurrent();
+        },
+      };
+    },
     profileDir: ports.profileDir,
     lease: () => ports.lease(),
     readOwnerStamp: () => ports.admission.readOwnerStamp(),
@@ -229,26 +260,120 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     captureDocument,
   });
 
+  const mailPicker = createPluginCardMailPickerCore({
+    admission: ports.admission,
+    lease: () => ports.lease(),
+    plugins: () => ports.plugins(),
+    pluginBaseUrl: () => ports.pluginBaseUrl(),
+    tempDir: ports.cardMailTempDir,
+    now: ports.now,
+    onCardActionAccepted: ports.onCardActionAccepted,
+  });
+
   function ensureCardsMounted(runtime: HostPluginRuntime) {
     const existing = receivers.get(runtime);
     if (existing) return existing;
     if (!runtime.current()) unavailable('Plugin card runtime unavailable');
-    const handle = runtime.mountCardDelivery(delivery => createPluginCards({
-      ...delivery,
-      admission: () => ports.lease(),
-      holdGeneration: () => ports.admission.profileHoldGeneration(),
-      usage: { recordAccepted() {} },
-      available: async () => false,
-      pick: async () => unavailable('Card attachment picker unavailable'),
-      stage: async () => unavailable('Card attachment picker unavailable'),
-      materialize: async () => unavailable('Card attachment picker unavailable'),
-    }));
+    const handle = runtime.mountCardDelivery(delivery => {
+      const cards = createPluginCards({
+        ...delivery,
+        admission: () => ports.lease(),
+        holdGeneration: () => ports.admission.profileHoldGeneration(),
+        usage: { recordAccepted: mailPicker.recordAccepted },
+        available: route => runtime.taskPlugins.isPluginModelRouteAvailableNow(route),
+        pick: mailPicker.pick,
+        stage: mailPicker.stage,
+        materialize: async () => unavailable('Card attachment upload requires mobile page transport'),
+      });
+      return {
+        ...cards,
+        close() {
+          mailPicker.disposeForRuntime(runtime);
+          cards.close();
+        },
+      };
+    });
     mounted.set(runtime, handle);
     receivers.set(runtime, handle.receiver);
     return handle.receiver;
   }
 
+  async function cardAction(
+    request: HostIpcHandlerContext,
+    grant: PluginInteractionGrant,
+    raw: unknown,
+  ): Promise<CardActionDispatchResult> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid card action envelope');
+    }
+    const envelope = raw as Record<string, unknown>;
+    const runtime = ports.plugins() ?? unavailable('Plugin card runtime unavailable');
+    const cards = ensureCardsMounted(runtime);
+    if (envelope.phase === 'begin-mail-pick') {
+      if (typeof envelope.callId !== 'string' || typeof envelope.actionId !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'Invalid mail attachment pick request');
+      }
+      return mailPicker.beginMailPick(
+        request,
+        grant,
+        runtime,
+        callId => cards.isPendingLocked(callId),
+        {
+          callId: envelope.callId,
+          actionId: envelope.actionId,
+          formValues: envelope.formValues,
+        },
+      );
+    }
+    if (envelope.phase === 'cancel-mail-pick') {
+      if (typeof envelope.ticket !== 'string' || !envelope.ticket) {
+        throwIpcError('INVALID_PARAMS', 'Invalid mail attachment cancel ticket');
+      }
+      return mailPicker.cancelMailPick(request, grant, envelope.ticket);
+    }
+    if (envelope.phase === 'commit-mail-pick') {
+      if (
+        typeof envelope.ticket !== 'string'
+        || !envelope.ticket
+        || typeof envelope.callId !== 'string'
+        || typeof envelope.actionId !== 'string'
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid mail attachment commit request');
+      }
+      return mailPicker.commitMailPick(
+        request,
+        grant,
+        runtime,
+        {
+          ticket: envelope.ticket,
+          selection: envelope.selection,
+          callId: envelope.callId,
+          actionId: envelope.actionId,
+          prompt: envelope.prompt,
+          formValues: envelope.formValues,
+          modelSelection: envelope.modelSelection,
+        },
+        (args, pick) => cards.action(request, grant, args, pick),
+      );
+    }
+    if (envelope.phase === 'dispatch') {
+      if (typeof envelope.callId !== 'string' || typeof envelope.actionId !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'Invalid card action payload');
+      }
+      return cards.action(request, grant, [
+        envelope.callId,
+        envelope.actionId,
+        envelope.prompt,
+        envelope.formValues,
+        envelope.formChange === true,
+        envelope.modelSelection,
+      ]);
+    }
+    throwIpcError('INVALID_PARAMS', 'Unknown card action phase');
+  }
+
   return {
+    cardAction,
     cardGetRemote(request: HostIpcHandlerContext, grant: PluginInteractionGrant, args: readonly unknown[]) {
       const invoke = mailRemote('ghosts:card:get-remote', request, grant) ?? unavailable();
       return invoke(args);
@@ -269,14 +394,18 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     },
     answerPluginCallLocal(request: HostIpcHandlerContext, grant: PluginInteractionGrant, sessionId: unknown, raw: unknown) {
       if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
+      if (answered.has(request)) unavailable();
+      answered.add(request);
       return withGrant(request, grant, () => answer.local(request, sessionId, raw));
     },
     answerPluginCallRemote: answer.remote,
     mountCardsForRuntime: ensureCardsMounted,
+    activeMailPickTicketCount: mailPicker.activeTicketCount,
     disposeCardsForRuntime(runtime: HostPluginRuntime) {
       mounted.get(runtime)?.close();
       mounted.delete(runtime);
       receivers.delete(runtime);
+      mailPicker.disposeForRuntime(runtime);
     },
   };
 }

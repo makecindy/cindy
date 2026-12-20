@@ -1,3 +1,5 @@
+import { createHostPluginLibraryBindings } from '../../agent/wave4/plugin43/libraryProductionCore.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createWave4PluginConfirmationsCore } from '../../agent/wave4/pluginConfirmationsCore.js';
 import { createWave4PluginInteractionCore } from '../../agent/wave4/pluginInteractionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -30,6 +32,7 @@ export type Wave4PluginInteractionServices = Pick<
 
 export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices) {
   let confirmationsCore: ReturnType<typeof createWave4PluginConfirmationsCore> | undefined;
+  let library: ReturnType<typeof createHostPluginLibraryBindings> | undefined;
   let interactionCore: ReturnType<typeof createWave4PluginInteractionCore> | undefined;
   const runtime = () => interactionCore ??= createWave4PluginInteractionCore({
     profileDir: ports.profileDir,
@@ -40,6 +43,23 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
     device: () => ports.readPluginInteractionSources().device,
     gateway: () => ports.readPluginInteractionSources().gateway,
     capturePluginAnswer: (caller, session, request, authorize) => ports.capturePluginAnswer(caller, session, request, authorize),
+    captureTaskSource(request, registration, id, instance) {
+      const broker = ports.targetedConfirmations;
+      const lease = ports.admission;
+      const graph = ports.agentGraph;
+      const session = graph?.maker.getSession(id);
+      if (!broker?.assertEndorsed || !lease || !session || session.instanceId !== instance) return null;
+      const assertCurrent = () => {
+        if (ports.targetedConfirmations !== broker || ports.admission !== lease || ports.agentGraph !== graph ||
+            graph?.maker.getSession(id) !== session || session.id !== id || session.instanceId !== instance || session.getStatus() !== 'active' ||
+            registration.document !== request.callerDocument || !broker.assertEndorsed)
+          throwIpcError('PERMISSION_DENIED', 'Original plugin task source changed');
+        lease.assertCurrent();
+        broker.assertEndorsed(registration);
+      };
+      assertCurrent();
+      return { lease, assertCurrent };
+    },
     getLiveSession: id => ports.agentGraph?.maker.getSession(id),
     localViews: async () => (await ports.listProviders({ gateway: ports.currentGateway(), ownerId: ports.runtime.owner })).providers,
     localAgents: () => ports.agentGraph?.maker.listAvailableAgents() ?? [],
@@ -66,11 +86,15 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
     captureLibraryOverview(request: HostIpcHandlerContext) {
       return ports.captureWave4(request)?.operation('plugins', 'ghosts:library-overview');
     },
+    pluginLibrary() {
+      return library ??= createHostPluginLibraryBindings(ports);
+    },
     capturePluginInteraction(request: HostIpcHandlerContext) {
       const scope = ports.captureWave4(request)?.scope;
       if (!scope) return null;
       const owner = runtime();
       return {
+        cardAction: (raw: unknown) => owner.cardAction(request, scope, raw),
         cardGetRemote: (args: readonly unknown[]) => owner.cardGetRemote(request, scope, args),
         cardPendingSnapshot: () => owner.cardPendingSnapshot(request, scope),
         mailPreview: (args: readonly unknown[]) => owner.mailPreview(request, scope, args),

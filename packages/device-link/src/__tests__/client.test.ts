@@ -1510,6 +1510,58 @@ function makeRelayClient(
 }
 
 describe('DeviceLinkClient', () => {
+  it.each(['direct', 'relay', 'changed', 'legacy', 'acked', 'large', 'push-only', 'late-tick', 'disabled'] as const)(
+    'isolates the direct ACK fallback to a stalled head with a waiting small call (%s)', async mode => {
+      vi.useFakeTimers();
+      let allowed = true;
+      const h = makeHarness({ reliablePeerTransport: () => mode !== 'legacy', transportAllowed: () => allowed,
+        timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 2000, transportMaxRetryAttempts: 6 } });
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(0);
+        const socket = h.current();
+        socket.ack();
+        let route = mode === 'relay' ? 'relay' : 'direct';
+        const probe = vi.fn();
+        Object.assign(socket, { pathTo: () => route, directStalled: probe });
+        const linked = establishInboundReliableLink(h, 'stalled-path');
+        await vi.advanceTimersByTimeAsync(0);
+        await linked;
+        if (mode === 'late-tick') {
+          const clock = h.client as unknown as { monotonicNow(): number };
+          let jump = 0;
+          vi.spyOn(clock, 'monotonicNow').mockImplementation(() => performance.now() + jump);
+          setTimeout(() => { jump = 30_000; }, 3000);
+        }
+        if (mode === 'push-only') h.client.sendPush('dev-b', 'maker:event', { status: 'ok' });
+        else {
+          h.client.sendInvokeResult('dev-b', 'first', { ok: true, result: mode === 'large' ? 'x'.repeat(65536) : 'ok' });
+          h.client.sendInvokeResult('dev-b', 'second', { ok: true, result: 'ok' });
+        }
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(probe).not.toHaveBeenCalled();
+        if (mode === 'changed') route = 'relay';
+        if (mode === 'disabled') allowed = false;
+        if (mode === 'acked') {
+          const first = socket.sent.map(env => parseTransportPayload(env.payload)).find(parsed => parsed?.meta.seq === 1)!;
+          socket.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+            channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: first.meta.streamId, ackSeq: 1 },
+          } });
+        }
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(probe.mock.calls).toEqual(mode === 'direct' ? [['dev-b']] : []);
+        if (mode === 'direct') {
+          await vi.advanceTimersByTimeAsync(12_000);
+          expect(probe).toHaveBeenCalledOnce();
+          expect(new Set(socket.sent.filter(env => env.kind === 'invoke-result').map(env => env.id)))
+            .toEqual(new Set(['first', 'second']));
+        }
+        expect(socket.closed).toBeNull();
+        expect(h.sockets).toHaveLength(1);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    },
+  );
+
   it.each([{ writeCost: 0, underlay: false }, { writeCost: 1, underlay: false }, { writeCost: 0, underlay: true }])(
     'bounds a healthy relay burst (writeCost=$writeCost, reliableUnderlay=$underlay)', async ({ writeCost, underlay }) => {
     vi.useFakeTimers();

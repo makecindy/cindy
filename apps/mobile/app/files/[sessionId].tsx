@@ -52,6 +52,7 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -83,7 +84,6 @@ import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
   fileThumbKind,
-  filterFileNameMatches,
   normalizeRemoteOpDirEntries,
   parentRelPath,
   summarizeFileBrowserGrid,
@@ -117,6 +117,10 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { lacksInlinePreview } from '@/session/pdfSystemOpen';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import {
+  filterFileNameMatchesFromIndex,
+  precomputeFileNameSearchIndex,
+} from '@cindy/maker-shared/file-browser-grid';
 import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
@@ -692,9 +696,13 @@ function RemoteFileBrowserContent() {
     return () => { cancelled = true; };
   }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
+  const nameSearchIndex = useMemo(
+    () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
+    [fileIndex],
+  );
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
-    [fileIndex, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+    [nameSearchIndex, query, searchMode, searchOpen],
   );
 
   useFocusEffect(useCallback(() => {
@@ -964,7 +972,7 @@ function RemoteFileBrowserContent() {
             contentContainerStyle={styles.gridContent}
             data={items}
             directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
-            ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
             numColumns={gridColumns}
             refreshControl={
               <RefreshControl
@@ -983,7 +991,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}

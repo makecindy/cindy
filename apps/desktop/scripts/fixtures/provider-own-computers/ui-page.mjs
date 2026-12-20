@@ -27,18 +27,26 @@ export default {
       const open = () => route.filter({ hasText: '演示用量路由' }).click();
       await open();
       const rows = page.locator('[data-source-route-member]');
-      const member = rows.filter({ hasText: '演示电脑 B' });
-      const group = rows.filter({ hasText: '演示电脑 A' });
-      await member.getByText(await ui.t('modelGroups.auto.accounts', { count: 2 }), { exact: false }).waitFor();
+      const group = rows.filter({ has: page.locator('[data-provider-link="openai"]').getByText('演示订阅组', { exact: true }) });
+      const member = rows.filter({ has: page.locator('[data-provider-link="openai"]').getByText('OpenAI', { exact: true }) });
+      const accountCount = (count) => ui.t('modelGroups.auto.accounts', { count });
       const computerCount = await ui.t('modelGroups.auto.computers', { count: 2 });
-      await group.getByText(`演示电脑 A · ${computerCount}`, { exact: false }).waitFor();
+      await member.getByText(`演示电脑 B · ${await accountCount(2)}`, { exact: false }).waitFor();
+      assert.equal(await member.getByText(/属于.+电脑组/).count(), 0);
+      await group.getByText(`演示电脑 A · ${computerCount} · ${await accountCount(3)}`, { exact: false }).waitFor();
+      const memberLink = member.getByRole('button', {
+        name: await ui.t('modelGroups.overview.openProvider', { name: 'OpenAI · 演示电脑 B' }),
+        exact: true,
+      });
+      assert.equal(await memberLink.count(), 1);
+      assert.ok(await rows.evaluateAll(items => items.every(row => row.scrollWidth <= row.clientWidth + 1)));
       assert.equal(await group.getByText(await ui.t('settings.providers.remote.groupBadge', { count: 2 }), { exact: false }).count(), 0);
       assert.equal(await member.locator('[data-source-quota-percent]').textContent(), '60%');
       assert.equal(await group.locator('[data-source-quota-percent]').textContent(), '63%');
       assert.equal(await rows.getByRole('checkbox').count(), 0);
       await group.evaluate(node => node.scrollIntoView({ block: 'center' }));
       await ui.capture('available-sources');
-      await member.locator('[data-provider-link="openai"]').click();
+      await memberLink.click();
       await page.getByTestId('provider-detail-scroll').waitFor();
       const back = page.getByTestId('provider-back-to-routing');
       await back.waitFor();
@@ -48,6 +56,8 @@ export default {
       if (!(await group.isVisible())) await open();
       await group.locator('[data-provider-link="openai"]').click();
       await back.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands
+        .filter(command => !['read', 'preview'].includes(command.action))), []);
       return;
     }
     if (ui.case === 'merged-shared') {

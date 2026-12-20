@@ -96,7 +96,7 @@ describe('quota within the model row', () => {
     expect(view.container.querySelector('[data-byok-group-quota]')).toBeNull();
     const access = { state: 'requires_application', reason: 'not_listed' } as const;
     view.rerender(<UnifiedModelRow {...props} entry={{ ...props.entry, upstreamAccess: access }}
-      upstreamApplication={{ access, grouped: true }} groupQuota={quota} />);
+      upstreamApplication={{ access: { providerId: props.entry.providerId, upstreamGuide: { hint: 'Complete training' } }, grouped: true }} groupQuota={quota} />);
     expect(view.container.querySelector('[data-upstream-application-row]')).not.toBeNull();
     expect(view.container.querySelector('[data-byok-group-quota]')).toBeNull();
   });

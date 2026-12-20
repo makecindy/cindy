@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
+import { measureTraceOperation } from '../../performance-trace/measure';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
@@ -211,7 +212,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         raw = chunks.slice().reverse().flat();
         live = liveRows(raw);
         options.onLiveRows?.(live.map((row) => row.id));
-        items = project(live);
+        items = measureTraceOperation('local-db:messages:project', () => project(live));
         stale = false;
       };
       for (let scan = 0; ; scan++) {
@@ -266,7 +267,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const hydrated = new Map((await deps.hydrate!(sessionId, [...new Set(ids)])).map((row) => [row.id, row]));
+        const bodies = await measureTraceOperation('local-db:messages:hydrate', () =>
+          deps.hydrate!(sessionId, [...new Set(ids)]));
+        const hydrated = new Map(bodies.map((row) => [row.id, row]));
         items.splice(items.length - candidate.length, candidate.length,
           ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       }
