@@ -351,6 +351,7 @@ describe('applyMacOsPkillGuardEnv (cross-platform pure unit tests)', () => {
   });
 });
 
+// symlink-platform-skip: The materialized pkill guard and its stubs are #!/bin/sh scripts that spawnSync runs directly via their shebang with a colon-separated PATH, which Windows cannot execute.
 describe.skipIf(process.platform === 'win32')('materialized pkill guard script with stub executor', () => {
   it('matches the shared table with PATH strictly limited to guard and stub directories', () => {
     const root = createTempDir('cindy-pkill-script-');
