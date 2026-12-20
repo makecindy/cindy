@@ -13,7 +13,7 @@ import {
 import { readDesktopRecapConnections } from './recapConnections';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, type YearRecap } from './yearRecap';
-import { recapSeason } from './recapThemes';
+import { canInviteToRecap, recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { prepareYearRecap } from './recapStory';
 
 const RecapStudio = lazy(() => import('./RecapStudio'));
@@ -54,7 +54,8 @@ export function YearRecapButton({
   const initialIndex = gift ? seasonIndex : Math.max(0, seasonIndex);
   const current = snapshot?.years[index] ?? years[initialIndex];
   const syncing = refreshing || !!history.devicesSyncing;
-  if (!current || (gift && !snapshot && syncing)) return null;
+  if (!current) return null;
+  if (gift && !snapshot && (syncing || !canInviteToRecap(current.days.length))) return null;
   const deviceKind =
     device === USAGE_DEVICE_ALL ? 'all' : device === USAGE_DEVICE_LOCAL ? 'self' : 'remote';
   const selected = devices?.find((item) =>
@@ -82,9 +83,7 @@ export function YearRecapButton({
     ? null
     : partial
       ? t('usageHistory.recap.title')
-      : entry.days.length === 1
-        ? t('usageHistory.recap.oneDay')
-        : t('usageHistory.recap.daysTogether', { days: entry.days.length });
+      : t('usageHistory.recap.daysTogether', { days: entry.days.length });
   return (
     <Dialog.Root
       open={!!snapshot}

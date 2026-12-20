@@ -147,6 +147,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let stopped = false;
   const rotation = new Set<string>();
   const attempted = new WeakSet<DurableOutboxRecord>();
+  const directRetryUntil = new WeakMap<DurableOutboxRecord, number>();
   const manualRequest = (r: DurableOutboxRecord) => r.historyConfirmation === 'requested'
     || (r.retryAfterConfirmedMiss && r.state === 'queued') || r.cancelRequested;
   const due = new Map<string, number>();
@@ -188,6 +189,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     attempted.add(initial);
     const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
+    const retryDeadline = directRetryUntil.get(initial);
     let retryWithDurableDelivery = false;
     let phase = 'preflight';
     let phaseStartedAt = Date.now();
@@ -302,7 +304,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     let confirmationEpoch: number | undefined;
     const confirmationIsCurrent = () => current(record) && deps.canRun(record)
       && deps.connectionEpoch?.(record.deviceId) === confirmationEpoch;
-    const confirmMissing = async () => {
+    const checkDelivery = async () => {
       confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
       if (await confirmHistory(true) !== 'missing' || !confirmationIsCurrent()) return;
       const apply = deps.bindProjection(record);
@@ -312,7 +314,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (projection.unsentInputs?.some(({ item }) => item.clientId === record.item.clientId)) {
           apply(projection);
           await settleRetained(projection);
-        } else if (!projectionContainsInput(projection, record.item.clientId)) return projection;
+        } else {
+          const late = pushedHistory();
+          if (late) await finishHistory(false, isDurableHistoryAnchor(late) ? late : undefined);
+          else if (projection.inputDeliveryVersion === 1 && projection.deliveryReceipts?.some(
+            receipt => receipt.clientId === record.item.clientId &&
+              (receipt.state === 'accepted' || receipt.state === 'pending' || receipt.state === 'removed'),
+          )) return projection;
+          else if (!projectionContainsInput(projection, record.item.clientId)) return projection;
+        }
       }
     };
     try {
@@ -566,19 +576,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (isDurableOutboxSettled(record)) return await finish();
       if (record.retryAfterConfirmedMiss && record.state === 'sending') return await holdForHistoryConfirmation();
-      if (record.historyConfirmation === 'requested') {
-        try {
-          if (await confirmMissing()) {
-            await update({ state: 'failed', historyConfirmation: undefined, retryAfterConfirmedMiss: true, error: undefined });
-          }
-        } finally {
-          if (current(record) && record.historyConfirmation === 'requested') {
-            await holdForHistoryConfirmation();
-          }
-        }
-        return;
-      }
-      resending = record.retryAfterConfirmedMiss === true && record.state === 'queued' && !record.cancelRequested;
+      const requested = record.historyConfirmation === 'requested';
+      resending = requested || (record.retryAfterConfirmedMiss === true && record.state === 'queued' && !record.cancelRequested);
       if (hasDurableOwnership(record) && !record.cancelRequested && deps.cacheHistory
         && await deps.cacheHistory(record)) {
         await finishHistory(true);
@@ -602,7 +601,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         : undefined;
       void sessionRead?.catch(() => undefined);
       let projection: DeliveryProjection;
-      if (resending) {
+      if (requested) {
+        const confirmed = await checkDelivery();
+        if (!confirmed || record.cancelRequested) {
+          if (current(record) && record.historyConfirmation === 'requested') await holdForHistoryConfirmation();
+          return;
+        }
+        projection = confirmed;
+        retryWithDurableDelivery = confirmed.inputDeliveryVersion === 1;
+      } else if (resending) {
         confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
         const fresh = record.retrySafe ? await deps.projection(record, true) : undefined;
         if (record.retrySafe && !confirmationIsCurrent()) return;
@@ -610,7 +617,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           && Array.isArray(fresh.pendingQueue) && fresh.inputDeliveryVersion === 1;
         if (retryWithDurableDelivery && await confirmHistory(true, true) === 'handled') return;
         const confirmed = retryWithDurableDelivery && confirmationIsCurrent() ? fresh
-          : retryWithDurableDelivery ? undefined : await confirmMissing();
+          : retryWithDurableDelivery ? undefined : await checkDelivery();
         if (!confirmed) {
           if (current(record) && record.retryAfterConfirmedMiss && record.state === 'queued') {
             await holdForHistoryConfirmation();
@@ -649,6 +656,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         throw error;
       }
       if (!current(record)) return;
+      if (retryDeadline !== undefined && retryDeadline > Date.now() && projection.inputDeliveryVersion === 1
+        && projection.sessionId === record.item.sessionId && !projectionContainsInput(projection, record.item.clientId)) {
+        const confirmed = await checkDelivery();
+        if (!confirmed || confirmed.inputDeliveryVersion !== 1) {
+          if (current(record) && record.state === 'confirming') await holdForHistoryConfirmation();
+          return;
+        }
+        projection = confirmed;
+        resending = true;
+        retryWithDurableDelivery = true;
+      }
       applyFetchedProjection?.(projection);
       stage('projection');
       if (projection.unsentInputs?.length && await settleRetained(projection)) return;
@@ -705,16 +723,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       ) {
         if (durableOwnership)
           return await finish();
-        await update({ state: "failed", error: deps.clearedMessage });
+        await update({ state: "failed", historyConfirmation: undefined, error: deps.clearedMessage });
         return;
       }
       if (durableOwnership) {
         if (record.state !== "host-owned") await deps.accepted?.(record);
         if (!current(record)) return;
         if (!hasDurableOwnership(record) || record.error)
-          await update({ state: "host-owned", retrySafe: true, retryAfterConfirmedMiss: undefined, error: undefined });
-        resending = false;
-        if (record.historyConfirmed && record.historyAnchor && receipt?.state === "accepted") {
+          await update({ state: "host-owned", retrySafe: true, historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined });
+        if (resending || (record.historyConfirmed && record.historyAnchor && receipt?.state === "accepted")) {
           due.set(id(record), Date.now() + 5_000);
           return;
         }
@@ -731,14 +748,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const needsHistory = (record.prepared && !isDurableOutboxUnsent(record))
         || state === "pending" || state === "accepted";
       if (!resending && needsHistory && await confirmHistory() === 'handled') return;
-      if (!current(record) || record.state === "failed") return;
+      if (!current(record) || (record.state === "failed" && !resending)) return;
       if (state === "pending") {
         if (record.state !== "confirming") await update({ state: "confirming", error: undefined });
         return;
       }
       if (state === "accepted" || record.state === "host-owned") return await holdForHistoryConfirmation();
       if (
-        record.prepared &&
+        !resending && record.prepared &&
         (record.state === "sending" || record.state === "confirming") &&
         !record.refreshUploads &&
         !(record.retrySafe && projection.inputDeliveryVersion === 1)
@@ -881,11 +898,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (!current(record)) return;
       if (!deps.canRun(record)) {
         if (preparation) await update(preparation);
+        if (requested) await holdForHistoryConfirmation();
         return;
       }
+      let requestWritten = false;
       const assertResendCurrent = () => {
         const prepared = preparation?.prepared ?? record.prepared;
-        if (!confirmationIsCurrent() || prepared?.clientId !== record.item.clientId) {
+        if (!confirmationIsCurrent() || prepared?.clientId !== record.item.clientId
+          || (!requestWritten && ((retryDeadline !== undefined && retryDeadline <= Date.now())
+            || pushedHistory() || deps.retainedInView?.(record)))) {
           throw new Error('OUTBOX_STALE_WRITE');
         }
       };
@@ -894,6 +915,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const hadNeverEnqueued = isDurableOutboxUnsent(record);
       const preparedForDelivery = preparation?.prepared ?? record.prepared;
       await update({ ...preparation, state: "sending", enqueueStarted: true, error: undefined,
+        ...(resending ? { historyConfirmation: undefined, retryAfterConfirmedMiss: true } : {}),
         ...(retryWithDurableDelivery ? {
           prepared: preparedForDelivery && { ...preparedForDelivery, durableDelivery: true },
         } : resending ? { retrySafe: false } : {}) });
@@ -901,7 +923,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
       let blockedByStatus = false;
-      let requestWritten = false;
       const preSend = () => {
         if (creationStatusCurrent && !creationStatusCurrent()) {
           blockedByStatus = true;
@@ -911,11 +932,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       };
       try {
         preSend();
-        if (creationStatusCurrent) {
-          result = await deps.enqueue(record, preSend, () => { requestWritten = true; });
-        } else {
-          result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
-        }
+        result = creationStatusCurrent || resending
+          ? await deps.enqueue(record, preSend, () => { requestWritten = true; })
+          : await deps.enqueue(record);
       } catch (error) {
         if (blockedByStatus && current(record)) {
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
@@ -1029,6 +1048,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           ? { refreshUploads: true }
           : {}),
       }).catch(() => undefined);
+      if (isRetryable && record.state === 'confirming' && !record.retrySafe
+        && record.prepared?.durableDelivery && !record.refreshUploads && !record.cancelRequested) {
+        if (retryDeadline !== undefined) directRetryUntil.set(record, retryDeadline);
+        else if (phase === 'enqueue') directRetryUntil.set(record, Date.now() + 5 * 60_000);
+      }
       if (isRetryable) return 'retryable' as const;
     } finally {
       if (isDurableOutboxHandedOff(record)) deps.onHandedOff?.(record);

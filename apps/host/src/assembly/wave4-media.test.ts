@@ -46,6 +46,7 @@ import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../../../desktop/src/share
 
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
+const cleanup = 'cindy-media:storage-cleanup';
 const entries = HOST_IPC_FAMILIES['wave4-media'];
 
 async function fixture(context: TestContext) {
@@ -62,7 +63,7 @@ async function fixture(context: TestContext) {
   const importSource = path.join(root, 'previous');
   await fs.mkdir(profile, { recursive: true });
   await fs.mkdir(importSource);
-  const state = { held: false, generation: 0, cutover: true, pending: false,
+  const state = { held: false, generation: 0, cutover: true, pending: false, roster: false,
     beforeSend: async () => {}, writing: () => {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.cutover); },
@@ -106,9 +107,11 @@ async function fixture(context: TestContext) {
   const services = {
     eventHub, account: { realm: 'global' }, layout: { configDir: root },
     captureWave4: owners.capture, registerWave4Media: owners.registerMedia,
+    get targetedConfirmations() { return state.roster ? confirmations : null; },
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
     taskWriteAdmission: authority,
-    assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration },
+    assertHostIpcWritable: assertWritable,
+    inputQueue: { profileHoldGeneration, mediaProtection: () => ({ revision: 0, pending: 0, failed: false, texts: [] }) },
     hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} }, hostLog: { warn() {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
   };
@@ -245,8 +248,19 @@ async function fixture(context: TestContext) {
     switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
 }
 
-test('two native connections share protection until the last draft retires and no scan removes bytes', async t => {
+async function scanFixture(t: TestContext) {
   const f = await fixture(t);
+  f.raw.exec(`
+    CREATE TABLE sessions(title TEXT NOT NULL, summary TEXT);
+    CREATE TABLE messages(content TEXT NOT NULL, agent_meta TEXT);
+    CREATE TABLE bot_group_messages(content TEXT DEFAULT '', files_json TEXT DEFAULT '[]', attachments_json TEXT DEFAULT '[]');
+    CREATE TABLE bot_group_plans(request_text TEXT DEFAULT '', attachments_json TEXT DEFAULT '[]');
+  `);
+  return f;
+}
+
+test('two native connections share protection until the last draft retires and no scan removes bytes', async t => {
+  const f = await scanFixture(t);
   const a = await f.open(), b = await f.open();
   const { hash, url } = f.image;
   assert.equal(entries.find(item => item.channel === report)?.ipcKind, 'event');
@@ -270,6 +284,10 @@ test('two native connections share protection until the last draft retires and n
   assert.equal((await b.retire()).status, 200);
   assert.notEqual((await b.send([url])).status, 200);
   await check(0);
+  f.raw.prepare('INSERT INTO bot_group_plans(attachments_json) VALUES (?)').run(JSON.stringify([{ mediaUrl: url }]));
+  await check(1);
+  f.raw.exec('DELETE FROM bot_group_plans');
+  await check(0);
   f.raw.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run('session', JSON.stringify({ url }), 0);
   await check(1);
   f.raw.exec('DELETE FROM agent_input_queue_snapshots');
@@ -290,7 +308,7 @@ test('two native connections share protection until the last draft retires and n
 });
 
 test('a draft replacement queued behind publication cannot cross a hold cycle', async t => {
-  const f = await fixture(t);
+  const f = await scanFixture(t);
   const a = await f.open();
   assert.equal((await a.send([f.image.url])).status, 200);
   const started = Promise.withResolvers<void>();
@@ -311,7 +329,7 @@ test('a draft replacement queued behind publication cannot cross a hold cycle', 
 });
 
 test('hold after the event or scan delivers the receipt but refuses new replacements', async t => {
-  const f = await fixture(t);
+  const f = await scanFixture(t);
   const a = await f.open();
   f.state.beforeSend = async () => f.hold();
   assert.equal((await a.send([f.image.url])).status, 200);
@@ -326,7 +344,7 @@ test('hold after the event or scan delivers the receipt but refuses new replacem
 
 for (const boundary of ['navigation', 'account', 'release', 'cutover']) {
   test(`a completed scan cannot deliver hashes after ${boundary}`, async t => {
-    const f = await fixture(t);
+    const f = await scanFixture(t);
     const a = await f.open();
     let reached = false;
     f.state.beforeSend = async () => {
@@ -1199,4 +1217,27 @@ test('attachment cleanup keeps only the files still referenced by the other wind
   await f.kept();
   assert.equal((await b.send([])).status, 200);
   await f.removed();
+});
+
+test('storage cleanup is a Host write that keeps every file without the window roster, from a remote device or from an unbound window', async t => {
+  const f = await scanFixture(t);
+  assert.ok(entries.some(entry => entry.channel === cleanup && entry.access === 'write'));
+  const a = await f.open();
+  const blob = hostBlobStore.resolveSafe(f.image.url).absPath;
+  const params = { draftUrls: [], zeroRefHashes: [f.image.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false };
+  const kept = async () => {
+    await fs.access(blob);
+    assert.ok(f.raw.prepare('SELECT 1 FROM media_blobs WHERE hash=?').get(f.image.hash));
+  };
+  assert.notEqual((await a.invoke(cleanup, params)).status, 200);
+  await kept();
+  f.state.roster = true;
+  f.transport.remote = true;
+  assert.notEqual((await a.invoke(cleanup, params)).status, 200);
+  await kept();
+  f.transport.remote = false;
+  const reply = await a.invoke(cleanup, params);
+  assert.notEqual(reply.status, 200, JSON.stringify(reply.body));
+  assert.match(JSON.stringify(reply.body), /cleanup scope unavailable/);
+  await kept();
 });

@@ -37,6 +37,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -593,7 +594,11 @@ import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
+import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
+import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
@@ -930,7 +935,8 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
 import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
@@ -1749,7 +1755,8 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
   region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
 }));
 announceHostWindowKey(hostDelegation());
-let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
+let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
+let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -2015,6 +2022,20 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginWindowOpen = createHostPluginWindowOpenRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    isMainShellWindow: win => isMainShellWindowUrl(win.webContents.getURL()),
+    sendToWindow: (win, channel, payload, ownerStamp) => { win.webContents.send(channel, payload, ownerStamp); },
+  });
   const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
     readStream: () => modelConnection,
     readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -2074,9 +2095,17 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  const settingsObservation = createDesktopSettingsObservationSource({
+    enabled: true,
+    profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    observe: observeDesktopDeviceControl,
+  });
+  app.once('will-quit', settingsObservation.dispose);
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    settingsObservation,
     contributionHandoff: contributionHandoffClient,
+    documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
@@ -2194,6 +2223,26 @@ function installHostClientMode(): boolean {
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
+    },
+    isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    findDocumentWindow: documentId => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+        const doc = capturePickerDocument?.(win.webContents);
+        if (doc && !doc.signal.aborted && doc.id === documentId) return { window: win, signal: doc.signal };
+      }
+      return undefined;
+    },
+    isMainWindow: win => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+      && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+    dialogText: ({ fileAccess }) => ({ title: t('settings.ghosts.pick.dialogTitle'),
+      message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') }),
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+  });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
     const owner = readPluginPanelOwner();
@@ -2217,7 +2266,7 @@ function installHostClientMode(): boolean {
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
-    nativeControls: [localAgentControl, ...relayHostControls],
+    nativeControls: [localAgentControl, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2670,6 +2719,12 @@ function installHostClientMode(): boolean {
     },
     isFocusedSender: (event) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(event.sender)),
   });
+  if (delegation.instanceId) {
+    installSetupHostApply(createSetupHostApplyPort({
+      instance: delegation.instanceId, document: sender => capturePickerDocument?.(sender),
+      invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+    }));
+  }
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
   }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);
@@ -2908,6 +2963,7 @@ function installHostClientMode(): boolean {
           applySessionPreference,
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+          pluginPickDialog,
         ); platformOwner = owner;
       }
     });
@@ -2937,6 +2993,7 @@ function installHostClientMode(): boolean {
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
     onWallpaperProgressReady: port => {
+      terminalStream = port;
       hostWindowRoles.ready(port);
       localAgentRelay.kick();
       relayHost.kick();
@@ -3180,6 +3237,7 @@ function installHostClientMode(): boolean {
         deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
+      if (relayPluginWindowOpen(channel, payload)) return;
       hostPluginConfirmations.handleHostPrompt(channel, payload);
     },
     onTerminalData: (payload, ownerStamp) => {
@@ -4360,7 +4418,14 @@ const deviceTerminalWindows = new DeviceTerminalWindows(
       senderWindow: BrowserWindow.fromWebContents(sender),
       isSecondaryAppWindow,
     }),
-  { enableSpareReplenish: false },
+  {
+    enableSpareReplenish: false,
+    host: hostClientMode ? {
+      proxy: () => hostManagementIpcProxy,
+      document: (sender, event) => capturePickerDocument?.(sender, event),
+      stream: () => terminalStream,
+    } : undefined,
+  },
 );
 deviceTerminalWindows.register();
 
