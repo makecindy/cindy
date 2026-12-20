@@ -361,6 +361,7 @@ async function normalizeUserMessage(
   sessionId: string,
   msg: UserMessageShape,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+  peerDeviceId?: string,
 ): Promise<UserMessageShape> {
   if (typeof msg === 'string') return msg;
   if (typeof msg.content === 'string') return msg;
@@ -406,7 +407,7 @@ async function normalizeUserMessage(
         const dest = await ensureTempPath(sessionId, ref.mimeType ?? block.mimeType);
         try {
           const integrity = integrityForRef(ref);
-          await materializeRemoteAttachment(ref, dest, integrity);
+          await materializeRemoteAttachment(ref, dest, integrity, peerDeviceId);
           tempFiles.push(dest);
           block.path = dest;
           if (!block.mimeType && ref.mimeType) block.mimeType = ref.mimeType;
@@ -599,7 +600,7 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -643,6 +644,7 @@ async function materializeQueuedOssAttachmentsInternal(
     }
   }
   const deferRemoteOss = options?.deferRemoteOssMaterialization === true;
+  const peerDeviceId = options?.peerDeviceId;
   const filesNeedMaterialize =
     files?.some((f) => {
       if (!f || typeof f !== 'object') return false;
@@ -755,7 +757,7 @@ async function materializeQueuedOssAttachmentsInternal(
     try {
       tmp = await ensureTempPath(sessionId, ref.mimeType ?? mimeHint);
       try {
-        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref));
+        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref), peerDeviceId);
       } catch (error) {
         if (!isLegacyUncheckedFile(refStr, ref, mimeHint) || isIntegrityMismatch(error)) throw error;
         log.warn('legacy attachment download failed, leaving ref', { error: String(error) });
@@ -867,7 +869,7 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;

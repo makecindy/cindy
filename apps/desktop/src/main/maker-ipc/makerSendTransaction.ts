@@ -436,7 +436,12 @@ export interface MakerSendTransactionDeps {
     role: 'lead' | 'worker' | null | undefined,
   ): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
-  prepareSendUserMessage(sessionId: string, message: unknown, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY): Promise<IpcUserMessage>;
+  prepareSendUserMessage(
+    sessionId: string,
+    message: unknown,
+    replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+    peerDeviceId?: string,
+  ): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
@@ -1894,9 +1899,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
+        const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
         normalized = replay
-          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay)
-          : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
+          : peerDeviceId
+            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peerDeviceId)
+            : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();
         throw err;

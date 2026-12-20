@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildPeerAttachmentRef } from '@cindy/device-link';
 
 const local = { remoteHostId: null, agentDeviceId: null, source: 'desktop', workingDir: '/workspace' };
 const sessionRow = vi.hoisted(() => vi.fn());
@@ -74,6 +75,57 @@ afterEach(async () => {
 });
 
 describe('inline attachment temporary files', () => {
+  it('passes the queued source device when normalizing a peer attachment', async () => {
+    const materializeRemoteAttachment = vi.fn(async (_ref: unknown, destination: string) => {
+      await fs.writeFile(destination, 'queued peer attachment');
+    });
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => tempRoot.value,
+      imageCacheStore: {
+        resolveSafe: () => ({ absPath: path.join(tempRoot.value, 'queued-peer.txt'), mimeType: 'text/plain' }),
+        copyFromPath: async () => ({ url: 'xdt-image://cache/queued-peer.txt', filename: 'queued-peer.txt' }),
+        removeFile: async () => {},
+      },
+      cindyMediaBlobStore: {
+        resolveSafe: () => { throw new Error('unexpected media blob read'); },
+        mimeForExt: () => 'text/plain',
+        supportedMime: () => false,
+      },
+      cindyMediaLedger: { removeRefById: async () => 0 },
+      ingestMedia: async () => { throw new Error('unexpected media ingest'); },
+      materializeRemoteAttachment,
+      removeRemote: async () => {},
+      isRemoteAttachmentRef,
+      parseRemoteAttachmentRef,
+    });
+    const peerRef = buildPeerAttachmentRef({
+      ticket: '11111111-1111-4111-8111-111111111111',
+      size: 22,
+      sha256: 'a'.repeat(64),
+      mimeType: 'text/plain',
+    });
+    await normalizer.normalizeUserMessage('queued-peer', {
+      type: 'user',
+      content: [{ type: 'file', path: peerRef, mimeType: 'text/plain' }],
+    }, undefined, 'phone-1');
+    await normalizer.materializeQueuedOssAttachmentsDeferred('queued-peer', {
+      files: [{ path: peerRef, mimeType: 'text/plain', category: 'file' }],
+    }, { peerDeviceId: 'phone-1' });
+
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(1,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+  });
+
   it('binds attachment preparation and deferred cleanup to the captured IO owner', async () => {
     const source = path.join(tempRoot.value, 'captured.png');
     const secondSource = path.join(tempRoot.value, 'captured-second.png');
