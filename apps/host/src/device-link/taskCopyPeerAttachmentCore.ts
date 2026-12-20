@@ -1013,20 +1013,25 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         root: lease.inboxRoot,
         current: () => !lease.closed && leases.get(lease.id) === lease,
       }));
+      let adopted = false;
       const res = await store.handlePeerAttachment(
         lease.peer,
         sanitized,
         () => assertLeaseWritable(lease),
         () => assertLeaseDelivery(lease),
+        ticket => {
+          if (lease.closed || leases.get(lease.id) !== lease) {
+            track(cleanupUncommittedTickets(lease.inboxRoot, lease.peer, [ticket]));
+            return;
+          }
+          adopted = true;
+          lease.completedTerminalOp = false;
+          lease.uncommittedTickets.add(ticket);
+          if (typeof handoffId === 'string') lease.ticketHandoffs.set(ticket, handoffId);
+        },
       );
-      if ('ticket' in res && typeof res.ticket === 'string') {
-        if (lease.closed || leases.get(lease.id) !== lease) {
-          track(cleanupUncommittedTickets(lease.inboxRoot, lease.peer, [res.ticket]));
-          throw migrationError('FILE_PEER_CLOSED', 'Peer attachment connection closed during begin');
-        }
-        lease.completedTerminalOp = false;
-        lease.uncommittedTickets.add(res.ticket);
-        if (typeof handoffId === 'string') lease.ticketHandoffs.set(res.ticket, handoffId);
+      if ('ticket' in res && typeof res.ticket === 'string' && (!adopted || lease.closed || leases.get(lease.id) !== lease)) {
+        throw migrationError('FILE_PEER_CLOSED', 'Peer attachment connection closed during begin');
       }
       return res;
     }

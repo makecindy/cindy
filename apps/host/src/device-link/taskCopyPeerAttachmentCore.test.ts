@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import fsSync, { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -534,6 +534,48 @@ test('a sender hold that lands while stream-open is in flight closes the granted
   for (const item of [committedRef, ref]) {
     const receipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', item, { preSend: () => {} });
     assert.equal(receipt.status, 'deleted');
+  }
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('a receiver authority loss after begin creates its inbox files still removes them when the lease closes', async t => {
+  let drainOnManifest = false;
+  let drained = 0;
+  let inbox = '';
+  const env = await setupPair(t, 'owner-peer-begin-drain', {
+    betaExtra: {
+      businessWriteHold: () => {
+        if (!drainOnManifest || !inbox || !fsSync.existsSync(inbox)) return null;
+        if (!fsSync.readdirSync(inbox).some(name => name.endsWith('.json'))) return null;
+        drained += 1;
+        return { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' };
+      },
+    },
+  });
+  inbox = ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox');
+  drainOnManifest = true;
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+      preSend: () => {},
+      signal: new AbortController().signal,
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false,
+  );
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0).catch(() => {});
+  assert.ok(drained > 0);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+  drainOnManifest = false;
+
+  const refs: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    refs.push(await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+      preSend: () => {},
+      signal: new AbortController().signal,
+    }));
+  }
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 6);
+  for (const ref of refs) {
+    assert.equal((await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', ref, { preSend: () => {} })).status, 'deleted');
   }
   assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
 });
