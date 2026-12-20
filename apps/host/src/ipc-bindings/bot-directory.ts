@@ -127,6 +127,11 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       avatarColor: 'required',
       status: 'required',
     } satisfies MemberFields,
+    'result|0.groups[].orgPolicyLocks': {
+      joinScope: 'optional',
+      minExternalVerification: 'optional',
+      disallowPublicAddress: 'optional',
+    } satisfies ResultFields<NonNullable<Group['orgPolicyLocks']>>,
     'result|0.groups[].lastMessage': {
       messageId: 'required', threadRootId: 'required', isSelf: 'required', authorKind: 'required',
       authorName: 'required', noticeCode: 'optional', preview: 'required', createdAt: 'required',
