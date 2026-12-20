@@ -4577,6 +4577,7 @@
         "modelLabel": "GPT 模型",
         "reconnectRequired": "重新登录",
         "connect": "使用本机 Codex 账号",
+        "imageLoginHint": "连接本机 Codex 账号以启用 GPT Image Gen。连接可能中断正在运行的 Codex 任务。",
         "reconnect": "重新登录",
         "cancelConnect": "取消",
         "accountSource": {

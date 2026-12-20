@@ -4637,6 +4637,7 @@
         "modelLabel": "GPT models",
         "reconnectRequired": "Sign in again",
         "connect": "Use local Codex account",
+        "imageLoginHint": "Connect the local Codex account to enable GPT Image Gen. Connecting may interrupt running Codex tasks.",
         "reconnect": "Sign in again",
         "cancelConnect": "Cancel",
         "accountSource": {

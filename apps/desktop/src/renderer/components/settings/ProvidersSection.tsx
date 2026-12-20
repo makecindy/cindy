@@ -1046,13 +1046,42 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       if (key) toast.error(t(key));
     } finally { login.current = null; setBusy(false); }
   };
+  const needsImageLogin = providerId === 'openai' && connected && can('setup') && !provider?.suspended
+    && provider?.imageModels?.some(model => model.id === 'openai/gpt-image-2' && !model.disabled)
+    && !provider.availableMediaModelIds?.includes('openai/gpt-image-2');
   return <DetailHeader provider={provider ? { ...provider, connected } : provider} children={children}
+    detail={needsImageLogin ? <OpenAiImageLogin onChanged={onChanged} /> : undefined}
     icon={providerId === 'anthropic' ? <AnthropicMark size={18} /> : <OpenAIMark size={18} />}
     title={provider?.name ?? (providerId === 'anthropic' ? 'Anthropic' : 'OpenAI')}
     subtitle={t('subscriptionAccounts.title')}
     status={{ kind: connected ? 'connected' : 'neutral', label: t(busy ? 'settings.providers.pill.connecting'
       : poolUnknown ? 'subscriptionAccounts.unavailable' : pool || !readsAccounts ? 'settings.providers.pill.disconnected' : 'subscriptionAccounts.signIn.checking') }}
     primaryAction={actionLabel ? { label: t(actionLabel), onClick: () => void act(), disabled: busy && !login.current } : undefined} />;
+}
+
+function OpenAiImageLogin({ onChanged }: { onChanged: () => void }) {
+  const { hooks } = useProvidersPageSource();
+  const { t } = useTranslation();
+  const { state, triggerLogin } = hooks.useCodexAuth();
+  const loggingIn = state.kind === 'login-pending';
+
+  async function connect() {
+    const outcome = await triggerLogin('local');
+    if (outcome === 'authenticated') onChanged();
+    else if (outcome === 'unverified') toast.error(t('chatgptAuthRecovery.verificationFailed'));
+    else if (outcome === 'blocked') toast.error(t('chatgptAuthRecovery.devWriteBlocked'));
+    else if (outcome === 'failed') toast.error(t('settings.connections.codex.toast.loginFailed'));
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="text-12 leading-relaxed text-[var(--settings-integration-subtitle)]">
+        {t('settings.providers.openai.imageLoginHint')}
+      </p>
+      <PillButton label={t(loggingIn ? 'settings.providers.pill.connecting' : 'settings.providers.openai.connect')}
+        onClick={() => void connect()} disabled={loggingIn} />
+    </div>
+  );
 }
 
 function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {

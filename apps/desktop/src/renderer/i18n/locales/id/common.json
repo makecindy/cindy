@@ -4623,6 +4623,7 @@
         "modelLabel": "Model GPT",
         "reconnectRequired": "Masuk lagi",
         "connect": "Gunakan akun Codex lokal",
+        "imageLoginHint": "Hubungkan akun Codex lokal untuk mengaktifkan GPT Image Gen. Penyambungan dapat mengganggu tugas Codex yang sedang berjalan.",
         "reconnect": "Masuk lagi",
         "cancelConnect": "Batal",
         "accountSource": {

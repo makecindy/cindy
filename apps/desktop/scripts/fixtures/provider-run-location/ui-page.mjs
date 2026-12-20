@@ -10,9 +10,10 @@ export default {
   stubs: {
     ...base.stubs,
     'src/renderer/hooks/useProviders': 'import { useSyncExternalStore } from "react"; const sub = f => { window.addEventListener("repro-provider-change", f); return () => window.removeEventListener("repro-provider-change", f); }; export const useProviders = () => useSyncExternalStore(sub, () => window.providerSourcesFixture.snapshot);',
-    'src/renderer/hooks/useCodexAuth': 'export const useCodexAuth = () => (!window.providerSourcesFixture.snapshot.providers[0].connected ? { state: { kind: "unauthenticated" }, recoveryCheck: "idle" } : { state: { kind: "authenticated", identity: "chris@example.com", authSource: "oauth" }, recoveryCheck: "idle" }); export const isChatGptConnectionConnected = () => window.providerSourcesFixture.snapshot.providers[0].connected;',
+    'src/renderer/hooks/useCodexAuth': 'export const useCodexAuth = () => (!window.providerSourcesFixture.snapshot.providers[0].connected ? { state: { kind: "unauthenticated" }, recoveryCheck: "idle" } : { state: { kind: "authenticated", identity: "chris@example.com", authSource: "oauth" }, recoveryCheck: "idle", triggerLogin: async (mode) => { const f = window.providerSourcesFixture; (window.fixtureNativeLoginModes ??= []).push(mode); f.snapshot = { ...f.snapshot, providers: f.snapshot.providers.map(p => p.id === "openai" ? { ...p, availableMediaModelIds: ["openai/gpt-image-2"] } : p) }; window.dispatchEvent(new Event("repro-provider-change")); return "authenticated"; } }); export const isChatGptConnectionConnected = () => window.providerSourcesFixture.snapshot.providers[0].connected;',
   },
   cases: {
+    'image-login': { about: 'Recover image authorization without changing the connected OpenAI pool' },
     'empty-pool': { about: 'Sign in from the built-in OpenAI detail with no saved account' },
     'recovery-leave': { about: 'Leave provider detail during pending login, return and retry' },
     'recovery-success': { about: 'Use production login controls through simulated host success; no real credentials' },
@@ -31,6 +32,23 @@ export default {
     await page.getByRole('heading').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'image-login') {
+      const action = page.getByRole('button', { name: await ui.t('settings.providers.openai.connect'), exact: true });
+      await action.waitFor();
+      const accounts = page.getByTestId('subscription-accounts');
+      await accounts.waitFor();
+      await ui.capture('image-login-available');
+      await action.click();
+      await action.waitFor({ state: 'hidden' });
+      await accounts.waitFor();
+      const fixture = await page.evaluate(() => ({
+        nativeModes: window.fixtureNativeLoginModes,
+        poolWrites: window.providerSourcesFixture.subscriptionControl.commands.filter(c => c.action !== 'read'),
+      }));
+      assert.deepEqual(fixture, { nativeModes: ['local'], poolWrites: [] });
+      await ui.capture('image-login-restored');
+      return;
+    }
     if (ui.case === 'empty-pool') {
       const actions = page.getByTestId('provider-detail-actions');
       await actions.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).click();

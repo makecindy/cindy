@@ -4707,6 +4707,7 @@
         "modelLabel": "Modelos GPT",
         "reconnectRequired": "Iniciar sessão novamente",
         "connect": "Utilizar conta Codex local",
+        "imageLoginHint": "Liga a conta Codex local para ativar o GPT Image Gen. A ligação pode interromper tarefas do Codex em curso.",
         "reconnect": "Iniciar sessão novamente",
         "cancelConnect": "Cancelar",
         "accountSource": {

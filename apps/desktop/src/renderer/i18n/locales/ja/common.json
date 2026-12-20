@@ -4577,6 +4577,7 @@
         "modelLabel": "GPT モデル",
         "reconnectRequired": "再ログイン",
         "connect": "ローカル Codex アカウントを使う",
+        "imageLoginHint": "ローカルの Codex アカウントを接続して GPT Image Gen を有効にします。接続すると、実行中の Codex タスクが中断されることがあります。",
         "reconnect": "再ログイン",
         "cancelConnect": "キャンセル",
         "accountSource": {

@@ -325,6 +325,38 @@ describe('ProvidersSection — 深链定位', () => {
     expect(row.isConnected).toBe(true);
   });
 
+  it.each([false, true])('shows local image login only when the connected OpenAI pool needs it (image ready: %s)', async imageReady => {
+    const imageModel = { id: 'openai/gpt-image-2', name: 'GPT Image Gen' };
+    providersState.providers = [makeProvider('openai', {
+      connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      imageModels: [imageModel],
+      availableMediaModelIds: imageReady ? [imageModel.id] : [],
+    })];
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    command.mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{
+        id: 'default', status: 'ready', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account',
+      }],
+    });
+
+    renderAt('?tab=providers&connect=openai');
+    await screen.findByTestId('subscription-account');
+    const action = { name: 'settings.providers.openai.connect' };
+    expect(codexAuthActions.triggerLogin).not.toHaveBeenCalled();
+
+    if (imageReady) {
+      expect(screen.queryByRole('button', action)).toBeNull();
+      return;
+    }
+
+    fireEvent.click(screen.getByRole('button', action));
+    expect(codexAuthActions.triggerLogin).toHaveBeenCalledExactlyOnceWith('local');
+    expect(command.mock.calls.every(([input]) => input.action === 'read')).toBe(true);
+    expect(codexAuthActions.logout).not.toHaveBeenCalled();
+    await waitFor(() => expect(providerRefetch).toHaveBeenCalled());
+  });
+
   it('keeps the pre-confirmation owner when disconnecting a pooled subscription', async () => {
     const provider = makeProvider('openai', {
       connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],

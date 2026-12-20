@@ -4577,6 +4577,7 @@
         "modelLabel": "GPT 모델",
         "reconnectRequired": "다시 로그인",
         "connect": "로컬 Codex 계정 사용",
+        "imageLoginHint": "로컬 Codex 계정을 연결하여 GPT Image Gen을 활성화하세요. 연결하면 실행 중인 Codex 작업이 중단될 수 있습니다.",
         "reconnect": "다시 로그인",
         "cancelConnect": "취소",
         "accountSource": {

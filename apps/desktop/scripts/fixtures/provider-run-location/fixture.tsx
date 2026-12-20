@@ -109,6 +109,7 @@ mountPage({
     }
     if (ctx.case.startsWith('local-management')) snapshot.providers[0] = { ...snapshot.providers[0], connected: false, subscriptionAccountPool: 'openai', runLocation: 'mbp' } as typeof snapshot.providers[0];
     if (ctx.case === 'empty-pool') Object.assign(snapshot.providers[0], { connected: false, removed: false, subscriptionAccountPool: 'openai' });
+    if (ctx.case === 'image-login') Object.assign(snapshot.providers[0], { subscriptionAccountPool: 'openai', availableMediaModelIds: [] });
     if (ctx.case === 'borrowing') snapshot.providers[0] = { ...snapshot.providers[0], connected: false };
     if (ctx.case === 'never-signed-in') snapshot.providers[1] = { ...snapshot.providers[1], connected: false };
     if (ctx.page === 'provider-own-computers') {
