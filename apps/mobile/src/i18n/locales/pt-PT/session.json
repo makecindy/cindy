@@ -802,6 +802,7 @@
     "dismissNotice": "Fechar aviso",
     "ignore": "Ignorar",
     "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
+    "worktreeReservationConflict": "Ficheiros ou pastas adicionais impediram o checkout. Foi tudo mantido. Só se o checkout deste espaço de trabalho ainda estiver pendente, verifique os itens ocultos no computador que executa a tarefa. Deixe .git no lugar, mova apenas os itens adicionais confirmados e tente novamente.",
     "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, pelo que este turno não foi concluído.",
     "codexReconnectStalled": "Não foi possível restabelecer a ligação ao modelo em 2 minutos.",
     "reconnectAutoResumeDisabled": "A continuação automática está desativada.",

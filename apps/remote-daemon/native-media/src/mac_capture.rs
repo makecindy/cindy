@@ -26,7 +26,7 @@ impl FirstFrameTimeout {
             .and_then(|pair| pair[1].parse::<u64>().ok())
             .unwrap_or(0)
             .min(3000);
-        let capture_ms = if retry { 4500 } else { 1600 };
+        let capture_ms = if retry { 5000 } else { 4800 };
         Self {
             waiting_since: Some(now),
             budget: Duration::from_millis(capture_ms + settle),
@@ -113,15 +113,15 @@ mod tests {
             "--cursor-overlay".into(),
         ];
         let mut first = FirstFrameTimeout::new(&args, false, start);
-        assert!(!first.timed_out(at(2349), false));
-        assert!(first.timed_out(at(2350), false));
+        assert!(!first.timed_out(at(5549), false));
+        assert!(first.timed_out(at(5550), false));
         clear_unlock_delay(&mut args);
         assert_eq!(args, ["3", "--cursor-overlay"]);
         let mut retry = FirstFrameTimeout::new(&args, true, start);
-        assert!(!retry.timed_out(at(4400), false));
+        assert!(!retry.timed_out(at(4999), false));
         assert!(!retry.timed_out(at(10000), true));
-        assert!(!retry.timed_out(at(14499), false));
-        assert!(retry.timed_out(at(14500), false));
+        assert!(!retry.timed_out(at(14999), false));
+        assert!(retry.timed_out(at(15000), false));
         retry.received();
         assert!(!retry.timed_out(at(80000), false));
     }

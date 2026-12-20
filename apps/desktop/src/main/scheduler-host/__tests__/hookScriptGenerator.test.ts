@@ -795,6 +795,34 @@ describe('hook installation ownership and admission', () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.runIf(process.platform === 'darwin')('rejects a linked ancestor instead of reporting a missing or occupied hook file', async () => {
+    const directory = path.join(root, 'physical', 'project');
+    mkdirSync(directory, { recursive: true });
+    const alias = path.join(root, 'alias');
+    symlinkSync(path.dirname(directory), alias, 'dir');
+    const pinned = pinHookDirectory(path.join(alias, 'project'));
+    try {
+      await expect(pinned.access('check.mjs', 'create', 'fixture')).rejects.toThrow('Unsafe or unavailable hook script');
+      await expect(pinned.access('check.mjs', 'read')).rejects.toThrow('Unsafe or unavailable hook script');
+      await expect(pinned.access('check.mjs', 'replace', 'fixture')).rejects.toThrow('Unsafe or unavailable hook script');
+      expect(existsSync(path.join(directory, 'check.mjs'))).toBe(false);
+    } finally {
+      pinned.close();
+    }
+  });
+
+  it.runIf(process.platform === 'darwin')('distinguishes missing reads and actual name collisions on a pinned directory', async () => {
+    const pinned = pinHookDirectory(root);
+    try {
+      expect(await pinned.access('check.mjs', 'read')).toBeNull();
+      expect(await pinned.access('check.mjs', 'create', 'original')).toBe('');
+      expect(await pinned.access('check.mjs', 'create', 'duplicate')).toBeNull();
+      expect(await pinned.access('check.mjs', 'read')).toBe('original');
+    } finally {
+      pinned.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, async () => {
     const directory = path.join(root, 'Project');
     mkdirSync(directory);

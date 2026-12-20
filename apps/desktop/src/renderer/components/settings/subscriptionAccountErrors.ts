@@ -9,6 +9,8 @@ export function subscriptionAccountErrorKey(error: unknown): string | null {
       if (detail === 'codex_binary_missing') return 'settings.connections.codex.toast.binaryMissing';
       if (detail === 'codex_login_unconfirmed') return 'subscriptionAccounts.codexLoginUnconfirmed';
       if (detail === 'codex_login_failed') return 'settings.connections.codex.toast.loginFailed';
+      if (detail === 'plugin_login_failed') return 'subscriptionAccounts.pluginLoginFailed';
+      if (detail === 'plugin_login_unconfirmed') return 'subscriptionAccounts.pluginLoginUnconfirmed';
       return pluginLoginErrorKeys.get(detail) ?? 'subscriptionAccounts.failed';
     }
     case 'SUBSCRIPTION_LOGIN_CANCELLED': return null;

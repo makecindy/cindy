@@ -1,4 +1,4 @@
-import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, SETUP_HOST_EXECUTION_CHANNEL } from '@cindy/maker-shared/host-ipc-registry';
 import type { AndroidAdbPreparationState, AndroidConnectedDevice, AndroidStatusSummary } from '@cindy/mcps';
 import type { SetupMigrationChecklistItem, SetupMigrationFirstRunGuide, SetupMigrationPlan,
   SetupMigrationPreviewSummary, SetupMigrationSource, SetupMigrationState } from '../../../desktop/src/shared/setupMigration.js';
@@ -6,7 +6,7 @@ import type { TaskExportDirectoryState } from '../../../desktop/src/shared/taskE
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { CindyPackageReceipt } from '../agent/wave4/cindyFileImportCore.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { savedSettingsFamily } from './saved-settings.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
@@ -31,20 +31,23 @@ const source = {
   deviceId: 'required', name: 'required', platform: 'required', online: 'required', lastSeenAt: 'required', unavailable: 'optional',
 } satisfies ResultFields<SetupMigrationSource>;
 
+function deviceOperation(ctx: HostAssemblyContext, name: string): HostIpcBinding {
+  return (args, request) => {
+    const operation = ctx.captureDeviceOps?.(request)?.operation('deviceOps', name);
+    if (!operation) throwIpcError('PRECONDITION_FAILED', 'Device operation unavailable');
+    return operation(args);
+  };
+}
+
 export const wave4DeviceOpsFamily = {
   family: 'wave4-device-ops',
   ports: { captureDeviceOps: 'eager' },
   bind(ctx) {
     const bindings: Record<string, HostIpcBinding> = {};
-    for (const name of channels) {
-      bindings[name] = (args, request) => {
-        const operation = ctx.captureDeviceOps?.(request)?.operation('deviceOps', name);
-        if (!operation) throwIpcError('PRECONDITION_FAILED', 'Device operation unavailable');
-        return operation(args);
-      };
-    }
+    for (const name of channels) bindings[name] = deviceOperation(ctx, name);
     return bindings;
   },
+  nativeInternal: ctx => ({ [SETUP_HOST_EXECUTION_CHANNEL]: deviceOperation(ctx, SETUP_HOST_EXECUTION_CHANNEL) }),
   replyChannels: channels,
   replyScope(ctx) {
     const owner = ctx.localDbAdmission.readOwnerStamp();

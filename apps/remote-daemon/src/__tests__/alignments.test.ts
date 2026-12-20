@@ -149,6 +149,54 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     }
   });
 
+  it('aborts an in-flight macOS preview snapshot when the lease stops before a new session starts', async () => {
+    let now = 10000;
+    const date = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const firstDone = Promise.withResolvers<void>();
+    const signals: Array<AbortSignal | undefined> = [];
+    const readFrame = vi.fn(async (_display: string, _cursor?: boolean, signal?: AbortSignal) => {
+      signals.push(signal);
+      if (signals.length === 1) {
+        await firstDone.promise;
+        return 'first';
+      }
+      return 'second';
+    });
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '3', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => false,
+        readFrame,
+        resolveVideoSource: async () => ({ kind: 'h264-command', executable: 'capture' }),
+      },
+      mediaClient: { offer: vi.fn(async () => 'v=0\r\n'), stop: vi.fn(async () => {}), dispose: vi.fn() } as unknown as NativeMediaClient,
+      now: () => now,
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    try {
+      const { lease } = await service.handleRequest('viewer', {
+        op: 'start', displayId: '3', control: false,
+      }) as { lease: string };
+      const first = service.handleRequest('viewer', { op: 'frame', lease });
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      expect(signals[0]?.aborted).toBe(false);
+      await service.handleRequest('viewer', { op: 'stop', lease });
+      expect(signals[0]?.aborted).toBe(true);
+      firstDone.resolve();
+      await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      const next = await service.handleRequest('viewer', {
+        op: 'start', displayId: '3', control: false,
+      }) as { lease: string };
+      now += 350;
+      await expect(service.handleRequest('viewer', { op: 'frame', lease: next.lease })).resolves.toEqual({ jpeg: 'second' });
+    } finally {
+      firstDone.resolve();
+      date.mockRestore();
+      service.dispose();
+    }
+  });
+
   it('enforces authenticationSession gate, handles op=credential auto-unlock, passes 750ms post-unlock settle, and blocks self-upgrade during auth', async () => {
     let clock = 10_000;
     const authSessions = new Map<string, string>();

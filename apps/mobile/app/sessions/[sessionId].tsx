@@ -436,6 +436,7 @@ import {
 } from '@/session/sessionModelSwitchControl';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
+import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import {
   applyHostModelGroupResult,
   canonicalSafetyModelId,
@@ -449,6 +450,7 @@ import {
   hostModelGroupRowEffort,
   pendingMergedRouteEffort,
   resolveHostModelGroup,
+  resolveHostModelGroupLocationName,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
   useHostModelGroupSwitchOffer,
@@ -11039,8 +11041,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? { agentDeviceId: null, sshHostId }
         : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
       const routeName = group?.name || '';
-      const sourceDeviceName = (agentDeviceId: string) =>
-        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name ?? t('models.modelGroups.anotherDevice');
+      const sourceDeviceName = (agentDeviceId: string) => resolveHostModelGroupLocationName(agentDeviceId, {
+        remoteAgentCatalogs,
+        remotePluginEngines: remotePluginEngines.engines,
+        cachedShares: deviceAtStart ? getCachedProviderShareCatalogs(deviceAtStart) : undefined,
+        devices: knownDevices,
+      }, t);
       let result: Awaited<ReturnType<typeof resolveHostModelGroup>>;
       try {
         result = await resolveHostModelGroup(
@@ -11145,7 +11151,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, refreshSessionGroupBinding, nextAgentDeviceId,
     agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
-    remoteAgentCatalogs]);
+    remoteAgentCatalogs, knownDevices, remotePluginEngines.engines]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
     const writeGuard = sessionMetaWriteGuard.begin(sessionId, ['modelGroupBinding']);
@@ -11878,16 +11884,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const model = formatHostModelGroupSwitchOfferModel(
       offer,
       t,
-      (agentDeviceId) =>
-        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-        ?? switchOfferRemoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-        ?? t('models.modelGroups.anotherDevice'),
+      (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+        remoteAgentCatalogs,
+        extraCatalogs: switchOfferRemoteCatalogs,
+        remotePluginEngines: remotePluginEngines.engines,
+        cachedShares: deviceId ? getCachedProviderShareCatalogs(deviceId) : undefined,
+        devices: knownDevices,
+      }, t),
     );
     return t('models.modelGroups.switchOffer.button', {
       model,
       defaultValue: `Switch to ${model}`,
     });
-  }, [remoteAgentCatalogs, switchOfferRemoteCatalogs, t]);
+  }, [deviceId, knownDevices, remoteAgentCatalogs, remotePluginEngines.engines, switchOfferRemoteCatalogs, t]);
 
   const selectComposerFlatModel = useCallback((option: MobileModelOption) => {
     setModelSheetOpen(false);

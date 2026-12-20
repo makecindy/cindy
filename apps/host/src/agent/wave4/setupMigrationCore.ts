@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { SETUP_SNAPSHOT_CHANNEL, type SetupSnapshot } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { captureProfileDirectory } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createSetupMigrationReader, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
 import { projectProvider, type SourceProviderFact } from '../../../../desktop/src/main/setup-migration/snapshot.js';
@@ -9,11 +10,15 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { createHostDeviceLink } from '../../device-link.js';
 import { setupMigrationStateStore } from '../m10/deviceSetupMigration.js';
 import type { Wave4Scope } from './runtimeOwners.js';
+import { SETUP_HOST_EXECUTION_CHANNEL, type SetupHostExecutionPorts, type SetupWriterRetire } from './setupHostExecutionCore.js';
+import type { SetupMigrationApplyResponse } from '../../../../desktop/src/shared/setupMigration.js';
 
 export type SetupLink = Pick<ReturnType<typeof createHostDeviceLink>,
   'invokeRemoteWorker' | 'captureRemoteAgentAccess' | 'listCompanionDevices'>;
 type Plan = { proof: string; planId: string; peer: string; expires: number; check(delivering?: boolean): void };
-type Request = { ticket?: string; deviceId?: string; consume?: string; recheck?: boolean; pendingOnly?: boolean };
+type Request = { ticket?: string; deviceId?: string; consume?: string; planId?: string; recheck?: boolean; pendingOnly?: boolean };
+export type SetupHostExecutor = (ports: Omit<SetupHostExecutionPorts, 'service'>,
+  source: { link: SetupLink; peer: string; owner: string }) => Promise<SetupMigrationApplyResponse>;
 
 function expired(): never {
   return throwIpcError('SETUP_PLAN_EXPIRED', 'Original migration request unavailable');
@@ -50,9 +55,19 @@ export function createSetupMigrationHost(input: {
   device(): string | null;
   link?(): SetupLink | null;
   holdGeneration(): number;
+  execute?: SetupHostExecutor;
 }) {
   const running = new WeakMap<object, Plan>();
   const pending = new WeakMap<object, Plan[]>();
+  const retiring = new Map<string, { retire: SetupWriterRetire; running?: Promise<void> }>();
+  const settle = async (root: string, admission: () => void) => {
+    const entry = retiring.get(root);
+    if (!entry) return;
+    entry.running ??= entry.retire(admission, () => setupMigrationStateStore(root).readStrict().lastRun?.applyReceipt ?? null)
+      .then(() => { if (retiring.get(root) === entry) retiring.delete(root); }, () => {})
+      .finally(() => { entry.running = undefined; });
+    await entry.running;
+  };
   return async (channel: string, args: unknown[], req: HostIpcHandlerContext, grant: Wave4Scope, senderId: number) => {
     grant.assertBeforeCommit();
     const owner = req.owner.dataOwnerId ?? expired();
@@ -75,10 +90,41 @@ export function createSetupMigrationHost(input: {
       try { verify(); return true; } catch { return false; }
     });
     write();
+    const root = ownerScopedPath(input.profile, owner);
+    await settle(root, write);
+    write();
     const body = args[0] as Request;
     const guide = channel === 'setup-migration:first-run-guide';
     const peer = body.deviceId;
     if (!guide && (!peer?.trim() || peer === self)) expired();
+    if (channel === SETUP_HOST_EXECUTION_CHANNEL) {
+      const execute = input.execute ?? expired();
+      const link = input.link?.() ?? expired();
+      const list = pending.get(registration) ?? [];
+      const selected = list.find(item => item.planId === body.planId && item.peer === peer) ?? expired();
+      if (!body.ticket || !peer || !req.nativeHostInstance) expired();
+      checkSource = () => {
+        original();
+        selected.check(committed);
+        if (Date.now() >= selected.expires || link !== input.link?.()) expired();
+      };
+      write();
+      const answer = await execute({
+        root, profile: captureProfileDirectory(input.profile).identity, planId: selected.planId, senderId, source: peer, admission: write,
+        binding: { owner, profile: root, instance: req.nativeHostInstance, document: registration.document },
+        accept() {
+          const index = list.indexOf(selected);
+          if (index < 0) expired();
+          list.splice(index, 1);
+        },
+        retain(retire) { retiring.set(root, { retire }); },
+        window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
+          deviceId: peer }, grant.signal) as Record<string, unknown>,
+      }, { link, peer, owner });
+      committed = true;
+      delivery();
+      return answer;
+    }
     if (!guide && body.consume) {
       const list = pending.get(registration) ?? [];
       const selected = list.find(item => item.planId === body.consume && item.peer === peer) ?? expired();
@@ -119,7 +165,7 @@ export function createSetupMigrationHost(input: {
       return { planId: selected.planId };
     }
     if (typeof legacyMigrated !== 'boolean') expired();
-    const state = setupMigrationStateStore(ownerScopedPath(input.profile, owner));
+    const state = setupMigrationStateStore(root);
     const link = input.link?.() ?? expired();
     let directoryFailed = false;
     const guards = new Map<string, ReturnType<SetupLink['captureRemoteAgentAccess']>>();

@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
+import { ReservationConflictError } from '@cindy/maker-shared/worktree-paths';
 import { gitExec } from './gitExec.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { physicalWorktreeKey } from './resourceLock.js';
@@ -130,10 +131,11 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
   await checkReservation(meta);
   await checkDirectory();
   const entries = await fs.readdir(meta.path);
-  if (entries.length !== 1 || entries[0] !== '.git') {
-    if (process.platform !== 'darwin' || entries.length !== 2 || !entries.includes('.git') ||
+  if (!entries.includes('.git')) throw new Error('The project snapshot reservation changed');
+  if (entries.length !== 1) {
+    if (process.platform !== 'darwin' || entries.length !== 2 ||
         !entries.includes(markerSidecar) || !(await isAppleDoubleMarkerSidecar(meta.path))) {
-      throw new Error('The reserved directory contains files');
+      throw new ReservationConflictError();
     }
     await checkReservation(meta);
     await checkDirectory();
@@ -147,13 +149,14 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
         throw new Error('The project snapshot reservation changed');
       }
       await checkDirectory();
-      if ((await fs.readdir(meta.path)).length !== 0) throw new Error('The reserved directory contains files');
+      if ((await fs.readdir(meta.path)).length !== 0) throw new ReservationConflictError();
       guard();
       try {
         await fs.rmdir(meta.path);
         return;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOTEMPTY' || code === 'EEXIST') throw new ReservationConflictError();
         if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
         await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
       }
@@ -162,7 +165,9 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
     await checkDirectory().then(async () => {
       if (process.platform === 'darwin' && (await fs.readdir(meta.path)).includes(markerSidecar)) return;
       await fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 });
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
+    });
     throw error;
   }
 }

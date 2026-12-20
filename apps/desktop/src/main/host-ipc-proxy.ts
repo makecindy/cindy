@@ -1,3 +1,4 @@
+import { openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
 import { invokeVaultWindow, type VaultConnection, type VaultWindow } from './vaultWindowCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
@@ -147,6 +148,13 @@ class ReattachNeeded extends Error {
 
 interface Reply { readonly status: number; readonly body: unknown }
 type NegotiatedHost = { entries: Map<string, string>; focusConfirmation?: boolean };
+
+function legacyProviderCatalogResult(input: unknown, result: unknown): unknown {
+  if (!result || typeof result !== 'object' || !('complete' in result) || result.complete !== true) return result;
+  const spec = input as { baseUrl: string; modelsUrl?: string | null };
+  const catalog = openRouterDiscoveryCatalogUrl(spec.baseUrl, spec.modelsUrl);
+  return catalog && !new URL(catalog).search ? { ...result, complete: false } : result;
+}
 
 const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
@@ -760,6 +768,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
+      if (offered.has(extended.channel)) entry = extended;
+    }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
       offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
     const fingerprint = hostIpcFingerprint(entry);
@@ -888,7 +900,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
       caller?.signal.throwIfAborted();
       try {
-        return interpret(entry, reply, instance, acceptedWork);
+        const result = interpret(entry, reply, instance, acceptedWork);
+        return entry.channel === 'maker:provider:models-fetch' ? legacyProviderCatalogResult(wireArgs[0], result) : result;
       } catch (error) {
         if (handoff) await handoff.client.recover(error, handoff.call);
         throw error;
@@ -1303,7 +1316,7 @@ export function registerHostIpcProxies(input: {
   readonly nativeControls?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
-  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender'], event?: IpcMainInvokeEvent) => CallerDocument) => void;
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
   readonly aliases?: readonly HostIpcChannelAlias[];
@@ -1369,8 +1382,10 @@ export function registerHostIpcProxies(input: {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
   }
-  input.trackWebContents?.(sender => {
-    const { id, abort } = currentDocument(sender);
+  input.trackWebContents?.((sender, event) => {
+    const document = currentDocument(sender);
+    if (event && event.sender === sender) input.proxy.captureWindow?.(event, document);
+    const { id, abort } = document;
     return { id, signal: abort.signal };
   });
   input.trackCaptureDocument?.((event, captureInput) => {

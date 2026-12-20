@@ -50,6 +50,7 @@ type Scope = { stream?: Stream; document: string; instance: string; owner: HostI
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  scope: Scope;
   binding?: AnyWindowBinding;
   isCaptureRetiring?: () => boolean;
   documentId: string;
@@ -88,6 +89,15 @@ export function requireHostWindowDocument(context: object) {
   if (!binding || isCaptureTrafficWindowBinding(binding)) return deny();
   const streamId = life.streamId ?? deny();
   return Object.freeze({ documentId: life.documentId, streamId, signal: life.signal, ...binding });
+}
+
+export function captureMediaWindow(context: object) {
+  const { scope, check } = contexts.get(context) ?? deny();
+  const { connectionGeneration } = requireHostWindowBinding(context);
+  const stream = scope.stream;
+  if (!stream?.windowKey || !stream.windowSignal || stream.windowSignal.aborted) return deny();
+  return { instanceId: scope.instance, documentId: scope.document, streamId: stream.id,
+    connectionGeneration, key: stream.windowKey, signal: stream.windowSignal, check };
 }
 
 export function getHostDocumentLifetime(context: object) {
@@ -427,6 +437,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       }
       let captured = false;
       contexts.set(context, {
+        scope,
         binding: life.windowBinding,
         documentId: life.document,
         streamId: life.stream?.id,
