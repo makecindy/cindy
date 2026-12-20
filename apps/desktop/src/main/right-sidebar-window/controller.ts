@@ -1135,22 +1135,24 @@ export class RsbWindowController {
     isHostAlive: () => boolean,
     send: (command: RsbWindowCommand) => void,
     sessionId = this.lastContext?.available ? this.lastContext.sessionId : null,
+    canSend: (command: RsbWindowCommand) => boolean = () => true,
   ): void {
     if (!sessionId) return;
     const queue = this.deferredCommands.get(sessionId);
     if (!queue || queue.length === 0) return;
     this.deferredCommands.delete(sessionId);
+    const remaining: RsbWindowCommand[] = [];
     for (let i = 0; i < queue.length; i += 1) {
       if (!isHostAlive()) {
-        const remainder = queue.slice(i);
-        const requeued = this.deferredCommands.get(sessionId);
-        this.deferredCommands.set(
-          sessionId,
-          requeued ? [...remainder, ...requeued] : remainder,
-        );
-        return;
+        remaining.push(...queue.slice(i));
+        break;
       }
-      send(queue[i]);
+      const command = queue[i];
+      if (canSend(command)) send(command);
+      else remaining.push(command);
+    }
+    if (remaining.length > 0) {
+      this.deferredCommands.set(sessionId, [...remaining, ...(this.deferredCommands.get(sessionId) ?? [])]);
     }
   }
 
@@ -1184,11 +1186,16 @@ export class RsbWindowController {
     const focusedSessionId =
       sessionId ??
       (this.lastReportedContext?.available ? this.lastReportedContext.sessionId : null);
-    this.flushDeferredCommands(
-      () => !main.isDestroyed(),
-      (command) => this.deps.sendToWindow(main, this.deps.commandChannel, command),
-      focusedSessionId,
-    );
+    const sessions = sessionId ? [sessionId] : [...this.deferredCommands.keys()];
+    for (const targetSessionId of sessions) {
+      this.flushDeferredCommands(
+        () => !main.isDestroyed(),
+        (command) => this.deps.sendToWindow(main, this.deps.commandChannel, command),
+        targetSessionId,
+        (command) => targetSessionId === focusedSessionId ||
+          (command.type === 'open-web-browser' && Boolean(command.pluginPreview) && !command.pluginPreview?.remoteCard),
+      );
+    }
   }
 
   private broadcast(opts: { userClose?: boolean } = {}): void {

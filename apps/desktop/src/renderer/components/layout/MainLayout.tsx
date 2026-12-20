@@ -1402,8 +1402,8 @@ function MainLayoutContent() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard;
-      if (!remotePreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      const pluginPreview = command.type === 'open-web-browser' && command.pluginPreview;
+      if (!pluginPreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
       void executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
