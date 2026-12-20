@@ -22,7 +22,8 @@ import { createHostServer } from './server.mjs';
 
 const machine = { machineId: 'test-machine', bootId: 'same-boot' };
 const token = 'maintenance-v1:private-registrar-token';
-const root = { pid: 41, startedAtMs: 100, executablePath: '/verified/host', instanceId: 'root-instance' };
+const NEVER_ALLOCATED_PID = 2 ** 22 + 1;
+const root = { pid: NEVER_ALLOCATED_PID, startedAtMs: 100, executablePath: '/verified/host', instanceId: 'root-instance' };
 const next = { ...root, startedAtMs: 102, instanceId: 'new-instance' };
 const first: MaintenanceTarget = {
   receipt: { receiptId: 'ef7040e1-cc1a-4a02-83da-a5bc4dc484ef', ownerId: 'owner', profileIdentity: 'volume:file', botId: 'companion', registrar: root },
