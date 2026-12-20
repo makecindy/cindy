@@ -357,6 +357,22 @@ it('opens the IM takeover recovery picker without exposing a composer or sending
   }
 });
 
+it('notifies recovery after a model-only picker applies a replacement model', async () => {
+  const onModelPickerSelectionApplied = vi.fn();
+  const sessionId = 'takeover-model-recovery-selection';
+  h.localProviders = [sshNativeCodexProvider([sshModel('old-model'), sshModel('safe-model')])];
+  h.setModel.mockResolvedValue({ deferred: false, superseded: false });
+  render(<ChatInput {...props} sessionId={sessionId} initialModel="old-model"
+    initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+    modelPickerOnly modelPickerRequest={1} onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+    onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+  await act(async () => {
+    expect(await h.selectModel!('safe-model')).not.toBe(false);
+  });
+  expect(onModelPickerSelectionApplied).toHaveBeenCalledOnce();
+});
+
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
   'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
     const key = 'staging-only-' + action.replaceAll(' ', '-');

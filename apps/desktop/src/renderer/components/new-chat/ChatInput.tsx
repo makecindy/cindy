@@ -592,6 +592,7 @@ interface ChatInputProps {
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
   onModelPickerIdleClose?: () => void;
+  onModelPickerSelectionApplied?: () => void | Promise<void>;
   onSend: (
     message: string,
     model: string,
@@ -944,6 +945,7 @@ export function ChatInput({
   modelPickerRequest,
   onModelPickerRequestConsumed,
   onModelPickerIdleClose,
+  onModelPickerSelectionApplied,
   onSend,
   onComposerTyping,
   onComposerVoiceBusyChange,
@@ -8484,6 +8486,27 @@ export function ChatInput({
   const planModeIndicatorDisabled =
     runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
 
+  const notifyModelPickerSelectionApplied = useCallback(() => {
+    if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
+    void Promise.resolve(onModelPickerSelectionApplied()).catch((error) => {
+      log.warn('model picker recovery failed:', error instanceof Error ? error.message : String(error));
+    });
+  }, [modelPickerOnly, onModelPickerSelectionApplied]);
+  const handleModelPickerModelChange = useCallback(async (newModelId: string) => {
+    const applied = await handleModelChange(newModelId);
+    if (applied !== false) notifyModelPickerSelectionApplied();
+    return applied;
+  }, [handleModelChange, notifyModelPickerSelectionApplied]);
+  const handleModelPickerProviderChange = useCallback(async (
+    newProviderId: string | null,
+    reconciledModelId?: string,
+    reconciledEffort?: Effort,
+    reconciledFast?: boolean | 'ultrafast',
+  ) => {
+    const applied = await handleProviderChange(newProviderId, reconciledModelId, reconciledEffort, undefined, reconciledFast);
+    if (applied !== false) notifyModelPickerSelectionApplied();
+    return applied;
+  }, [handleProviderChange, notifyModelPickerSelectionApplied]);
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
@@ -8501,7 +8524,7 @@ export function ChatInput({
       sshCodex={sshCodexCatalog}
       modelId={activeModel}
       effort={activeEffort}
-      onModelChange={handleModelChange}
+      onModelChange={modelPickerOnly ? handleModelPickerModelChange : handleModelChange}
       onEffortChange={handleEffortChange}
       showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
       fastMode={composerSelection.display.fastMode}
@@ -8653,8 +8676,9 @@ export function ChatInput({
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
-      onProviderChange={(providerId, modelId, effort, fast) =>
-        handleProviderChange(providerId, modelId, effort, undefined, fast)
+      onProviderChange={modelPickerOnly
+        ? (providerId, modelId, effort, fast) => handleModelPickerProviderChange(providerId, modelId, effort, fast)
+        : (providerId, modelId, effort, fast) => handleProviderChange(providerId, modelId, effort, undefined, fast)
       }
       onNavigateToProviders={handleNavigateToProviders}
       onReconnectSource={handleReconnectSource}

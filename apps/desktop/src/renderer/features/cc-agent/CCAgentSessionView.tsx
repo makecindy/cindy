@@ -5850,6 +5850,14 @@ function CCAgentSessionContent({
       });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
 
+  const handleModelPickerSelectionApplied = useCallback(async () => {
+    if (isHistoryRecoveryPending()) return;
+    const recoveryClientId = getCurrentRecoveryClientId() ?? undefined;
+    invalidateHistoryRecoveryNavigation();
+    await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+    await retryLastError(recoveryClientId);
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
     const rec = makerChatStore.getSnapshot(sessionId).inputRecovery;
@@ -7690,6 +7698,7 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   key={takeoverPicker ? 'takeover-picker' : 'composer'}
                   modelPickerOnly={takeoverPicker}
+                  onModelPickerSelectionApplied={takeoverPicker ? handleModelPickerSelectionApplied : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
                   onModelPickerIdleClose={takeoverPicker
