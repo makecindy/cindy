@@ -912,7 +912,7 @@ test('production lifecycle retirement between take and active appends abort so D
       assert.ok(before);
       if (trigger === 'owner stop') {
         p.stopOwner();
-        await p.lifecycle.closeOwner();
+        await settle(() => f.state.stopped === 1 && p.endpoint() === undefined);
       } else if (trigger === 'closeOwner') {
         await p.lifecycle.closeOwner();
       } else if (trigger === 'close') {
@@ -933,6 +933,7 @@ test('production lifecycle retirement between take and active appends abort so D
     f.state.current = false;
     await p.lifecycle.closeOwner().catch(() => {});
     f.state.current = true;
-    await assert.rejects(() => f.reclaimPeer('back-after-lost-authority', 2));
+    assert.equal(f.state.stopped, 1);
+    await assert.rejects(() => f.reclaimPeer('back-after-lost-authority', 2), /REGIONAL_IM_NOT_HELD/);
   });
 });
