@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
+import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
@@ -156,6 +157,94 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(getForRead(id)).toMatchObject({ path: meta.path, sourceBranch: 'main', branch: meta.branch, ownerStamp: { dataOwnerId: owner } });
   expect(getForRead(id)?.pendingCommit).toBeUndefined();
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+}, 30_000);
+
+it.each(['.DS_Store', '._.git', 'keep.txt', 'during-unlink', 'during-rmdir'])(
+  'reports a safe checkout conflict for %s and retries at the pinned commit',
+  async entry => {
+    const { id, repo, meta, head, snapshot } = await reserve();
+    const added = path.join(meta.path, entry);
+    const writeExtra = () => fs.writeFile(added, 'private bytes');
+    const unlink = fs.unlink.bind(fs);
+    const rmdir = fs.rmdir.bind(fs);
+    const inject = entry === 'during-unlink' ? vi.spyOn(fs, 'unlink').mockImplementation(async file => {
+      await unlink(file);
+      if (file === path.join(meta.path, '.git')) await writeExtra();
+    }) : entry === 'during-rmdir' ? vi.spyOn(fs, 'rmdir').mockImplementation(async dir => {
+      if (dir === meta.path) await writeExtra();
+      await rmdir(dir);
+    }) : undefined;
+    if (!inject) await writeExtra();
+    const query = { requested: false, snapshot };
+    const handle = withProjectCheckout({
+      id, agentKind: 'codex', model: 'test', async send() { query.requested = true; },
+      async steer() {}, async abort() {}, async close() {}, setInteractionResolver() {},
+      async *events() { yield { type: 'done' as const, data: {} }; },
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    }, query, async () => { throw new Error('Unexpected resume'); });
+    try {
+      await handle.send({ type: 'user', content: 'Edit project' });
+      const events = [];
+      for await (const event of handle.events()) events.push(event);
+      expect(events.at(-1)).toMatchObject({
+        type: 'error', data: { reason: 'worktree-reservation-conflict', message: expect.stringContaining('contains files') },
+      });
+      const failure = JSON.stringify(events.at(-1));
+      for (const value of [repo, entry, 'private bytes']) expect(failure).not.toContain(value);
+    } finally {
+      inject?.mockRestore();
+      await handle.close();
+    }
+    expect(await fs.readFile(added, 'utf8')).toBe('private bytes');
+    await checkReservation(meta);
+    expect(getForRead(id)?.generation).toBe(meta.generation);
+    await fs.rename(added, path.join(repo, 'saved'));
+    await snapshot.activate(new AbortController().signal);
+    expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(getForRead(id)?.pendingCommit).toBeUndefined();
+  }, 30_000,
+);
+
+it.skipIf(process.platform !== 'darwin')('withholds recovery guidance when a sidecar prevents restoring the marker', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const sidecar = path.join(meta.path, '._.git');
+  const unlink = fs.unlink.bind(fs);
+  const remove = vi.spyOn(fs, 'unlink').mockImplementation(async target => {
+    await unlink(target);
+    if (target === file) await fs.writeFile(sidecar, 'keep', { flag: 'wx' });
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(sidecar, 'utf8')).toBe('keep');
+  } finally {
+    remove.mockRestore();
+  }
+}, 30_000);
+
+it('withholds recovery guidance when the marker changes as the extra file is discovered', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const extra = path.join(meta.path, 'keep.txt');
+  await fs.writeFile(extra, 'keep');
+  const readdir = fs.readdir.bind(fs);
+  let replaced = false;
+  const read = vi.spyOn(fs, 'readdir').mockImplementation(async (...args) => {
+    if (!replaced && args[0] === meta.path) {
+      replaced = true;
+      await fs.writeFile(file, 'replacement');
+    }
+    return readdir(...args);
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    expect(replaced).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement');
+    expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+  } finally {
+    read.mockRestore();
+  }
 }, 30_000);
 
 it.each(['abort', 'failure'])('allows retry after %s while provisioning the checkout', async mode => {
