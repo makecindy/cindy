@@ -17,6 +17,7 @@ export interface MacWindowFullscreenInspection {
 interface NativeDesktopBlur {
   apply(handle: Buffer, radius: number): boolean;
   setSidebar(handle: Buffer, width: number, dark: boolean): boolean;
+  watchOcclusion?(handle: Buffer, callback: (occluded: boolean) => void): (() => void) | null;
   inspectFullscreen?(handle: Buffer): MacWindowFullscreenInspection | null;
   configurePrivacyMask?(handle: Buffer, lowered: boolean): boolean;
 }
@@ -39,6 +40,21 @@ function load(): NativeDesktopBlur | null {
     return null;
   }
   return loadRawAddon();
+}
+
+export function watchMacWindowOcclusion(
+  win: BrowserWindow,
+  callback: (occluded: boolean) => void,
+  getNative: () => NativeDesktopBlur | null = loadRawAddon,
+  platform: NodeJS.Platform = process.platform,
+): (() => void) | null {
+  if (platform !== 'darwin' || win.isDestroyed()) return null;
+  try {
+    return getNative()?.watchOcclusion?.(win.getNativeWindowHandle(), callback) ?? null;
+  } catch {
+    log.warn('Native window occlusion unavailable; retaining page visibility handling');
+    return null;
+  }
 }
 
 export function inspectMacWindowFullscreen(

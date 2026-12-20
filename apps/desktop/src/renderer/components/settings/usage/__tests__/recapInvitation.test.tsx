@@ -199,6 +199,7 @@ it('cancels a pending export and saves only the new one with the selected settin
     .mockResolvedValueOnce(file);
   render(<YearRecapGift owner="export" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   const click = (key: string) =>
     fireEvent.click(screen.getByRole('button', { name: 'usageHistory.recap.' + key }));
   click('vinyl');
@@ -293,6 +294,7 @@ it('keeps the four canvas themes usable without WebGL', async () => {
   state.now = new Date(2026, 11, 20).getTime();
   render(<YearRecapGift owner="cpu-only" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   await waitFor(() => expect(screen.queryByText('usageHistory.recap.prism')).toBeNull());
   expect(screen.queryByText('usageHistory.recap.pulse')).toBeNull();
   expect(screen.queryByText('usageHistory.recap.lanterns')).toBeNull();
@@ -307,6 +309,7 @@ it('exports the full ranking and rolling timeline in every visual theme', async 
   encoder.encodeRecap.mockResolvedValue({ name: 'preview.mp4' });
   render(<YearRecapGift owner="all-themes" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   for (const [i, theme] of recapThemes.entries()) {
     fireEvent.click(screen.getByText('usageHistory.recap.' + theme));
     const save = () => screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement;
@@ -339,6 +342,7 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
   );
   render(<YearRecapGift owner="inspect-date" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   fireEvent.click(screen.getByLabelText(/^3 · usageHistory.recap./));
   const main = await screen.findByTitle('usageHistory.recap.scrub.story');
   await waitForPreview();
@@ -349,11 +353,13 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
     fireEvent(main, new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, button: 0 }));
   const value = () => Number(screen.getByRole('slider').getAttribute('aria-valuenow'));
   point('pointerdown', 42, 151);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toContain('90 tokens');
   point('pointermove', 197, 151);
   point('pointerup', 197, 151);
   expect(capture).toHaveBeenCalled();
   const end = value();
   expect(end).toBeGreaterThan(0);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('2026-12-31');
   fireEvent.click(screen.getByText('usageHistory.recap.pulse'));
   await screen.findByTitle('usageHistory.recap.scrub.pulse');
   await waitForPreview();

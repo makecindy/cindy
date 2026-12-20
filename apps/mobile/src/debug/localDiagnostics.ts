@@ -24,6 +24,7 @@ import {
   type DiagnosticEvent,
 } from "./diagnosticEvents";
 import {
+  type NativeCrashRecord,
   clearStoredCrashDiagnostics,
   readStoredCrashDiagnostics,
 } from "./nativeCrashDiagnostics";
@@ -154,27 +155,31 @@ export function diagnosticsEnabled(): boolean {
   return enabled;
 }
 
+function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
+  return projectDiagnostic(["native crash", {
+    exitId: crash.id,
+    source: crash.source,
+    reason: crash.reason,
+    status: crash.status,
+    foreground: crash.foreground,
+    errorName: crash.exceptionClass,
+    sizeBucket: crash.pssBucket,
+    thread: crash.threadName,
+    trace: crash.detailTrace,
+    scene: crash.scene,
+    origin: crash.origin,
+    work: crash.work,
+    anr: crash.anr,
+    summaryMs: crash.summaryMs,
+  }], crash.timestampMs);
+}
+
 async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
   try {
     const stored = await readStoredCrashDiagnostics();
     const projected: DiagnosticEvent[] = [];
     for (const crash of stored.nativeCrashes) {
-      const event = projectDiagnostic(
-        [
-          "native crash",
-          {
-            source: crash.source,
-            reason: crash.reason,
-            status: crash.status,
-            foreground: crash.foreground,
-            ...(crash.exceptionClass ? { errorName: crash.exceptionClass } : {}),
-            ...(crash.pssBucket ? { sizeBucket: crash.pssBucket } : {}),
-            ...(crash.threadName ? { thread: crash.threadName } : {}),
-            ...(crash.detailTrace ? { trace: crash.detailTrace } : {}),
-          },
-        ],
-        crash.timestampMs,
-      );
+      const event = projectNativeCrash(crash);
       if (event) projected.push(event);
     }
     for (const crash of stored.launchJsCrashes) {
@@ -203,20 +208,20 @@ async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
   }
 }
 
+function diagnosticEventKey(item: DiagnosticEvent): string {
+  if (item.event === "native crash" && item.fields.exitId) return String(item.fields.exitId);
+  return `${item.at}:${item.event}:${String(item.fields.reason ?? item.fields.name ?? "")}`;
+}
+
 export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
   await hydrateDiagnostics();
   const base = retainedEvents(events);
   const crashes = await storedCrashDiagnosticEvents();
   if (crashes.length === 0) return base;
-  const seen = new Set(
-    base.map(
-      (item) =>
-        `${item.at}:${item.event}:${String(item.fields.reason ?? item.fields.name ?? "")}`,
-    ),
-  );
+  const seen = new Set(base.map(diagnosticEventKey));
   const uniqueCrashes: DiagnosticEvent[] = [];
   for (const crash of crashes) {
-    const key = `${crash.at}:${crash.event}:${String(crash.fields.reason ?? crash.fields.name ?? "")}`;
+    const key = diagnosticEventKey(crash);
     if (!seen.has(key)) {
       seen.add(key);
       uniqueCrashes.push(crash);
@@ -387,24 +392,9 @@ export async function exportDiagnostics(): Promise<void> {
     if (typeof file.writeSync === "function") {
       const stored = await readStoredCrashDiagnostics();
       for (const crash of stored.nativeCrashes) {
-        const line = serializeMobileDebugRecord(
-          "error",
-          "lifecycle",
-          [
-            "native crash",
-            {
-              source: crash.source,
-              reason: crash.reason,
-              status: crash.status,
-              foreground: crash.foreground,
-              ...(crash.exceptionClass ? { errorName: crash.exceptionClass } : {}),
-              ...(crash.pssBucket ? { sizeBucket: crash.pssBucket } : {}),
-              ...(crash.threadName ? { thread: crash.threadName } : {}),
-              ...(crash.detailTrace ? { trace: crash.detailTrace } : {}),
-            },
-          ],
-          crash.timestampMs,
-        );
+        const event = projectNativeCrash(crash);
+        if (!event) continue;
+        const line = serializeMobileDebugRecord("error", "lifecycle", [event.event, event.fields], event.at);
         file.writeSync(line, { append: true });
       }
       for (const crash of stored.launchJsCrashes) {

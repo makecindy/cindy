@@ -113,6 +113,8 @@ export interface RemoteDesktopServiceOptions {
 
 interface MediaOffer {
   lease: string;
+  attemptId?: string;
+  retireSent?: boolean;
 }
 
 function isCredentialRequest(value: unknown): value is { op: 'credential'; version?: unknown; kind?: unknown } {
@@ -134,7 +136,9 @@ export class RemoteDesktopService {
   private readonly now: () => number;
   private pendingOffer: MediaOffer | null = null;
   private mediaOffer: MediaOffer | null = null;
+  private stoppedOffer: MediaOffer | null = null;
   private activeConnectedAt = 0;
+  private pendingPermissions?: Promise<{ capture: boolean; control: boolean }>;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
 
@@ -170,7 +174,10 @@ export class RemoteDesktopService {
           },
           onStopped: (lease) => {
             const offer = this.mediaOffer;
-            if (offer?.lease === lease) this.retireMedia(offer, false);
+            if (offer?.lease === lease) {
+              this.stoppedOffer = offer;
+              this.retireMedia(offer, false);
+            }
           },
           onExit: () => {
             if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
@@ -285,7 +292,7 @@ export class RemoteDesktopService {
         : undefined,
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
-        const offer = { lease: lease.lease };
+        const offer = { lease: lease.lease, attemptId };
         this.pendingOffer = offer;
         let replacedNativeLease: string | null = null;
         const requireCurrentLease = () => {
@@ -316,10 +323,15 @@ export class RemoteDesktopService {
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
             : { kind: 'external' as const };
           requireCurrentLease();
+          if (this.mediaOffer?.lease === offer.lease && this.mediaOffer.retireSent) {
+            if (await this.media.ping() !== 'pong') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+            requireCurrentLease();
+          }
           if (this.mediaOffer) {
             replacedNativeLease = this.mediaOffer.lease;
             this.retireMedia(this.mediaOffer, false);
           }
+          this.stoppedOffer = null;
           this.mediaOffer = offer;
           const requireCurrentMedia = () => {
             requireCurrentLease();
@@ -363,6 +375,7 @@ export class RemoteDesktopService {
         }
       },
       ice: async (request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> => {
+        if (request.retire) return this.retireAttempt(request);
         return this.media.ice({
           lease: request.lease,
           attemptId: request.attemptId,
@@ -518,8 +531,31 @@ export class RemoteDesktopService {
     return this.handleControllerRequest(peer, raw, source);
   }
 
+  private async retireAttempt({ lease, attemptId }: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> {
+    const offer = this.mediaOffer ?? this.stoppedOffer;
+    if (!offer || offer.lease !== lease || offer.attemptId !== attemptId || this.pendingOffer)
+      throw new Error('DESKTOP_VIDEO_STOPPED');
+    if (this.mediaOffer === offer) {
+      this.pendingOffer = offer;
+      try {
+        await this.media.retire(lease, () => {
+          if (this.mediaOffer !== offer || this.pendingOffer !== offer || !this.controller.hasLease(lease))
+            throw new Error('DESKTOP_VIDEO_STOPPED');
+          offer.retireSent = true;
+        });
+        if (this.pendingOffer !== offer) throw new Error('DESKTOP_VIDEO_STOPPED');
+        this.retireMedia(offer, false);
+        this.stoppedOffer = offer;
+      } finally {
+        if (this.pendingOffer === offer) this.pendingOffer = null;
+      }
+    }
+    return { attemptId, complete: true, next: 0, candidates: [] };
+  }
+
   private cancelVideo(): void {
     this.pendingOffer = null;
+    this.stoppedOffer = null;
     if (this.mediaOffer) this.retireMedia(this.mediaOffer);
   }
 
@@ -530,7 +566,14 @@ export class RemoteDesktopService {
     if (stopNative) void this.media.stop(offer.lease);
   }
 
-  async permissions() {
+  permissions() {
+    if (this.adapter.platform !== 'darwin') return this.probePermissions();
+    return this.pendingPermissions ??= this.probePermissions().finally(() => {
+      this.pendingPermissions = undefined;
+    });
+  }
+
+  private async probePermissions() {
     const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
     return { capture, control };
   }
@@ -557,6 +600,7 @@ export class RemoteDesktopService {
       peer: state.peer,
       displayId,
       controlling: state.controlling,
+      ...(this.controller.privacyActive ? { privacyActive: true as const } : {}),
       connectedAt: this.activeConnectedAt || this.now(),
     };
   }

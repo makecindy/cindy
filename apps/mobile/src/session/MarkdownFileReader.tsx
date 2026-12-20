@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 
 import { buildSelectableMarkdownHtml } from '@/session/selectableMarkdownHtml';
@@ -24,6 +25,7 @@ function buildImageHydrateJs(rawUrl: string, resolution: MarkdownImageResolution
 
 export function MarkdownFileReader({
   markdown,
+  onFailure,
   onPageSwipe,
   onImagePress,
   onQuoteSelection,
@@ -34,6 +36,7 @@ export function MarkdownFileReader({
   imageSources,
 }: {
   markdown: string;
+  onFailure(): void;
   onPageSwipe?: (direction: 'previous' | 'next') => void;
   onImagePress?: (imageIndex: number) => void;
   onQuoteSelection?: (text: string) => void;
@@ -81,6 +84,7 @@ export function MarkdownFileReader({
     ...(targetLine ? { targetLine } : {}),
   }), [colors, imageSources, interactiveImages, markdown, targetLine]);
 
+  const renderer = useWebViewLifetime(html);
   const flushResolvedImages = useCallback((forceAll: boolean) => {
     const map = resolvedImagesRef.current;
     const webView = webViewRef.current;
@@ -110,24 +114,27 @@ export function MarkdownFileReader({
   }, [flushResolvedImages, resolvedImages]);
 
   const handleLoadEnd = useCallback(() => {
+    if (!renderer.isCurrent()) return;
     loadedRef.current = true;
     appliedRef.current.clear();
     flushResolvedImages(true);
-  }, [flushResolvedImages]);
+  }, [flushResolvedImages, renderer]);
 
   const onQuoteSelectionRef = useRef(onQuoteSelection);
   onQuoteSelectionRef.current = onQuoteSelection;
   const handleCustomMenuSelection = useCallback((event: {
     nativeEvent: { label: string; key: string; selectedText: string };
   }) => {
+    if (!renderer.isCurrent()) return;
     if (event.nativeEvent.key !== 'xdtQuote') return;
     const text = event.nativeEvent.selectedText;
     if (text && text.trim().length > 0) onQuoteSelectionRef.current?.(text);
-  }, []);
+  }, [renderer]);
 
   const onImagePressRef = useRef(onImagePress);
   onImagePressRef.current = onImagePress;
   const handleMessage = useCallback((event: { nativeEvent: { data: string } }) => {
+    if (!renderer.isCurrent()) return;
     const direction = parseMarkdownPageSwipe(event.nativeEvent.data);
     if (direction) {
       onPageSwipe?.(direction);
@@ -137,7 +144,7 @@ export function MarkdownFileReader({
     if (imageIndex !== null) {
       onImagePressRef.current?.(imageIndex);
     }
-  }, [onPageSwipe]);
+  }, [onPageSwipe, renderer]);
 
   return (
     <View ref={viewRef} onLayout={measure} collapsable={false} style={[styles.fill, viewportStyle]} testID={testID}>
@@ -148,11 +155,12 @@ export function MarkdownFileReader({
         obscuredContentInsets={obscuredContentInsets}
         contentInset={obscuredContentInsets}
         injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
+        onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
         onLoadEnd={interactiveImages ? handleLoadEnd : undefined}
         onMessage={onPageSwipe || onImagePress ? handleMessage : undefined}
         menuItems={quoteEnabled ? quoteMenuItems : undefined}
         onCustomMenuSelection={quoteEnabled ? handleCustomMenuSelection : undefined}
-        onShouldStartLoadWithRequest={interceptNavigation}
+        onShouldStartLoadWithRequest={request => renderer.isCurrent() && interceptNavigation(request)}
         originWhitelist={['about:blank']}
         scrollEnabled
         source={{ html }}

@@ -1,4 +1,4 @@
-import { taskListScreenAnimation, inheritTaskListEntry } from '@/session/taskListNavigationPolicy';
+import { taskListScreenAnimation, inheritSessionEntry } from '@/session/taskListNavigationPolicy';
 import { SessionDrawerNavigationContext, TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
 import { act, useContext, useEffect } from 'react';
@@ -182,7 +182,7 @@ it.each(destinations)('keeps sidebar entry motion after early state completion: 
     expect(transition!.instant).toBe(false);
     const dispatched = state.push.mock.calls[0][0];
     expect(taskListScreenAnimation(dispatched.params, transition!.instant)).toBe('none');
-    const resolved = inheritTaskListEntry({ pathname: '/sessions/[sessionId]', params: { sessionId: 'resolved', deviceId: 'mac' } }, dispatched.params) as { params: object };
+    const resolved = inheritSessionEntry({ pathname: '/sessions/[sessionId]', params: { sessionId: 'resolved', deviceId: 'mac' } }, dispatched.params) as { params: object };
     expect(resolved.params).toEqual({ sessionId: 'resolved', deviceId: 'mac', taskListEntry: 'sidebar' });
     expect(taskListScreenAnimation(resolved.params)).toBe('none');
     expect(taskListScreenAnimation({ sessionId: 'ordinary-message-link' })).toBe('default');

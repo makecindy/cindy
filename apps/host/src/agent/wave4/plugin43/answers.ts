@@ -12,6 +12,7 @@ import { captureDomainAdmission } from '../../../assembly/domain-admission.js';
 import type { DocumentRegistration } from '../../../assembly/request-document.js';
 import type { SharedWiringServices } from '../../../assembly/wiring/services.js';
 import { createSessionRestoreClaim } from '../../sessionRestoreClaimCore.js';
+import { createAnswerTaskSource } from './answerTaskSourceCore.js';
 import { createWave4PluginOpsBridge, type PluginOpsPorts } from '../pluginOpsBridge.js';
 
 type Guard = Parameters<SharedWiringServices['capturePluginAnswer']>[3];
@@ -21,8 +22,9 @@ type Owner = Pick<PluginOpsPorts, 'profileDir' | 'lease' | 'readOwnerStamp' | 'i
   | 'profileHoldGeneration' | 'isHeldForDesktop' | 'plugins'>;
 
 export interface PluginAnswerPorts extends Owner, Pick<SharedWiringServices, 'capturePluginAnswer'> {
-  session(id: string): (Session & { id: string; record?: string }) | null;
-  captureTaskSource?(request: HostIpcHandlerContext, registration: DocumentRegistration, sessionId: string):
+  session(id: string): (Session & { id: string; instance: string; record?: string }) | null;
+  assertDocumentWritable?(): void;
+  captureTaskSource?(request: HostIpcHandlerContext, registration: DocumentRegistration, sessionId: string, instance: string):
     { lease: object; assertCurrent(): void } | null;
   captureDocument: NonNullable<PluginOpsPorts['captureDocument']>;
   gateway: NonNullable<PluginOpsPorts['gateway']>;
@@ -111,7 +113,6 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     const key = installedGhostStoragePart(ghost);
     if (ghost.approval.state !== 'approved' || !ghost.approval.revision) changed();
     const revision = ghost.approval.revision;
-    const taskSource = nativeHostInstance ? ports.captureTaskSource?.(request, registration, id) : null;
     const deliver = (confirmed?: Parameters<Guard>[0]) => {
       signal.throwIfAborted();
       registration.signal.throwIfAborted();
@@ -138,15 +139,31 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     const write = (confirmed?: Parameters<Guard>[0]) => {
       deliver(confirmed);
       if (ports.isHeldForDesktop() || ports.profileHoldGeneration() !== generation) changed();
-      taskSource?.assertCurrent();
+      ports.assertDocumentWritable?.();
+      sources.current()?.assertCurrent();
       admitted();
       plugins.assertPluginAvailable();
     };
+    const sources = createAnswerTaskSource({
+      enabled: !!nativeHostInstance && !!ports.captureTaskSource,
+      record, instance,
+      capture: value => ports.captureTaskSource?.(request, registration, id, value) ?? null,
+      restoredInstance: () => { write(); return instance; },
+      owns: value => restore.owns(value),
+    });
+    let origin: NonNullable<Guard['receipt']>['taskOrigin'];
+    let originResolved = false;
     const receipt: NonNullable<Guard['receipt']> = {
-      taskOrigin: taskSource ? {
-        request, scope, dispatcher, sessionId: id, plugin: key, lease: taskSource.lease, revision,
-        check: write,
-      } : undefined,
+      get taskOrigin() {
+        if (originResolved) return origin;
+        originResolved = true;
+        const source = sources.resolve();
+        origin = source ? {
+          request, scope, dispatcher, sessionId: id, plugin: key, lease: source.lease, revision,
+          check: write,
+        } : undefined;
+        return origin;
+      },
       committed: false,
       assertTarget(instance, approval) {
         if (instance !== key || approval !== revision) changed();

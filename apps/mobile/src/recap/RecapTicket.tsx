@@ -4,12 +4,17 @@ import { ActivityIndicator, AppState, Image, Platform, Pressable, StyleSheet, Vi
 import { Play, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
-import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
-  fetchDeviceProviders,
-  mobileProviderPickerListArgs,
-  type DeviceProvidersPayload,
-} from '@/device-link/deviceProvidersCache';
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  readRecapConnections,
+  type RecapSource,
+  type ConnectionCounts,
+} from '@cindy/maker-shared/recap-connections';
+import { isScopedPeer } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useDeviceLinkAvailabilityState } from '@/device-link/deviceLinkStateStore';
@@ -21,7 +26,7 @@ import {
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-import { aggregate, festiveYear, countConnections, type ConnectionCounts } from './history';
+import { aggregate, festiveYear } from './history';
 import { digest, refreshLibrary, type PhoneLibrary } from './library';
 
 const Studio = lazy(() => import('./Studio'));
@@ -37,7 +42,7 @@ export function RecapTicket(props: Props) {
   const owner = digest(JSON.stringify([auth.accountKey, coldStartRelayKey(getActiveSelfHostedRelay())]));
   return (
     <AccountTicket
-      key={JSON.stringify([owner, accountGeneration, route])}
+      key={JSON.stringify([owner, accountGeneration, route, props.device])}
       {...props}
       owner={owner}
       generation={accountGeneration}
@@ -148,31 +153,31 @@ function AccountTicket({
       return;
     }
     setOpening(true);
-    let connections: ConnectionCounts | undefined;
-    const ids = ready.online.filter((id) => !device || device === id);
-    if (!ready.partial && ids.length) {
-      let timer: number | undefined;
-      try {
-        const reads = ids.map((id) =>
-          fetchDeviceProviders(id, () =>
-            invoke<DeviceProvidersPayload>(id, 'maker:provider:list', mobileProviderPickerListArgs(id)),
-          ),
-        );
-        connections = await Promise.race([
-          Promise.all(reads).then(countConnections),
-          new Promise<undefined>((done) => {
-            timer = setTimeout(done, 1500);
-          }),
-        ]);
-      } catch {
-        connections = undefined;
-      } finally {
-        clearTimeout(timer);
-      }
+    const auth = getMobileAuthOwner();
+    const live = () =>
+      mounted.current &&
+      isMobileAuthOwnerCurrent(auth) &&
+      getSelfHostedRelayRouteGeneration() === route;
+    const ids = ready.online.filter((id) => !isScopedPeer(id) && (!device || device === id));
+    const sources = ids.map((id): RecapSource => ({
+      catalog: () => invoke(id, 'maker:provider:list', []),
+      engines: () => invoke(id, 'maker:list-plugin-engines', []),
+      accounts: (providerId) =>
+        invoke(id, 'maker:subscription-accounts', [{ action: 'read', providerId }]),
+    }));
+    const { counts, partial } = await readRecapConnections(sources, live);
+    if (!live()) {
+      if (mounted.current) setOpening(false);
+      return;
     }
-    if (!mounted.current) return;
     setOpening(false);
-    setOpen({ history, year: target, single: !!device, partial: ready.partial, connections });
+    setOpen({
+      history,
+      year: target,
+      single: !!device,
+      partial: ready.partial || partial,
+      connections: counts,
+    });
     dismiss();
   }
   if (open)

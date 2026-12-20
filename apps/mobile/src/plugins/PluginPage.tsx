@@ -102,6 +102,8 @@ export function PluginPage({
   const [content, setContent] = useState<{
     document: PluginPageDocument;
     assets: Record<string, PluginPageAsset>;
+    dispose(): void;
+    current(): boolean;
   }>();
   const [error, setError] = useState(false);
   const [nativeIntent, setNativeIntent] = useState<NativeIntent>();
@@ -261,7 +263,7 @@ export function PluginPage({
         );
         if (!visible()) return;
         documentRef.current = page;
-        setContent({ document: page, assets });
+        setContent({ document: page, assets, dispose, current });
         loadedCallback.current?.();
       } catch {
         if (visible()) setError(true);
@@ -298,15 +300,18 @@ export function PluginPage({
       });
       sync();
     });
-    sync();
-    return () => {
+    const dispose = () => {
+      if (request.current !== call) return;
       disposed = true;
+      documentRef.current = undefined;
       request.current = null;
       syncPage.current = null;
       if (timer) clearTimeout(timer);
       foreground.remove();
       if (page) close(page);
     };
+    sync();
+    return dispose;
   }, [deviceId, pluginId, surface, attempt, invoke, send, draftOwner]);
   useEffect(() => {
     send({
@@ -375,7 +380,8 @@ export function PluginPage({
     () =>
       content
         ? pluginPageHtml({
-            ...content,
+            document: content.document,
+            assets: content.assets,
             theme: appearance.current.mode,
             colors: pageColors(appearance.current.colors),
           })
@@ -408,7 +414,7 @@ export function PluginPage({
     }
   };
   const onMessage = async (event: WebViewMessageEvent) => {
-    if (!request.current || !isMobileAuthOwnerCurrent(draftOwner)) return;
+    if (!content?.current() || !request.current) return;
     let message: Record<string, unknown>;
     try {
       if (event.nativeEvent.data.length > 65_536) return;
@@ -562,7 +568,7 @@ export function PluginPage({
               text: t("plugins.open"),
               onPress: () => {
                 if (!current()) return;
-                void Linking.openURL(url.href).catch(() => setError(true));
+                void Linking.openURL(url.href).catch(() => { if (current()) setError(true); });
               },
             },
           ]);
@@ -627,7 +633,16 @@ export function PluginPage({
             onMessage={(event) => {
               void onMessage(event);
             }}
-            onError={() => setError(true)}
+            onError={() => { if (content?.current()) setError(true); }}
+            onRenderProcessGone={() => {
+              if (!content?.current()) return;
+              content.dispose();
+              registerBack?.(null);
+              setContent(undefined);
+              setNativeIntent(undefined);
+              setAnswering(false);
+              setError(true);
+            }}
             onContentProcessDidTerminate={() => setError(true)}
           />
         </View>
