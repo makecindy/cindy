@@ -1,6 +1,6 @@
 import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
 import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
-import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
+import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_DOWNLOAD_CHUNKS, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
 import {
@@ -556,6 +556,7 @@ function uploadFor(
   if (download && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
     upload.download = createTelegramDownload(
       lane.config.getUrl(), download.getAuthToken, current, download.resolveTelegramDispatcher,
+      features.includes(TELEGRAM_DOWNLOAD_CHUNKS),
     );
   }
   return upload;
@@ -638,6 +639,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       TELEGRAM_UPLOAD_FEATURE,
       TELEGRAM_LOCAL_UPLOAD,
       TELEGRAM_LOCAL_DOWNLOAD,
+      TELEGRAM_DOWNLOAD_CHUNKS,
       HOOK_FEATURE_SESSION_RESULT,
       HOOK_FEATURE_GROUP_RELAY,
       HOOK_FEATURE_GROUP_RELAY_RECIPIENT,

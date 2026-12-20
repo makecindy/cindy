@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "telegramBot:set-group-activation",
+  "row": "| `telegramBot:set-group-activation` | invoke | contract | — | 0 | `im/host.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

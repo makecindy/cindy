@@ -1,3 +1,4 @@
+import { bindDeviceTerminal } from './hostDeviceTerminal.js';
 import { bindModelProgress } from './hostModelProgress.js';
 import type { HostIpcOwnerStamp } from './hostIpcRegistry.js';
 
@@ -161,6 +162,7 @@ export function createHostMarketInstallProgressFrame(input: Omit<HostMarketInsta
 }
 
 export interface HostWallpaperStream {
+  readonly terminal?: ReturnType<typeof bindDeviceTerminal>['subscribe'];
   readonly models?: ReturnType<typeof bindModelProgress>['subscribe'];
   readonly windowChallenge?: string;
   readonly streamId: string;
@@ -197,8 +199,10 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
     for (const target of targets.values()) target.remove();
     for (const target of marketTargets.values()) target.remove();
   }, { once: true });
+  const terminal = bindDeviceTerminal(streamId, { dataOwnerId, ownerGeneration }, signal, current);
   const models = bindModelProgress(streamId, { dataOwnerId, ownerGeneration }, signal, current, validDownload);
   port.onReady({
+    terminal: terminal.subscribe,
     models: models.subscribe,
     streamId, signal, windowChallenge: headers.get('x-cindy-window-challenge') ?? undefined,
     subscribe(documentId, downloadId, documentSignal, receive) {
@@ -230,6 +234,7 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
     },
   });
   return {
+    terminal: terminal.receive,
     model: models.receive,
     wallpaper(frame: HostWallpaperProgressFrame) {
       if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
@@ -318,6 +323,10 @@ export function startHostEventStream(input: {
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
         if (abort.signal.aborted) return;
+        if (frame.type === 'host_device_terminal') {
+          try { progress?.terminal(frame); } catch (error) { input.onError?.(error); }
+          return;
+        }
         if (frame.type === 'host_model_progress') {
           try { progress?.model(frame); } catch (error) { input.onError?.(error); }
           return;

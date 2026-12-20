@@ -45,7 +45,7 @@ worktrees, follows pull requests, takes tasks from chat apps and runs automation
 | **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
 | **Reach it from chat** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. |
 | **Automations** | Cron, interval and webhook schedules; long-running goals that keep working toward an outcome. |
-| **Memory & extensions** | Persistent memory, reusable Skills, SkillHub, sandboxed plugins, MCP and [MCP Apps](docs/mcp-apps.md). Companions with their own role, skills and routines. |
+| **Memory & extensions** | Persistent memory, reusable Skills, SkillHub, sandboxed plugins, MCP and [interactive views](docs/mcp-apps.md). Companions with their own role, skills and routines. |
 | **Answers** | Charts, tables and interactive controls rendered in the conversation, on desktop and mobile. |
 | **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with Global and China editions. |
 
