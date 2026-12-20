@@ -34,6 +34,7 @@ import { createRegionalWindowAttach } from '../agent/wave4/imRegionalWindowAttac
 import { createHostWindowKeyBinding } from '../agent/wave4/runtimeOwners.js';
 import { createImRegionalAssembly, type ImRegionalAssemblyOffer } from './im-regional.js';
 import { createImRegionalMount, type ImRegionalOwnerAttachment } from './im-regional-mount.js';
+import { createHostImRegionalProductionLifecycle } from './im-regional-production.js';
 
 const unused = (): never => assert.fail('unexpected external IM access');
 const SLOW_FS_MARK = Symbol.for('cindy.testSlowFs');
@@ -49,6 +50,11 @@ const entry: HostIpcEntry = {
   result: { type: 'boolean' },
 };
 
+async function settle(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 2000 && !done(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(done(), 'regional production lifecycle did not settle');
+}
+
 function recordSlowFsProbe(context: TestContext): void {
   if (process.env.CINDY_TEST_SLOW_FS !== '1') return;
   const trace = Reflect.get(globalThis, SLOW_FS_MARK) as { seed?: number; first?: number[] } | undefined;
@@ -58,7 +64,7 @@ function recordSlowFsProbe(context: TestContext): void {
   context.diagnostic(`slow-fs seed=${trace.seed ?? 'unknown'} positive=${positives.length}/${trace.first.length} maxMs=${Math.max(...positives)}`);
 }
 
-async function createCloseFixture(context: TestContext, variant: { window?: boolean } = {}) {
+async function createCloseFixture(context: TestContext, variant: { window?: boolean; production?: boolean } = {}) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-regional-close-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -327,7 +333,35 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     warn: () => { windowEvents.push('pending'); },
   });
   let reconciled = Promise.resolve();
-  const offWindowKey = windowKey.subscribe(() => { reconciled = windowAttach.reconcile(); });
+  const offWindowKey = variant.production
+    ? () => {}
+    : windowKey.subscribe(() => { reconciled = windowAttach.reconcile(); });
+  const ownerStops = new Set<() => void>();
+  const production = variant.production
+    ? createHostImRegionalProductionLifecycle({
+      profileDir: profile,
+      version: '1.0.0',
+      isPackaged: false,
+      eventHub: { publish() {} },
+      log: { warn: message => { warnings.push(message); } },
+      admission,
+      realm: () => 'global',
+      holdGeneration,
+      assertWritable,
+      telegram: () => ({ captureRegionalResources: unused }) as never,
+      confirmations: () => confirmations,
+      subscribeOwnerStop: listener => { ownerStops.add(listener); return () => { ownerStops.delete(listener); }; },
+      offerPatch: () => suppliedOffer ?? {},
+    })
+    : undefined;
+  const productionEndpoint = production?.attachServer(instanceId, windowKey);
+  let productionOwner: ImRegionalOwnerAttachment | undefined;
+  t.after(async () => {
+    state.stopGate = undefined;
+    state.refuseStop = false;
+    state.current = true;
+    await production?.close().catch(() => {});
+  });
   windowAttach.regional.bindStartup!(async term => { term.assertCurrent(); });
   t.after(async () => {
     offWindowKey();
@@ -352,7 +386,7 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     isOwnerReady: () => true,
     readSessionOwnerStamp: readOwnerStamp,
     ipcRoute: route,
-    regionalHandover: variant.window ? mount.endpoint : assembly.endpoint,
+    regionalHandover: productionEndpoint ?? (variant.window ? mount.endpoint : assembly.endpoint),
     connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send);
       const register = stop.registerDocument;
@@ -430,9 +464,17 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     return receipt;
   }
   let activeConnectionId = '';
-  async function activateHandover(offer: ImRegionalAssemblyOffer) {
+  async function activateHandover(offer: ImRegionalAssemblyOffer, through: 'take' | 'active' = 'active') {
     suppliedOffer = offer;
-    if (variant.window) {
+    if (production) {
+      if (!productionOwner) {
+        productionOwner = production.startOwner({ credentials: disk, current });
+        assert.ok(productionOwner?.regional?.bindStartup);
+        productionOwner.regional.bindStartup(async term => { term.assertCurrent(); });
+      }
+      windowKey.bind(generateKeyPairSync('ed25519').publicKey);
+      await settle(() => productionEndpoint!() !== undefined);
+    } else if (variant.window) {
       windowKey.bind(generateKeyPairSync('ed25519').publicKey);
       await reconciled;
     } else {
@@ -463,8 +505,9 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     await reclaimPeer('boot', 0);
     assert.equal((await gate.handover('move', 1)).phase, 'drained');
     await clientConn.request('take');
+    if (through === 'take') return clientConn;
     await clientConn.request('active');
-    await (variant.window ? mount : assembly).whenTeammatesReady();
+    if (!production) await (variant.window ? mount : assembly).whenTeammatesReady();
     return clientConn;
   }
   function reclaimHost(operationId: string, expectedEpoch: number) {
@@ -496,6 +539,11 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
   }
   return {
     assembly,
+    production: production && {
+      lifecycle: production,
+      endpoint: productionEndpoint!,
+      stopOwner() { for (const listener of [...ownerStops]) listener(); },
+    },
     window: { key: windowKey, attach: windowAttach, mount, events: windowEvents, reconciled: () => reconciled },
     owners,
     startOwners,
@@ -850,4 +898,41 @@ test('production window mount retries an unconfirmed drain once for the same or 
       f.state.current = true;
     });
   }
+});
+
+test('production lifecycle retirement between take and active appends abort so Desktop reclaims, and lost authority never fakes it', async t => {
+  const triggers = ['owner stop', 'closeOwner', 'close', 'window key change'] as const;
+  for (const trigger of triggers) {
+    await t.test(trigger, async t => {
+      const f = await createCloseFixture(t, { production: true });
+      const p = f.production!;
+      await f.activateHandover(f.makeOffer(), 'take');
+      assert.equal(f.state.starts, 1);
+      const before = p.endpoint();
+      assert.ok(before);
+      if (trigger === 'owner stop') {
+        p.stopOwner();
+        await p.lifecycle.closeOwner();
+      } else if (trigger === 'closeOwner') {
+        await p.lifecycle.closeOwner();
+      } else if (trigger === 'close') {
+        await p.lifecycle.close();
+      } else {
+        f.window.key.bind(generateKeyPairSync('ed25519').publicKey);
+        await settle(() => f.state.stopped === 1 && p.endpoint() !== before);
+      }
+      assert.equal(f.state.stopped, 1);
+      const reclaimed = await f.reclaimPeer('back-' + trigger.replace(/ /g, '-'), 2);
+      assert.equal(reclaimed.phase, 'active');
+    });
+  }
+  await t.test('authority lost before close', async t => {
+    const f = await createCloseFixture(t, { production: true });
+    const p = f.production!;
+    await f.activateHandover(f.makeOffer(), 'take');
+    f.state.current = false;
+    await p.lifecycle.closeOwner().catch(() => {});
+    f.state.current = true;
+    await assert.rejects(() => f.reclaimPeer('back-after-lost-authority', 2));
+  });
 });

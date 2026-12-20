@@ -375,10 +375,10 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
     const wasHeld = holdPaused;
     holdPaused = true;
     hostReleased = false;
-    if (active && !closed && !closing && !retiring) {
+    if (session && receipt && !closed && !closing && !retiring) {
       previous = receipt;
       previousConnectionLost = false;
-      session?.preserveReply();
+      if (active) session.preserveReply();
     }
     await drain();
     if (retiring) {
