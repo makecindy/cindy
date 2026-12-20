@@ -261,6 +261,9 @@ describe('turn cost routing regression', () => {
     expect(details?.perModelCost).toMatchObject([
       { model: 'group/auto-deepseek-v4-1-flash', money: { amount: 1.6 } },
     ]);
+    expect(details?.perModelTokens).toMatchObject([
+      { model: 'group/auto-deepseek-v4-1-flash', inputTokens: 1_000_000 },
+    ]);
   });
 
   it('matches non-standard segments through the observed pricing model after auto aliasing', () => {
@@ -275,6 +278,40 @@ describe('turn cost routing regression', () => {
       }],
       ['auto/deepseek-v4.1-flash', 'group/auto-deepseek-v4-1-flash'],
     )).toBe(true);
+  });
+it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 3 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+        opaqueModelIds: ['group/auto-deepseek-v4-1-flash'],
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'reference',
+      money: null,
+    });
+    expect(result.turnMoney).toBeNull();
   });
   it('deduplicates aggregate auto usage across independent main requests', () => {
     const result = resolveClaudeTurnCostSinks(

@@ -568,7 +568,7 @@ export function resolveTurnCost(args: {
     candidate !== undefined &&
     context.opaqueModelIds?.some((id) => normalizeModelIdForPricing(id) === candidate) === true;
   const isSelectedOpaque = context.opaqueModelId === true || isOpaqueId(selectedModel);
-  const isOpaqueModel = isSelectedOpaque || isOpaqueId(model);
+  const isOpaqueModel = isSelectedOpaque || isOpaqueId(model) || isOpaqueId(pricingModel);
   const providerQuoteModel = isSelectedOpaque && selectedModel ? selectedModel : pricingModel;
   const providerQuote =
     context.billingRoute === 'provider-api'
@@ -1023,7 +1023,7 @@ export function buildClaudeTurnUsageDetails(
       : usage?.cache_creation_input_tokens,
     model: uniqueModels?.length === 1 ? uniqueModels[0] : hasModelUsageDeltas ? undefined : fallbackModel,
     models: uniqueModels,
-    perModelTokens: perModel?.map(item => ({ model: item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
+    perModelTokens: perModel?.map(item => ({ model: item.pricingModel ?? item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
     perModelCost: perModelCost && perModelCost.length > 0 ? perModelCost : undefined,
     ...(hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
     durationMs,
