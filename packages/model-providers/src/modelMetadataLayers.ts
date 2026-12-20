@@ -475,6 +475,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -503,6 +504,9 @@ export function mergeDiscoveredRuntimeModels(
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
+    if (model.openRouterTextOnly && previousMetadata?.mode === 'image_generation' && incomingMetadata.mode === undefined) {
+      delete discoveredMetadata.mode;
+    }
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }

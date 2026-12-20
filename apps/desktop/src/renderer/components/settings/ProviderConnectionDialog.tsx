@@ -747,8 +747,8 @@ export function ProviderConnectionDialog({
     const previousCatalogModels = catalogModelsRef.current;
     catalogModelsRef.current = catalogModels;
     const changedAgents = AGENTS.filter(agent =>
-      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent])?.id !==
-      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent])?.id);
+      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent], rtRef.current[agent].baseUrl)?.id !==
+      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent], rtRef.current[agent].baseUrl)?.id);
     if (changedAgents.length) setTest(previous => {
       const next = { ...previous };
       for (const agent of changedAgents) next[agent] = IDLE_TEST;
@@ -863,6 +863,7 @@ export function ProviderConnectionDialog({
       if (!editing || !initial) return null;
       const rc = initial.runtimes[agent];
       if (!rc) return null;
+      const firstModel = firstProviderChatModel(rc.models, catalogModels?.[agent], rc.baseUrl);
       const savedAuthMode: CustomProviderAuthMode =
         initial.auth?.method === 'oauth'
           ? 'oauth'
@@ -877,10 +878,10 @@ export function ProviderConnectionDialog({
         authMode: savedAuthMode,
         apiKey: loadedKeyRef.current[agent] ?? '',
         ...(agent === 'pi'
-          ? { modelPiApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.piApi }
+          ? { modelPiApi: firstModel?.piApi }
           : {}),
-        modelRoute: firstProviderChatModel(rc.models, catalogModels?.[agent])?.route,
-        modelApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.api,
+        modelRoute: firstModel?.route,
+        modelApi: firstModel?.api,
         catalogPresetId: rc.catalogPresetId,
         headers:
           rc.headers && Object.keys(rc.headers).length > 0
@@ -1430,7 +1431,7 @@ export function ProviderConnectionDialog({
   );
 
   const f = rt[activeTab];
-  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
+  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
   const endpointTemplate = boundPreset?.runtimes[activeTab]?.baseUrl;
@@ -1477,7 +1478,7 @@ export function ProviderConnectionDialog({
     const rf = rt[agent];
     const probeFields = runtimeProbeFields(agent, rf, catalogModels?.[agent]);
     const defaultBaseUrl = rf.baseUrl.trim();
-    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent]);
+    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent], rf.baseUrl);
     const firstModel = firstModelConfig?.id.trim();
     if (!matchesEndpointTemplate(agent, rf)) {
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
