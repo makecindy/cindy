@@ -12,7 +12,7 @@ import {
   isAutoRecoveringRemoteError,
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, HistoryViewHandoff, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
@@ -829,10 +829,10 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
       && message.sessionId === record.item.sessionId && message.clientId === record.item.clientId),
     cacheHistory: async record => confirmedHistoryUserClientIds(view.getSnapshot(), []).has(record.item.clientId),
   });
-  const activity = () => {
+  const activity = (snapshot = view.getSnapshot()) => {
     const records = store.getSnapshot();
     const clientIds = new Set(records.filter(record => record.historyConfirmed).map(record => record.item.clientId));
-    const replied = repliedHistoryUserClientIds(view.getSnapshot(), raw, { sessionId: target.sessionId, clientIds });
+    const replied = repliedHistoryUserClientIds(snapshot, raw, { sessionId: target.sessionId, clientIds });
     return hasActiveOutboxHandoff(records, target, {
       relayOnline: true, targetAvailable: true, deviceUnresponsive: false, autoRecoveringError: false, syncInProgress: false,
     }, replied);
@@ -856,10 +856,23 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
   expect(activity()).toBe(true);
   raw = [...first, followUp, completedReply];
   expect(activity()).toBe(false);
+  const cached = { ...view.getSnapshot(), stale: true, items: projectHistoryView([...first, followUp], false) };
+  const handoff = new HistoryViewHandoff<RemoteMessage>(row => row.agentMeta?.isStreaming === true);
+  const later = [row('e3', 'user', 5), { ...row('e3-reply', 'assistant', 6), agentMeta: { turnCompleted: true } }];
+  for (const live of [raw, [completedReply], [completedReply, ...later], [followUp, completedReply, ...later]]) {
+    raw = live;
+    const visible = handoff.reconcile(cached, raw).messages;
+    expect(visible.map(row => row.clientId)).toEqual([
+      'e1', 'e1-reply', 'e2', 'e2-reply', ...(live.includes(later[0]) ? ['e3', 'e3-reply'] : []),
+    ]);
+    expect(activity(cached)).toBe(false);
+  }
+  runner.wake();
+  await runner.run();
   expect(store.getSnapshot()).toHaveLength(1);
   expect(deps.cleanup).not.toHaveBeenCalled();
 
-  page = raw;
+  page = [...first, ...raw];
   await view.refresh();
   runner.wake();
   await runner.run();
