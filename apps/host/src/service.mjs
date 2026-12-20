@@ -279,6 +279,12 @@ export function createHostService(deps) {
     if (url.pathname === '/api/sessions/delete') {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
+    if (url.pathname === '/api/bots/list') {
+        return { status: 200, body: await deps.bots.list(body) };
+    }
+    if (url.pathname === '/api/bots/get') {
+        return { status: 200, body: await deps.bots.get(body?.botId) };
+    }
     if (url.pathname === '/api/sessions/get') {
         return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
