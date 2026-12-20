@@ -106,7 +106,7 @@ export function ChatGroupJoinRequestsView({ groupId, disabled }: { groupId: stri
                       {request.external && <BotGroupExternalBadge />}
                     </div>
                     {metaParts.length > 0 && <p className="mt-0.5 text-12 leading-[1.4] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{metaParts.join(' · ')}</p>}
-                    {request.note && <p className="mt-1.5 rounded-md bg-[var(--surface-elevated)] px-2.5 py-1.5 text-13 leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]">{request.note}</p>}
+                    {request.note && <p className="mt-1.5 rounded-lg bg-[var(--surface-elevated)] px-2.5 py-1.5 text-13 leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]">{request.note}</p>}
                   </div>
                 </div>
                 <div className="flex flex-wrap justify-end gap-1.5">
