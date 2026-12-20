@@ -6083,6 +6083,7 @@ import {
   hasSendToSessionLock,
   sendToSessionLocks,
   withSendToSessionLock,
+  withSendToSessionLockAndWake,
   withSessionRestartLock,
   assertSessionNotRestarting,
   SessionRestartInProgressError,
@@ -16512,7 +16513,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLock(targetSessionId, async () => {
+    return withSendToSessionLockAndWake(targetSessionId, async () => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
@@ -17096,9 +17097,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: err instanceof Error ? err.message : String(err),
         };
       }
-    }, () => lockStage).catch(refuseBeforeSend).finally(() => {
+    }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
-    });
+      inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
+    }, () => lockStage).catch(refuseBeforeSend);
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();

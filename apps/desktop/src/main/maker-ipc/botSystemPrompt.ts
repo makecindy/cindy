@@ -1,3 +1,5 @@
+import { contextPrefix } from './contextTextCore.js';
+
 export interface BotPromptCapabilitySignals {
   toolsets: readonly string[];
   memoryEnabled: boolean;
@@ -105,10 +107,7 @@ export function buildBotTeammateRoster(
       const name = entry.name.trim();
       const id = entry.id.trim();
       if (!name || !id) return '';
-      const role = (entry.description ?? '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, TEAMMATE_ROLE_MAX_CHARS);
+      const role = contextPrefix((entry.description ?? '').replace(/\s+/g, ' ').trim(), TEAMMATE_ROLE_MAX_CHARS);
       return `- ${name}(id \`${id}\`)${role ? ` —— ${role}` : ''}`;
     })
     .filter(Boolean);
