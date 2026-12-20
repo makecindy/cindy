@@ -102,4 +102,17 @@ describe('ghostCardAction client helpers', () => {
     cooldown.clear();
     expect(cooldown.active(peerC, 3_003)).toBe(false);
   });
+  it('ignores a late refusal that started before a newer success cleared the same peer', () => {
+    const cooldown = createTaskShortcutPeerCooldown('maker:remote-resources:get');
+    const miss = new Error('[NOT_FOUND] Card does not exist');
+    const peer = { ownerScope: 'owner-1', deviceId: 'dev-a', epoch: 1, peerEpoch: 0 };
+    const lateSince = cooldown.begin();
+    const newerSince = cooldown.begin();
+    cooldown.clearScope(peer);
+    expect(cooldown.recordMiss(peer, miss, 1_000, lateSince)).toBe(false);
+    expect(cooldown.active(peer, 1_001)).toBe(false);
+    expect(cooldown.recordMiss(peer, miss, 1_002, newerSince)).toBe(false);
+    expect(cooldown.recordMiss(peer, miss, 1_003, cooldown.begin())).toBe(true);
+    expect(cooldown.active(peer, 1_004)).toBe(true);
+  });
 });

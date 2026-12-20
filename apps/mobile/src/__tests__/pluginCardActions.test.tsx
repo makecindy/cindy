@@ -2038,6 +2038,36 @@ it('drops late legacy shortcut refusals after peer reset or account switch and e
   expect(container.textContent).toBe('Play · Moon');
 });
 
+it('does not let a late refusal from a switched-away task override a newer success on the same peer', async () => {
+  vi.useFakeTimers();
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  const shortcutsReply = (id: string) => ({
+    ref: { collectionId: 'plugin-results', kind: 'card', id },
+    display: { title: 'Games' },
+    revision: '1',
+    blocks: [block],
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const show = (id: string) => act(async () => root.render(<ShortcutTask id={id} />));
+  const late = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(shortcutsReply('task-b'))
+    .mockResolvedValueOnce(shortcutsReply('task-c'));
+  await show('task-a');
+  await show('task-b');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe('Play · Moon');
+  late.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await Promise.resolve(); });
+  expect(container.textContent).toBe('Play · Moon');
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toBe('Play · Moon');
+});
+
 it('keeps cancel outside the scrolling shortcut title and multi-line notice', async () => {
   vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
   h.invoke.mockImplementation(async (_device, channel, args) => pluginPreviewFixture(channel, args));

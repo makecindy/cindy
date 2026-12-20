@@ -271,6 +271,24 @@ describe('remote task shortcuts', () => {
     expect(screen.getByRole('button')).toBeTruthy();
   });
 
+  it('does not let a late refusal from a switched-away task override a newer success on the same peer', async () => {
+    const host = stub();
+    const late = Promise.withResolvers<unknown>();
+    host.get.mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(resource([card()], 'task-b'))
+      .mockResolvedValueOnce(resource([card()], 'task-c'));
+    const view = render(<Header task="task-a" />);
+    view.rerender(<Header task="task-b" />);
+    await tick();
+    expect(host.get).toHaveBeenCalledTimes(2);
+    late.reject(new Error('[NOT_FOUND] Card does not exist'));
+    await tick();
+    view.rerender(<Header task="task-c" />);
+    await tick();
+    expect(host.get).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button')).toBeTruthy();
+  });
+
   it('clears peer shortcut cooldown on account switch and blocks late refusals from the previous account', async () => {
     const host = stub();
     host.get.mockRejectedValueOnce(new Error('[NOT_FOUND] Card does not exist'))

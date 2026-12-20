@@ -125,6 +125,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
           !isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch() ||
           taskShortcutCooldown.active(cooldownScope)) return;
       reading = true;
+      const cooldownSince = taskShortcutCooldown.begin();
       try {
         const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
           { collectionId: 'plugin-results', kind: 'card', id: sessionId },
@@ -136,8 +137,8 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
       } catch (error) {
         if (!isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
         if (isTaskShortcutUnavailableError(error, REMOTE_RESOURCE_GET_CHANNEL)) {
-          taskShortcutCooldown.recordMiss(cooldownScope, error);
-          if (!disposed) setSnapshot(undefined);
+          const missed = taskShortcutCooldown.recordMiss(cooldownScope, error, Date.now(), cooldownSince);
+          if (!disposed && missed) setSnapshot(undefined);
           return;
         }
         if (disposed) return;

@@ -218,6 +218,7 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
       if (!isCurrent() || taskShortcutCooldown.active(cooldownScope)) return;
       reading = true;
       dirty = false;
+      const cooldownSince = taskShortcutCooldown.begin();
       try {
         const result = await api.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
           client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['plugin-card-actions'] },
@@ -230,7 +231,7 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
         setSnapshot(items.length ? { scope, items, isCurrent, refresh } : undefined);
       } catch (error) {
         if (!isDataOwnerGenerationCurrent(owner) || getPeerEpoch(deviceId) !== requestEpoch) return;
-        const missed = taskShortcutCooldown.recordMiss(cooldownScope, extractIpcError(error));
+        const missed = taskShortcutCooldown.recordMiss(cooldownScope, extractIpcError(error), Date.now(), cooldownSince);
         if (!disposed && (missed || (isWindowShown() && !dirty))) setSnapshot(undefined);
       } finally {
         reading = false;
