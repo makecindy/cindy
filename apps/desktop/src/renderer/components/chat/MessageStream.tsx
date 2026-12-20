@@ -1320,16 +1320,42 @@ export function collectReplyGalleryImages(
   );
 }
 
+export interface TaskImageGalleryCacheEntry {
+  item: RenderItem;
+  images: GalleryImage[];
+  replyIds: readonly string[];
+}
+
+export interface TaskImageGalleryCache {
+  context: unknown;
+  entries: Map<string, TaskImageGalleryCacheEntry>;
+}
+
 export function collectTaskImageGallery(
   items: readonly RenderItem[],
   structuredImages: (item: RenderItem | WorkGroupChildItem) => readonly GalleryImage[],
   replyOptions: ReplyGalleryOptions,
   ghostCards?: GhostCardSnapshot,
+  cache?: TaskImageGalleryCache,
+  cacheContext?: unknown,
 ): GalleryImage[] {
+  if (cache && cache.context !== cacheContext) {
+    cache.context = cacheContext;
+    cache.entries.clear();
+  }
   const gallery: GalleryImage[] = [];
   const liveReplyIds = new Set<string>();
+  const liveKeys = new Set<string>();
   for (const item of items) {
+    liveKeys.add(item.key);
+    const cached = cache?.entries.get(item.key);
+    if (cached?.item === item) {
+      gallery.push(...cached.images);
+      for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
+      continue;
+    }
     const row: GalleryImage[] = [];
+    const replyIds: string[] = [];
     const visit = (node: RenderItem | WorkGroupChildItem) => {
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
@@ -1337,6 +1363,7 @@ export function collectTaskImageGallery(
       }
       if (node.type === 'message' && node.message.role === 'assistant') {
         liveReplyIds.add(node.message.clientId);
+        replyIds.push(node.message.clientId);
       }
       row.push(...structuredImages(node));
       row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
@@ -1344,13 +1371,20 @@ export function collectTaskImageGallery(
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
-    for (const image of row) {
+    const scoped = row.map((image) => {
       const at = structured.indexOf(image);
-      gallery.push({
+      return {
         ...image,
         scope: item.key,
         ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
-      });
+      };
+    });
+    cache?.entries.set(item.key, { item, images: scoped, replyIds });
+    gallery.push(...scoped);
+  }
+  if (cache) {
+    for (const key of cache.entries.keys()) {
+      if (!liveKeys.has(key)) cache.entries.delete(key);
     }
   }
   if (replyOptions.cache.size > 0) {
@@ -4246,6 +4280,30 @@ export function MessageStream({
     () => createGhostCardSpawnIndex(ghostCardSnapshot),
     [ghostCardSnapshot],
   );
+  const taskImageGalleryCacheRef = useRef<TaskImageGalleryCache>({
+    context: null,
+    entries: new Map(),
+  });
+  const taskImageGalleryContext = useMemo(
+    () => ({
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      localConfirmed: sessionFileValue.localConfirmed === true,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    }),
+    [
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      sessionFileValue.localConfirmed,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    ],
+  );
   const messageImageCacheRef = useRef<{
     mediaOrigin: RemoteMediaOrigin | undefined;
     ghostCards: GhostCardSnapshot;
@@ -4329,6 +4387,8 @@ export function MessageStream({
         ),
       replyOptions,
       ghostCardSnapshot,
+      taskImageGalleryCacheRef.current,
+      taskImageGalleryContext,
     );
     const prev = prevSessionImageGalleryRef.current;
     const sameAddressContext =
@@ -4360,6 +4420,7 @@ export function MessageStream({
     ghostCardSpawnIndex,
     simplifiedBotConversation,
     replyGalleryTargetCache,
+    taskImageGalleryContext,
   ]);
 
   const messageAttachmentCacheRef = useRef<{

@@ -139,6 +139,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly readSessionOwnerStamp: () => HostIpcOwnerStamp | null;
   readonly runtime: HostAssemblySources['runtime'] & { readonly state: string };
   readonly serverApi: ReturnType<typeof createHostServerApi>;
+  readonly skillhubMarketFetch?: (ctx: { signal: AbortSignal }) => import('../../../../desktop/src/main/skillhub/marketService.js').SkillhubMarketFetcher;
   readonly sessionControlAdmission: SessionControlAdmission | undefined;
   readonly taskWriteAdmission: HostAssemblySources['localDbAdmission'];
 }
@@ -816,6 +817,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
         if (plugins !== s.plugins) missing();
         return plugins?.manager.managedRootDirs() ?? [];
       },
+      prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
     })),
     taskLink: source.taskLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
