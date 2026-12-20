@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,6 +33,24 @@ export class MediaDownloadError extends Error {
   }
 }
 
+const credentialTokens = new WeakMap<Set<string>, Map<string, string>>();
+
+function credentialToken(approvals: Set<string>, url: URL): string {
+  if (!url.username && !url.password) return '';
+  let tokens = credentialTokens.get(approvals);
+  if (!tokens) {
+    tokens = new Map();
+    credentialTokens.set(approvals, tokens);
+  }
+  const credential = `${url.username}:${url.password}`;
+  let token = tokens.get(credential);
+  if (!token) {
+    token = randomUUID();
+    tokens.set(credential, token);
+  }
+  return token;
+}
+
 function parseUrl(raw: string, base?: URL): URL {
   try {
     const url = new URL(raw, base);
@@ -55,14 +73,15 @@ export async function downloadMediaResultWith(guardedOutboundFetch: MediaGuarded
   let spentMs = 0;
   const approved = input.context?.approvals ?? new Set<string>();
   const approvalKey = (reason: MediaDownloadReason) => {
+    const credentials = credentialToken(approved, url);
     if (reason === 'network') {
       const target = new URL(url);
       target.hash = '';
-      return `network:${createHash('sha256').update(target.href).digest('hex')}`;
+      target.username = '';
+      target.password = '';
+      return `network:${createHash('sha256').update(target.href).digest('hex')}:${credentials}`;
     }
-    const credentials = reason === 'credentials'
-      ? createHash('sha256').update(`${url.username}:${url.password}`).digest('hex') : '';
-    return `${url.origin}:${reason}:${credentials}`;
+    return `${url.origin}:${reason}:${reason === 'credentials' ? credentials : ''}`;
   };
   const assertActive = () => {
     input.assertActive();
