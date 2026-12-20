@@ -7199,9 +7199,11 @@ export function ChatInput({
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
-        return performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
-          intent ? intent.providerId : effectiveSourceId ?? null,
-          onSwitchStaged ? { onSwitchStaged } : undefined);
+        return onSwitchStaged
+          ? performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
+            intent ? intent.providerId : effectiveSourceId ?? null, { onSwitchStaged })
+          : performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
+            intent ? intent.providerId : effectiveSourceId ?? null);
       }
       const sourceSessionId = sessionId;
       const sourceRemoteDeviceId = sourceSessionId
