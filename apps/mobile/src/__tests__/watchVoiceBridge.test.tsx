@@ -693,6 +693,65 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     watch.dispose();
   });
 
+  it('keeps streaming watch call_state level updates for level-only store changes', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} unreachableGraceMs={12_000} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const watch = new SimulatedAppleWatchVoiceClient(bus, {
+      chunkerOptions: { route: 'watch_speaker', frameMs: 80, attackMs: 120 },
+      jitterBufferOptions: { prebufferMs: 80 },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+
+    const callState = mobileVoiceCallStore.getState();
+    expect(callState.target?.origin).toBe('watch');
+
+    const sendEventSpy = vi.spyOn(bus.phoneNativeModule, 'sendEvent');
+    const generalListener = vi.fn();
+    const unsubGeneral = mobileVoiceCallStore.subscribe(generalListener);
+
+    await act(async () => {
+      mobileVoiceCallStore.setTargetAndSnapshot(callState.target, {
+        ...callState.snapshot,
+        level: 0.83,
+      });
+      await Promise.resolve();
+    });
+
+    expect(generalListener).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(watch.getState().level).toBe(0.83));
+    const levelCallStates = sendEventSpy.mock.calls.filter(
+      ([payload]) => (payload as { type?: string } | undefined)?.type === 'call_state',
+    );
+    expect(levelCallStates.length).toBeGreaterThanOrEqual(1);
+    expect(
+      (levelCallStates.at(-1)?.[0] as { call: { level: number } }).call.level,
+    ).toBe(0.83);
+    unsubGeneral();
+    sendEventSpy.mockRestore();
+    watch.dispose();
+  });
+
   it('recovers from Desktop realtime reconnect and tears down Desktop session if Watch stays away past grace window', async () => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
     render(
