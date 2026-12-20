@@ -138,6 +138,7 @@ export class RemoteDesktopService {
   private mediaOffer: MediaOffer | null = null;
   private macSnapshot: AbortController | null = null;
   private activeConnectedAt = 0;
+  private pendingPermissions?: Promise<{ capture: boolean; control: boolean }>;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
 
@@ -553,7 +554,14 @@ export class RemoteDesktopService {
     if (stopNative) void this.media.stop(offer.lease);
   }
 
-  async permissions() {
+  permissions() {
+    if (this.adapter.platform !== 'darwin') return this.probePermissions();
+    return this.pendingPermissions ??= this.probePermissions().finally(() => {
+      this.pendingPermissions = undefined;
+    });
+  }
+
+  private async probePermissions() {
     const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
     return { capture, control };
   }
@@ -580,6 +588,7 @@ export class RemoteDesktopService {
       peer: state.peer,
       displayId,
       controlling: state.controlling,
+      ...(this.controller.privacyActive ? { privacyActive: true as const } : {}),
       connectedAt: this.activeConnectedAt || this.now(),
     };
   }

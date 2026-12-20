@@ -1459,7 +1459,7 @@
       "checkFailed": "컴퓨터 상태를 확인하지 못했습니다. 해당 컴퓨터의 네트워크 연결을 확인하세요.",
       "checkInterrupted": "지금은 컴퓨터 상태를 확인하지 못했습니다. 다음에 표시할 때 자동으로 다시 확인합니다.",
       "unresponsive": "이 컴퓨터가 현재 응답하지 않습니다. 복구되면 자동으로 다시 확인합니다.",
-      "screenRecordingRequired": "원격 Mac의 시스템 설정 → 개인정보 보호 및 보안에서 Cindy의 화면 기록을 허용하세요. 요청이 표시되면 Cindy를 다시 여세요.",
+      "screenRecordingRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 화면 기록을 허용하세요. 메시지가 나타나면 해당 앱을 다시 여세요.",
       "noDisplay": "이 컴퓨터에 사용 가능한 디스플레이가 없습니다."
     },
     "viewer": {
@@ -1533,6 +1533,8 @@
     "privacyScreen": "연결 중 프라이버시 화면 사용",
     "privacyScreenHint": "원격 제어 중 이 컴퓨터의 화면을 가립니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
     "privacyActive": "프라이버시 화면이 켜져 있습니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
+    "windowsPrivacyScreenHint": "연결 전에 원격 컴퓨터의 모든 화면을 가립니다. 원격 컴퓨터에서 Esc 키를 두 번 누르면 연결이 끊어집니다.",
+    "windowsPrivacyActive": "프라이버시 화면이 켜져 있습니다. 원격 컴퓨터에서 Esc 키를 두 번 누르면 연결이 끊어집니다.",
     "privacyStarting": "개인정보 보호 화면을 켜는 중",
     "privacyStartFailed": "모든 화면이 가려졌는지 확인할 수 없어 연결을 중단했습니다. 원격 컴퓨터의 버전과 권한을 확인하세요.",
     "privacyStartUnsupported": "이 컴퓨터는 연결 전 프라이버시 화면 자동 켜기를 아직 지원하지 않아 연결을 중단했습니다.",
@@ -1569,7 +1571,7 @@
     "credentialSigningRequired": "Mac 개발 버전에 서명 설정이 없습니다. Mac에서 서명을 설정하고 Cindy를 다시 시작한 후 다시 시도해 주세요.",
     "credentialPasswordRejected": "Mac 로그인 암호를 확인하지 못했습니다. 다시 입력해 주세요.",
     "credentialIdentityChanged": "컴퓨터의 신원을 확인할 수 없습니다. 확인되지 않은 기기로 암호를 보내지 않습니다.",
-    "credentialAccessibilityRequired": "Mac에서 실행 중인 Cindy의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
+    "credentialAccessibilityRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
     "credentialUnlockUnavailable": "이 Mac의 잠금을 안전하게 해제하지 못했습니다. 잠금 화면에서 본인 계정을 선택한 후 다시 연결하세요. 계속 실패하면 Mac에서 직접 잠금을 해제하세요.",
     "disconnecting": "연결 끊는 중…",
     "loadingDisplayModes": "해상도 불러오는 중…",
@@ -1602,7 +1604,13 @@
     },
     "lockOnExitHintPrivacy": "종료하면 프라이버시 화면을 표시하여 AI가 계속 작업할 수 있습니다. 컴퓨터를 건드리면 잠깁니다.",
     "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
-    "standbyDragHint": "{{app}} 앱이 없으면 안내 창이나 Finder에서 시스템 설정의 권한 목록으로 드래그한 다음 스위치를 켜세요.",
+    "standbyIntro": "원격 데스크탑은 Cindy와 권한을 공유하지 않는 별도의 앱입니다. 이 Mac에서 따로 권한을 허용해 주세요.",
+    "standbyScreenPurpose": "이 Mac의 화면을 원격으로 봅니다.",
+    "standbyControlPurpose": "손쉬운 사용에서 원격 키보드 및 마우스 조작을 허용하세요.",
+    "standbyFullControl": "Mac 전체를 제어할 권한이 필요합니다. 일부 앱만 허용하면 원격 입력이 차단됩니다.",
+    "standbyDragHint": "시스템 설정에서 {{app}} 앱을 허용하세요. 목록에 없으면 안내 창에서 테두리가 있는 앱을 목록으로 드래그한 다음 허용하세요.",
+    "standbyAutoCheck": "권한 상태를 자동으로 확인합니다.",
+    "standbySteps": "자세한 단계 보기",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
     "listedAs": "시스템 설정에서 찾을 항목",
     "revealInFinder": "Finder에서 보기",
@@ -2555,6 +2563,7 @@
         "uninstallFailed": "제거 실패",
         "oneShotFailed": "빠른 테스트 실패",
         "codexSyncDone": "Codex 자격 증명을 원격에 푸시했습니다",
+        "codexSyncDeferred": "Codex 자격 증명을 원격에 푸시했습니다. 현재 작업이 끝나면 적용됩니다",
         "codexSyncDoneDaemonRestartFailed": "Codex 자격 증명이 원격에 푸시되었지만 이전 daemon이 재시작되지 않았습니다 — 원격에 다시 연결하거나 daemon을 재시작한 후 다시 시도하세요",
         "codexSyncFailed": "Codex 자격 증명 동기화 실패",
         "codexSyncNoLocal": "로컬에 Codex 자격 증명이 없습니다 — 먼저 {{appName}}에서 Codex에 로그인하세요",
@@ -7949,7 +7958,28 @@
           "workingDeviceLabel": "작업 컴퓨터: {{name}}",
           "workingDeviceThisComputer": "이 컴퓨터",
           "workingDeviceUnknown": "작업 컴퓨터가 아직 동기화되지 않았습니다",
-          "workingDeviceUnnamed": "이름 없는 컴퓨터"
+          "workingDeviceUnnamed": "이름 없는 컴퓨터",
+          "groupSettings": {
+            "title": "그룹 채팅",
+            "deviceHint": "그룹 채팅 설정은 이 컴퓨터에 저장됩니다. 작업 컴퓨터를 바꾸면 새 컴퓨터의 설정이 적용됩니다.",
+            "requireMention": "그룹 채팅에서 @ 멘션이 있어야 응답",
+            "requireMentionHint": "켜면 그룹 채팅에서 Cindy를 @ 멘션한 메시지에만 응답합니다. 스레드 메시지와 Cindy에게 직접 답장한 메시지에도 적용됩니다. 개인 채팅에는 영향을 주지 않습니다.",
+            "alwaysUseThread": "항상 스레드에서 답장",
+            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 새 스레드를 만들지 않고 메시지가 온 위치에서 답장합니다.",
+            "overrides": "그룹별 스레드 답장 설정",
+            "overrideCount_other": "그룹 {{count}}개 설정됨",
+            "default": "기본값",
+            "mentionRequired": "@ 멘션 필요",
+            "threadReply": "스레드 답장",
+            "inherit": "일반 설정 따르기",
+            "replyInPlace": "스레드 답장 강제 안 함",
+            "groupsHint": "Cindy를 멘션한 일반 그룹이 여기에 표시됩니다.",
+            "empty": "아직 그룹이 없습니다.",
+            "loading": "그룹을 불러오는 중…",
+            "listFailed": "그룹 목록을 불러오지 못했습니다.",
+            "retry": "다시 시도",
+            "saveFailed": "그룹 설정을 동기화하지 못했습니다. 다시 시도해 주세요."
+          }
         },
         "discord": {
           "description": "Discord 계정을 연결하고 DM이나 서버에서 공식 bot을 통해 Cindy에게 작업을 맡기세요.",
@@ -8714,6 +8744,7 @@
           "reasonExpired": "클라우드 호스트의 이용 기간이 끝났습니다. 연장하면 업데이트할 수 있습니다.",
           "reasonReleaseUnavailable": "지금은 새 버전을 가져올 수 없습니다. 잠시 후 다시 시도해 주세요.",
           "reasonUnsupported": "이 클라우드 호스트는 아직 여기에서 업데이트할 수 없습니다.",
+          "reasonHostOutdated": "이 클라우드 호스트의 Cindy 백그라운드 서비스는 버전이 오래되어 온라인으로 업데이트할 수 없습니다. 웹 콘솔에서 시스템을 한 번 재설치하면 온라인 업데이트를 사용할 수 있습니다. 재설치하면 시스템 디스크의 환경과 파일이 초기화됩니다.",
           "outcomeUpdated": "{{version}}(으)로 업데이트했습니다.",
           "outcomeAlreadyCurrent": "이미 최신 버전입니다.",
           "outcomeBusy": "실행 중인 작업이 있어 업데이트하지 않았습니다.",
@@ -12702,11 +12733,13 @@
       "computers": "사용 기록이 있는 컴퓨터",
       "providers": "모델 제공자",
       "accounts": "확인된 구독 계정",
-      "connected": "현재 이 기기에 연결됨",
+      "usedProviders": "올해 사용한 제공자",
+      "connected": "현재 연결됨",
       "rest": "기타",
       "empty": "사용량 없음",
       "tie": "공동 1위",
       "changes": "1위 교체 횟수",
+      "tokenUsage": "토큰 사용량",
       "share": "토큰 비중",
       "lead": "최장 연속 1위",
       "weeks": "주",
@@ -17722,14 +17755,18 @@
       },
       "upstreamApplication": {
         "group": "{{provider}} 사용 전에 계정을 준비해야 합니다. 미리 신청해 주세요.",
-        "groupNoLink": "{{provider}} 사용 전에 계정을 준비해야 합니다. 사내 절차에 따라 신청해 주세요.",
+        "groupNoLink": "{{provider}} 사용 전에 계정을 준비해야 합니다. 조직의 절차에 따라 신청해 주세요.",
         "row": "사용 전에 계정을 준비해야 합니다. 미리 신청해 주세요.",
-        "rowNoLink": "사용 전에 계정을 준비해야 합니다. 사내 절차에 따라 신청해 주세요.",
+        "rowNoLink": "사용 전에 계정을 준비해야 합니다. 조직의 절차에 따라 신청해 주세요.",
         "action": "신청하기",
         "title": "사용 전에 계정을 준비해야 합니다",
         "description": "{{model}} 사용 전에 계정을 준비해 드려야 하니 미리 신청해 주세요.",
-        "descriptionNoLink": "{{model}} 사용 전에 계정을 준비해 드려야 하니 사내 절차에 따라 신청해 주세요.",
-        "dismiss": "알겠습니다"
+        "descriptionNoLink": "{{model}} 사용 전에 계정을 준비해 드려야 하니 조직의 절차에 따라 신청해 주세요.",
+        "dismiss": "알겠습니다",
+        "customTitle": "이 모델을 사용하기 전에",
+        "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
+        "provider": "제공자: {{provider}}",
+        "destination": "{{domain}} 열기"
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
@@ -19218,6 +19255,7 @@
       "syncAuthSyncing": "동기화 중…",
       "syncAuthTitle": "로컬 Codex 자격 증명을 원격 Cindy Codex home으로 푸시",
       "syncAuthSuccess": "동기화되었습니다 — 「다시 시도」를 클릭하여 다시 보내세요",
+      "syncAuthDeferred": "동기화되었습니다 — 현재 작업이 끝나면 적용됩니다. 그 후 「다시 시도」를 클릭하여 다시 보내세요",
       "syncAuthFailed": "동기화 실패: {{msg}}",
       "syncAuthDaemonRestartFailed": "자격 증명이 원격에 푸시되었지만 이전 daemon이 재시작되지 않았습니다 — 원격에 다시 연결한 후 재시도하세요",
       "invalidEncryptedContent": "현재 제공자가 기록의 일부를 읽을 수 없습니다. 원래 제공자로 돌아가거나 새 작업에서 계속하세요.",
@@ -20456,6 +20494,10 @@
       "providerGroupMemberPaused": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 배정 일시 중지 상태이며 대체할 컴퓨터가 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
       "providerGroupMemberRemoved": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 제거되었으며 대체할 컴퓨터가 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
       "providerGroupMemberUnavailable": "이 작업에 지정된 컴퓨터가 소속 컴퓨터 그룹에서 배정 일시 중지되었거나 더 이상 사용할 수 없습니다. 컴퓨터 그룹 설정을 확인하거나 다른 모델 연결을 선택하세요.",
+      "providerGroupModelCoolingUntil": "컴퓨터 그룹에서 모델 {{model}}은(는) {{resetAt}}까지 대기 중입니다. 다른 모델로 전환하거나 대기 시간이 끝난 뒤 다시 시도하세요.",
+      "providerGroupModelCooling": "컴퓨터 그룹에서 모델 {{model}}은(는) 대기 중입니다. 다른 모델로 전환하거나 대기 시간이 끝난 뒤 다시 시도하세요.",
+      "providerGroupCoolingUntil": "컴퓨터 그룹의 컴퓨터가 {{resetAt}}까지 대기 중입니다. 다른 모델로 전환하거나 대기 시간이 끝난 뒤 다시 시도하세요.",
+      "providerGroupCooling": "컴퓨터 그룹의 컴퓨터가 대기 중입니다. 다른 모델로 전환하거나 대기 시간이 끝난 뒤 다시 시도하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."
     },
     "forkRecovery": {
@@ -25324,6 +25366,7 @@
       "doneOrca": "협업 Worker {{count}}개도 함께 가져왔습니다",
       "conflictTitle": "이 작업이 이미 존재합니다",
       "conflictBody": "동일한 식별자의 작업이 이 기기에 이미 존재합니다(이전에 가져왔거나, 원본 작업이 이 기기에 있습니다). 다시 가져오면 기존 작업이 이 공유 파일의 내용으로 덮어쓰기됩니다.",
+      "conflictBodyReplaceUnavailable": "동일한 식별자의 작업이 이 기기에 이미 존재합니다. 이 기기에서는 아직 기존 작업 덮어쓰기를 지원하지 않으므로 기존 작업은 그대로 유지됩니다.",
       "conflictOverwrite": "덮어쓰고 가져오기",
       "conflictCancel": "취소",
       "failed": "가져오기 실패"
@@ -27539,6 +27582,37 @@
       },
       "start": "시작",
       "next": "다음 단계"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "다른 컴퓨터의 Cindy를 이 컴퓨터로",

@@ -1272,7 +1272,7 @@ function readPluginRelayHookSource(
   };
 }
 
-function readMessageStreaming(message: RemoteMessage): boolean {
+export function readMessageStreaming(message: RemoteMessage): boolean {
   if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
   const content = readRecord(message.content);
   return content?.isStreaming === true || content?.streaming === true;

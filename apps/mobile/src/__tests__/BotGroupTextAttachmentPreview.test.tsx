@@ -50,7 +50,8 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('@/session/HtmlFileReader', async () => {
   const React = await import('react');
   return {
-    HtmlFileReader: ({ html, javaScriptEnabled, testID }: any) => React.createElement('div', {
+    HtmlFileReader: ({ html, javaScriptEnabled, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-javascript-enabled': String(javaScriptEnabled),
     }, html),
@@ -59,7 +60,8 @@ vi.mock('@/session/HtmlFileReader', async () => {
 vi.mock('@/session/MarkdownFileReader', async () => {
   const React = await import('react');
   return {
-    MarkdownFileReader: ({ markdown, imageSources, testID }: any) => React.createElement('div', {
+    MarkdownFileReader: ({ markdown, imageSources, testID, onFailure }: any) => React.createElement('div', {
+      onClick: () => onFailure(),
       'data-testid': testID,
       'data-image-source-count': String(imageSources?.size ?? 'missing'),
     }, markdown),
@@ -185,6 +187,22 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it.each([
+    ['html', 'report.html', 'Html'],
+    ['markdown', 'notes.md', 'Markdown'],
+  ] as const)('reopens a fresh %s reader only after manual retry', async (kind, fileName, reader) => {
+    const { container, resolve } = await renderPreview(kind, fileName, 'Report');
+    const selector = `[data-testid="groupChat.server.attachment${reader}Preview"]`;
+    const first = container.querySelector<HTMLElement>(selector)!;
+    act(() => first.click());
+    expect(container.querySelector(selector)).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!.click());
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(selector)?.textContent).toBe('Report');
+    expect(container.querySelector(selector)).not.toBe(first);
+  });
+
   it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
     downloadState.failedCount = 1;
     expect(hasActiveNativeModal()).toBe(false);

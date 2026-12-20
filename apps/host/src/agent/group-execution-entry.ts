@@ -199,6 +199,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   return {
     current, refreshOwnership: executor.refreshOwnership,
     cleanupDetachedRoom,
+    checkRoomLeases: executor.core.checkRoomLeases,
     collectLocalCloudRoomIds, reconcileRooms,
     threadMentions: { namesNobody: send.namesNobody, withReplyRecipient: send.withReplyRecipient,
       resolveMentions: send.resolveMentions, namedBroadcastMentions: send.namedBroadcastMentions },

@@ -58,7 +58,8 @@ describe('mobile session header desktop-first surface', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
 
     expect(source).toContain('const goBackOneLevel = useGuardedBack();');
-    expect(source).toContain('const goBackToHome = companionChat && !companionEntry.threadRootSessionId ? backToTaskList : goBackOneLevel;');
+    expect(source).toContain('const returnsToTaskList = sessionReturnsToTaskList(');
+    expect(source).toContain('const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;');
     expect(source).toContain("import { useGuardedBack } from '@/utils/useGuardedBack';");
     expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}');
     expect(source).toContain('<Icon color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />');

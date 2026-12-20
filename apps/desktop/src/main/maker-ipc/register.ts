@@ -1271,6 +1271,7 @@ import {
 } from '../maker-host/pi-package-mutation-grant.js';
 import { onCodexAutoResetRestored, readXaiSubscriptionUsageSnapshotForDeviceLink, readClaudeSubscriptionUsageSnapshotForDeviceLink, readCodexAccountUsageSnapshotWithWebRefresh, readCodexRateLimitsForHost } from './usage.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
+import { prepareMoveContinuation } from '../task-migration/arrivalDispatchCore.js';
 import { assertTaskAcceptsInput, movedTaskRejection } from '../task-migration/moveFence.js';
 import { applyPersistedCindyMakeMarker } from './cindyMakeSessionStart.js';
 import { createLocalRouteAdmission } from './localRouteAdmission.js';
@@ -1317,6 +1318,7 @@ import {
   AcceptedCallbackDispatchCancelled,
   runAcceptedCallback,
 } from './acceptedCallbackRunner.js';
+import { desktopCompanionReceiver } from './companionLiveDeviceCore.js';
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { refreshCodexMcpEnvironment } from './codexMcpRefresh.js';
 
@@ -1789,6 +1791,7 @@ import {
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
+import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
 import {
   configureProviderModelAutoRefresh,
@@ -2326,7 +2329,7 @@ async function resolveSessionUsageResetAt(
   const agentKind = row?.agentKind && row.agentKind !== 'acp' ? dbToMakerAgentKind(row.agentKind) : null;
   if (!row || !agentKind) return null;
   const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
-  return resolveSessionUsageReset({ agentKind, providerId, modelId,
+  return resolveSessionUsageReset({ sessionId, agentKind, providerId, modelId,
     agentDeviceId: row.agentDeviceId ?? null, remoteHostId: row.remoteHostId ?? null,
     sdkSessionId: row.sdkSessionId ?? null }, signals, {
     now: () => Date.now(),
@@ -5312,9 +5315,10 @@ async function prepareUserMessageForAgent(
   message: unknown,
   logPrefix: 'send' | 'steer',
   replay?: Parameters<typeof normalizeUserMessage>[2],
+  peerDeviceId?: string,
 ): Promise<IpcUserMessage> {
   const msg = message as IpcUserMessage;
-  const normalized = await normalizeUserMessage(sessionId, msg, replay);
+  const normalized = await normalizeUserMessage(sessionId, msg, replay, peerDeviceId);
   const sentImageUrls = imageCacheStore.collectSessionImageUrls(msg);
   if (sentImageUrls.length > 0) {
     const mark = await imageCacheStore.markFilesCommitted(sentImageUrls);
@@ -9925,13 +9929,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isTrustedAppRendererEvent(event as Parameters<typeof isTrustedAppRendererEvent>[0]),
     isRemoteContextRead: () => isDeviceLinkInvoke()
       && readDeviceLinkModelSelectionOrigin() === 'owner',
-    rediscoverModels: async (providerId) => {
-      const ref = resolveSubscriptionPoolProviderRef(providerId);
-      if (ref && !(await getMaker().refreshAgentLocalModels(ref.kind === 'anthropic' ? 'claude-code' : 'codex', {
-        providerId, credentialMode: 'oauth-bearer',
-      }))) throw new Error('Subscription model discovery did not produce a current snapshot');
-      return null;
-    },
+    rediscoverModels: createSubscriptionModelRediscovery({
+      resolvePoolProvider: resolveSubscriptionPoolProviderRef,
+      isCodexAccountProvider,
+      codexAccountState,
+      getScopeKey: () => getActiveAppSession().generation,
+      refreshAgentLocalModels: (agent, options) => getMaker().refreshAgentLocalModels(agent, options),
+    }),
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
     requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
@@ -17284,12 +17288,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   taskMoveContinuation = (sessionId, clientId, message) =>
     runOutsideDeviceLinkInvokeContext(() => runTaskActionRequest(async () => {
-      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const assertDispatchCurrent = await prepareMoveContinuation(() => inputCoordinator.ensureQueueRestored(sessionId));
       const result = await sendToSessionInternal({
         targetSessionId: sessionId,
         message,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
         clientId,
+        assertDispatchCurrent,
         forceQueue: true,
         inheritTargetPlanMode: true,
         resumeWithStoredPermissionMode: true,
@@ -19897,7 +19902,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
   });
-  makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, (_event, raw: unknown) => companionHost.serveRemote(raw));
+  const liveReader = desktopCompanionReceiver(companionHost.serveRemote);
+  if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
     list: guard => {
@@ -24319,8 +24325,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedReconnectRecovery,
     markOrcaRoleIfNeeded,
     broadcastSessionCreated,
-    prepareSendUserMessage: (sessionId, message, replay) =>
-      prepareUserMessageForAgent(sessionId, message, 'send', replay),
+    prepareSendUserMessage: (sessionId, message, replay, peerDeviceId) =>
+      prepareUserMessageForAgent(sessionId, message, 'send', replay, peerDeviceId),
     materializeDirectSendOssAttachments,
     captureCindyLearnInvocation: createCindyLearnInvocationCapture({
       getSession: (sessionId) => maker.getSession(sessionId),
@@ -27159,8 +27165,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sid,
         parsed,
         deviceLinkInvoke && parsed.durableDelivery === true
-          ? { deferRemoteOssMaterialization: true }
-          : undefined,
+          ? {
+              deferRemoteOssMaterialization: true,
+              peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId,
+            }
+          : deviceLinkInvoke
+            ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId }
+            : undefined,
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
@@ -27479,7 +27490,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             cleanupLocalMaterialization: undefined,
             materializedParts: undefined,
           }
-        : await materializeQueuedOssAttachmentsDeferred(sid, parsed);
+        : await materializeQueuedOssAttachmentsDeferred(
+            sid,
+            parsed,
+            deviceLinkInvoke ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : undefined,
+          );
       const attachmentOwnerId = steeringStoredQueueItem
         ? null
         : registerQueuedAttachmentOwnership(
@@ -27926,7 +27941,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!inputCoordinator.hasPendingQueueItem(sid, cid)) {
         return inputCoordinator.getProjection(sid);
       }
-      const materialized = await materializeQueuedOssAttachmentsDeferred(sid, parsed);
+      const materialized = await materializeQueuedOssAttachmentsDeferred(
+        sid,
+        parsed,
+        remote ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : undefined,
+      );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
         cid,

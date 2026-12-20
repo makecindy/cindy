@@ -85,7 +85,10 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   useClearCompanionWallpaper: () => vi.fn(async () => undefined),
 }));
 vi.mock('@/theme/userBubblePreference', () => ({ useUserBubbleAppearance: () => ({ colors: null }) }));
-vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.backToTaskList }));
+vi.mock('@/utils/useTaskListBack', () => ({
+  useTaskListBack: () => h.backToTaskList,
+  useTaskListNativeBackMatchesHome: () => true,
+}));
 vi.mock('@/platform/chrome', () => ({
   NativeSwitch: ({ value, onValueChange, accessibilityLabel, disabled }: any) => createElement('input', {
     type: 'checkbox',

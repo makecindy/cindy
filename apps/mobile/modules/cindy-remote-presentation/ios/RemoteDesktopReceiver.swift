@@ -23,6 +23,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
   private var stopped = false
+  private let privacyActive: Bool
+  private var wasConnected = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -60,7 +62,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var configuredTurnCount = 0
   private var lastPairKinds: String?
 
-  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], diagnostics: Bool = false) {
+  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], privacyActive: Bool = false, diagnostics: Bool = false) {
+    self.privacyActive = privacyActive
     self.epoch = epoch
     self.audio = audio
     self.trickle = trickle
@@ -155,7 +158,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          let budget = self.seconds("connectMs", 15_000)
+          let fallback = message["directFallbackReady"] as? Bool == true
+          self.deadline(fallback ? min(budget, self.seconds("autoDirectConnectMs", 6_000)) : budget, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }
@@ -471,6 +476,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.stopped else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if self.privacyActive && (self.wasConnected || self.frameReady) &&
+          (newState == .disconnected || newState == .failed || newState == .closed) {
+        self.post("channelClosed")
+        return
+      }
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
         self.resetStats()
@@ -478,6 +488,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
+        self.wasConnected = true
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
@@ -548,7 +559,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       pendingViewChallenge = nil
     }
   }
-  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    guard dataChannel.readyState == .closed else { return }
+    DispatchQueue.main.async { [weak self, weak dataChannel] in
+      guard let self, let dataChannel, self.privacyActive, !self.stopped,
+            self.channel === dataChannel else { return }
+      self.post("channelClosed")
+    }
+  }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}

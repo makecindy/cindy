@@ -5,6 +5,7 @@ import Foundation
 private let systemSettingsBundleIdentifier = "com.apple.systempreferences"
 private let sidebarOutlineIdentifier = "com.apple.settings.sidebar.collectionView"
 private let cardWidth: CGFloat = 360
+private let remoteCardWidth: CGFloat = 392
 private let cardGap: CGFloat = 10
 private let remoteDesktopBundle = "CindyRemoteDaemon.app"
 private let trackingInterval: TimeInterval = 0.16
@@ -28,8 +29,51 @@ private enum GuideLocale: String, CaseIterable {
     case de
     case ptPT = "pt-PT"
     case ptBR = "pt-BR"
+    case id
     case lzh = "zh-Hant-x-lzh"
     case lzhHans = "zh-Hans-x-lzh"
+}
+
+private struct RemoteGuidePlacement {
+    enum Direction: String {
+        case left, right, up, down
+    }
+    let frame: NSRect
+    let direction: Direction
+
+    init(size: NSSize, settings: NSRect, visible: NSRect) {
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let gap = cardGap
+        let left = settings.minX - gap - size.width
+        let right = settings.maxX + gap
+        let top = settings.maxY - 76 - size.height
+        let listX = settings.maxX - size.width
+        let origin: NSPoint
+        if right + size.width <= bounds.maxX {
+            origin = NSPoint(x: right, y: top)
+            direction = .left
+        } else if left >= bounds.minX {
+            origin = NSPoint(x: left, y: top)
+            direction = .right
+        } else if bounds.minX + size.width <= settings.minX + 180 {
+            origin = NSPoint(x: bounds.minX, y: top)
+            direction = .right
+        } else if settings.minY - size.height - gap >= bounds.minY {
+            origin = NSPoint(x: listX, y: settings.minY - size.height - gap)
+            direction = .up
+        } else if settings.maxY + size.height + gap <= bounds.maxY {
+            origin = NSPoint(x: listX, y: settings.maxY + gap)
+            direction = .down
+        } else {
+            origin = NSPoint(x: bounds.minX, y: bounds.minY)
+            direction = .right
+        }
+        frame = NSRect(
+            x: max(bounds.minX, min(origin.x, bounds.maxX - size.width)),
+            y: max(bounds.minY, min(origin.y, bounds.maxY - size.height)),
+            width: size.width, height: size.height
+        )
+    }
 }
 
 private struct GuideCopy {
@@ -40,6 +84,11 @@ private struct GuideCopy {
     let accessibility: String
     let screenRecording: String
     let stepOf: String
+    let remoteDragTitle: String
+    let controlDragTitle: String
+    let reviewControl: String
+    let dragHint: String
+    let waiting: String
     let dragTitle: String
     let dragSubtitle: String
     let dropTitle: String
@@ -77,6 +126,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "关闭", accessibility: "辅助功能", screenRecording: "屏幕录制",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
+                remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
+                controlDragTitle: "列表里没有？将下方 App 拖入列表", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                dragHint: "按住拖动", waiting: "等待你开启",
                 dragTitle: "拖到上方列表里", dragSubtitle: "松手后按系统提示确认即可",
                 dropTitle: "松手放进列表任意位置", dropHere: "松手放这里",
                 confirmTitle: "在系统弹窗里确认", confirmSubtitle: "用触控 ID 或输入这台 Mac 的登录密码",
@@ -84,7 +136,7 @@ private struct GuideCopy {
                 turnOnSearch: "在上方列表里找到它，打开右侧开关", turnThisOn: "打开这个开关",
                 verifyingTitle: "已打开，正在生效", verifyingSubtitle: "稍等几秒，不用其他操作",
                 staleTitle: "开关已打开，但还没生效",
-                staleSubtitle: "选中它按列表下方的「−」移除，再把上面的图标拖进来",
+                staleSubtitle: "选中它按列表下方的「−」移除，再把图标拖进来",
                 doneTitle: "{{permission}}已开启", readyTitle: "Computer Use 已就绪",
                 wholeMac: "远程键鼠需要控制整台 Mac，确认后再允许"
             )
@@ -92,6 +144,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "關閉", accessibility: "輔助使用", screenRecording: "螢幕錄製",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
+                remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
+                controlDragTitle: "列表中沒有？將下方 App 拖入列表", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                dragHint: "按住拖曳", waiting: "等待你開啟",
                 dragTitle: "拖到上方列表中", dragSubtitle: "放開後依系統提示確認即可",
                 dropTitle: "放到列表中任何位置", dropHere: "放在這裡",
                 confirmTitle: "在系統視窗中確認", confirmSubtitle: "使用 Touch ID 或輸入這台 Mac 的登入密碼",
@@ -99,7 +154,7 @@ private struct GuideCopy {
                 turnOnSearch: "在上方列表中找到它，開啟右側開關", turnThisOn: "開啟這個開關",
                 verifyingTitle: "已開啟，正在生效", verifyingSubtitle: "請稍候幾秒，不需其他操作",
                 staleTitle: "開關已開啟，但尚未生效",
-                staleSubtitle: "選取它並按列表下方的「−」移除，再把上方圖像拖進來",
+                staleSubtitle: "選取它並按列表下方的「−」移除，再把圖像拖進來",
                 doneTitle: "{{permission}}已開啟", readyTitle: "Computer Use 已準備就緒",
                 wholeMac: "遠端鍵鼠需要控制整台 Mac，確認後再允許"
             )
@@ -107,6 +162,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "閉じる", accessibility: "アクセシビリティ", screenRecording: "画面収録",
                 stepOf: "ステップ {{n}}/{{total}}",
+                remoteDragTitle: "一覧にない場合は下のアプリをドラッグし、オンにします",
+                controlDragTitle: "一覧にない場合は下のアプリをドラッグします", reviewControl: "アプリの横の ⓘ で Mac 全体の制御権限を確認します",
+                dragHint: "ドラッグ", waiting: "操作待ち",
                 dragTitle: "上のリストにドラッグ", dragSubtitle: "その後、macOS の確認に応じてください",
                 dropTitle: "リストのどこにでもドロップ", dropHere: "ここにドロップ",
                 confirmTitle: "システムのダイアログで確認", confirmSubtitle: "Touch ID またはこの Mac のログインパスワードを使用",
@@ -114,7 +172,7 @@ private struct GuideCopy {
                 turnOnSearch: "上のリストで見つけて、右のスイッチをオンにします", turnThisOn: "このスイッチをオン",
                 verifyingTitle: "オンにしました。反映中", verifyingSubtitle: "数秒お待ちください",
                 staleTitle: "オンですが、まだ有効になっていません",
-                staleSubtitle: "選択してリスト下の「−」で削除し、上のアイコンをもう一度ドラッグ",
+                staleSubtitle: "選択してリスト下の「−」で削除し、アイコンをもう一度ドラッグ",
                 doneTitle: "{{permission}}がオンになりました", readyTitle: "Computer Use の準備ができました",
                 wholeMac: "リモート操作には Mac 全体の制御が必要です。確認してから許可してください"
             )
@@ -122,6 +180,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "닫기", accessibility: "손쉬운 사용", screenRecording: "화면 기록",
                 stepOf: "{{total}}단계 중 {{n}}단계",
+                remoteDragTitle: "목록에 없으면 아래 앱을 목록으로 드래그하고 켜세요",
+                controlDragTitle: "목록에 없으면 아래 앱을 목록으로 드래그하세요", reviewControl: "앱 옆의 ⓘ에서 Mac 전체 제어 권한을 확인하세요",
+                dragHint: "드래그", waiting: "켜기 대기",
                 dragTitle: "위 목록으로 드래그하세요", dragSubtitle: "그다음 macOS 안내에 따라 확인하세요",
                 dropTitle: "목록 아무 곳에나 놓으세요", dropHere: "여기에 놓기",
                 confirmTitle: "시스템 창에서 확인하세요", confirmSubtitle: "Touch ID 또는 이 Mac의 로그인 암호를 사용하세요",
@@ -129,7 +190,7 @@ private struct GuideCopy {
                 turnOnSearch: "위 목록에서 찾아 오른쪽 스위치를 켜세요", turnThisOn: "이 스위치 켜기",
                 verifyingTitle: "켜짐, 적용 중", verifyingSubtitle: "몇 초만 기다려 주세요",
                 staleTitle: "켜져 있지만 아직 적용되지 않았습니다",
-                staleSubtitle: "선택한 뒤 목록 아래 − 로 제거하고, 위 아이콘을 다시 드래그하세요",
+                staleSubtitle: "선택한 뒤 목록 아래 − 로 제거하고, 아이콘을 다시 드래그하세요",
                 doneTitle: "{{permission}} 켜짐", readyTitle: "Computer Use 준비 완료",
                 wholeMac: "원격 제어에는 Mac 전체 제어 권한이 필요합니다. 확인 후 허용하세요"
             )
@@ -137,6 +198,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Cerrar", accessibility: "Accesibilidad", screenRecording: "Grabación de pantalla",
                 stepOf: "Paso {{n}} de {{total}}",
+                remoteDragTitle: "Si falta la app, arrástrala a la lista y actívala.",
+                controlDragTitle: "Si falta la app, arrástrala a la lista.", reviewControl: "Pulsa ⓘ y revisa el control de todo el Mac.",
+                dragHint: "Arrastrar", waiting: "En espera",
                 dragTitle: "Arrastra esto a la lista de arriba", dragSubtitle: "Después, confirma cuando macOS lo pida",
                 dropTitle: "Suéltalo en cualquier parte de la lista", dropHere: "Suelta aquí",
                 confirmTitle: "Confirma en el aviso del sistema", confirmSubtitle: "Usa Touch ID o la contraseña de tu Mac",
@@ -152,6 +216,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fermer", accessibility: "Accessibilité", screenRecording: "Enregistrement de l’écran",
                 stepOf: "Étape {{n}} sur {{total}}",
+                remoteDragTitle: "App absente ? Glissez-la dans la liste et activez-la.",
+                controlDragTitle: "App absente ? Glissez-la dans la liste.", reviewControl: "Cliquez sur ⓘ et vérifiez le contrôle de tout le Mac.",
+                dragHint: "Faire glisser", waiting: "En attente",
                 dragTitle: "Faites glisser ceci dans la liste", dragSubtitle: "Puis confirmez quand macOS le demande",
                 dropTitle: "Déposez-le n’importe où dans la liste", dropHere: "Déposez ici",
                 confirmTitle: "Confirmez dans la fenêtre du système", confirmSubtitle: "Utilisez Touch ID ou le mot de passe de votre Mac",
@@ -167,6 +234,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Schließen", accessibility: "Bedienungshilfen", screenRecording: "Bildschirmaufnahme",
                 stepOf: "Schritt {{n}} von {{total}}",
+                remoteDragTitle: "App fehlt? Ziehe sie in die Liste und aktiviere sie.",
+                controlDragTitle: "App fehlt? Ziehe sie in die Liste.", reviewControl: "Prüfe unter ⓘ den Zugriff auf den gesamten Mac.",
+                dragHint: "Ziehen", waiting: "Warten",
                 dragTitle: "In die Liste oben ziehen", dragSubtitle: "Dann bestätigen, wenn macOS fragt",
                 dropTitle: "Irgendwo in der Liste ablegen", dropHere: "Hier ablegen",
                 confirmTitle: "Im Systemdialog bestätigen", confirmSubtitle: "Mit Touch ID oder dem Mac-Anmeldepasswort",
@@ -182,6 +252,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação do ecrã",
                 stepOf: "Passo {{n}} de {{total}}",
+                remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
+                controlDragTitle: "Não aparece? Arraste a aplicação para a lista.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                dragHint: "Arrastar", waiting: "A aguardar",
                 dragTitle: "Arraste isto para a lista acima", dragSubtitle: "Depois confirme quando o macOS pedir",
                 dropTitle: "Largue-o em qualquer ponto da lista", dropHere: "Largue aqui",
                 confirmTitle: "Confirme no aviso do sistema", confirmSubtitle: "Use o Touch ID ou a palavra-passe do Mac",
@@ -197,6 +270,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação de Tela",
                 stepOf: "Etapa {{n}} de {{total}}",
+                remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
+                controlDragTitle: "Não aparece? Arraste o app para a lista.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                dragHint: "Arrastar", waiting: "Aguardando",
                 dragTitle: "Arraste isto para a lista acima", dragSubtitle: "Depois confirme quando o macOS pedir",
                 dropTitle: "Solte em qualquer lugar da lista", dropHere: "Solte aqui",
                 confirmTitle: "Confirme no aviso do sistema", confirmSubtitle: "Use o Touch ID ou a senha do Mac",
@@ -212,6 +288,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "闔", accessibility: "輔助使用", screenRecording: "螢幕錄製",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
+                remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
+                controlDragTitle: "列中無之，曳下方應用入列。", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                dragHint: "按住拖曳", waiting: "待君開啟",
                 dragTitle: "曳之入上列", dragSubtitle: "釋之，依系統所示確認",
                 dropTitle: "釋於列中任處", dropHere: "釋於此",
                 confirmTitle: "於系統之窗確認", confirmSubtitle: "以 Touch ID 或此 Mac 之登入密碼",
@@ -219,7 +298,7 @@ private struct GuideCopy {
                 turnOnSearch: "於上列尋之，啟其右開關", turnThisOn: "啟此開關",
                 verifyingTitle: "已啟，生效中", verifyingSubtitle: "稍候數息",
                 staleTitle: "開關已啟，然未生效",
-                staleSubtitle: "擇之，按列下「−」去之，復曳上圖入列",
+                staleSubtitle: "擇之，按列下「−」去之，復曳圖入列",
                 doneTitle: "{{permission}}已啟", readyTitle: "Computer Use 已備",
                 wholeMac: "遠端鍵鼠須御全機，察而後許"
             )
@@ -227,6 +306,9 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "阖", accessibility: "辅助功能", screenRecording: "屏幕录制",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
+                remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
+                controlDragTitle: "列中无之，曳下方应用入列。", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                dragHint: "按住拖动", waiting: "待君打开",
                 dragTitle: "曳之入上列", dragSubtitle: "释之，依系统所示确认",
                 dropTitle: "释于列中任处", dropHere: "释于此",
                 confirmTitle: "于系统之窗确认", confirmSubtitle: "以触控 ID 或此 Mac 之登录密码",
@@ -234,14 +316,35 @@ private struct GuideCopy {
                 turnOnSearch: "于上列寻之，启其右开关", turnThisOn: "启此开关",
                 verifyingTitle: "已启，生效中", verifyingSubtitle: "稍候数息",
                 staleTitle: "开关已启，然未生效",
-                staleSubtitle: "择之，按列下「−」去之，复曳上图入列",
+                staleSubtitle: "择之，按列下「−」去之，复曳图入列",
                 doneTitle: "{{permission}}已启", readyTitle: "Computer Use 已备",
                 wholeMac: "远程键鼠须御全机，察而后许"
+            )
+        case .id:
+            return GuideCopy(
+                close: "Tutup", accessibility: "Aksesibilitas", screenRecording: "Perekaman Layar",
+                stepOf: "Langkah {{n}} dari {{total}}",
+                remoteDragTitle: "Belum ada? Seret app ke daftar, lalu nyalakan.",
+                controlDragTitle: "Belum ada? Seret app ke daftar.", reviewControl: "Klik ⓘ untuk meninjau izin mengontrol seluruh Mac.",
+                dragHint: "Seret", waiting: "Menunggu",
+                dragTitle: "Seret ke daftar di atas", dragSubtitle: "Lalu konfirmasikan saat diminta macOS",
+                dropTitle: "Lepaskan di dalam daftar", dropHere: "Lepaskan di sini",
+                confirmTitle: "Konfirmasi di dialog sistem", confirmSubtitle: "Gunakan Touch ID atau kata sandi masuk Mac ini",
+                turnOnTitle: "Aktifkan {{app}}", turnOnFound: "App ditandai di daftar",
+                turnOnSearch: "Cari app di daftar dan aktifkan sakelarnya", turnThisOn: "Aktifkan ini",
+                verifyingTitle: "Sudah aktif, menunggu izin", verifyingSubtitle: "Tunggu beberapa detik",
+                staleTitle: "Izin belum berlaku",
+                staleSubtitle: "Pilih app, klik − di bawah daftar, lalu seret kembali ikonnya",
+                doneTitle: "{{permission}} aktif", readyTitle: "Computer Use siap",
+                wholeMac: "Periksa izin kontrol seluruh Mac sebelum mengizinkan akses jarak jauh."
             )
         case .en:
             return GuideCopy(
                 close: "Close", accessibility: "Accessibility", screenRecording: "Screen Recording",
                 stepOf: "Step {{n}} of {{total}}",
+                remoteDragTitle: "Not listed? Drag the app below into the list, then turn it on.",
+                controlDragTitle: "Not listed? Drag the app below into the list.", reviewControl: "Click ⓘ to review control of your entire Mac.",
+                dragHint: "Drag", waiting: "Waiting",
                 dragTitle: "Drag this into the list above", dragSubtitle: "Then confirm when macOS asks",
                 dropTitle: "Drop it anywhere in the list", dropHere: "Drop here",
                 confirmTitle: "Confirm in the system prompt", confirmSubtitle: "Use Touch ID or your Mac login password",
@@ -249,7 +352,7 @@ private struct GuideCopy {
                 turnOnSearch: "Find it in the list above and turn on its switch", turnThisOn: "Turn this on",
                 verifyingTitle: "Turned on, applying", verifyingSubtitle: "This takes a few seconds",
                 staleTitle: "It’s on, but not working yet",
-                staleSubtitle: "Select it, click − below the list, then drag the icon above back in",
+                staleSubtitle: "Select it, click − below the list, then drag the icon back in",
                 doneTitle: "{{permission}} is on", readyTitle: "Computer Use is ready",
                 wholeMac: "Remote control needs your entire Mac. Review before allowing."
             )
@@ -339,6 +442,11 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let trailingView = NSImageView()
+    private let hintPill = NSView()
+    private let remoteHint = NSTextField(labelWithString: "")
+    private let remoteCopy: GuideCopy?
+    private var direction = RemoteGuidePlacement.Direction.right
+    private(set) var emphasizesDrag = false
     private var mouseDownEvent: NSEvent?
     private var didBeginDrag = false
     var dragEnabled = true {
@@ -358,12 +466,14 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         }
     }
 
-    init(appURL: URL, appIcon: NSImage) {
+    init(appURL: URL, appIcon: NSImage, remoteCopy: GuideCopy? = nil) {
+        self.remoteCopy = remoteCopy
+        let remote = remoteCopy != nil
         self.appURL = appURL
         self.appIcon = appIcon
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = remote ? 12 : 8
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 1
         layer?.shadowOpacity = 1
@@ -379,7 +489,7 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         addSubview(iconView)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        nameLabel.font = .systemFont(ofSize: remote ? 15 : 13, weight: .semibold)
         nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -389,19 +499,41 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         trailingView.imageScaling = .scaleProportionallyDown
         addSubview(trailingView)
 
+        if remote {
+            remoteHint.translatesAutoresizingMaskIntoConstraints = false
+            hintPill.translatesAutoresizingMaskIntoConstraints = false
+            hintPill.wantsLayer = true
+            hintPill.layer?.cornerRadius = 13
+            hintPill.layer?.masksToBounds = true
+            remoteHint.font = .systemFont(ofSize: 12, weight: .semibold)
+            remoteHint.alignment = .center
+            remoteHint.maximumNumberOfLines = 1
+            addSubview(hintPill)
+            hintPill.addSubview(remoteHint)
+            NSLayoutConstraint.activate([
+                hintPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                hintPill.centerYAnchor.constraint(equalTo: centerYAnchor),
+                hintPill.widthAnchor.constraint(equalToConstant: 80),
+                hintPill.heightAnchor.constraint(equalToConstant: 26),
+                remoteHint.centerXAnchor.constraint(equalTo: hintPill.centerXAnchor),
+                remoteHint.centerYAnchor.constraint(equalTo: hintPill.centerYAnchor),
+                trailingView.trailingAnchor.constraint(equalTo: hintPill.leadingAnchor, constant: -8),
+            ])
+        } else {
+            trailingView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12).isActive = true
+        }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 44),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            heightAnchor.constraint(equalToConstant: remote ? 64 : 44),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: remote ? 12 : 8),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 28),
-            iconView.heightAnchor.constraint(equalToConstant: 28),
+            iconView.widthAnchor.constraint(equalToConstant: remote ? 40 : 28),
+            iconView.heightAnchor.constraint(equalToConstant: remote ? 40 : 28),
             nameLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
             nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             trailingView.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 12),
-            trailingView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             trailingView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            trailingView.widthAnchor.constraint(equalToConstant: 14),
-            trailingView.heightAnchor.constraint(equalToConstant: 14),
+            trailingView.widthAnchor.constraint(equalToConstant: remote ? 24 : 14),
+            trailingView.heightAnchor.constraint(equalToConstant: remote ? 24 : 14),
         ])
         updateTrailing()
         updateLayerColors()
@@ -427,7 +559,40 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return remoteCopy != nil && dragEnabled && !completed ? self : hit
+    }
+
+    func pointTowardList(_ next: RemoteGuidePlacement.Direction) {
+        guard remoteCopy != nil, direction != next else { return }
+        direction = next
+        updateTrailing()
+    }
+
+    func showRemoteHint(for mode: CardMode) {
+        guard let copy = remoteCopy else { return }
+        emphasizesDrag = mode == .drag || mode == .stale
+        let waiting: Bool
+        if case .turnOn = mode { waiting = true } else { waiting = false }
+        remoteHint.isHidden = !emphasizesDrag && !waiting
+        remoteHint.stringValue = emphasizesDrag ? copy.dragHint : copy.waiting
+        remoteHint.textColor = emphasizesDrag ? .labelColor : .secondaryLabelColor
+        setAccessibilityHelp(emphasizesDrag ? copy.remoteDragTitle : nil)
+        updateTrailing()
+        updateLayerColors()
+    }
+
     private func updateTrailing() {
+        if remoteCopy != nil {
+            let symbol = completed ? "checkmark.circle.fill" : "arrow.\(direction.rawValue).circle.fill"
+            trailingView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            trailingView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+            trailingView.contentTintColor = completed ? .systemGreen : .controlAccentColor
+            trailingView.isHidden = !completed && !emphasizesDrag
+            window?.invalidateCursorRects(for: self)
+            return
+        }
         let symbol = completed ? "checkmark.circle.fill" : "line.3.horizontal"
         trailingView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         trailingView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: completed ? 14 : 12, weight: .semibold)
@@ -442,6 +607,16 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
                 ? NSColor.white.withAlphaComponent(0.1)
                 : NSColor.white).cgColor
             layer?.borderColor = NSColor.separatorColor.cgColor
+            if remoteCopy != nil {
+                layer?.borderWidth = emphasizesDrag ? 2.5 : 1
+                if emphasizesDrag {
+                    layer?.borderColor = NSColor.controlAccentColor.cgColor
+                    layer?.backgroundColor = NSColor.controlBackgroundColor.blended(
+                        withFraction: dark ? 0.22 : 0.10, of: .controlAccentColor
+                    )?.cgColor
+                }
+                hintPill.layer?.backgroundColor = emphasizesDrag ? NSColor.windowBackgroundColor.cgColor : nil
+            }
             layer?.shadowColor = NSColor.black.withAlphaComponent(dark ? 0.32 : 0.1).cgColor
         }
     }
@@ -581,7 +756,15 @@ private final class PermissionCardController: NSViewController {
     private var lastCompletedPermission: Permission = .accessibility
     private var step: (index: Int, total: Int)?
     private var listName: String?
-    var livePaneTitle: String?
+    var livePaneTitle: String? {
+        didSet {
+            if permission == .complete {
+                livePaneTitle = oldValue
+                return
+            }
+            if oldValue != livePaneTitle { render() }
+        }
+    }
     private var closeTimer: Timer?
     var onClose: (() -> Void)?
     var onComplete: (() -> Void)?
@@ -598,6 +781,7 @@ private final class PermissionCardController: NSViewController {
     }
 
     var displayName: String { listName ?? fallbackName }
+    var preferredWidth: CGFloat { remoteDesktop ? remoteCardWidth : cardWidth }
 
     init(appURL: URL, locale: GuideLocale, remoteName: String? = nil, protectionOverride: Bool = CommandLine.arguments.contains("--protection-override")) {
         self.protectionOverride = protectionOverride
@@ -606,9 +790,12 @@ private final class PermissionCardController: NSViewController {
         self.appURL = appURL
         self.copy = GuideCopy.resolve(locale)
         self.fallbackName = remoteName ?? appURL.deletingPathExtension().lastPathComponent
-        let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+        let remoteIcon = remoteName.flatMap { _ in
+            NSImage(contentsOf: appURL.appendingPathComponent("Contents/Resources/RemoteDesktop.icns"))
+        }
+        let icon = remoteIcon ?? NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: 64, height: 64)
-        self.appRow = DraggableApplicationView(appURL: appURL, appIcon: icon)
+        self.appRow = DraggableApplicationView(appURL: appURL, appIcon: icon, remoteCopy: remoteName == nil ? nil : copy)
         super.init(nibName: nil, bundle: nil)
         appRow.name = fallbackName
     }
@@ -616,6 +803,7 @@ private final class PermissionCardController: NSViewController {
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
+        let cardWidth = preferredWidth
         let root = NSView(frame: NSRect(x: 0, y: 0, width: cardWidth, height: 160))
         root.wantsLayer = true
         view = root
@@ -652,10 +840,10 @@ private final class PermissionCardController: NSViewController {
 
         for label in [titleLabel, subtitleLabel] {
             label.translatesAutoresizingMaskIntoConstraints = false
-            label.alignment = .center
+            label.alignment = remoteDesktop ? .left : .center
             label.maximumNumberOfLines = 2
             label.lineBreakMode = .byWordWrapping
-            label.preferredMaxLayoutWidth = cardWidth - 40
+            label.preferredMaxLayoutWidth = cardWidth - (remoteDesktop ? 32 : 40)
             label.setContentCompressionResistancePriority(.required, for: .vertical)
             materialView.addSubview(label)
         }
@@ -664,6 +852,7 @@ private final class PermissionCardController: NSViewController {
         subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
         subtitleLabel.textColor = .secondaryLabelColor
 
+        let inset: CGFloat = remoteDesktop ? 16 : 20
         let width = root.widthAnchor.constraint(equalToConstant: cardWidth)
         widthConstraint = width
         NSLayoutConstraint.activate([
@@ -682,20 +871,30 @@ private final class PermissionCardController: NSViewController {
             closeButton.widthAnchor.constraint(equalToConstant: 24),
             closeButton.heightAnchor.constraint(equalToConstant: 24),
 
-            appRow.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 8),
             appRow.centerXAnchor.constraint(equalTo: materialView.centerXAnchor),
-            appRow.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
-            appRow.widthAnchor.constraint(lessThanOrEqualTo: materialView.widthAnchor, constant: -40),
-
-            titleLabel.topAnchor.constraint(equalTo: appRow.bottomAnchor, constant: 14),
-            titleLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: 20),
-            titleLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -20),
-
+            titleLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: inset),
+            titleLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -inset),
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            subtitleLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: 20),
-            subtitleLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -20),
-            subtitleLabel.bottomAnchor.constraint(equalTo: materialView.bottomAnchor, constant: -16),
+            subtitleLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: inset),
+            subtitleLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -inset),
         ])
+        if remoteDesktop {
+            NSLayoutConstraint.activate([
+                titleLabel.topAnchor.constraint(equalTo: closeButton.bottomAnchor),
+                appRow.topAnchor.constraint(greaterThanOrEqualTo: subtitleLabel.bottomAnchor, constant: 8),
+                appRow.widthAnchor.constraint(equalTo: materialView.widthAnchor, constant: -2 * inset),
+                appRow.bottomAnchor.constraint(equalTo: materialView.bottomAnchor, constant: -16),
+                root.heightAnchor.constraint(greaterThanOrEqualToConstant: 164),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                appRow.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 8),
+                appRow.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+                appRow.widthAnchor.constraint(lessThanOrEqualTo: materialView.widthAnchor, constant: -40),
+                titleLabel.topAnchor.constraint(equalTo: appRow.bottomAnchor, constant: 14),
+                subtitleLabel.bottomAnchor.constraint(equalTo: materialView.bottomAnchor, constant: -16),
+            ])
+        }
 
         appRow.onDragBegan = { [weak self] in
             guard let self else { return }
@@ -770,11 +969,11 @@ private final class PermissionCardController: NSViewController {
         let target = permission == .complete ? lastCompletedPermission : permission
         switch target {
         case .accessibility, .complete:
-            if protectionOverride {
-                if let livePaneTitle, !livePaneTitle.isEmpty { return livePaneTitle }
-                return GuideCopy.protectionOverrideTitle
+            if let livePaneTitle, !livePaneTitle.isEmpty,
+               protectionOverride || SettingsTarget.controlTitles.contains(livePaneTitle) {
+                return livePaneTitle
             }
-            return copy.accessibility
+            return protectionOverride ? GuideCopy.protectionOverrideTitle : copy.accessibility
         case .screenRecording:
             if remoteDesktop && (locale == .zhCN || locale == .lzhHans) && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 {
                 return GuideCopy.recordingWithAudio
@@ -798,8 +997,8 @@ private final class PermissionCardController: NSViewController {
         let subtitle: String
         switch mode {
         case .drag:
-            title = copy.dragTitle
-            subtitle = wholeMacNote ? copy.wholeMac : copy.dragSubtitle
+            title = wholeMacNote ? copy.controlDragTitle : (remoteDesktop ? copy.remoteDragTitle : copy.dragTitle)
+            subtitle = wholeMacNote ? copy.wholeMac : (remoteDesktop ? "" : copy.dragSubtitle)
         case .dropping:
             title = copy.dropTitle
             subtitle = copy.dragSubtitle
@@ -808,7 +1007,8 @@ private final class PermissionCardController: NSViewController {
             subtitle = copy.confirmSubtitle
         case .turnOn(let located):
             title = copy.app(copy.turnOnTitle, name)
-            subtitle = wholeMacNote ? copy.wholeMac : (located ? copy.turnOnFound : copy.turnOnSearch)
+            let location = located ? copy.turnOnFound : copy.turnOnSearch
+            subtitle = wholeMacNote ? copy.reviewControl : (remoteDesktop ? "" : location)
         case .verifying:
             title = copy.verifyingTitle
             subtitle = copy.verifyingSubtitle
@@ -824,6 +1024,7 @@ private final class PermissionCardController: NSViewController {
         subtitleLabel.isHidden = subtitle.isEmpty
         appRow.completed = mode == .complete
         appRow.dragEnabled = mode != .complete
+        appRow.showRemoteHint(for: mode)
         appRow.alphaValue = mode == .dropping ? 0.4 : 1
         updateTokenMotion()
         view.needsLayout = true
@@ -838,7 +1039,7 @@ private final class PermissionCardController: NSViewController {
         lift.values = [0, 3, 0, 0]
         lift.keyTimes = [0, 0.18, 0.4, 1]
         lift.duration = 2.4
-        lift.repeatCount = .infinity
+        lift.repeatCount = remoteDesktop ? 3 : .infinity
         lift.timingFunctions = [
             CAMediaTimingFunction(name: .easeOut),
             CAMediaTimingFunction(name: .easeInEaseOut),
@@ -1105,12 +1306,26 @@ private func axBool(_ element: AXUIElement) -> Bool? {
     }
 }
 
+private func stripAppBundleExtension(_ name: String) -> String {
+    name.suffix(4).lowercased() == ".app" ? String(name.dropLast(4)) : name
+}
+
 private func matchListName(_ title: String, candidates: [String]) -> Int? {
     if let exact = candidates.firstIndex(of: title) { return exact }
-    let folded = title.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-    return candidates.firstIndex {
-        $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil) == folded
-    }.map { $0 + candidates.count }
+    let stripped = stripAppBundleExtension(title)
+    if let exact = candidates.firstIndex(where: { stripAppBundleExtension($0) == stripped }) {
+        return candidates.count + exact
+    }
+    func fold(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+    let folded = fold(title)
+    if let match = candidates.firstIndex(where: { fold($0) == folded }) {
+        return 2 * candidates.count + match
+    }
+    let strippedFolded = stripAppBundleExtension(folded)
+    return candidates.firstIndex { stripAppBundleExtension(fold($0)) == strippedFolded }
+        .map { 3 * candidates.count + $0 }
 }
 
 private final class SettingsListProbe {
@@ -1189,17 +1404,17 @@ private final class SettingsListProbe {
     }
 
     private func outlineHasToggles(_ outline: AXUIElement) -> Bool {
-        for row in axChildren(outline).prefix(4) {
+        let rows = axChildren(outline).filter { axString($0, kAXRoleAttribute) == "AXRow" }
+        for row in rows.prefix(4) {
             for cell in axChildren(row) {
                 for item in axChildren(cell) where (axString(item, "AXIdentifier") ?? "").hasSuffix("_Toggle") {
                     return true
                 }
             }
         }
-        return axChildren(outline).isEmpty == false && axChildren(outline).allSatisfy { axString($0, kAXRoleAttribute) == "AXRow" }
-            && axChildren(outline).contains { row in
-                axChildren(row).contains { cell in axChildren(cell).contains { axString($0, kAXRoleAttribute) == "AXCheckBox" } }
-            }
+        return rows.contains { row in
+            axChildren(row).contains { cell in axChildren(cell).contains { axString($0, kAXRoleAttribute) == "AXCheckBox" } }
+        }
     }
 
     private func matchingRow(in outline: AXUIElement) -> SettingsListRow? {
@@ -1317,8 +1532,9 @@ private final class PermissionGuideCoordinator {
             appURL: appURL,
             extra: remoteName.map { [$0] } ?? ["CuaDriver"]
         ))
+        let initialWidth = remoteName == nil ? cardWidth : remoteCardWidth
         panel = PermissionAccessoryPanel(
-            contentRect: NSRect(x: 0, y: 0, width: cardWidth, height: 160),
+            contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 160),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -1329,7 +1545,7 @@ private final class PermissionGuideCoordinator {
             backing: .buffered,
             defer: false
         )
-        hostView = PassthroughHostView(frame: NSRect(x: 0, y: 0, width: cardWidth, height: 160))
+        hostView = PassthroughHostView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: 160))
         overlayView = GuideOverlayView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         cardController = PermissionCardController(appURL: appURL, locale: locale, remoteName: remoteName)
 
@@ -1537,7 +1753,7 @@ private final class PermissionGuideCoordinator {
            revealAttempts < 4, probe.needsReveal(snapshot), probe.reveal(snapshot) {
             revealAttempts += 1
         }
-        if let title = settingsInfo.title, !title.isEmpty { cardController.livePaneTitle = title }
+        if !complete, let title = settingsInfo.title, !title.isEmpty { cardController.livePaneTitle = title }
         cardController.present(mode, listName: row?.title)
 
         placeCard(settingsFrame: settingsFrame, settingsWindow: settingsInfo.windowNumber)
@@ -1553,9 +1769,20 @@ private final class PermissionGuideCoordinator {
     private func placeCard(settingsFrame: NSRect, settingsWindow: Int) {
         let card = cardController.view
         card.layoutSubtreeIfNeeded()
-        let size = NSSize(width: cardWidth, height: ceil(card.fittingSize.height))
-        let screen = NSScreen.screens.first(where: { $0.frame.intersects(settingsFrame) })
-        let desiredFrame = guideCardFrame(size: size, settingsFrame: settingsFrame, visibleFrame: screen?.visibleFrame)
+        let size = NSSize(width: cardController.preferredWidth, height: ceil(card.fittingSize.height))
+        let screen = NSScreen.screens.max { first, second in
+            let a = first.frame.intersection(settingsFrame)
+            let b = second.frame.intersection(settingsFrame)
+            return a.width * a.height < b.width * b.height
+        }
+        let desiredFrame: NSRect
+        if remoteDesktop {
+            let placement = RemoteGuidePlacement(size: size, settings: settingsFrame, visible: screen?.visibleFrame ?? settingsFrame)
+            cardController.appRow.pointTowardList(placement.direction)
+            desiredFrame = placement.frame
+        } else {
+            desiredFrame = guideCardFrame(size: size, settingsFrame: settingsFrame, visibleFrame: screen?.visibleFrame)
+        }
         if !NSEqualRects(panel.frame, desiredFrame) {
             panel.setFrame(desiredFrame, display: panel.isVisible, animate: false)
             panel.invalidateShadow()
@@ -1697,6 +1924,10 @@ private struct SettingsTarget {
     private static let recordingTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).screenRecording })
         .union([GuideCopy.recordingWithAudio, "Screen & System Audio Recording", "Screen and System Audio Recording"])
     private static let accessibilityTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).accessibility })
+    static let controlTitles: Set<String> = [
+        GuideCopy.protectionOverrideTitle, "设备控制和数据访问", "裝置控制與資料取用",
+        "Device Control & Data Access", "Device Control and Data Access",
+    ]
 
     private var process: pid_t?
     private var number: Int?
@@ -1706,8 +1937,8 @@ private struct SettingsTarget {
     private func matchesRequest(_ title: String, requested: Pane?) -> Bool {
         switch requested {
         case .screenRecording: return Self.recordingTitles.contains(title)
-        case .accessibility: return Self.accessibilityTitles.contains(title)
-        case .protectionOverride: return title == GuideCopy.protectionOverrideTitle
+        case .accessibility: return Self.accessibilityTitles.contains(title) || Self.controlTitles.contains(title)
+        case .protectionOverride: return Self.controlTitles.contains(title)
         case nil: return false
         }
     }

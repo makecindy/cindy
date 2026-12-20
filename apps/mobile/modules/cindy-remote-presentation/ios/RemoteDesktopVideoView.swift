@@ -13,7 +13,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   let onMessage = EventDispatcher()
   private let videoSurface = RemoteDesktopSampleBufferView()
   private var presentationDisplay: AVSampleBufferDisplayLayer { videoSurface.displayLayer }
-  private let display = AVSampleBufferDisplayLayer()
+  private var display = AVSampleBufferDisplayLayer()
   private let canvas = CALayer()
   override var backgroundColor: UIColor? {
     didSet { canvas.backgroundColor = backgroundColor?.cgColor }
@@ -27,6 +27,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   private var pip: AVPictureInPictureController?
   private var receiver: RemoteDesktopReceiver?
   private var configuration: [String: Any]?
+  private var privacyActive: Bool { configuration?["privacyActive"] as? Bool == true }
   private var retryTimer: Timer?
   private var stableTimer: Timer?
   private var retries = 0
@@ -162,6 +163,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     switch type {
     case "stop": stop()
     case "pipPolicy":
+      guard !privacyActive else { return }
       let couldProject = projectionPossible
       automaticPresentation = message["enabled"] as? Bool == true
       if let preparing = message["preparing"] as? Bool { wantsPresentation = preparing }
@@ -178,7 +180,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       setNeedsLayout()
       waitForInlineRestore(generation: restoreGeneration)
     case "videoSettings":
-      configuration?.merge(message) { _, new in new }
+      if let audio = message["audio"] as? Bool { configuration?["audio"] = audio }
       retries = 0
       retriesExhausted = false
       connect()
@@ -227,11 +229,13 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     stableTimer = nil
     receiver?.stop()
     receiver = nil
+    if privacyActive { clearFrames() }
     guard let config = configuration, let epoch = config["epoch"] as? String,
           UIApplication.shared.applicationState == .active else { return }
     let current = RemoteDesktopReceiver(epoch: epoch, audio: config["audio"] as? Bool == true,
                                         trickle: config["trickleIce"] as? Bool == true,
                                         net: config["net"] as? [String: Any] ?? [:],
+                                        privacyActive: privacyActive,
                                         diagnostics: config["diagnostics"] as? Bool == true)
     receiver = current
     lastCapability = nil
@@ -247,6 +251,12 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     current.emit = { [weak self, weak current] event in
       guard let self, let current, self.receiver === current else { return }
+      if event["type"] as? String == "channelClosed" {
+        self.stop()
+        self.emit(event)
+        return
+      }
+      if event["type"] as? String == "fallback" && self.privacyActive { self.clearFrames() }
       self.emit(event)
       if event["type"] as? String == "streaming", self.stableTimer == nil {
         self.retriesExhausted = false
@@ -346,15 +356,28 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     stableTimer = nil
     receiver?.stop()
     receiver = nil
-    configuration = nil
     pip?.stopPictureInPicture()
+    clearFrames()
+    configuration = nil
+  }
+  private func clearFrames() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     display.flushAndRemoveImage()
     presentationDisplay.flushAndRemoveImage()
     lastProjectedFrame = nil
+    if privacyActive && latestFrame != nil {
+      let previous = display
+      display = AVSampleBufferDisplayLayer()
+      display.frame = previous.frame
+      display.videoGravity = .resizeAspect
+      layer.replaceSublayer(previous, with: display)
+    }
     inlineFrameReady = false
     backdropRenderer.invalidate()
     backdropActive = false
     backdrop.contents = nil
+    CATransaction.commit()
     backdropTime = 0
     latestFrame = nil
     pool = nil
@@ -400,7 +423,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       presentationDisplay.flush()
     }
     let alreadyProjected = liveFrame && lastProjectedFrame === frame
-    let projected = alreadyProjected || presentationDisplay.isReadyForMoreMediaData
+    let projected = !privacyActive && (alreadyProjected || presentationDisplay.isReadyForMoreMediaData)
     if projected && !alreadyProjected {
       presentationDisplay.enqueue(presentationSample(buffer, inline: sample))
       if liveFrame {
@@ -415,6 +438,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       if display.status == .failed { display.flush() }
       if display.isReadyForMoreMediaData {
         display.enqueue(sample)
+        if liveFrame && privacyActive { renderedFrames += 1 }
         inlineFrameReady = true
         renderedInline = true
       }
@@ -504,7 +528,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   }
   private func startSystemPresentation() {
     guard !startingPresentation, pip?.isPictureInPictureActive != true else { return }
-    guard let pip, pip.isPictureInPicturePossible, playbackReady else {
+    guard !privacyActive, let pip, pip.isPictureInPicturePossible, playbackReady else {
       reportPresentationFailure("not-ready")
       return
     }
@@ -520,6 +544,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     pip.startPictureInPicture()
   }
   func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    guard !privacyActive else { controller.stopPictureInPicture(); return }
     startingPresentation = true
     if automaticPresentation { wantsPresentation = true }
     reportPresentationState("willStart")
@@ -527,7 +552,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   }
   func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
     startingPresentation = false
-    guard wantsPresentation || automaticPresentation, receiver != nil else {
+    guard !privacyActive, wantsPresentation || automaticPresentation, receiver != nil else {
       controller.stopPictureInPicture(); return
     }
     presenting = true

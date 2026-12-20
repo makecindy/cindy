@@ -7,6 +7,32 @@ private enum PermissionGuideHitTests {
             checks += 1
             if !condition { failures.append(message); print("FAIL: \(message)") }
         }
+        do {
+            let remoteSize = NSSize(width: remoteCardWidth, height: 164)
+            let desktop = NSRect(x: -1600, y: 30, width: 1600, height: 920)
+            let settings = NSRect(x: -1010, y: 120, width: 680, height: 680)
+            let left = RemoteGuidePlacement(size: remoteSize, settings: settings, visible: desktop)
+            check(left.frame.maxX < settings.minX && left.direction == .right, "drag from the left toward the list")
+            check(left.frame.midY > settings.midY && desktop.contains(left.frame), "same display near the top of the list")
+            let edge = settings.offsetBy(dx: -560, dy: 0)
+            let right = RemoteGuidePlacement(size: remoteSize, settings: edge, visible: desktop)
+            check(right.frame.minX > edge.maxX && right.direction == .left && desktop.contains(right.frame),
+                  "left edge moves the guide to the right and reverses the arrow")
+            let laptop = NSRect(x: 0, y: 60, width: 1280, height: 700)
+            let centered = NSRect(x: 300, y: 72, width: 680, height: 662)
+            let compact = RemoteGuidePlacement(size: remoteSize, settings: centered, visible: laptop)
+            check(laptop.contains(compact.frame) && compact.frame.maxX <= centered.minX + 180 &&
+                  compact.direction == .right, "keep list clear on a laptop")
+            let narrow = NSRect(x: 0, y: 0, width: 900, height: 920)
+            let high = NSRect(x: 100, y: 240, width: 700, height: 670)
+            let below = RemoteGuidePlacement(size: remoteSize, settings: high, visible: narrow)
+            let low = high.offsetBy(dx: 0, dy: -230)
+            let above = RemoteGuidePlacement(size: remoteSize, settings: low, visible: narrow)
+            check(below.direction == .up && below.frame.maxY < high.minY, "guide below points up")
+            check(above.direction == .down && above.frame.minY > low.maxY, "guide above points down")
+            let full = RemoteGuidePlacement(size: remoteSize, settings: narrow, visible: narrow)
+            check(narrow.contains(full.frame) && full.frame.maxX < narrow.midX, "full-height settings keep the switches free")
+        }
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let settled = start.addingTimeInterval(settingsPaneSettleInterval)
         var target = SettingsTarget()
@@ -42,6 +68,9 @@ private enum PermissionGuideHitTests {
         }
         let controlPanes: [(String, SettingsTarget.Pane)] = [
             ("辅助功能", .accessibility), ("System & App Protection Override", .protectionOverride),
+            ("设备控制和数据访问", .accessibility), ("设备控制和数据访问", .protectionOverride),
+            ("裝置控制與資料取用", .protectionOverride), ("Device Control & Data Access", .accessibility),
+            ("Device Control and Data Access", .protectionOverride),
         ]
         for (title, requested) in controlPanes {
             var control = SettingsTarget()
@@ -79,9 +108,18 @@ private enum PermissionGuideHitTests {
 
         let names = ["Cindy 远程桌面", "CindyRemoteDaemon", "claude"]
         check(matchListName("CindyRemoteDaemon", candidates: names) == 1, "legacy list name matches the service")
-        check(matchListName("Claude", candidates: ["claude"]) == 1, "case-insensitive match ranks after exact")
+        check(matchListName("Claude", candidates: ["claude"]) == 2, "case-insensitive match ranks after exact")
         check(matchListName("Claude", candidates: ["Claude", "claude"]) == 0, "exact case wins")
         check(matchListName("Cindy", candidates: names) == nil, "Cindy itself is never mistaken for the service")
+        check(matchListName("Cindy 远程桌面.app", candidates: names) == 3, "localized bundle matches without the extension")
+        check(matchListName("CindyRemoteDaemon.app", candidates: names) == 4, "unlocalized bundle matches without the extension")
+        check(matchListName("CuaDriver.app", candidates: ["CuaDriver"]) == 1, "computer use app matches without the extension")
+        check(matchListName("Cindy.APP", candidates: ["Cindy"]) == 1, "bundle extension is case-insensitive")
+        check(matchListName("Cindy.app", candidates: names) == nil, "Cindy.app does not match either service name")
+        check(matchListName("CuaDriver.app", candidates: ["CuaDriver", "CuaDriver.app"]) == 1, "original exact match precedes stripped exact")
+        check(matchListName("CuaDriver.app", candidates: ["cuadriver.app", "CuaDriver"]) == 3, "stripped exact precedes original folded")
+        check(matchListName("cuadriver.app", candidates: ["CuaDriver", "CuaDriver.app"]) == 5, "original folded precedes stripped folded")
+        check(matchListName("ＣｕａＤｒｉｖｅｒ.ＡＰＰ", candidates: ["CuaDriver"]) == 3, "stripped folded accepts full-width names")
         let tempBundle = FileManager.default.temporaryDirectory.appendingPathComponent("guide-\(UUID().uuidString)/CindyRemoteDaemon.app")
         let lproj = tempBundle.appendingPathComponent("Contents/Resources/zh-Hans.lproj")
         try? FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
@@ -160,12 +198,23 @@ private enum PermissionGuideHitTests {
             check(drag.accessibilityLabel() == "Cindy 远程桌面", "remote desktop drag label")
             check(texts(remoteCard).contains("Cindy 远程桌面") && !texts(remoteCard).contains("CuaDriver"), "remote desktop identity")
             check(texts(remoteCard).contains(where: { $0.hasPrefix("第 1 步，共 2 步") }), "step is shown")
-            check(drag.dragEnabled && texts(remoteCard).contains("拖到上方列表里"), "remote desktop initially draggable")
+            remoteCard.frame = NSRect(origin: .zero, size: remoteCard.fittingSize)
+            remoteCard.layoutSubtreeIfNeeded()
+            check(drag.dragEnabled && texts(remoteCard).contains("列表里没有？将下方 App 拖入列表，再打开开关"), "remote desktop initially draggable")
+            check(drag.emphasizesDrag && texts(remoteCard).contains("按住拖动"), "initial drag area is highlighted")
+            for direction in [RemoteGuidePlacement.Direction.left, .right, .up, .down] {
+                drag.pointTowardList(direction)
+                for x in [26, 118, 250, 312] {
+                    let point = drag.convert(NSPoint(x: CGFloat(x), y: drag.bounds.midY), to: remoteCard)
+                    check(remoteCard.hitTest(point) === drag, "icon, name, arrow and hint allow dragging (\(direction), \(x))")
+                }
+            }
             drag.onDragEnded?([])
             check(!remote.hasBeenDragged && drag.dragEnabled, "failed drag can retry")
             drag.onDragEnded?(.copy)
             check(remote.hasBeenDragged && drag.dragEnabled, "drop still allows dragging again")
             remote.present(.turnOn(located: true), listName: "CindyRemoteDaemon")
+            check(!drag.emphasizesDrag && texts(remoteCard).contains("等待你开启"), "drop moves attention to the switch")
             check(texts(remoteCard).contains("打开「CindyRemoteDaemon」的开关") && drag.name == "CindyRemoteDaemon",
                   "card uses the name shown in System Settings")
             remote.update(accessibilityGranted: true, screenRecordingGranted: true,
@@ -192,9 +241,27 @@ private enum PermissionGuideHitTests {
                     let shown = texts(control.view)
                     check(shown.contains("System & App Protection Override") == modern, "control pane follows desktop version")
                     check(shown.contains(where: { $0.contains("整台 Mac") || $0.contains("entire Mac") }) == modern, "whole Mac control")
+                    control.present(.turnOn(located: true), listName: nil)
+                    check(texts(control.view).contains(where: { $0.contains("ⓘ") }) == modern, "review the whole Mac scope after dropping")
+                    control.livePaneTitle = "隐私与安全性"
+                    if !modern {
+                        check(!texts(control.view).contains("隐私与安全性"), "legacy control does not use the transitional pane title")
+                    }
                     control.livePaneTitle = "设备控制和数据访问"
+                    check(texts(control.view).contains("设备控制和数据访问"), "control title updates while the card mode stays the same")
+                    check(texts(control.view).contains(where: { $0.contains("ⓘ") }) == modern, "new pane title does not enable the info button")
                     control.present(.dropping, listName: nil)
-                    check(texts(control.view).contains("设备控制和数据访问") == modern, "live pane title names the override pane")
+                    check(texts(control.view).contains("设备控制和数据访问"), "live pane title names the control pane")
+                    control.present(.drag, listName: nil)
+                    check(texts(control.view).contains(GuideCopy.resolve(language).wholeMac) == modern, "whole Mac control remains gated")
+                    control.update(accessibilityGranted: true, screenRecordingGranted: true,
+                                   draggedAccessibility: false, draggedScreenRecording: false)
+                    check(texts(control.view).contains(where: { $0.contains("设备控制和数据访问") }), "completion retains the live control title")
+                    let copy = GuideCopy.resolve(language)
+                    let completedTitle = copy.permission(copy.doneTitle, "设备控制和数据访问")
+                    control.livePaneTitle = language == .zhCN ? "蓝牙" : "Bluetooth"
+                    check(control.livePaneTitle == "设备控制和数据访问" && texts(control.view).contains(completedTitle),
+                          "completion keeps the granted pane name after navigation")
                 }
             }
         }
@@ -209,12 +276,12 @@ private enum PermissionGuideHitTests {
                 for mode in modes {
                     controller.present(mode, listName: "Codex Computer Use Helper")
                     card.layoutSubtreeIfNeeded()
-                    check(card.fittingSize.width == cardWidth, "\(locale.rawValue) \(mode): width is stable")
+                    check(card.fittingSize.width == (remoteName == nil ? cardWidth : remoteCardWidth), "\(locale.rawValue) \(mode): width is stable")
                     check(card.fittingSize.height <= 200, "\(locale.rawValue) \(mode): compact height \(card.fittingSize.height)")
                     for label in labels(card) where !label.isHidden && label.maximumNumberOfLines == 2 {
                         let font = label.font ?? .systemFont(ofSize: 13)
                         let needed = (label.stringValue as NSString).boundingRect(
-                            with: NSSize(width: cardWidth - 40, height: 1000),
+                            with: NSSize(width: remoteName == nil ? cardWidth - 40 : remoteCardWidth - 32, height: 1000),
                             options: [.usesLineFragmentOrigin, .usesFontLeading],
                             attributes: [.font: font]
                         ).height

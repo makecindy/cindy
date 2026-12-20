@@ -1471,7 +1471,7 @@
       "checkFailed": "Status komputer tidak bisa dipastikan. Periksa koneksi jaringan komputer ini.",
       "checkInterrupted": "Status komputer belum bisa dipastikan. Akan diperiksa lagi otomatis saat kamu melihatnya nanti.",
       "unresponsive": "Komputer ini belum merespons. Akan diperiksa lagi otomatis setelah pulih.",
-      "screenRecordingRequired": "Di Mac jarak jauh, buka Pengaturan Sistem → Privasi & Keamanan dan izinkan Rekam Layar untuk Cindy. Buka lagi Cindy jika diminta.",
+      "screenRecordingRequired": "Di Mac jarak jauh, izinkan perekaman layar untuk app yang disebutkan di panduan desktop jarak jauh. Buka kembali app tersebut jika diminta.",
       "noDisplay": "Tidak ada monitor yang tersedia di komputer ini."
     },
     "viewer": {
@@ -1545,6 +1545,8 @@
     "privacyScreen": "Penutup layar saat terhubung",
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
+    "windowsPrivacyScreenHint": "Menutupi semua layar komputer jarak jauh sebelum terhubung. Tekan Esc dua kali di komputer tersebut untuk memutuskan koneksi.",
+    "windowsPrivacyActive": "Layar privasi aktif. Tekan Esc dua kali di komputer tersebut untuk memutuskan koneksi.",
     "privacyStarting": "Menyalakan penutup layar",
     "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
     "privacyStartUnsupported": "Komputer ini belum mendukung pengaktifan layar privasi sebelum terhubung. Koneksi dihentikan.",
@@ -1582,7 +1584,7 @@
     "credentialSigningRequired": "Build pengembangan di Mac tidak punya konfigurasi tanda tangan. Konfigurasikan tanda tangan di Mac dan mulai ulang Cindy, lalu coba lagi.",
     "credentialPasswordRejected": "Kata sandi login Mac tidak diterima. Masukkan lagi.",
     "credentialIdentityChanged": "Identitas komputer tidak bisa dipastikan. Kata sandi tidak dikirim ke perangkat yang belum terverifikasi.",
-    "credentialAccessibilityRequired": "Izinkan Cindy di Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas di Mac, lalu sambungkan lagi.",
+    "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka System & App Protection Override. Di versi sebelumnya, buka Aksesibilitas.",
     "credentialUnlockUnavailable": "Kunci Mac ini belum bisa dibuka dengan aman. Pilih akunmu di layar kunci lalu sambungkan lagi; jika masih gagal, buka kunci secara manual di komputer.",
     "disconnecting": "Memutuskan sambungan…",
     "loadingDisplayModes": "Memuat resolusi…",
@@ -1615,7 +1617,13 @@
     },
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
-    "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
+    "standbyIntro": "Desktop jarak jauh adalah app terpisah dengan izin tersendiri. Beri app ini akses di Mac ini meskipun Cindy sudah memiliki akses.",
+    "standbyScreenPurpose": "Memungkinkan Anda melihat layar Mac ini dari jarak jauh.",
+    "standbyControlPurpose": "Izinkan penggunaan papan ketik dan tetikus jarak jauh di Aksesibilitas.",
+    "standbyFullControl": "Perlu akses untuk mengontrol seluruh Mac. Jika hanya app tertentu yang diizinkan, macOS memblokir input jarak jauh.",
+    "standbyDragHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada dalam daftar, seret app berbingkai dari jendela mengambang ke daftar, lalu beri izin.",
+    "standbyAutoCheck": "Cindy memeriksa izin secara otomatis.",
+    "standbySteps": "Lihat langkah terperinci",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
     "listedAs": "Di Pengaturan Sistem, cari",
     "revealInFinder": "Tampilkan di Finder",
@@ -2590,6 +2598,7 @@
         "uninstallFailed": "Gagal mencopot",
         "oneShotFailed": "Tes cepat gagal",
         "codexSyncDone": "Kredensial Codex sudah dikirim ke remote",
+        "codexSyncDeferred": "Kredensial Codex sudah dikirim ke remote. Akan berlaku setelah tugas saat ini selesai",
         "codexSyncDoneDaemonRestartFailed": "Kredensial Codex sudah didorong ke remote, tetapi daemon lama gagal dimulai ulang; sambungkan ulang ke remote atau mulai ulang daemon, lalu coba lagi",
         "codexSyncFailed": "Sinkronisasi kredensial Codex gagal",
         "codexSyncNoLocal": "Kredensial Codex tidak ditemukan di komputer ini — login Codex dulu di {{appName}}",
@@ -7996,7 +8005,28 @@
           "workingDeviceLabel": "Komputer kerja: {{name}}",
           "workingDeviceThisComputer": "Komputer ini",
           "workingDeviceUnknown": "Komputer kerja belum disinkronkan",
-          "workingDeviceUnnamed": "Komputer tanpa nama"
+          "workingDeviceUnnamed": "Komputer tanpa nama",
+          "groupSettings": {
+            "title": "Obrolan grup",
+            "deviceHint": "Setelan chat grup disimpan di komputer ini. Jika beralih komputer kerja, setelan di komputer baru akan digunakan.",
+            "requireMention": "Wajib @menyebut Cindy di grup",
+            "requireMentionHint": "Jika diaktifkan, Cindy hanya membalas pesan grup yang menyebutnya dengan @, termasuk pesan dalam utas dan balasan langsung kepada Cindy. Obrolan pribadi tidak terpengaruh.",
+            "alwaysUseThread": "Selalu balas di utas",
+            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, Cindy membalas di tempat pesan dikirim tanpa membuka utas baru.",
+            "overrides": "Balasan utas per grup",
+            "overrideCount_other": "{{count}} grup disesuaikan",
+            "default": "Bawaan",
+            "mentionRequired": "Wajib @menyebut",
+            "threadReply": "Balasan dalam utas",
+            "inherit": "Ikuti pengaturan umum",
+            "replyInPlace": "Jangan wajibkan utas",
+            "groupsHint": "Grup biasa tempat Anda pernah menyebut Cindy akan tampil di sini.",
+            "empty": "Belum ada grup.",
+            "loading": "Memuat grup…",
+            "listFailed": "Daftar grup tidak dapat dimuat.",
+            "retry": "Coba lagi",
+            "saveFailed": "Pengaturan grup gagal disinkronkan. Coba lagi."
+          }
         },
         "discord": {
           "description": "Tautkan akun Discord-mu dan kirim tugas ke Cindy lewat bot resmi, di pesan langsung atau server.",
@@ -8761,6 +8791,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
@@ -12749,11 +12780,13 @@
       "computers": "Komputer aktif",
       "providers": "Penyedia model",
       "accounts": "Akun langganan teridentifikasi",
-      "connected": "Saat ini terhubung di sini",
+      "usedProviders": "Penyedia yang digunakan tahun ini",
+      "connected": "Saat ini terhubung",
       "rest": "Lainnya",
       "empty": "Tanpa penggunaan",
       "tie": "Seri",
       "changes": "Pergantian teratas",
+      "tokenUsage": "Penggunaan token",
       "share": "Persentase token",
       "lead": "Teratas terlama",
       "weeks": "minggu",
@@ -17797,7 +17830,11 @@
         "title": "Akun perlu disiapkan terlebih dahulu",
         "description": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan terlebih dahulu.",
         "descriptionNoLink": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan melalui proses internal organisasi Anda.",
-        "dismiss": "Mengerti"
+        "dismiss": "Mengerti",
+        "customTitle": "Sebelum menggunakan model ini",
+        "customHint": "Ajukan permohonan sebelum menggunakan model ini. Klik untuk melihat detail.",
+        "provider": "Penyedia: {{provider}}",
+        "destination": "Membuka {{domain}}"
       },
       "hidden": "Disembunyikan",
       "modelListAria": "Daftar model",
@@ -19302,6 +19339,7 @@
       "syncAuthSyncing": "Menyinkronkan…",
       "syncAuthTitle": "Dorong kredensial Codex lokal ke Cindy Codex home jarak jauh",
       "syncAuthSuccess": "Sudah disinkronkan, klik “Coba lagi” untuk mengirim ulang",
+      "syncAuthDeferred": "Sudah disinkronkan dan akan berlaku setelah tugas saat ini selesai; lalu klik “Coba lagi” untuk mengirim ulang",
       "syncAuthFailed": "Sinkronisasi gagal: {{msg}}",
       "syncAuthDaemonRestartFailed": "Kredensial sudah dikirim ke remote, tetapi daemon lama tidak dimulai ulang. Sambungkan ulang ke remote sebelum mencoba lagi",
       "invalidEncryptedContent": "Penyedia saat ini tidak bisa membaca sebagian riwayat. Ganti kembali ke penyedia asal, atau lanjutkan di tugas baru.",
@@ -20549,6 +20587,10 @@
       "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupModelCoolingUntil": "Model {{model}} sedang dalam masa tunggu di grup komputer hingga {{resetAt}}. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupModelCooling": "Model {{model}} sedang dalam masa tunggu di grup komputer. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupCoolingUntil": "Komputer di grup komputer sedang dalam masa tunggu hingga {{resetAt}}. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupCooling": "Komputer di grup komputer sedang dalam masa tunggu. Ganti model atau coba lagi setelah masa tunggu berakhir.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
     },
     "forkRecovery": {
@@ -25425,6 +25467,7 @@
       "doneOrca": "Ikut diimpor {{count}} Worker kolaborasi",
       "conflictTitle": "Tugas ini sudah ada",
       "conflictBody": "Sudah ada tugas dengan identifier sama di perangkat ini (pernah diimpor, atau tugas aslinya memang di sini). Mengimpor lagi akan menimpa tugas yang ada dengan isi paket berbagi ini.",
+      "conflictBodyReplaceUnavailable": "Sudah ada tugas dengan identifier sama di perangkat ini. Menimpa tugas belum tersedia di perangkat ini, jadi tugas yang ada tetap tidak berubah.",
       "conflictOverwrite": "Timpa dan impor",
       "conflictCancel": "Batal",
       "failed": "Impor gagal"
@@ -27652,6 +27695,37 @@
       },
       "start": "Mulai",
       "next": "Berikutnya"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Bawa Cindy dari komputer lain ke sini",

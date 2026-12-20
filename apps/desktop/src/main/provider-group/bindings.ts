@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
@@ -215,9 +216,13 @@ async function writeIn(
   binding: ProviderGroupBinding | null,
   assertCurrent: () => void,
   assertWritable?: () => void,
+  expectedLocal?: ProviderGroupBinding | null,
 ): Promise<void> {
   await target.updateAtomic(({ value }) => {
     assertCurrent();
+    if (expectedLocal !== undefined && !isDeepStrictEqual(value.sessions[sessionId] ?? null, expectedLocal)) {
+      throw new OverrideSettingsError('CONFLICT');
+    }
     const sessions = { ...value.sessions };
     if (binding) sessions[sessionId] = binding;
     else if (sessionId in sessions) delete sessions[sessionId];
@@ -235,27 +240,31 @@ async function writeIn(
   binding: { providerId: string; memberKey: string; groupDeviceId?: string | null } | null,
   now: number = Date.now(),
   assertWritable?: () => void,
+  expectedLocal?: ProviderGroupBinding | null,
 ): Promise<void> {
   const owner = captureProviderManagementScope();
   const assertCurrent = () => { owner(); assertWritable?.(); };
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('Invalid session id');
   const remote = typeof binding?.groupDeviceId === 'string';
+  if (expectedLocal !== undefined && remote) throw new OverrideSettingsError('CONFLICT');
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
   if (binding && !normalized) throw new Error('Invalid provider group binding');
   await withProviderGroupMutation(async () => {
     const assertLocalBindingWritable = () => {
       assertCurrent();
-      if (remoteStore.inspect().status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+      const snapshot = remoteStore.inspect();
+      if (snapshot.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+      if (expectedLocal !== undefined && snapshot.value.sessions[sessionId]) throw new OverrideSettingsError('CONFLICT');
     };
     if (remote) assertCurrent();
     else assertLocalBindingWritable();
     await finishPendingCleanups(assertCurrent, assertWritable);
     assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable, assertWritable);
+    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable, assertWritable, expectedLocal);
     assertCurrent();
     if (remote) {
       await writeIn(store, sessionId, null, assertCurrent, assertWritable);
-    } else {
+    } else if (expectedLocal === undefined) {
       try {
         await remoteStore.commitAtomic((_current, { sessions }) => {
           if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.hasOwn(sessions, sessionId)) return {};

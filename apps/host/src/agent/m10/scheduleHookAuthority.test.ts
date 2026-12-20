@@ -11,7 +11,7 @@ import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/cl
 import { sessions, schedules } from '../../../../desktop/src/main/localDb/schema.js';
 import { executePreRunHook } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
-import { createScheduleHookAuthority } from './scheduleHookAuthority.js';
+import { createScheduleHookAuthority, matchesScheduleWorkingDir } from './scheduleHookAuthority.js';
 
 const command = 'cindy-node-script "hook.cjs"';
 const id = 'local-session';
@@ -164,4 +164,31 @@ test('a recorded command outside the session requires separate explicit approval
   f.sql.prepare("UPDATE schedules SET pre_run_hook_command=? WHERE id='task'").run(outside);
   await assert.rejects(f.authorize(outside));
   assert.equal(f.capture(outside), null);
+});
+
+test('working directory comparison normalizes Windows separators without case folding or loose matching', async t => {
+  assert.equal(matchesScheduleWorkingDir('C:\\Users\\Alice\\Project', 'C:/Users/Alice/Project'), true);
+  assert.equal(matchesScheduleWorkingDir('C:/Users/Alice/Project', 'C:\\Users\\Alice\\Project'), true);
+  assert.equal(matchesScheduleWorkingDir('\\\\?\\C:\\Users\\Alice\\Project\\', 'C:/Users/Alice/Project'), true);
+  assert.equal(matchesScheduleWorkingDir('\\\\server\\share\\proj', '//server/share/proj'), true);
+  assert.equal(matchesScheduleWorkingDir(null, 'C:/Users/Alice/Project'), true);
+  assert.equal(matchesScheduleWorkingDir('', 'C:/Users/Alice/Project'), false);
+  assert.equal(matchesScheduleWorkingDir('   ', 'C:/Users/Alice/Project'), false);
+  assert.equal(matchesScheduleWorkingDir('C:\\Users\\Alice\\project', 'C:/Users/Alice/Project'), false);
+  assert.equal(matchesScheduleWorkingDir('C:\\Users\\Alice\\Other', 'C:/Users/Alice/Project'), false);
+  assert.equal(matchesScheduleWorkingDir('C:\\Users\\Alice\\Other\\..\\Project', 'C:/Users/Alice/Project'), false);
+  assert.equal(matchesScheduleWorkingDir('/tmp/alice\\project', '/tmp/alice/project'), false);
+
+  const f = setup(t);
+  const alternate = process.platform === 'win32' ? f.cwd.replace(/\\/g, '/') : `${f.cwd}/`;
+  f.sql.prepare('UPDATE sessions SET working_dir=? WHERE id=?').run(alternate, id);
+  await f.authorize(command, f.cwd);
+  const hook = f.capture(command);
+  assert.ok(hook);
+  hook.assertCurrent();
+
+  f.sql.prepare("UPDATE schedules SET working_dir=? WHERE id='task'").run(f.other);
+  assert.throws(hook.assertCurrent);
+  await assert.rejects(f.authorize(command, f.cwd));
+  assert.equal(f.capture(command), null);
 });

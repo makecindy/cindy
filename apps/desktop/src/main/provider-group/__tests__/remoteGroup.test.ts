@@ -5,7 +5,7 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../../maker-ipc/sessionAgentSwitchHandler';
 
-import type { ProviderGroupConfig, ProviderGroupMember, ProviderGroupView } from '../../../shared/providerGroup';
+import type { ProviderGroupConfig, ProviderGroupCoolingInfo, ProviderGroupMember, ProviderGroupView } from '../../../shared/providerGroup';
 import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop';
 import type { ProviderGroupDirectory, ResolvedMemberState } from '../directory';
 import { ProviderGroupLocalCapacityError } from '../localCapacity';
@@ -37,7 +37,14 @@ const SHARED = member('share:s1:anthropic', 'share', 'share:s1', 'anthropic', 'F
 function harness(options: {
   row?: Partial<ProviderGroupSessionRow>;
   config?: ProviderGroupConfig | null | undefined;
-  picks?: Array<ProviderGroupMember | 'unavailable' | 'none' | Error | { kind: 'unavailable'; usageLimit: { resetAtMs: number | null } }>;
+  picks?: Array<
+    | ProviderGroupMember
+    | 'unavailable'
+    | 'none'
+    | Error
+    | { kind: 'unavailable'; usageLimit: { resetAtMs: number | null } }
+    | { kind: 'unavailable'; cooling: ProviderGroupCoolingInfo }
+  >;
   view?: Partial<Record<string, ProviderGroupView['members'][number]['state']>>;
   live?: boolean;
 } = {}) {
@@ -295,6 +302,16 @@ describe('assigning through a group on another computer', () => {
     const h = harness({ picks: [{ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } }] });
     await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
       message: expect.stringContaining('REMOTE_AGENT_GROUP_USAGE_LIMIT'), limit: { resetAtMs: 5_000_000 },
+    });
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('preserves the cooling model and recovery time before starting an agent', async () => {
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }] });
+    await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
+      message: expect.stringMatching(/\[REMOTE_AGENT_GROUP_COOLING\][\s\S]*model=claude-fable-5-2[\s\S]*resetAtMs=1900000000000/),
+      cooling,
     });
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
@@ -1090,6 +1107,17 @@ describe('moving a task into a group on another computer from the model list (20
     const h = harness({ picks: [{ kind: 'unavailable', usageLimit: { resetAtMs: null } }] });
     await expect(h.service.resolveSwitchTarget('s1', target)).rejects.toMatchObject({
       message: expect.stringContaining('REMOTE_AGENT_GROUP_USAGE_LIMIT'), limit: { resetAtMs: null },
+    });
+    expect(h.bindings.size).toBe(0);
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('preserves group cooling metadata when switching into a cooled remote group', async () => {
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }] });
+    await expect(h.service.resolveSwitchTarget('s1', target)).rejects.toMatchObject({
+      message: expect.stringMatching(/\[REMOTE_AGENT_GROUP_COOLING\][\s\S]*model=claude-fable-5-2[\s\S]*resetAtMs=1900000000000/),
+      cooling,
     });
     expect(h.bindings.size).toBe(0);
     expect(h.deps.persistRoute).not.toHaveBeenCalled();

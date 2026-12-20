@@ -235,7 +235,8 @@ test('completed companion, review and draft device invokes require a bound provi
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
   const review = 'git-review:remote-op';
-  const rows = [...companion, draft, review].map(channel => {
+  const live = 'maker:companion-live:read';
+  const rows = [live, ...companion, draft, review].map(channel => {
     const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
@@ -251,6 +252,10 @@ test('completed companion, review and draft device invokes require a bound provi
   assert.notEqual(owner({ channel: review + '-next', file: main('git-review/device-op.ts') }), 'C:device-link');
   assert.deepEqual(verifyDeviceInvokes(rows), []);
   for (const [file, before, after, affected] of [
+    ['main.ts', 'entry: companionEntry, pending: interactions.pending', 'entry: companionEntry, pending: other', [live]],
+    ['device-link.ts', 'companionLive?.sendGuard(peer, result)', 'undefined', [live]],
+    ['assembly/companion-live.ts', 'scope.read(args[0])', 'scope.read(undefined)', [live]],
+    ['agent/companionLiveCore.ts', 'inputQueue.drainHistories()', 'Promise.resolve()', [live]],
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
@@ -1418,7 +1423,7 @@ test('device ownership requires the production factory port, shared handler and 
     assert.ok(text.includes(edit[0]), edit[0]);
     return text.replace(edit[0], edit[1]);
   });
-  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:messages:view-intent',
+  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:history:query', 'local-db:messages:view-intent',
     'local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
     'maker:apply-new-maker-draft-pref', 'maker:apply-new-maker-worktree-pref', 'maker:get-new-maker-defaults',
     'maker:orca:remote-worker:worktree:v1',
@@ -1433,6 +1438,8 @@ test('each device-link route loses ownership when its own guard or implementatio
     ['maker:remote-resources:invoke', 'apps/host/src/device-link.ts', 'remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL)', 'remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL)'],
     ['local-db:history:messages', 'apps/host/src/device-link.ts', 'assertSameAccountHistoryAccess();\n    return readRemoteHistory', 'return readRemoteHistory'],
     ['local-db:messages:view-intent', 'apps/host/src/device-link.ts', '?.historyView?.setExpanded(keys)', '?.historyView?.toString()'],
+    ['local-db:history:query', 'apps/host/src/device-link.ts', 'return historyQuery.query(request);', 'return historyQuery.transport;'],
+    ['local-db:history:query', 'apps/host/src/main.ts', 'dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,', 'dispatchHistoryQuery: undefined,'],
     ['maker:get-new-maker-defaults', 'apps/host/src/device-link.ts', 'await getHostNewMakerDefaults(kind)', 'await Promise.resolve(kind)'],
     ['maker:apply-new-maker-draft-pref', 'apps/host/src/device-link.ts', 'refuseWhileHeld();\n    const result = await applyHostNewMakerDraftPref', 'const result = await applyHostNewMakerDraftPref'],
     ['maker:orca:remote-worker:archive', 'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts', '    archive: (raw', '    archived: (raw'],
