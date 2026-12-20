@@ -30,7 +30,7 @@ type OwnedBot = { actorId: string; botId?: string; name: string };
 type OwnedBots = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; bots: OwnedBot[] };
 
 export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
-  group: Pick<BotGroupSummary, 'id' | 'members' | 'canInvite'>;
+  group: Pick<BotGroupSummary, 'id' | 'members' | 'canInvite' | 'canInviteBots' | 'joinScope' | 'joinVerification' | 'supportsJoinControl'>;
   variant: 'pill' | 'icon';
   consumeAutoOpen?: () => boolean;
 }) {
@@ -92,6 +92,8 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
     event.stopPropagation();
   }
 
+  const canInviteBots = group.canInviteBots !== false;
+  const selfExternal = group.members.some(member => member.isSelf && member.external === true);
   const label = t(key('inviteEntry'));
   const triggerButton = variant === 'pill'
     ? <Button ref={trigger} variant="secondary" size="sm" compact data-testid="chat-group-invite" className="ml-auto gap-1.5 pl-2.5 pr-2 data-[state=open]:[--button-face-border:var(--focus-ring-soft)]">
@@ -120,13 +122,16 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
                   {t(key(group.canInvite ? 'inviteFriendsItemHint' : 'inviteFriendsLocked'))}</span>
               </span>
             </DropdownMenuItem>
-            <DropdownMenuItem className="items-start gap-2.5" onSelect={event => { event.preventDefault(); setView('bots'); }}>
-              <Bot size={16} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-secondary)]" />
+            <DropdownMenuItem disabled={!canInviteBots} className={cn('items-start gap-2.5', !canInviteBots && 'text-[var(--text-tertiary)] data-[disabled]:opacity-100')}
+              onSelect={event => { event.preventDefault(); if (canInviteBots) setView('bots'); }}>
+              <Bot size={16} aria-hidden className={cn('mt-0.5 shrink-0', canInviteBots ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]')} />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span>{t(key('inviteBotsItem'))}</span>
-                <span className="text-12 font-normal leading-[1.42] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('inviteBotsItemHint'))}</span>
+                <span className={cn('text-12 font-normal leading-[1.42] [text-wrap:pretty]', canInviteBots ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]')}>
+                  {t(key(canInviteBots ? 'inviteBotsItemHint' : selfExternal ? 'inviteBotsLockedExternal' : 'inviteBotsLocked'))}
+                </span>
               </span>
-              <ChevronRight size={14} aria-hidden className="shrink-0 self-center text-[var(--text-tertiary)]" />
+              {canInviteBots && <ChevronRight size={14} aria-hidden className="shrink-0 self-center text-[var(--text-tertiary)]" />}
             </DropdownMenuItem>
           </> : <>
             <DropdownMenuItem className="gap-2.5 font-medium" onSelect={event => { event.preventDefault(); reset(); }}>
@@ -158,7 +163,10 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
-    {dialog === 'link' && <ChatInviteDialog groupId={group.id} members={group.members} onClose={() => { setDialog(null); trigger.current?.focus(); }} />}
+    {dialog === 'link' && <ChatInviteDialog groupId={group.id} members={group.members}
+      joinScope={group.supportsJoinControl ? group.joinScope : undefined}
+      joinVerification={group.supportsJoinControl ? group.joinVerification : undefined}
+      onClose={() => { setDialog(null); trigger.current?.focus(); }} />}
     {dialog === 'create' && <Suspense fallback={null}><BotRosterView restoreFocus={() => trigger.current?.focus()} onClose={() => setDialog(null)} /></Suspense>}
   </>;
 }

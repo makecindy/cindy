@@ -1,3 +1,4 @@
+import { registerTerminalStream } from './ipc/deviceTerminalStreamCore.ts';
 import { registerModelProgress } from './ipc/modelProgressCore.ts';
 import { randomBytes, verify, createPublicKey } from 'node:crypto';
 import { createHostMarketInstallProgressFrame, createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
@@ -1119,6 +1120,7 @@ export function createHostServer(input) {
                   };
                 }
               }
+              if (life && !isCaptureTraffic) registerTerminalStream(response, stream, life, owner, () => isWebAuthorized(request, deps));
               if (pluginUiFrames && !isCaptureTraffic) {
                 deliver.pluginUi = frame => {
                   if (!stream.current(owner) || !isWebAuthorized(request, deps) || response.writableEnded || response.destroyed
