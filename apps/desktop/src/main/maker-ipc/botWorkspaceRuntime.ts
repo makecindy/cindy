@@ -13,7 +13,7 @@ import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
-import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { botGroupPlanRouteKey, BOT_PLAN_WORKDIR_UNAVAILABLE_MARKER, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 
 export interface BotWorkspaceRuntimeDeps {
@@ -51,12 +51,8 @@ async function probeWorkspace(deps: BotWorkspaceRuntimeDeps, dir: string): Promi
 export class BotPlanWorkDirUnavailableError extends Error {
   readonly code = 'BOT_GROUP_WORKDIR_UNAVAILABLE';
   constructor() {
-    super('[BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用');
+    super(`${BOT_PLAN_WORKDIR_UNAVAILABLE_MARKER} 分工的工作目录不可用`);
   }
-}
-
-export function isBotPlanWorkDirUnavailableText(value: unknown): boolean {
-  return typeof value === 'string' && value.includes('[BOT_GROUP_WORKDIR_UNAVAILABLE]');
 }
 
 async function isExistingDirectory(dir: string): Promise<boolean> {
