@@ -359,12 +359,18 @@ function botTaskDispatchHarness(
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
+    withSendToSessionLockAndWake: (
+      _id: string,
+      run: () => Promise<unknown>,
+      onReleased: () => void,
+    ) => run().finally(onReleased),
     handoffProvisioningHolder: null,
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
       getInputAbortSignal: () => new AbortController().signal,
       rememberDirectSessionInput: () => noop,
+      wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
@@ -407,6 +413,9 @@ function botTaskDispatchHarness(
     handoffSourceResolvers,
   };
   Object.assign(stubs, overrides);
+  if (typeof stubs.inputCoordinator?.wakeSession !== 'function') {
+    stubs.inputCoordinator = { ...stubs.inputCoordinator, wakeSession: noop };
+  }
   const scope = new Proxy(stubs, {
     has: (target, key) => key in target || !(key in globalThis),
     get: (target, key) => {
