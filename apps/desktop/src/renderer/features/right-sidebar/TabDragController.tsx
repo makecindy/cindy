@@ -158,6 +158,7 @@ export function TabDragController({
       label: string,
       x: number,
       y: number,
+      activePointerId?: number,
     ) => {
       const zones = collectZones(sourceGroup);
       const canPopOut = Boolean(onPopOutRef.current);
@@ -177,7 +178,13 @@ export function TabDragController({
       const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
+      const isForeignPointer = (e: PointerEvent) =>
+        activePointerId !== undefined &&
+        typeof e.pointerId === 'number' &&
+        e.pointerId !== activePointerId;
+
       const onMove = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
         if (typeof e.buttons === 'number' && e.buttons === 0) {
           finish(false);
           return;
@@ -203,7 +210,7 @@ export function TabDragController({
         dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('visibilitychange', onHidden);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
@@ -229,6 +236,7 @@ export function TabDragController({
         );
       };
       const onUp = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
         lastScreen = { x: e.screenX, y: e.screenY };
         if (canPopOut) {
           outside = isPointerOutsideWindow(
@@ -240,6 +248,10 @@ export function TabDragController({
         }
         finish(true);
       };
+      const onPointerCancel = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish(false);
+      };
       const onCancel = () => finish(false);
       const onHidden = () => {
         if (document.visibilityState === 'hidden') finish(false);
@@ -249,7 +261,7 @@ export function TabDragController({
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('pointercancel', onPointerCancel);
       document.addEventListener('visibilitychange', onHidden);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
@@ -271,8 +283,16 @@ export function TabDragController({
       if (!tabId) return;
       const stripRect = strip.getBoundingClientRect();
       const label = pill.textContent?.trim() ?? '';
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
 
       const onMove = (me: PointerEvent) => {
+        if (
+          pointerId !== undefined &&
+          typeof me.pointerId === 'number' &&
+          me.pointerId !== pointerId
+        ) {
+          return;
+        }
         const outside =
           me.clientY < stripRect.top - LEAVE_STRIP_MARGIN_PX ||
           me.clientY > stripRect.bottom + LEAVE_STRIP_MARGIN_PX ||
@@ -280,7 +300,7 @@ export function TabDragController({
           me.clientX > stripRect.right + LEAVE_STRIP_MARGIN_PX;
         if (!outside) return;
         stop();
-        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY);
+        takeOver(tabId, sourceGroup as TabGroupId, label, me.clientX, me.clientY, pointerId);
       };
       const stop = () => {
         document.removeEventListener('pointermove', onMove);

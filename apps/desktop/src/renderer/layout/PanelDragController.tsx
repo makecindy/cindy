@@ -143,7 +143,12 @@ export function PanelDragController({
       if (node) node.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
 
-    const activateDrag = (sourceKind: string, startX: number, startY: number) => {
+    const activateDrag = (
+      sourceKind: string,
+      startX: number,
+      startY: number,
+      activePointerId?: number,
+    ) => {
       const targets: DropTarget[] = [];
       let sourceRootIndex = -1;
       try {
@@ -210,7 +215,13 @@ export function PanelDragController({
       const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
+      const isForeignPointer = (e: PointerEvent) =>
+        activePointerId !== undefined &&
+        typeof e.pointerId === 'number' &&
+        e.pointerId !== activePointerId;
+
       const onMove = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
         if (typeof e.buttons === 'number' && e.buttons === 0) {
           finish({ commit: false, suppressClick: false });
           return;
@@ -254,7 +265,7 @@ export function PanelDragController({
         dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('visibilitychange', onHidden);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
@@ -292,7 +303,14 @@ export function PanelDragController({
           );
         }
       };
-      const onUp = () => finish({ commit: true, suppressClick: true });
+      const onUp = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish({ commit: true, suppressClick: true });
+      };
+      const onPointerCancel = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish({ commit: false, suppressClick: false });
+      };
       const onCancel = () => finish({ commit: false, suppressClick: false });
       const onHidden = () => {
         if (document.visibilityState === 'hidden') finish({ commit: false, suppressClick: false });
@@ -302,7 +320,7 @@ export function PanelDragController({
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('pointercancel', onPointerCancel);
       document.addEventListener('visibilitychange', onHidden);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
@@ -324,6 +342,7 @@ export function PanelDragController({
 
       const startX = e.clientX;
       const startY = e.clientY;
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
       const onHandleSurface = !!target.closest('[data-panel-drag-handle]');
 
       if (onHandleSurface) {
@@ -333,7 +352,7 @@ export function PanelDragController({
           )
         )
           return;
-        activateDrag(sourceKind, startX, startY);
+        activateDrag(sourceKind, startX, startY, pointerId);
         return;
       }
 
@@ -341,7 +360,7 @@ export function PanelDragController({
       const timer = window.setTimeout(() => {
         longPressCancelRef.current = null;
         stop();
-        activateDrag(sourceKind, startX, startY);
+        activateDrag(sourceKind, startX, startY, pointerId);
       }, LONG_PRESS_MS);
       const onMove = (me: PointerEvent) => {
         if (

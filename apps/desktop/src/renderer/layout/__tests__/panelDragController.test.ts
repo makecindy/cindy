@@ -391,4 +391,25 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       vi.useRealTimers();
     }
   });
+
+  it('拖拽期间其他 pointerId 的悬停移动(buttons 0)不会误取消当前拖拽', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        pointerId: 7,
+        clientX: 500,
+        clientY: 18,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 1, clientX: 200, clientY: 100, buttons: 0 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      expect(getDragSurfaceOwnerCount()).toBe(1);
+      fireEvent.pointerMove(document, { pointerId: 7, clientX: 200, clientY: 100, buttons: 0 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
 });
