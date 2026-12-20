@@ -1584,6 +1584,8 @@ test('plugin schedule, task view and preview requests open once in the original 
   f.runtime.noteDocumentFocus('doc-side', 'sess-archived');
   f.runtime.noteDocumentFocus('doc-main', 'sess-active');
 
+  assert.deepEqual(await bridge.api.liveScreenView({ op: 'screens', deviceId: 'peer' }),
+    { ok: false, errorCode: 'PERMISSION_DENIED' });
   assert.deepEqual(await bridge.api.taskView({ peek: true }), { ok: true, sessionId: 'sess-active' });
   assert.equal(f.windowPushes.length, 0, 'peeking reads the original window focus without opening anything');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });

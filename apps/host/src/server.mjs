@@ -1087,8 +1087,12 @@ export function createHostServer(input) {
               const isCaptureTraffic = life?.windowBinding?.kind === 'capture-traffic';
               const deliver = isCaptureTraffic
                 ? () => false
-                : event => stream.current(owner) &&
-                    sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                : event => {
+                    if (!stream.current(owner)) return false;
+                    const sent = sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                    if (!sent && event.channel === 'ghosts:live-screen-view' && event.payload?.retire) response.destroy();
+                    return sent;
+                  };
               if (life?.windowBinding) {
                 deliver.retireWindow = life.retire;
                 if (isCaptureTraffic) {

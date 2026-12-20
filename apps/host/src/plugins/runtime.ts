@@ -601,6 +601,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       })
     : undefined;
   const disposeRuntimeHostServices = (id: string) => {
+    options.pluginWindowPrompts?.liveScreens?.invalidate(id);
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
@@ -1104,6 +1105,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   function isPluginBusy(id: string): boolean {
     return pluginPipe.isBusy(id)
+      || options.pluginWindowPrompts?.liveScreens?.busy(id) === true
       || cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
       || countRunningPluginEngineTurns(id) > 0
       || node.hasPendingRequestsFor(id)
