@@ -25256,6 +25256,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Função e rótulo",
         "customRole": "Personalizado",
         "roleName": "Nome da função personalizada",
         "customRoleRequired": "Digite um nome de função personalizado",

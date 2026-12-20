@@ -24835,6 +24835,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "ロールと識別子",
         "customRole": "カスタム",
         "roleName": "カスタムロール名",
         "customRoleRequired": "カスタムロール名を入力してください",

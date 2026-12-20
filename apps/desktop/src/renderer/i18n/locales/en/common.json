@@ -24976,6 +24976,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Role & label",
         "customRole": "Custom",
         "roleName": "Custom role name",
         "customRoleRequired": "Enter a custom role name",

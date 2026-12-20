@@ -24978,6 +24978,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Rolle und Bezeichnung",
         "customRole": "Benutzerdefiniert",
         "roleName": "Benutzerdefinierter Rollenname",
         "customRoleRequired": "Gib einen eigenen Rollennamen ein",
