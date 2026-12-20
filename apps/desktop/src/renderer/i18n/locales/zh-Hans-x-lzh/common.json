@@ -24578,6 +24578,7 @@
       "silentStopExhausted": "察得空答，自动续行已暂止。",
       "executionResultUnavailable": "未得行之结果，自动接续已止。可请助手察既有之结果。",
       "malformedToolMarkup": "模型所返工具之召，格式有误，本轮诸器未行。请复发此讯以重试",
+      "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
       "unexecutedToolMarkup": "模型以文字述工具之调用，未能核其执行结果，此轮未竟。",
       "outputLimit": "模型已达输出之限，此答或有不全。可发「继续」，或请分段作答。",
       "outputLimitReasoning": "思考已耗输出之大半，此答或有不全。可分事为数步，请先行其一。",
