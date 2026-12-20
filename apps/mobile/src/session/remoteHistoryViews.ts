@@ -5,6 +5,7 @@ import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, i
 import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
+import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
@@ -126,15 +127,31 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
-      page: (before) => entry.reader.readHistoryView(sessionId, before),
+      page: async (before) => {
+        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const pending = new AbortController();
+        const unsubscribe = entry.view.subscribe(() => {
+          if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
+        });
+        try {
+          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+        } finally {
+          unsubscribe();
+        }
+      },
       details: (ref, after) => entry.reader.readWorkDetails(sessionId, ref, after),
       expanded: (refs) => entry.reader.setHistoryExpanded(sessionId, refs),
-      diagnostic: (event) => mobileDebugLog(
-        event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
-        'recovery',
-        'history view changed',
-        { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
-      ),
+      diagnostic: (event) => {
+        const trace = sessionOpenFor(deviceId, sessionId);
+        if (event.source === 'cache') trace?.cached();
+        if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
+        mobileDebugLog(
+          event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
+          'recovery',
+          'history view changed',
+          { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
+        );
+      },
       expansionLoop: (event) => mobileDebugLog('warn', 'recovery', 'history expansion loop stopped', {
         hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event,
       }),
@@ -154,6 +171,7 @@ export function mountRemoteHistoryView(
   const authority = historyDiskAuthority(entry.deviceId, entry.sessionId);
   let writeAuthority = authority;
   let pendingSnapshot = entry.view.getSnapshot();
+  if (pendingSnapshot.ready) sessionOpenFor(entry.deviceId, entry.sessionId)?.cached();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
   let dirtySince: number | null = null;

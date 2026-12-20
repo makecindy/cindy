@@ -483,6 +483,28 @@ async function requestMove(
   return workspaceMoveStatus(ownerRoot, botId);
 }
 
+export async function assertWorkspaceMovesIdle(ownerRoot: string): Promise<void> {
+  ownerRoot = workspaceOwnerRoot(ownerRoot);
+  const directory = path.join(ownerRoot, 'workspace-migrations');
+  const names = await withJournal(ownerRoot, false, d => fs.readdir(d.path)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const receipt = await readJournal(ownerRoot, path.join(directory, name));
+    if (!receipt || (receipt.phase !== 'cancelled' && receipt.phase !== 'failed' &&
+      (receipt.phase !== 'completed' || receipt.backupRemaining))) throw new Error('MIGRATION_BUSY');
+  }
+}
+
+export async function withIdleWorkspaceMoves<T>(ownerRoot: string, run: () => Promise<T>): Promise<T> {
+  return locked(ownerRoot, async () => {
+    await assertWorkspaceMovesIdle(ownerRoot);
+    return run();
+  });
+}
+
 export async function withWorkspaceMaintenanceLaunch<T>(
   ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
 ): Promise<T> {

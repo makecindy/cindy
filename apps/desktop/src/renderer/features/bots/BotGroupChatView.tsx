@@ -150,6 +150,7 @@ import {
   botGroupMemberNames,
   botGroupPlanFollowUp,
   collapseBotGroupMemberJoined,
+  collectBotGroupSharedReplies,
   continuableRoundEndId,
   findFirstUnreadBotGroupMessageId,
   hasUnreadBotGroupMessages,
@@ -174,6 +175,7 @@ import {
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
   noteBotGroupTimeline, projectBotGroupOutbox, useBotGroupOutbox,
 } from './botGroupOutbox';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 type GroupViewState =
   | { kind: 'loading' }
@@ -1001,16 +1003,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     );
     return groupOwnBotGroupMessageFailures(realMessages, combined, members, selfActorId);
   }, [state, tailMessages, page.executionFailures, realMessages, members, selfActorId]);
-  const sharedReplies = useMemo(() => {
-    const shares = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of realMessages) {
-      const share = message.threadShare;
-      if (share?.status !== 'available') continue;
-      const bySelf = message.authorKind === 'user' && message.isSelf !== false;
-      if (!shares.has(share.messageId) || bySelf) shares.set(share.messageId, { messageId: message.id, bySelf });
-    }
-    return shares;
-  }, [realMessages]);
+  const sharedReplies = useMemo(() => collectBotGroupSharedReplies(realMessages), [realMessages]);
   const outboxGroupId = group?.id ?? groupId;
   const outbox = useBotGroupOutbox(outboxGroupId);
   useLayoutEffect(() => {
@@ -1295,7 +1288,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const openThreadList = useCallback((filter?: BotGroupThreadFilter) => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId) {
-      void openGroupThreadListTab({ groupId: nativeGroupId, filter });
+      void settleUserSidebarOpen(openGroupThreadListTab({ groupId: nativeGroupId, filter }));
       return;
     }
     if (threadCloseAnimationRef.current) {
@@ -1315,7 +1308,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const toggleThreadList = useCallback(() => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId && rightSidebarHost) {
-      void toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed());
+      void settleUserSidebarOpen(toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed()));
       return;
     }
     if (threadListOpen && !threadRootIdRef.current) closeThread();
@@ -1411,13 +1404,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         members: currentGroup.members,
         t,
       });
-      void openGroupThreadTab({
+      void settleUserSidebarOpen(openGroupThreadTab({
         groupId: currentGroup.id,
         rootId: messageId,
         focusMessageId,
         ...(personalMention ? { focusPersonalMention: true } : {}),
         title,
-      });
+      }));
       return;
     }
     threadOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1466,7 +1459,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
         {(headerGroup.supportsPersonalMentionHistory || mentionHistory) && !direct && (
-          <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} mentions={mentionHistory?.unreadMentions} open={mentionListOpen} onOpenChange={setMentionListOpen} onOpen={pauseMentionReading} onLocate={locateMention} saving={mentionHistory?.saving} retryRead={mentionHistory?.retryRead} />
+          <GroupMentionHistoryButton
+            key={`mentions-${headerGroup.id}`}
+            mentions={mentionHistory?.unreadMentions}
+            open={mentionListOpen}
+            onOpenChange={setMentionListOpen}
+            onOpen={pauseMentionReading}
+            onLocate={locateMention}
+            onMarkAllRead={mentionHistory?.markMentionsRead}
+            saving={mentionHistory?.saving}
+            retryRead={mentionHistory?.retryRead}
+          />
         )}
         {headerGroup.serverBacked && !direct && (
           <ChromeIconButton
@@ -2010,12 +2013,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const deviceName = runsOn && !runsOn.here ? remoteDevices.find(device => device.deviceId === runsOn.deviceId)?.deviceName ?? '' : '';
         const target = (speaker.executionId ? workTargets.get(speaker.executionId) : undefined)
           ?? (runsOn && !runsOn.here && runsOn.sessionId ? { sessionId: runsOn.sessionId, deviceId: runsOn.deviceId, deviceName, botId: speaker.botId } : undefined);
-        const name = member ? botGroupMemberDisplayName(member) : '';
-        const displayName = speaker.requesterName ? t('bots.groupChat.assistant.actingFor', { name, person: speaker.requesterName }) : name;
+        const displayName = member ? botGroupMemberDisplayName(member) : '';
         return member ? [{ ...speaker, isSelfRequested: speaker.isSelfRequested ?? (!group.serverBacked && !speaker.executionId), member, displayName, sessionId: speaker.sessionId || target?.sessionId || null, target,
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
-    : []), [group, memberById, workTargets, remoteDevices, t]);
+    : []), [group, memberById, workTargets, remoteDevices]);
   const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
@@ -2361,6 +2363,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   stepNumber={stepNumbers.get(message.id)}
                   members={members}
                   mentionLabels={mentionLabels}
+                  selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
                   sharing={sharing}

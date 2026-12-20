@@ -18,11 +18,21 @@ import {
 import { onProviderGroupChanged } from '../provider-group/store.js';
 import { onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
-import { isProviderShareMemberBudget } from '../../shared/providerShareBudget.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
-import { readMemberBudgetStatus, supportsMemberBudget } from './providerShareBudgetRuntime.js';
-import { isRemoteAgentLimitsPatch } from '../../shared/remoteAgentLimits.js';
-import { supportsSubscriptionFastPolicy, unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
+import {
+  executeMemberTokenLimitCommand,
+  parseMemberTokenLimitCommand,
+  readOwnedMemberTokenLimitStatus,
+} from './providerShareMemberTokenLimitCore.js';
+import { executeProviderShareRunLimitsCommand, parseProviderShareRunLimitsCommand } from './providerShareRunLimitsCore.js';
+import {
+  executeProviderShareModelAccessCommand, parseProviderShareModelAccessCommand, type ProviderShareModelAccessPorts,
+} from './providerShareModelAccessCore.js';
+import {
+  readMemberBudgetStatus,
+  readMemberTokenLimitStatus,
+} from './providerShareBudgetRuntime.js';
+import { supportsSubscriptionFastPolicy, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
 import { invalidateSharedProviderCatalogCache, notifyProviderShareCatalogChanged } from './dispatch.desktop.js';
@@ -31,10 +41,8 @@ import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../remote-age
 import { remoteAgentLimitUsage, revalidateRemoteModelAccess } from './dispatch.desktop.js';
 import { app, BrowserWindow, ipcMain, Notification } from 'electron';
 import { showLocalDesktopNotification } from '../localDesktopNotification.js';
-import { PROVIDER_MEDIA_FIELDS } from '@cindy/model-providers';
 
 import {
-  PROVIDER_SHARE_LINK_TTL_MS,
   PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   MAX_FRAME_BYTES,
@@ -64,7 +72,10 @@ import {
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
 import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
@@ -72,7 +83,6 @@ import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-st
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
-import { isRemoteModelSelection, type RemoteModelAccessView } from '../../shared/remoteModelAccess.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
 import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -85,6 +95,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
+import { catalogModelReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import {
   getReferenceModelPricing,
   readModelPriceOverridesSnapshot,
@@ -150,6 +161,7 @@ import {
 } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import {
+  applyLocalLinkRevocation,
   applyLocalMemberChange,
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
@@ -705,17 +717,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: value.action, providerId: value.providerId, allowFast: value.allowFast };
     }
     case 'get-model-access':
-    case 'set-model-access': {
-      if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
-      const memberId = value.memberId === undefined ? undefined : text(value.memberId, 'memberId', 128);
-      const scope = { providerId: value.providerId, ...(memberId !== undefined ? { memberId } : {}) };
-      if (value.action === 'get-model-access') return { action: value.action, ...scope };
-      if (!isRemoteModelSelection(value.models)) throwIpcError('INVALID_PARAMS', 'Invalid remote model selection');
-      if (value.memberBudget !== undefined && (!memberId || (value.memberBudget !== null && !isProviderShareMemberBudget(value.memberBudget))))
-        throwIpcError('INVALID_PARAMS', 'Invalid member budget');
-      return { action: value.action, ...scope, models: value.models === null ? null : [...value.models],
-        ...(value.memberBudget !== undefined ? { memberBudget: value.memberBudget as import('../../shared/providerShareBudget.js').ProviderShareMemberBudget | null } : {}) };
-    }
+    case 'set-model-access':
+      return parseProviderShareModelAccessCommand(value);
+    case 'get-member-token-limit':
+    case 'set-member-token-limit':
+      return parseMemberTokenLimitCommand(value);
     case 'quota-account':
       if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
       return { action: value.action, providerId: value.providerId };
@@ -724,11 +730,10 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
     case 'get-run-limits':
     case 'reset-run-limits':
+    case 'set-run-limits':
+      return parseProviderShareRunLimitsCommand(value);
     case 'shared-provider-ids':
       return { action: value.action };
-    case 'set-run-limits':
-      if (!isRemoteAgentLimitsPatch(value.limits)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
-      return { action: value.action, limits: { ...value.limits } };
     case 'owned':
       if (value.includeUsage !== undefined && typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid owned usage scope');
       return { action: 'owned', range: usageRange(value.range),
@@ -739,6 +744,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'usage-history', providerId: text(value.providerId, 'providerId') };
     case 'create-link':
       return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
+    case 'revoke-link': {
+      const linkId = text(value.linkId, 'linkId', 64);
+      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
+      return { action: 'revoke-link', linkId };
+    }
     case 'approve':
     case 'reject':
       return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
@@ -811,6 +821,7 @@ function createUsageEstimator() {
   let overrides: ModelPriceOverridesSnapshot | undefined;
   const referencePricing = new Map<string, ReturnType<typeof getReferenceModelPricing>>();
   let catalogProviders: ReturnType<typeof getActiveCatalog>['providers'] | undefined;
+  let modelRegistry: ReturnType<typeof getActiveCatalog>['modelRegistry'] | undefined;
   const getCatalogProvider = (providerId: string | null) => {
     if (!providerId) return undefined;
     catalogProviders ??= getActiveCatalog().providers;
@@ -868,11 +879,19 @@ function createUsageEstimator() {
       if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
       return sdkMoney;
     }
+    const isNativePluginEngineRow =
+      row.kind === 'acp'
+      && pluginEngineKeyFromProviderId(row.providerId) !== null
+      && pluginEngineHostProviderIdFromProviderId(row.providerId) === null;
     try {
       const pricing = row.providerId === 'xd'
         ? await (gatewayPricing ??= getGatewayModelPricing())
         : referenceCatalog(row.day);
-      const price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      let price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      if (!price && isNativePluginEngineRow && row.providerId) {
+        modelRegistry ??= getActiveCatalog().modelRegistry;
+        price = catalogModelReferencePriceQuote(row.providerId, model, modelRegistry, { at: row.day });
+      }
       if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {
         const money = perTurnAverageMoney(row, price);
         if (money) return money;
@@ -911,11 +930,17 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
       providerLabel: share.providerLabel,
       createdAt: share.createdAt,
       requests: share.requests,
+      ...(share.links !== undefined ? { links: share.links } : {}),
       members: await Promise.all(share.members.map(async (member): Promise<ProviderShareMemberView> => {
         const record = usage.find((item) => item.shareId === share.shareId && item.memberId === member.memberId);
+        const tokenLimit = readOwnedMemberTokenLimitStatus(share.providerId, member.memberId, {
+          readLimit: (providerId, memberId) => remoteModelAccess.read(providerId, memberId).memberTokenLimit,
+          readStatus: readMemberTokenLimitStatus,
+        });
         return {
           ...member,
           note: notes[member.memberId] ?? null,
+          ...(tokenLimit ? { tokenLimit } : {}),
           lastUsedAt: record?.lastUsedAt ?? null,
           runningTasks: runningTasks.get(`${share.shareId}\u0000${member.memberId}`) ?? 0,
           reshares: reshares
@@ -1159,9 +1184,8 @@ async function createLink(
   }
   markProviderShareHostActive();
   void refreshProviderShareHost('link');
-  const expiresAt = new Date(Date.now() + PROVIDER_SHARE_LINK_TTL_MS - LINK_TTL_SAFETY_MS).toISOString();
   const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
 }
 
 function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
@@ -1209,6 +1233,73 @@ const providerShareManagementPorts: ProviderShareManagementPorts = {
   ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
 };
 
+const memberTokenLimitPorts = {
+  requireRunning,
+  captureOwner: captureProviderManagementScope,
+  refreshHost: () => refreshProviderShareHost('management'),
+  preloadUsage: () => getProviderShareUsageStore()?.preload?.() ?? Promise.resolve(),
+  captureMemberWrite: captureProviderShareMemberWrite,
+  memberExists: (providerId: string, memberId: string) => getProviderShareHostSnapshot().some(share =>
+    share.providerId === providerId && share.members.some(member => member.memberId === memberId)),
+  providerName: async (providerId: string) => {
+    const fallback = getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel;
+    if (pluginEngineKeyFromProviderId(providerId)) {
+      return listPluginEngineViews().find(entry => entry.providerId === providerId)?.name ?? fallback;
+    }
+    const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
+    return providers.find(entry => entry.id === providerId)?.name ?? fallback;
+  },
+  readLimit: (providerId: string, memberId: string) => remoteModelAccess.read(providerId, memberId).memberTokenLimit,
+  setLimit: (
+    providerId: string,
+    memberId: string,
+    tokenLimit: import('../../shared/providerShareBudget.js').ProviderShareMemberTokenLimit | null,
+    assertScope: () => void,
+    assertOwner: () => void,
+  ) => remoteModelAccess.setTokenLimit(providerId, memberId, tokenLimit, assertScope, assertOwner),
+  readStatus: readMemberTokenLimitStatus,
+  afterLimitSaved: async (providerId: string, assertOwner: () => void) => {
+    await revalidateRemoteModelAccess();
+    assertOwner();
+    emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
+    if (pluginEngineKeyFromProviderId(providerId)) {
+      notifyProviderShareCatalogChanged(providerId);
+      return;
+    }
+    emit(MAKER_PUSH.PROVIDER_CHANGED, {});
+    tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  },
+};
+
+const modelAccessPorts: ProviderShareModelAccessPorts = {
+  captureOwner: () => captureProviderManagementScope(),
+  member: {
+    requireRunning,
+    refreshHost: () => refreshProviderShareHost('management'),
+    memberExists: (providerId, memberId) => getProviderShareHostSnapshot().some(share =>
+      share.providerId === providerId && share.members.some(member => member.memberId === memberId)),
+    captureMemberWrite: captureProviderShareMemberWrite,
+    budgetStatus: (providerId, memberId) => readMemberBudgetStatus(providerId, memberId, true),
+  },
+  pluginEngine: providerId => listPluginEngineViews().find(entry => entry.providerId === providerId),
+  shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
+  listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
+  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
+    remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+  async afterSaved({ providerId, pluginEngine }, assertOwner) {
+    await revalidateRemoteModelAccess();
+    assertOwner();
+    emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
+    if (pluginEngine) {
+      notifyProviderShareCatalogChanged(providerId);
+      return;
+    }
+    emit(MAKER_PUSH.PROVIDER_CHANGED, {});
+    tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  },
+};
+
 async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
   await admitProviderShareCommand(command.action, membershipFresh, assertCurrent, requireRunning,
     captureProviderManagementScope, () => refreshProviderShareHost('management'), requireCompleteProviderShareSnapshot);
@@ -1241,91 +1332,11 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       return { supported, allowFast: supported ? providerFastPolicy.allows(command.providerId) : true };
     }
     case 'get-model-access':
-    case 'set-model-access': {
-      const assertOwner = captureProviderManagementScope();
-      let assertMember: () => void = () => undefined;
-      const assertScope = () => { assertCurrent(); assertOwner(); assertMember(); };
-      if (command.memberId) {
-        requireRunning();
-        await refreshProviderShareHost('management');
-        assertScope();
-        if (command.action === 'set-model-access') assertMember = captureProviderShareMemberWrite(command.memberId, command.providerId);
-        const found = getProviderShareHostSnapshot().some((share) => share.providerId === command.providerId
-          && share.members.some((member) => member.memberId === command.memberId));
-        if (!found) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
-      }
-      if (pluginEngineKeyFromProviderId(command.providerId)) {
-        const engine = listPluginEngineViews().find((entry) => entry.providerId === command.providerId);
-        const fallbackLabel = getProviderShareHostSnapshot().find((share) => share.providerId === command.providerId)?.providerLabel;
-        if (!engine && !fallbackLabel) throwIpcError('NOT_FOUND', 'This provider is no longer available');
-        if (command.action === 'set-model-access') {
-          if (command.memberBudget?.rules.length) {
-            throwIpcError('PRECONDITION_FAILED', 'Member model limits are not available for plugin engines');
-          }
-          await remoteModelAccess.set(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
-          assertOwner();
-          await revalidateRemoteModelAccess();
-          assertOwner();
-          emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-          notifyProviderShareCatalogChanged(command.providerId);
-        }
-        const availableModels = (engine?.models ?? []).map((model) => ({
-          id: model.id,
-          name: model.displayName || model.id,
-        }));
-        const recommendationModelIds = availableModels.map((model) => model.id);
-        assertScope();
-        return {
-          version: 1,
-          ...remoteModelAccess.read(command.providerId, command.memberId),
-          providerName: engine?.name ?? fallbackLabel ?? command.providerId,
-          budgetSupported: false,
-          budgetAvailable: false,
-          budgetModelIds: [],
-          recommendationModelIds,
-          availableModels,
-        } satisfies RemoteModelAccessView;
-      }
-      const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
-      assertScope();
-      const provider = providers.find((entry) => entry.id === command.providerId);
-      if (!provider) throwIpcError('NOT_FOUND', 'This provider is no longer available');
-      const budgetAvailable = supportsMemberBudget(provider);
-      const recommendationModelIds = [...new Set(Object.values(provider.models).flatMap(models => (models ?? []).filter(model => !model.disabled).map(model => model.id)))];
-      const budgetModelIds = recommendationModelIds.filter(id => id === unifiedModelKeyId(id)
-        || !recommendationModelIds.includes(unifiedModelKeyId(id)));
-      if (command.action === 'set-model-access') {
-        if (command.memberId === undefined && provider.subscriptionPoolAlias)
-          throwIpcError('PRECONDITION_FAILED', 'This provider follows its account pool; change the range there');
-        if (command.memberBudget?.rules.length && !budgetAvailable) throwIpcError('PRECONDITION_FAILED', 'Member model limits are not available for this provider group');
-        if (command.memberBudget) {
-          const previous = remoteModelAccess.read(command.providerId, command.memberId).memberBudget;
-          const retained = new Set(previous?.rules.flatMap(rule => rule.models) ?? []);
-          if (command.memberBudget.rules.some(rule => rule.models.some(model => !budgetModelIds.includes(model) && !retained.has(model))))
-            throwIpcError('INVALID_PARAMS', 'This model does not support percentage budgets');
-          const recommended = command.memberBudget.recommendedModel;
-          if (recommended && !recommendationModelIds.includes(recommended) && recommended !== previous?.recommendedModel)
-            throwIpcError('INVALID_PARAMS', 'The recommended model is unavailable');
-        }
-        await remoteModelAccess.set(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
-        assertOwner();
-        await revalidateRemoteModelAccess();
-        assertOwner();
-        emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-        emit(MAKER_PUSH.PROVIDER_CHANGED, {});
-        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
-      }
-      const availableModels = new Map<string, { id: string; name: string }>();
-      for (const entries of [...Object.values(provider.models), ...PROVIDER_MEDIA_FIELDS.map(field => provider[field])]) for (const model of entries ?? []) {
-        if (!model.disabled) availableModels.set(model.id, { id: model.id, name: model.name || model.id });
-      }
-      assertScope();
-      return { version: 1, ...remoteModelAccess.read(command.providerId, command.memberId),
-        providerName: provider.name,
-        budgetSupported: true, budgetAvailable, budgetModelIds, recommendationModelIds,
-        ...(command.memberId ? { budgetStatus: readMemberBudgetStatus(command.providerId, command.memberId, true) ?? undefined } : {}),
-        availableModels: [...availableModels.values()] } satisfies RemoteModelAccessView;
-    }
+    case 'set-model-access':
+      return executeProviderShareModelAccessCommand(command, modelAccessPorts, assertCurrent);
+    case 'get-member-token-limit':
+    case 'set-member-token-limit':
+      return executeMemberTokenLimitCommand(command, assertCurrent, memberTokenLimitPorts);
     case 'get-visibility':
     case 'set-visibility':
     case 'get-credential-consent': {
@@ -1369,13 +1380,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'get-run-limits':
     case 'set-run-limits':
-    case 'reset-run-limits': {
-      if (command.action !== 'get-run-limits') {
-        await saveRemoteAgentLimits(command.action === 'reset-run-limits' ? null : command.limits);
-        assertCurrent();
-      }
-      return { ...readRemoteAgentLimitsState(), usage: remoteAgentLimitUsage() };
-    }
+    case 'reset-run-limits':
+      return executeProviderShareRunLimitsCommand(command, {
+        read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
+      }, assertCurrent);
     case 'shared-provider-ids':
       return {
         ready: running,
@@ -1397,6 +1405,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       rememberIssuedClipboardText(created.link, created.expiresAt);
       return created;
     }
+    case 'revoke-link':
+      requireRunning();
+      await providerShareApi.revokeLink(command.linkId);
+      assertCurrent();
+      applyLocalLinkRevocation(command.linkId);
+      void refreshProviderShareHost('revoke-link');
+      return { ok: true };
     case 'approve':
     case 'reject':
       requireRunning();
@@ -1503,7 +1518,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     rememberIssuedClipboardText(created.link, created.expiresAt);
     return created;
   }
-  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
+  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member' || command.action === 'revoke-link';
   const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
@@ -1512,8 +1527,6 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   }
   return result;
 }
-
-const LINK_TTL_SAFETY_MS = 5_000;
 
 function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
   if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');
@@ -1531,7 +1544,7 @@ function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) 
   return assertCurrent;
 }
 
-export function registerProviderShareIpc(): void {
+export function registerProviderShareIpc(options: { hostClientMode?: boolean } = {}): void {
   ipcMain.handle(PROVIDER_SHARE_IPC.READ_NOTES, async (event, owner: unknown) => {
     const assertCurrent = receivedNoteCaller(event, owner);
     const notes = await providerShareReceivedNotes.readStrict();
@@ -1560,6 +1573,10 @@ export function registerProviderShareIpc(): void {
     budget: async (providerId, memberId) => {
       return readMemberBudgetStatus(providerId, memberId);
     },
+    tokenLimit: async (providerId, memberId) => {
+      await getProviderShareUsageStore()?.preload?.();
+      return readMemberTokenLimitStatus(providerId, memberId);
+    },
   });
   setProviderShareAccess({
     remoteModels: (providerId) => {
@@ -1584,7 +1601,7 @@ export function registerProviderShareIpc(): void {
     hasShares: () => getProviderShareHostSnapshot().length > 0,
     denial: providerShareGuestDenial,
   });
-  ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
+  if (!options.hostClientMode) ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Not available to shared tasks');
     if (!context) assertTrustedAppRendererEvent(event);

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createLocalImSource } from '../../../shared/imMessageSource';
+import { capToolResultTextForPersist, TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../../shared/toolResultPersistCap';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -170,6 +171,63 @@ describe('mixed-source companion replay budget', () => {
     expect(tight).not.toContain(current);
     expect(tight).toMatch(/omitted/i);
   });
+
+  it('keeps the latest confirmed IM decision and report ahead of an older attachment', () => {
+    const words = '甲'.repeat(500) + cancel + '乙'.repeat(500);
+    const reports = Array.from({ length: 6 }, (_, index) =>
+      report('Report ' + index + ': ' + 'a'.repeat(1600), session('s-' + index, 'Worker ' + index)));
+    const timeline = [
+      msg('user', { text: '', images: [{ originalName: 'old.png', url: 'cindy-media://blobs/old.png' }] }),
+      {
+        ...msg('user', words),
+        agentMeta: {
+          imSource: createLocalImSource('slack', words, { groupContext: 'group'.repeat(900) }, { sender: { isOwner: true } }),
+          delivery: 'turn', autoReviewUserText: words,
+        },
+      },
+      ...reports,
+    ].map((row, createdAt) => ({ ...row, createdAt }));
+    const { handoff } = buildHandoff(timeline, { ...options, sqlTruncated: true, targetContextWindow: 8000 });
+    expect(handoff).toContain('[User · 来自 Slack]\n' + words);
+    expect(handoff).toContain(cancel);
+    expect(handoff.indexOf('session_id: s-5) 发送]\nReport 5:')).toBeGreaterThan(handoff.indexOf(words));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
+
+  it.each([
+    { role: 'ask_user', verified: true },
+    { role: 'plan_review', verified: true },
+    { role: 'ask_user', verified: false },
+    { role: 'plan_review', verified: false },
+  ])('prioritizes an older attachment according to the latest $role decision (verified=$verified)', ({ role, verified }) => {
+    const words = '甲'.repeat(500) + cancel + '乙'.repeat(500);
+    const receipt = { text: words, acceptedAt: 2 };
+    const card = role === 'ask_user'
+      ? {
+        ...msg(role, { status: 'answered', requestId: 'q1', questions: [{ question: 'Next?' }],
+          answers: { 'Next?': words }, answeredBy: { kind: verified ? 'owner' : 'shared_member' } }),
+        agentMeta: { autoReviewUserText: receipt },
+      }
+      : {
+        ...msg(role, { status: 'revised', feedback: words }),
+        agentMeta: { autoReviewUserText: verified ? { ...receipt, planCancellationSource: 'user' } : receipt },
+      };
+    const reports = Array.from({ length: 6 }, (_, index) =>
+      report('Report ' + index + ': ' + 'a'.repeat(1600), session('s-' + index, 'Worker ' + index)));
+    const timeline = [
+      msg('user', { text: '', images: [{ originalName: 'old.png', url: 'cindy-media://blobs/old.png' }] }),
+      card,
+      ...reports,
+    ].map((row, createdAt) => ({ ...row, createdAt }));
+    const { handoff } = buildHandoff(timeline, { ...options, sqlTruncated: true, targetContextWindow: 8000 });
+    const protectedInput = verified ? words : 'cindy-media://blobs/old.png';
+    expect(handoff).toContain(protectedInput);
+    if (verified) expect(handoff).toContain(cancel);
+    expect(handoff.indexOf('session_id: s-5) 发送]\nReport 5:')).toBeGreaterThan(handoff.indexOf(protectedInput));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
 
   it('keeps only the verified words from a legacy relay under pressure', async () => {
     const { captureAgentRequest } = await import('../forwardedRequest');
@@ -1120,6 +1178,254 @@ describe('buildHandoffText', () => {
     expect(text.length).toBeLessThanOrEqual(16000);
   });
 
+  it('omits inline ACP audio bytes only from native recovery text and keeps the tool receipt', () => {
+    const audio = { type: 'audio', mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF', transcript: 'spoken receipt' };
+    const fullText = JSON.stringify({ content: [audio, { type: 'text', text: 'receipt 42' }, { type: 'audio', data: 'catalog entry' }] }, null, 2);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText })];
+    const original = JSON.stringify(messages);
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(audio.data);
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('catalog entry');
+    expect(text).toContain('receipt 42');
+    expect(JSON.stringify(messages)).toBe(original);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audio.data);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
+  });
+
+  it('omits ACP audio bytes from truncated tool results in native recovery text', () => {
+    const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(13_000);
+    const stored = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+      ],
+    }));
+    expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: stored })];
+    const text = buildHandoffText(messages, { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' });
+    expect(text).not.toContain('UklGRgAAAABXQVZF');
+    expect(text).not.toContain(audioData.slice(0, 64));
+    expect(text).toContain('[audio omitted]');
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('receipt 42');
+  });
+
+  it('omits audio bytes when persistence cuts an audio block inside data before its mimeType', () => {
+    const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(13_000);
+    const stored = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', transcript: 'spoken receipt', data: audioData, mimeType: 'audio/wav' },
+      ],
+    }));
+    expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    expect(stored).not.toContain('mimeType');
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: stored })];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain('UklGRgAAAABXQVZF');
+    expect(text).not.toContain(audioData.slice(0, 64));
+    expect(text).toContain('[audio omitted]');
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('receipt 42');
+    expect(text).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+    expect((messages[1]!.content as { fullText: string }).fullText).toBe(stored);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain('UklGRgAAAABXQVZF');
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain('UklGRgAAAABXQVZF');
+
+    const prettyStored = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 7' },
+        { type: 'audio', data: 'UklGRgAAAABXQVZF' + 'EFGH'.repeat(3000), mimeType: 'audio/wav' },
+      ],
+    }, null, 2));
+    const prettyText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: prettyStored })], recovery);
+    expect(prettyText).not.toContain('UklGRgAAAABXQVZF');
+    expect(prettyText).not.toContain('EFGHEFGHEFGH');
+    expect(prettyText).toContain('[audio omitted]');
+    expect(prettyText).toContain('receipt 7');
+    expect(prettyText).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+  });
+
+  it('omits audio data cut before mimeType in nested containers of a capped ACP result', () => {
+    const audioData = 'QkJBQUFB' + 'B'.repeat(13_000);
+    const stored = capToolResultTextForPersist(JSON.stringify({
+      output: {
+        items: [
+          { type: 'text', text: 'receipt 42' },
+          { type: 'audio', data: 'catalog entry' },
+          'note',
+          { annotations: [{ note: 'ok' }], type: 'audio', transcript: 'spoken receipt', data: audioData, mimeType: 'audio/ogg' },
+        ],
+      },
+    }));
+    expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    expect(stored).not.toContain('mimeType');
+    const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })],
+      { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' });
+    expect(text).not.toContain('QkJBQUFB');
+    expect(text).not.toContain(audioData.slice(0, 64));
+    expect(text).toContain('[audio omitted]');
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('receipt 42');
+    expect(text).toContain('note');
+    expect(text).toContain('catalog entry');
+    expect(text).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+  });
+
+  it('keeps data when truncation is not inside an audio block data field', () => {
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const nonAudio = capToolResultTextForPersist(JSON.stringify({
+      content: [{ type: 'text', text: 'receipt 42' }, { type: 'report', data: 'C'.repeat(9_000) }],
+    }));
+    const laterField = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', data: 'ZGF0YQ==', transcript: 'spoken receipt', note: 'D'.repeat(9_000) },
+      ],
+    }));
+    const nestedData = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'report', meta: { data: 'E'.repeat(9_000) }, transcript: 'spoken receipt' },
+      ],
+    }));
+    for (const [stored, kept] of [[nonAudio, 'CCCC'], [laterField, 'ZGF0YQ=='], [nestedData, 'EEEE']] as const) {
+      expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })], recovery);
+      expect(text).not.toContain('[audio omitted]');
+      expect(text).toContain(kept);
+    }
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: laterField })], recovery))
+      .toContain('spoken receipt');
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: nonAudio })], recovery))
+      .toContain('receipt 42');
+  });
+
+  it('projects only audio data in persisted ACP recovery prefixes, including escaped and reordered fields', () => {
+    const bytes = 'UklGRgAAAABXQVZF';
+    const receipt = { type: 'text', text: 'receipt 42 } { "data": "literal"' };
+    const audio = { data: bytes, transcript: 'first } {', meta: { data: 'keep nested' }, mimeType: 'audio/wav', type: 'audio' };
+    const second = { type: 'audio', mimeType: 'audio/ogg', transcript: 'spoken receipt', data: bytes.repeat(800) };
+    const fullText = capToolResultTextForPersist(JSON.stringify({ content: [receipt, audio, second] }, null, 2)
+      .replace('"audio/wav"', '"audio\\/wav"').replace('"type": "audio"', '"ty\\u0070e": "audio"'));
+    const messages = [msg('user', 'Continue'), msg('tool_result', fullText)];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(bytes);
+    expect(text.match(/\[audio omitted\]/g)).toHaveLength(2);
+    for (const kept of ['receipt 42', 'literal', 'first } {', 'keep nested', 'spoken receipt', TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim()]) {
+      expect(text).toContain(kept);
+    }
+    expect(messages[1]!.content).toBe(fullText);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(bytes);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'pi' })).toContain(bytes);
+  });
+
+  it('keeps unrelated data and quoted audio examples even in capped ACP results', () => {
+    const example = '{"type":"audio","mimeType":"audio/wav","data":"example"}';
+    const other = [{ type: 'audio', data: 'catalog entry' }, { type: 'text', mimeType: 'audio/wav', data: 'document' }];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const quoted = JSON.stringify([example, ...other, { type: 'image', data: 'unchanged' }]).slice(0, -1);
+    const prose = `Example: ${example}`;
+    const incomplete = `{"content":[${example},`;
+    for (const [raw, fullText] of [
+      [prose, capToolResultTextForPersist(prose + 'x'.repeat(9000))],
+      [quoted, capToolResultTextForPersist(quoted + ',"' + 'x'.repeat(9000) + '"]')],
+      [incomplete, incomplete + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX],
+    ] as const) {
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText })], recovery);
+      expect(text).toContain(raw);
+      expect(text).not.toContain('[audio omitted]');
+    }
+  });
+
+  it('omits complete audio blocks even when persistence cuts a later field or escape', () => {
+    const audio = { type: 'audio', data: 'UklGRgAAAABXQVZF', mimeType: 'audio/wav', transcript: 'spoken receipt' };
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const cut = TOOL_RESULT_PERSIST_CONTENT_LIMIT - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const tail = ',"other":[true,null,-1.5e+2,{"value":"a\\u0022b\\"c"}]';
+    for (let i = 0; i <= tail.length; i++) {
+      const prefix = '{"content":[' + JSON.stringify(audio) + ']';
+      const raw = prefix.padEnd(cut - i) + tail + ',"padding":"' + 'x'.repeat(100) + '"}';
+      const capped = capToolResultTextForPersist(raw);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', capped)], recovery);
+      expect(text, tail.slice(0, i)).toContain('[audio omitted]');
+      expect(text).toContain('spoken receipt');
+      expect(text).not.toContain(audio.data);
+    }
+  });
+
+  it('omits audio data when persistence cuts after data closes before mimeType is fully read', () => {
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const cut = TOOL_RESULT_PERSIST_CONTENT_LIMIT - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const fixture = (dataExtra: number) => {
+      const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(7954 + dataExtra);
+      return {
+        audioData,
+        raw: JSON.stringify({
+          content: [
+            { type: 'text', text: 'receipt 42' },
+            { type: 'audio', transcript: 'spoken receipt', data: audioData, mimeType: 'audio/wav' },
+            { type: 'text', text: 'after '.repeat(20).trim() },
+          ],
+        }, null, 2),
+      };
+    };
+    const base = fixture(0);
+    expect(base.raw.length).toBeGreaterThan(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
+    expect(base.raw.slice(0, cut).endsWith('"data": "' + base.audioData + '",\n      "mimeType')).toBe(true);
+    expect(base.raw.slice(cut).startsWith('": "audio/wa')).toBe(true);
+    const baseStored = capToolResultTextForPersist(base.raw);
+    expect(baseStored).toBe(base.raw.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    const baseText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })], recovery);
+    expect(baseText).not.toContain('UklGRgAAAABXQVZF');
+    expect(baseText).not.toContain(base.audioData.slice(0, 64));
+    expect(baseText).toContain('[audio omitted]');
+    expect(baseText).toContain('spoken receipt');
+    expect(baseText).toContain('receipt 42');
+    expect(baseText).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })],
+      { ...recovery, reason: 'agent-switch' })).toContain(base.audioData.slice(0, 64));
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })],
+      { ...recovery, fromAgentKind: 'codex' })).toContain(base.audioData.slice(0, 64));
+
+    for (const dataExtra of [-14, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 3, 5, 7]) {
+      const { audioData, raw } = fixture(dataExtra);
+      const stored = capToolResultTextForPersist(raw);
+      expect(stored).toBe(raw.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })], recovery);
+      expect(text, `dataExtra=${dataExtra}`).not.toContain(audioData.slice(0, 64));
+      expect(text, `dataExtra=${dataExtra}`).toContain('[audio omitted]');
+      expect(text, `dataExtra=${dataExtra}`).toContain('spoken receipt');
+    }
+
+    for (const dataExtra of [8, 10, 15, 17]) {
+      const { audioData, raw } = fixture(dataExtra);
+      const stored = capToolResultTextForPersist(raw);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })], recovery);
+      expect(text, `dataExtra=${dataExtra}`).toContain(audioData.slice(0, 64));
+      expect(text, `dataExtra=${dataExtra}`).not.toContain('[audio omitted]');
+    }
+
+    const reorderedRaw = JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', data: base.audioData, transcript: 'spoken receipt', mimeType: 'audio/wav' },
+        { type: 'text', text: 'after '.repeat(20).trim() },
+      ],
+    }, null, 2);
+    expect(reorderedRaw.slice(0, cut).endsWith('"mimeType')).toBe(true);
+    const reorderedStored = capToolResultTextForPersist(reorderedRaw);
+    const reorderedText = buildHandoffText(
+      [msg('user', 'Continue'), msg('tool_result', { fullText: reorderedStored })], recovery);
+    expect(reorderedText).not.toContain(base.audioData.slice(0, 64));
+    expect(reorderedText).toContain('[audio omitted]');
+    expect(reorderedText).toContain('spoken receipt');
+  });
+
   it.each([
     '{"ok":true,"receiptId":"42"}',
     { ok: true, receiptId: '42' },
@@ -1425,6 +1731,37 @@ describe('composeForkOriginHandoff', () => {
 });
 
 describe('prependHandoffToUserMessage', () => {
+  it('keeps a condensed Pi to Codex handoff valid when an excerpt splits an emoji', () => {
+    const { handoff, handoffCoverage } = buildHandoff([
+      msg('assistant', '🔊'.repeat(18_000)),
+    ], {
+      fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', targetContextWindow: 200_000,
+    });
+    expect(handoffCoverage).toBe('condensed');
+    const { wire } = attachHandoffToUserMessage('continue', handoff, 'codex');
+    expect(wire).toBeTypeOf('string');
+    expect(String(wire).isWellFormed()).toBe(true);
+    expect(wire).toContain('🔊');
+    expect(wire).toMatch(/\n\ncontinue$/);
+  });
+
+  it('repairs only lone surrogates in the final handoff attached to a retry', () => {
+    const saved = '🔊\ud83d\n…(middle omitted)…\n\udd0a\\ud83d';
+    const message = { type: 'user' as const, content: [{ type: 'text', text: 'retry 🔊' }] };
+    const { wire } = attachHandoffToUserMessage(message, saved, 'codex');
+    expect(wire).toEqual({
+      type: 'user',
+      content: [{ type: 'text', text: '🔊\ufffd\n…(middle omitted)…\n\ufffd\\ud83d' }, ...message.content],
+    });
+  });
+
+  it('repairs an appended handoff without moving the leading slash command', () => {
+    expect(attachHandoffToUserMessage('/review', 'context\ud83d', 'pi')).toEqual({
+      wire: '/review\n\ncontext\ufffd',
+      attached: true,
+    });
+  });
+
   it('string 形态直接前拼', () => {
     expect(prependHandoffToUserMessage('新消息', 'HANDOFF')).toBe('HANDOFF\n\n新消息');
   });
@@ -1444,6 +1781,60 @@ describe('prependHandoffToUserMessage', () => {
       content: [{ type: 'text', text: 'H' }, { type: 'text', text: '新消息' }],
     });
     expect(original.content).toHaveLength(1);
+  });
+});
+
+describe('Pi to Codex handoff text', () => {
+  const options = {
+    fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', reason: 'agent-switch',
+  } as const;
+
+  it('keeps intact characters and literal escapes in a complete replay', () => {
+    const text = '🔊𠮷 \\ud83d';
+    const result = buildHandoff([msg('assistant', text)], options);
+    expect(result.handoffCoverage).toBe('complete');
+    expect(result.handoff).toContain(text);
+  });
+
+  it('repairs already damaged history before saving a new replay', () => {
+    const result = buildHandoff([msg('assistant', 'before\ud83d after\udd0a 🔊')], options);
+    expect(result.handoff).toContain('before\ufffd after\ufffd 🔊');
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+    expect(result.handoffTokens).toBe(estimateHandoffTokens(result.handoff));
+  });
+
+  it('omits both split characters at the edges of a condensed assistant reply', () => {
+    const head = '🔊' + 'x'.repeat(107);
+    const tail = 'y'.repeat(107) + '𠮷';
+    const source = [
+      msg('assistant', head + '🔊' + 'z'.repeat(16_000) + '𠮷' + tail),
+      ...Array.from({ length: 4 }, (_, i) => msg('user', `Follow-up ${i}`, i + 1)),
+    ];
+    const result = buildHandoff(source, options);
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(result.handoff).toContain(`${head}\n…(middle omitted)…\n${tail}`);
+    expect(result.handoff.length).toBeLessThanOrEqual(16_000);
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+  });
+
+  it('keeps command and attachment prefixes within their original limits', () => {
+    const command = 'x'.repeat(119);
+    const file = 'y'.repeat(119 - '…(truncated)'.length);
+    const handoff = buildHandoffText([
+      msg('user', { text: 'Check', files: [{ name: file + '🔊-report-long.txt' }] }),
+      msg('tool_use', { toolName: 'Bash', input: { command: command + '🔊end' } }),
+    ], options);
+    expect(handoff).toContain(command + '…(truncated)');
+    expect(handoff).toContain(file + '…(truncated)');
+    expect(handoff).toContain(command + '🔊end');
+  });
+
+  it('keeps complete code points on both sides of the preview marker', () => {
+    const marker = '\n…(preview shortened)…\n';
+    const room = 2048 - marker.length;
+    const head = 'a'.repeat(Math.ceil(room / 2) - 1);
+    const tail = 'b'.repeat(Math.floor(room / 2) - 1);
+    expect(handoffPreviewText(head + '🔊' + 'c'.repeat(100) + '🔊' + tail)).toBe(head + marker + tail);
   });
 });
 

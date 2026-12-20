@@ -45,6 +45,8 @@
     "alwaysAllow": "本差事常许",
     "alwaysAllowAccessibility": "本差事常许权柄之请",
     "alwaysAllowConfirm": "确许本差事",
+    "alwaysAllowForgePlugin": "恒许",
+    "alwaysAllowForgePluginAccessibility": "恒许此机自造之法器装设与续更",
     "allowOnce": "许一次",
     "allowOnceAccessibility": "许权柄之请一次",
     "allowOnceConfirm": "确许一次",

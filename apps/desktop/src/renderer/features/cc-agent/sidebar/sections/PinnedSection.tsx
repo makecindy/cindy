@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
   ChevronDown,
@@ -55,6 +55,7 @@ import {
   useSessionAttentionKinds,
 } from '@/lib/sessionAttentionStore';
 import { sessionRowKey } from '../sessionRowKey';
+import { SidebarSessionLocationContext } from '../useSidebarSessionLocator';
 import { remoteLampOf } from '../../lib/sessionLampAggregation';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting } from '@/lib/sessionStartingStore';
@@ -238,6 +239,11 @@ export function PinnedSection({
     return displaySessions.map(session => ({ kind: 'session' as const, id: session.id, session }));
   }) : entries;
   const pendingFocus = usePendingProjectFocus();
+  const locating = useContext(SidebarSessionLocationContext);
+  if (collapsed && locating?.pinned) {
+    setInstantReveal(true);
+    setCollapsed(false);
+  }
   const selfDeviceId = useOptionalAuthDeviceId();
   const pinnedLocateIsTarget = (() => {
     if (!pendingFocus) return null;

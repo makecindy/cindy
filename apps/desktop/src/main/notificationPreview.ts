@@ -5,7 +5,10 @@ export function notificationPlainText(markdown: string, imageFallback = 'Image')
 }
 
 export function notificationPreview(markdown: string, limit = 240, imageFallback = 'Image'): string {
-  return truncateNotificationText(notificationPlainText(markdown, imageFallback), limit);
+  return truncateNotificationText(
+    markdownPreviewText(markdown, { imageFallback, maxChars: limit }),
+    limit,
+  );
 }
 
 export function truncateNotificationText(text: string, limit: number): string {

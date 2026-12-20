@@ -282,6 +282,13 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
 
   return {
     active,
+    currentMember(): AgentNetClient | null {
+      if (!active()) return null;
+      const api = client ?? member;
+      if (!api || api.certificate.subject !== ports.subject() || api.certificate.deviceId !== ports.deviceId()
+        || api.certificate.expiresAt <= Date.now()) return null;
+      return api;
+    },
     member: (): Promise<AgentNetClient> => ensureClient(),
     async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
       const base = ports.base(), subject = ports.subject();

@@ -2,8 +2,8 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { pluginUiInterestKey, type PluginUiStateChange } from '../../../../shared/pluginUi';
 
@@ -224,6 +224,100 @@ describe('message read-aloud', () => {
     expect(button.hasAttribute('disabled')).toBe(true);
     fireEvent.click(button);
     expect(value.toggle).not.toHaveBeenCalled();
+  });
+});
+
+describe('message copy feedback', () => {
+  let pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  let clipboard: PropertyDescriptor | undefined;
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => new Promise<void>((resolve, reject) => { pending.push({ resolve, reject }); }));
+  const copyButton = () => screen.getByRole('button', { name: 'chat.messageActionBar.copy' });
+  const copiedShown = () => copyButton().querySelector('.lucide-check') !== null;
+  const settle = async (outcome: 'resolve' | 'reject') => {
+    const write = pending.shift()!;
+    await act(async () => {
+      if (outcome === 'resolve') write.resolve();
+      else write.reject(new Error('clipboard denied'));
+    });
+  };
+  const renderBar = (strict: boolean) => {
+    const bar = <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply body" align="left" />;
+    const view = render(strict ? <StrictMode>{bar}</StrictMode> : bar);
+    expect(vi.getTimerCount()).toBe(0);
+    return view;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    pending = [];
+    writeText.mockClear();
+    clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it.each([false, true])('shows copied for exactly two seconds while mounted (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    expect(writeText).toHaveBeenCalledWith('reply body');
+    expect(copiedShown()).toBe(false);
+    await settle('resolve');
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it('restarts the two-second reset when copied again', async () => {
+    const view = renderBar(false);
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    act(() => { vi.advanceTimersByTime(1500); });
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it('keeps the copy icon and schedules nothing when the clipboard write fails', async () => {
+    const view = renderBar(false);
+    fireEvent.click(copyButton());
+    await settle('reject');
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it.each([false, true])('cancels the pending reset when unmounted after copying (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    expect(copiedShown()).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('schedules no reset when the clipboard write finishes after unmount (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    view.unmount();
+    await settle('resolve');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

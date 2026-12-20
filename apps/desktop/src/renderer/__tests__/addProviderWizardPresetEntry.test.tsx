@@ -70,6 +70,7 @@ import { createCustomProvider, updateCustomProvider, deleteCustomProvider, readC
 import { fetchProviderModels as fetchModelsThroughMain } from '../../main/maker-host/provider-model-fetch';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 

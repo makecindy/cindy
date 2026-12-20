@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, type LucideIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, LocateFixed, type LucideIcon } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { cn } from '@/lib/utils';
@@ -20,6 +21,36 @@ const HEADER_HOVER_ACTION_CLASS = cn(
   'group-has-[[data-state=open]]/sidebar-header:pointer-events-auto group-has-[[data-state=open]]/sidebar-header:opacity-100',
 );
 
+interface HeaderAction {
+  label: string;
+  Icon: LucideIcon;
+  onClick: () => void;
+  disabled?: boolean;
+}
+
+function HeaderActionButton({ label, Icon, onClick, disabled }: HeaderAction): ReactNode {
+  return (
+    <div className={HEADER_HOVER_ACTION_CLASS}>
+      <Tip text={label} side="bottom">
+        <button
+          type="button"
+          onClick={onClick}
+          disabled={disabled}
+          aria-label={label}
+          className={cn(
+            'flex h-7 w-7 items-center justify-center rounded-lg',
+            'text-[var(--sidebar-list-muted)]',
+            'transition-colors hover:text-[var(--sidebar-nav-text)]',
+            'disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent',
+          )}
+        >
+          <Icon size={14} strokeWidth={2} />
+        </button>
+      </Tip>
+    </div>
+  );
+}
+
 export function MainListScopeHeader({
   filter,
   allKnownProjects,
@@ -28,24 +59,22 @@ export function MainListScopeHeader({
   hasRemoteDevices,
   fold = null,
   sectionToggle = null,
+  onLocateSession,
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices: boolean;
-  fold?: {
-    label: string;
-    Icon: LucideIcon;
-    onClick: () => void;
-    disabled: boolean;
-  } | null;
+  fold?: HeaderAction | null;
   sectionToggle?: {
     collapsed: boolean;
     label: string;
     onClick: () => void;
   } | null;
+  onLocateSession?: () => void;
 }): ReactNode {
+  const { t } = useTranslation();
   const { mode } = useTaskListMode();
   const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter, mode) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
@@ -72,26 +101,14 @@ export function MainListScopeHeader({
                 </button>
               </Tip>
             ) : null}
-            {fold ? (
-              <div className={HEADER_HOVER_ACTION_CLASS}>
-                <Tip text={fold.label} side="bottom">
-                  <button
-                    type="button"
-                    onClick={fold.onClick}
-                    disabled={fold.disabled}
-                    aria-label={fold.label}
-                    className={cn(
-                      'flex h-7 w-7 items-center justify-center rounded-lg',
-                      'text-[var(--sidebar-list-muted)]',
-                      'transition-colors hover:text-[var(--sidebar-nav-text)]',
-                      'disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent',
-                    )}
-                  >
-                    <fold.Icon size={14} strokeWidth={2} />
-                  </button>
-                </Tip>
-              </div>
+            {onLocateSession ? (
+              <HeaderActionButton
+                label={t('ccAgent.sidebar.locateCurrentSession')}
+                Icon={LocateFixed}
+                onClick={onLocateSession}
+              />
             ) : null}
+            {fold ? <HeaderActionButton {...fold} /> : null}
             <div className={showReminder ? undefined : HEADER_HOVER_ACTION_CLASS}>
               <SidebarFilterPopover
                 filter={filter}

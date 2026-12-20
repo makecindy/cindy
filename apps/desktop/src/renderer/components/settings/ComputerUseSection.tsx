@@ -38,7 +38,7 @@ import {
 import { createLogger } from '@/lib/logger';
 import { BrowserBackendSubsection } from './BrowserBackendSubsection';
 import { useAutomationSettingsRead } from './useAutomationSettingsRead';
-import { ComputerPermissionRow } from './ComputerPermissionRow';
+import { ComputerPermissionList, ComputerPermissionRow } from './ComputerPermissionRow';
 import { BrowserRealProfileSubsection } from './BrowserRealProfileSubsection';
 import {
   RECOMMENDED_PAGE_CONTROL_PLUGIN_ID,
@@ -1707,10 +1707,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   {modernPermissions && !computerAccessibilityGranted && (
                     <p className={`${SETTINGS_HINT} whitespace-pre-line`}>{t('macControlPermission.review', { app: 'CuaDriver' })}</p>
                   )}
-                  <div
-                    id={computerUseSettings.directControlPermissionsAccessibilityLabel.targetId}
-                    className="grid gap-2.5 sm:grid-cols-2"
-                  >
+                  <ComputerPermissionList id={computerUseSettings.directControlPermissionsAccessibilityLabel.targetId}>
                     <ComputerPermissionRow
                       label={t(modernPermissions ? 'macControlPermission.pane' : computerUseSettings.directControlPermissionsAccessibilityLabel.titleKey)}
                       iconSrc={accessibilityPermissionIcon}
@@ -1755,7 +1752,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                         }
                       />
                     </div>
-                  </div>
+                  </ComputerPermissionList>
                 </SettingsField>
               ) : null}
 

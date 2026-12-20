@@ -25,6 +25,7 @@ import {
 import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
+import { measureTraceOperation } from '../../performance-trace/measure';
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -70,12 +71,9 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       void recoverGeneratedImagesForHistory(sid).catch(() => undefined);
     }
 
-    if (!skipImport) await ports.importBeforeList?.(
-      sid,
-      {
-        deviceLinkFirstPage: !before && beforeTs == null && !after,
-      },
-    );
+    const importBeforeList = ports.importBeforeList;
+    if (!skipImport && importBeforeList) await measureTraceOperation('local-db:messages:import', () =>
+      importBeforeList(sid, { deviceLinkFirstPage: !before && beforeTs == null && !after }));
 
     let beforeCursor: { createdAt: number; rowid: number } | null = null;
     let afterCursor: { createdAt: number; rowid: number } | null = null;
@@ -150,7 +148,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
     let cursor: SQL | undefined;
     while (rows.length < limit) {
       const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
-      const batch = await read(batchLimit, cursor);
+      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit, cursor));
       for (const row of batch) {
         if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
           const message = messageToCamel(row);
@@ -171,11 +169,12 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
         and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
     }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
-    const restored = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, orderedRows) : orderedRows;
-    const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), {
-      clearedAtMs,
-      contiguousWindow: true,
-    });
+    const restoreImages = ports.restoreTaskImages;
+    const restored = restoreImages
+      ? await measureTraceOperation('local-db:messages:images', () => restoreImages(imageDbClient, orderedRows))
+      : orderedRows;
+    const listed = await measureTraceOperation('local-db:messages:costs', () =>
+      hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), { clearedAtMs, contiguousWindow: true }));
     if (!outline) return listed;
     const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
     return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
@@ -236,7 +235,8 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
         const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
           .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(inArray(messages.id, storedIds), inArray(messages.clientId, clientIds)),
+            or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
+              clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
             session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
@@ -567,6 +567,54 @@ export function isAutoResumeUserMessage(agentMeta: string | null): boolean {
   return parseAgentMetaRecord(agentMeta)?.autoResume === true;
 }
 
+const PRIOR_USER_SCAN_BATCH = 32;
+
+interface MessagePosition {
+  createdAt: number;
+  rowid: number;
+}
+
+interface PriorUserBoundary extends MessagePosition {
+  meta: Record<string, unknown> | null;
+}
+
+async function readPriorUserRoundBoundary(
+  db: DbClient['drizzle'],
+  sessionId: string,
+  target: MessagePosition,
+  visibleAfterClear: SQL[],
+): Promise<{ boundary?: PriorUserBoundary; isFirstUserRound: boolean }> {
+  let boundary: PriorUserBoundary | undefined;
+  let requestCount = 0;
+  let cursor: MessagePosition = target;
+  for (;;) {
+    const page = await db
+      .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'user'),
+          isNull(messages.rewindAt),
+          sql`(${messages.createdAt}, ${messageRowid}) < (${cursor.createdAt}, ${cursor.rowid})`,
+          ...visibleAfterClear,
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(PRIOR_USER_SCAN_BATCH);
+    for (const row of page) {
+      const meta = parseAgentMetaRecord(row.agentMeta);
+      if (meta?.autoResume === true) continue;
+      boundary ??= { createdAt: row.createdAt, rowid: row.rowid, meta };
+      if (meta?.delivery !== 'steer' && ++requestCount > 1) {
+        return { boundary, isFirstUserRound: false };
+      }
+    }
+    if (page.length < PRIOR_USER_SCAN_BATCH) return { boundary, isFirstUserRound: requestCount === 1 };
+    cursor = page[page.length - 1];
+  }
+}
+
 export async function readPriorUserRoundCost(
   sessionId: string,
   assistantClientId: string,
@@ -599,26 +647,13 @@ export async function readPriorUserRoundCost(
     and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
   );
 
-  const userRows = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        beforeTarget,
-        ...visibleAfterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid));
-  const realUserRows = userRows
-    .map((row) => ({ ...row, meta: parseAgentMetaRecord(row.agentMeta) }))
-    .filter((row) => row.meta?.autoResume !== true);
-  const boundary = realUserRows[0];
+  const { boundary, isFirstUserRound } = await readPriorUserRoundBoundary(
+    db,
+    sessionId,
+    target,
+    visibleAfterClear,
+  );
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
-  const isFirstUserRound =
-    realUserRows.filter((row) => row.meta?.delivery !== 'steer').length === 1;
 
   const afterBoundary = or(
     gt(messages.createdAt, boundary.createdAt),

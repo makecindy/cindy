@@ -160,6 +160,7 @@ export interface ModelInterfaceSnapshot {
 }
 export interface CatalogModel {
   byokPluginEngine?: import("./byok.js").ByokPluginEngineModel;
+  supportsChatOutput?: true;
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
   membershipSource?: 'account-catalog' | 'public-catalog' | 'user-configured';
@@ -190,6 +191,7 @@ export interface CatalogModel {
   id: string;
   availability?: "available" | "requires_payment";
   upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
+  upstreamGuide?: import("./byok.js").ByokUpstreamGuide;
   api?: PiModelApi;
   piApi?: PiModelApi;
   route?: ProviderModelRouteConfig;

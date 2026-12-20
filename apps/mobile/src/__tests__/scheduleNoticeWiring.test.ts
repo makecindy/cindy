@@ -97,7 +97,7 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
     expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
     expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({
       source: 'owner/notice-device/task',
-      run: { runId: 'run', scheduleId: 'schedule', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+      run: { runId: 'run', scheduleId: 'schedule', scheduleName: 'Report', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
     });
   },
 );

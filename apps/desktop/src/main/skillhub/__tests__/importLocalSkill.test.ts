@@ -208,6 +208,28 @@ description: A demo skill
       return { importLocalSkill, registryService, shared, boundary, fakeHome, skillsDir, switchAccount, owner, filePath, restore };
     }
 
+    for (const boundary of ['directory', 'registry']) {
+      it('stops migration on revoked authority before publishing the ' + boundary, async () => {
+        const name = 'revoked-' + boundary;
+        const t = await setupBoundImport(name);
+        const states: boolean[] = [];
+        const owner = { ...t.owner, async beforePublish() {
+          states.push(fs.existsSync(path.join(t.skillsDir, name)));
+          if (boundary === 'directory' || states.length === 2) throw accountChanged();
+        } };
+        try {
+          await expect(t.importLocalSkill({ filePath: t.filePath, force: false, owner }))
+            .rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+          expect(states).toEqual(boundary === 'directory' ? [false] : [false, true]);
+          expect(fs.readdirSync(t.skillsDir)).toEqual([]);
+          expect(t.registryService.addInstall).not.toHaveBeenCalled();
+          expect(t.shared.prepareSharedGlobalSkillLinks).not.toHaveBeenCalled();
+        } finally {
+          t.restore();
+        }
+      });
+    }
+
     it('publishes nothing and registers nothing when the account switches while unpacking', async () => {
       const t = await setupBoundImport('switch-unpack-skill');
       const writeFile = fs.promises.writeFile;

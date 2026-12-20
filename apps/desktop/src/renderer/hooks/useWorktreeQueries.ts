@@ -459,7 +459,7 @@ export function useBranches(
         log.warn('[useBranches] failed:', err);
         setSnapshot((prev) => {
           if (isSameTarget(prev) && !prev.failed && !prev.loading) {
-            return prev;
+            return prev.branches.length || prev.remoteDefaultBranch ? prev : { ...prev, failed: true };
           }
           return {
             target: requestTarget,

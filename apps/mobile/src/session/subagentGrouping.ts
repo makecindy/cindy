@@ -4,6 +4,7 @@ import {
   type MessageRenderOptions,
 } from '@cindy/maker-shared/message-render';
 import { isSubagentResultError } from '@cindy/maker-shared/agent-task';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { RemoteMessage } from '@/session/types';
@@ -196,7 +197,8 @@ function computeStatus(
 }
 
 function isAgentToolUse(message: NormalizedRemoteMessage): boolean {
-  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME;
+  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME
+    && isAgentTaskToolCall(message.label, message.source);
 }
 
 function parentUuidOf(message: NormalizedRemoteMessage): string | null {

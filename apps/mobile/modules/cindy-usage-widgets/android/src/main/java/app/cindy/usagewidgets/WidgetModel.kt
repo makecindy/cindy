@@ -49,6 +49,8 @@ class WidgetSource(json: JSONObject) {
   val resetsAtMs: Double? = if (json.has("resetsAtMs") && !json.isNull("resetsAtMs")) json.getDouble("resetsAtMs") else null
   val stale: Boolean = json.optBoolean("stale", false)
   val unusedAtReset: Boolean = json.optBoolean("unusedAtReset", false)
+  val accountCount: Int = json.optInt("accountCount", 1)
+  val countLabel: String? get() = if (accountCount > 1) "×$accountCount" else null
   val detail: WidgetDetail? = json.optJSONObject("detail")?.let(::WidgetDetail)
 }
 
@@ -110,6 +112,14 @@ class WidgetSnapshot(private val json: JSONObject, sources: List<WidgetSource>? 
     strings.keys().asSequence().associateWith { strings.getString(it) }
   } ?: emptyMap()
 
+  fun overviewSources(): List<WidgetSource> {
+    val routing = json.optJSONObject("routing") ?: return emptyList()
+    val selected = routing.optJSONArray("scopes").objects().firstOrNull {
+      it.optString("id") == routing.optString("defaultScope")
+    }
+    return selected?.optJSONArray("sources").objects().map(::WidgetSource)
+  }
+
   fun withSources(sources: List<WidgetSource>) = WidgetSnapshot(json, sources)
 }
 
@@ -146,6 +156,10 @@ sealed class WidgetState {
 
   fun arranged(pinned: List<String>, hidden: List<String>): Pair<WidgetState, Int>? {
     if (this !is Snapshot) return null
+    if (pinned.isEmpty() && hidden.isEmpty()) {
+      val overview = snapshot.overviewSources()
+      return if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
+    }
     val sources = snapshot.sources
     val hiddenIds = AccountKey.matching(hidden, sources).map { it.id }.toSet()
     val first = AccountKey.matching(pinned, sources).filter { it.id !in hiddenIds }
