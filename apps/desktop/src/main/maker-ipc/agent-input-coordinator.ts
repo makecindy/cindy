@@ -2385,17 +2385,65 @@ export class AgentInputCoordinator {
       duplicate = true;
       opts?.onDuplicate?.();
     };
-    const steered = await this.steer(sessionId, item, {
-      touchUserSend: true,
-      fallbackToTurn: false,
-      fallback: 'tail',
-    });
-    if (steered) {
-      const projection = this.getProjection(sessionId);
-      const delivery = projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
-        ? 'queued'
-        : 'steered';
-      return { projection, delivery };
+    const state = this.getState(sessionId);
+    const generationBefore = state.generation;
+    const clearBoundaryBefore = state.clearBoundaryMs;
+    const isSameInputBoundary = () => {
+      const currentState = this.states.get(sessionId);
+      return currentState === state
+        && currentState.generation === generationBefore
+        && currentState.clearBoundaryMs === clearBoundaryBefore;
+    };
+    const hasStoppedQueue = () =>
+      state.queuePaused || state.pendingQueue.some((queued) => queued.held === true);
+    if (opts?.deferDrain === true) {
+      const projection = this.enqueue(sessionId, item, { ...opts, onDuplicate });
+      if (duplicate) {
+        return {
+          projection,
+          delivery: !projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
+            ? 'steered'
+            : 'queued',
+        };
+      }
+      await this.deps.awaitQueuePersistence?.(sessionId);
+      if (!isSameInputBoundary()) {
+        return { projection: this.getProjection(sessionId), delivery: 'queued' };
+      }
+      const queuedItem = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
+      if (!hasStoppedQueue() && queuedItem) {
+        const steered = await this.steer(sessionId, queuedItem, {
+          removeFromQueue: true,
+          touchUserSend: true,
+          fallbackToTurn: false,
+          fallback: 'tail',
+        });
+        if (steered) {
+          const nextProjection = this.getProjection(sessionId);
+          const delivery = nextProjection.pendingQueue.some((queued) => queued.clientId === item.clientId)
+            ? 'queued'
+            : 'steered';
+          return { projection: nextProjection, delivery };
+        }
+      }
+      return { projection: this.getProjection(sessionId), delivery: 'queued' };
+    }
+    if (!hasStoppedQueue()) {
+      const steered = await this.steer(sessionId, item, {
+        touchUserSend: true,
+        fallbackToTurn: false,
+        fallback: 'tail',
+      });
+      if (steered) {
+        const projection = this.getProjection(sessionId);
+        const delivery = projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
+          ? 'queued'
+          : 'steered';
+        return { projection, delivery };
+      }
+      if (!isSameInputBoundary()) {
+        return { projection: this.getProjection(sessionId), delivery: 'queued' };
+      }
     }
     const projection = this.enqueue(sessionId, item, { ...opts, onDuplicate });
     return {

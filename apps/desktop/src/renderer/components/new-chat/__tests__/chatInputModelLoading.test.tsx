@@ -2833,7 +2833,7 @@ describe.each([
     localStorage.clear();
     _resetComposerFollowUpPreferenceForTests();
     _resetComposerSendShortcutPreferenceForTests();
-    if (followUp === 'steer') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+    localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, followUp);
     if (sendShortcut !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, sendShortcut);
     const onSend = vi.fn().mockResolvedValue(true);
     render(<ChatInput {...companionProps()} sessionId="follow-up-delivery" isStreaming onSend={onSend} onQueueSteer={vi.fn()} />);
@@ -3059,7 +3059,7 @@ it('offers both delivery modes for one message from the Send button tip, and cha
   await draft('Typing while it runs');
   expect(tip()).toBeNull();
 
-  await act(async () => { fireEvent.contextMenu(screen.getByRole('button', { name: 'newChat.sendButton.queue' })); });
+  await act(async () => { fireEvent.contextMenu(screen.getByRole('button', { name: 'newChat.sendButton.auto' })); });
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'newChat.sendDelivery.switchToSteer' })); });
   expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBe('steer');
   expect(onSend).not.toHaveBeenCalled();
@@ -3200,7 +3200,7 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await act(async () => { h.editor!.commands.setContent('<p>Stay queued</p>'); });
   await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' }); });
   await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(1));
-  expect(modeOf(onSendPaused)).toBe('queue');
+  expect(modeOf(onSendPaused)).toBe('auto');
 
   await act(async () => { h.editor!.commands.setContent('<p>Jump paused queue</p>'); });
   await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });

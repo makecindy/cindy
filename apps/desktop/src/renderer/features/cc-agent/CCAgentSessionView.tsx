@@ -5337,7 +5337,7 @@ function CCAgentSessionContent({
         displayAgentKind === (managedHostRoute?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
         (opts?.providerId ?? null) === (managedHostRoute
           ? managedHostRoute.providerId ?? null : session.providerId ?? null);
-      const authAgentKind = deliveryMode === 'queue' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
+      const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
       const authCatalogDeviceId = deliveryMode === 'queue' && agentSwitchIntent?.agentDeviceId !== undefined
         ? modelCatalogKey(agentSwitchIntent.agentDeviceId ?? undefined, controlledModelRoute.catalogHostDeviceId)

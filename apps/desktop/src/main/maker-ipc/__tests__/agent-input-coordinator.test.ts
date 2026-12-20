@@ -13689,6 +13689,80 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).queuePaused).toBe(true);
   });
 
+  it('auto-steer skips steering while a held queue row blocks the session', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(8);
+    const sid = 'auto-steer-held-running';
+    h.coordinator.enqueue(sid, makeItem('q-held-1', 'held-row'));
+    h.coordinator.hold(sid, 'q-held-1');
+    await flush();
+
+    const item = makeItem('q-auto-held', 'behind-held');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['q-held-1', 'q-auto-held']);
+  });
+
+  it('auto-steer rejects fallback enqueue when clearSession runs during message screening', async () => {
+    let releaseScreening!: (verdict: { action: 'allow' }) => void;
+    const h = createHarness();
+    h.setScreenUserMessage(
+      () => new Promise<{ action: 'allow' }>((resolve) => {
+        releaseScreening = resolve;
+      }),
+    );
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(11);
+    const sid = 'auto-steer-clear-during-screen';
+    const item = makeItem('q-auto-stale', 'stale-after-clear');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+    h.coordinator.clearSession(sid);
+    h.setRunning(false);
+    h.setLiveRunning(false);
+    releaseScreening({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.projection.pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer with deferDrain persists the queue snapshot before steering to the provider', async () => {
+    const order: string[] = [];
+    const h = createHarness({
+      awaitQueuePersistence: vi.fn(async () => {
+        order.push('persist');
+      }),
+    });
+    h.steerToAgent.mockImplementation(async () => {
+      order.push('steer');
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const sid = 'auto-steer-durable';
+    const item = { ...makeItem('q-auto-durable', 'durable-steer'), durableDelivery: true as const };
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await flush();
+
+    expect(order).toEqual(['persist', 'steer']);
+    expect(result.delivery).toBe('steered');
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
   it('INPUT_ENQUEUE autoSteer injects origin-less user input into the running turn', async () => {
     const h = createHarness();
     h.setAgentKind('codex');
