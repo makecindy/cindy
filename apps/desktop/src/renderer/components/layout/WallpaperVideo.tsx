@@ -115,10 +115,13 @@ function PlayingWallpaper({
   }, [active, ready, failed, onExited]);
 
   useLayoutEffect(() => {
-    if (!ready || failed || !playing) return;
-    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+    if (!ready || failed) return;
+    const root = document.documentElement;
+    root.dataset.wallpaperMotion = 'dynamic';
+    if (playing) root.dataset.wallpaperPlaying = 'true';
     return () => {
-      delete document.documentElement.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperPlaying;
     };
   }, [ready, failed, playing]);
 

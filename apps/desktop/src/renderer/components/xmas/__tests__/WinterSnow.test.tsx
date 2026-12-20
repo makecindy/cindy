@@ -31,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete document.documentElement.dataset.wallpaperMotion;
+  delete document.documentElement.dataset.wallpaperPlaying;
   if (original) Object.defineProperty(canvasPrototype, 'transferControlToOffscreen', original);
   else Reflect.deleteProperty(canvasPrototype, 'transferControlToOffscreen');
   vi.unstubAllGlobals();
@@ -43,17 +44,20 @@ it('preserves motion when no compositing signal is available', () => {
   expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', running: true });
 });
 
-it('pauses snow while a dynamic wallpaper is ready', async () => {
+it('pauses snow while a wallpaper is playing without losing the compositing signal', async () => {
   render(<WinterSnow />);
   expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', running: true });
 
+  document.documentElement.dataset.wallpaperMotion = 'dynamic';
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+
   await act(async () => {
-    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+    document.documentElement.dataset.wallpaperPlaying = 'true';
   });
   expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'running', running: false });
 
   await act(async () => {
-    delete document.documentElement.dataset.wallpaperMotion;
+    delete document.documentElement.dataset.wallpaperPlaying;
   });
   expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'running', running: true });
 });
