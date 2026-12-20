@@ -238,6 +238,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'slack':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return value;
     default:
       return null;
@@ -250,10 +251,10 @@ function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin
     case 'feishu':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return { kind: 'hook', source: value };
     case 'slack':
     case 'wechat':
-    case 'dingtalk':
       return { kind: 'im', channel: value as MainOwnedImChannel };
     default:
       return value ? { kind: 'hook', source: value } : null;
@@ -274,10 +275,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
+const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -287,6 +289,8 @@ function hookSessionSource(
       return DISCORD_HOOK_SESSION_SOURCE;
     case 'wecom':
       return WECOM_HOOK_SESSION_SOURCE;
+    case 'dingtalk':
+      return DINGTALK_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
@@ -303,7 +307,7 @@ function hookDefaultInputs(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
@@ -781,6 +785,7 @@ async function collectOutboundForFinalText(
   log: { warn(msg: string): void },
   provider?: string,
   relayXVideo?: HookRunRequest['relayXVideo'],
+  transfer?: Pick<HookRunRequest, 'uploadAttachment' | 'onProgress' | 'cancelSignal'>,
   renderCapabilities: ClientRenderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
 ): Promise<{ finalText: string; attachments?: HookRunOutcome['attachments']; xMediaIds?: string[] }> {
   const canReadLocal = allowedFileRoots.length > 0;
@@ -835,7 +840,10 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider,
+      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      ...(canReadLocal && transfer?.uploadAttachment ? {
+        uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
+      } : {}),
       ...(canReadLocal && relayXVideo ? { relayVideo: relayXVideo } : {}),
       ...(wholeTurn !== publicText ? { refScanText: wholeTurn } : {}),
       formatIncompleteNotice: names => formatHookIncompleteNotice(ports, names),
@@ -876,6 +884,7 @@ function createAttachmentWriteReceipts() {
     imageUrls: new Map<number, string>(),
     mediaFileUrls: new Map<number, string>(),
     plainFilePaths: new Map<number, string>(),
+    downloadPaths: new Map<number, string>(),
   };
 }
 
@@ -897,10 +906,11 @@ async function prepareInboundAttachments(
   attachments: HookRunRequest['attachments'],
   log: { warn(msg: string): void },
   writes = createAttachmentWriteReceipts(),
+  transfer?: Pick<HookRunRequest, 'telegramDownload' | 'onProgress' | 'cancelSignal'>,
 ) {
   const decoded =
     attachments && attachments.length > 0
-      ? decodeAttachments(attachments, log)
+      ? decodeAttachments(attachments.filter(a => !a.telegramDownload), log)
       : { images: [], files: [], skipped: 0 };
   let inboundAttachmentFailures = decoded.skipped;
   const readOnlyAttachmentPaths: string[] = [];
@@ -960,16 +970,39 @@ async function prepareInboundAttachments(
       );
     }
   }
-  if (plainFiles.length > 0) {
+  const downloads = attachments?.filter(a => a.telegramDownload) ?? [];
+  if (plainFiles.length > 0 || downloads.length > 0) {
     const attachRoot = ports.attachmentRoot();
     const attachDir = path.join(attachRoot, sessionId);
     if (!attachDir.startsWith(attachRoot + path.sep)) {
-      inboundAttachmentFailures += plainFiles.length;
+      inboundAttachmentFailures += plainFiles.length + downloads.length;
       log.warn(
         `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
       );
     } else {
       let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, item] of downloads.entries()) {
+        const ref = item.telegramDownload;
+        const source = transfer?.telegramDownload;
+        const name = sanitizeAttachmentName(item.name);
+        try {
+          if (!source || !ref) throw new Error('TELEGRAM_DOWNLOAD_UNAVAILABLE');
+          const target = await recordAttachmentWrite(writes.downloadPaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+            const dest = path.join(attachDir, randomUUID() + '-' + name);
+            await source.read(source.requestId, ref, dest, transfer.cancelSignal, transfer.onProgress);
+            return dest;
+          });
+          fileBlocks.push({ type: 'file', path: target, mimeType: item.mimeType });
+          readOnlyAttachmentPaths.push(target);
+          fileRefs.push({ name, path: target, mimeType: item.mimeType });
+        } catch {
+          transfer?.cancelSignal?.throwIfAborted();
+          inboundAttachmentFailures++;
+          log.warn('Telegram attachment download failed');
+        }
+      }
       for (const [index, file] of plainFiles.entries()) {
         const safeName = sanitizeAttachmentName(file.name);
         try {
@@ -1023,7 +1056,7 @@ export function createMakerHookSessionRunner(
         ? imText('imBot.text.hook.run.telegramOfficialBot')
         : req.origin.connectionName,
       surface: 'official',
-      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'slack'].includes(req.source?.im ?? ''),
+      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'dingtalk', 'slack'].includes(req.source?.im ?? ''),
     };
     return terminalErrorText(errData, options);
   };
@@ -1106,7 +1139,7 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
@@ -1164,7 +1197,7 @@ export function createMakerHookSessionRunner(
 
       const isOfficialGroupTurn =
         (req.source?.im === 'telegram' || req.source?.im === 'feishu' || req.source?.im === 'discord' ||
-          req.source?.im === 'wecom') &&
+          req.source?.im === 'wecom' || req.source?.im === 'dingtalk') &&
         req.laneKind === 'group';
       let releaseTelegramGroupTurnLease: (() => void) | null = null;
       let releaseGroupHistoryAccess: (() => void) | null = null;
@@ -1309,7 +1342,9 @@ export function createMakerHookSessionRunner(
                           ? DISCORD_HOOK_SESSION_SOURCE
                           : req.source?.im === 'wecom'
                             ? WECOM_HOOK_SESSION_SOURCE
-                            : 'slack-hook',
+                            : req.source?.im === 'dingtalk'
+                              ? DINGTALK_HOOK_SESSION_SOURCE
+                              : 'slack-hook',
               },
             }
           : {}),
@@ -1874,7 +1909,7 @@ export function createMakerHookSessionRunner(
         attachmentWriteReceipts.set(attachmentKey, preparation);
       }
       const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
-        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes, req);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
@@ -1883,7 +1918,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment, req.uploadAttachment?.maxBytes)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {
@@ -2028,6 +2063,10 @@ export function createMakerHookSessionRunner(
           activeHookTurnScope = {
             channel: 'hook',
             hookSource: ownerHookSource,
+            ...(req.feishuPlacementRequestId && req.source?.feishuGroup ? {
+              feishuPlacementRequestId: req.feishuPlacementRequestId,
+              feishuPlacementChatId: req.source.feishuGroup.chatId,
+            } : {}),
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,
@@ -2315,7 +2354,7 @@ export function createMakerHookSessionRunner(
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
-                session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo,
+                session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo, req,
               )
               : { finalText: '' };
             const outcome = await formatHookFailure(
@@ -2705,7 +2744,7 @@ export function createMakerHookSessionRunner(
         allowedFileRoots,
         log,
         req.source?.im,
-        req.relayXVideo,
+        req.relayXVideo, req,
       );
       let finalText = collected.finalText;
       const outAttachments = collected.attachments;
@@ -3071,7 +3110,7 @@ function beginContinuationWatch(
         extraImageAbsPaths,
         allowedFileRoots,
         log,
-        req.source?.im,
+        req.source?.im, undefined, req,
       );
       const process = observer.processRecord();
       req.onEnd({

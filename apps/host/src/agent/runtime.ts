@@ -96,7 +96,7 @@ import { createMacosHeadlessChromeShellGuardHooks } from '../../../desktop/src/m
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
-import { readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
@@ -122,6 +122,7 @@ import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
 export interface HostAgentGraphOptions {
+  llamaCppPreflight?: import('./pi-native-providers.js').HostManagedModelPreflight;
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
@@ -765,6 +766,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         auth: codexAuth,
         ...options.mcpRuntime.codexDeps,
         ...codexRuntimePorts,
+        isCurrentCodexImport: input => isCurrentCodexImport(path.join(options.userDataDir, 'codex-home'), input),
         registerCodexDescendantMcpProbe: undefined,
         createCodexAuthTokenReader: createHostCodexAuthTokenReader({
           codexAuthAdapter: codexAuth,
@@ -826,6 +828,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     isProfileHeld: options.isProfileHeld,
   });
   const piNativeProviders = createHostPiNativeProviders({
+    llamaCppPreflight: options.llamaCppPreflight,
     getCatalog: () => modelContext.getRoutingCatalog(),
     userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null, endpoint: engineEndpoint,
     claudeProxy, providerConfig: config,
@@ -1133,6 +1136,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
+    listBotCreationCapabilities: options.companion?.listCreationCapabilities,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };
 }

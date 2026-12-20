@@ -1616,3 +1616,27 @@ it('scales relay UDP unacked tolerance under high RTT to avoid transient 4s drop
   vi.advanceTimersByTime(2_000);
   expect(path.up).toBe(false);
 });
+
+it.each([false, true])('does not choose a now slower relay using an earlier 625 ms sample (network changed: %s)', changed => {
+  let now = 0;
+  let latency = 625;
+  const direct = { address: '192.0.2.1', port: 41000 };
+  const router = new PathRouter<string>({
+    closed: () => false, path: () => 'relay', directAddress: () => null, relayAddress: () => 'relay',
+    activeRttMs: () => latency, probe() {}, measure() {}, setPreferRelay() {}, writeControl() {},
+  }, 10_000, () => now, () => 0.5);
+  try {
+    router.pathMetrics();
+    now += 2000;
+    if (changed) router.onLocalNetworkChanged();
+    latency = 1849;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(false);
+    latency = 300;
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(true);
+  } finally { router.stop(); }
+});

@@ -17,6 +17,8 @@ import {
 } from '../state/modelVisibilityPrefs';
 
 const writeFailure = vi.hoisted(() => vi.fn());
+const confirmUpstreamGuide = vi.hoisted(() => vi.fn(async (_options: unknown) => false));
+const openExternal = vi.fn(async () => ({ success: true }));
 const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: writeFailure } }));
 vi.mock('@/lib/modelPricePresentation', async importOriginal => {
@@ -30,6 +32,7 @@ vi.mock('@/lib/modelPricePresentation', async importOriginal => {
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { price?: string }) => values?.price ? `${key} ${values.price}` : key, i18n: { resolvedLanguage: 'en' } }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmUpstreamGuide }),
 }));
 vi.mock('../hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
@@ -77,9 +80,11 @@ async function command(key: string) {
 
 beforeEach(async () => {
   writeFailure.mockClear();
+  openExternal.mockClear();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      openExternal,
       maker: {
         claimLegacyModelVisibilityOwner: () => ({
           dataOwnerId: 'management',
@@ -415,10 +420,12 @@ it('shows the directory facts for a plugin-only model and toggles only its model
 });
 
 
-it.each([false, true])('shows upstream access required for a plugin-only model (disabled: %s)', disabled => {
+it.each([false, true])('groups a locked plugin model and keeps its switch disabled (disabled: %s)', disabled => {
+  const applyUrl = disabled ? undefined : 'https://apply.example.test/request';
   const model: CatalogModel = {
     ...models[0], id: 'factory/sonnet', name: 'Factory Sonnet', mode: 'chat', disabled,
-    availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+    availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed', applyUrl },
+    ...(disabled ? { upstreamGuide: { hint: 'Complete training', description: 'Training instructions' } } : {}),
     byokPluginEngine: { wireProtocol: 'anthropic-messages' },
   };
   const view: ProviderView = {
@@ -427,8 +434,23 @@ it.each([false, true])('shows upstream access required for a plugin-only model (
     byokPluginModels: [model],
   };
   render(<UnifiedModelList provider={view} />);
-  const row = within(screen.getByText(model.name).parentElement!);
-  expect(row.getByText('settings.providers.models.upstreamApplicationRequired')).toBeTruthy();
+  const row = within(screen.getByText(model.name).closest<HTMLElement>('[data-upstream-application-row]')!);
+  const copy = disabled ? 'Complete training' : 'newChat.modelSelector.upstreamApplication.group';
+  expect(screen.getByText(copy)).toBeTruthy();
+  if (disabled) {
+    fireEvent.click(screen.getByText(model.name));
+    expect(confirmUpstreamGuide).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'newChat.modelSelector.upstreamApplication.customTitle', description: 'Training instructions',
+    }));
+  }
+  const action = screen.queryByRole('button', { name: 'newChat.modelSelector.upstreamApplication.action' });
+  if (applyUrl) {
+    fireEvent.click(action!);
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(applyUrl);
+  } else {
+    expect(action).toBeNull();
+  }
+  expect(row.queryByText('newChat.modelSelector.upstreamApplication.rowNoLink')).toBeNull();
   expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
   expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
   expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);

@@ -2,12 +2,14 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -73,6 +75,13 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
 };
 
+export function localizeSafetyRefusal(t: TFunction, message: string, provider?: string | null): string {
+  if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return t('chat.errorBanner.claudeRefusalFallbackUnavailable');
+  return provider
+    ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider })
+    : t('chat.errorBanner.providerSafetyRefusal');
+}
+
 export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff): string {
   const summary = t('logic.errors.codexReconnectStalled');
   if (handoff === 'disabled') return `${summary} ${t('logic.errors.reconnectAutoResumeDisabled')}`;
@@ -90,6 +99,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
+  }
+  if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] ')) {
+    return 'chat.errorBanner.piRetryContextUnavailable';
   }
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_FRAME_TOO_LARGE] ')) {
     return 'chat.errorBanner.piRetryHistoryTooLarge';
@@ -120,6 +132,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isAcpAccountLicenseRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.licenseRequired';
+  }
+  if (isAcpSourceUnavailableError(message, reason)) {
+    return 'chat.subscriptionAccountError.sourceUnavailable';
   }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;

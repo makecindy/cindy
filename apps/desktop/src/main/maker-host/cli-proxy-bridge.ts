@@ -564,6 +564,7 @@ export function ensureCliProxyBridge(
   if (listening) return listening;
 
   const w = new Worker(BRIDGE_WORKER_SOURCE, {
+    name: 'cindy-cliProxy',
     eval: true,
     workerData: {
       upstreamConnectTimeoutMs: options?.upstreamConnectTimeoutMs ?? DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS,

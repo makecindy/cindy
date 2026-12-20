@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(),
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
   protectedUrls: [] as string[],
+  protectedFiles: [] as readonly AttachedFile[],
   cleanupStaged: vi.fn(),
   getBotGroup: vi.fn(),
   list: { groups: [] as Array<{ id: string }>, loaded: false },
@@ -87,7 +88,8 @@ vi.mock('@/lib/annotationBurnIn', () => ({
   materializeAnnotatedAttachmentsForSend: (files: readonly AttachedFile[]) => mocks.materialize(files),
 }));
 vi.mock('@/lib/composerDraftStore', () => ({
-  setBotGroupOutboxAttachmentUrls: (urls: readonly string[]) => {
+  setBotGroupOutboxAttachmentUrls: (urls: readonly string[], files: readonly AttachedFile[]) => {
+    mocks.protectedFiles = files;
     mocks.protectedUrls = [...new Set(urls)].sort();
   },
 }));
@@ -609,7 +611,8 @@ describe('botGroupOutbox', () => {
     it('protects the media of messages still held from storage cleanup until they are settled', async () => {
       const pending = deferred();
       mocks.send.mockReturnValueOnce(pending.promise);
-      enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+      enqueueBotGroupSend(draft({ text: '' }, { files: [{ ...file, path: '/cache/msg.bin' }] }));
+      expect(mocks.protectedFiles.some(item => item.path === '/cache/msg.bin')).toBe(true);
       await flush();
       expect(mocks.protectedUrls).toEqual(['cindy-media://blobs/shot.png']);
       pending.resolve({ ok: true, messageId: 'm1' });
@@ -619,6 +622,7 @@ describe('botGroupOutbox', () => {
         { id: 's1', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/server.png', path: null },
       ] })], beginBotGroupTimelineRead());
       expect(mocks.protectedUrls).toEqual([]);
+      expect(mocks.protectedFiles).toEqual([]);
     });
 
     it('cleans up staged copies of unsent messages when the group is deleted, never of sent ones', async () => {
@@ -1382,6 +1386,35 @@ it('rejects a failed durable enqueue instead of sending or deleting another save
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.materialize).not.toHaveBeenCalled();
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+it('retries caching a clipboard image before admitting a group send', async () => {
+  const bridge = coordinatedBridge();
+  const url = 'cindy-media://blobs/recovered.png';
+  const cacheImageFromBuffer = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ url });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { cacheImageFromBuffer } }));
+  try {
+    mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
+    const file: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://paste-1', ext: '.png',
+      size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+    await enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({
+      status: 'failed', retryable: true, attachments: [{ path: null, url: null }],
+    }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(async () => expect((await bridge.snapshot()).entries[0]).toMatchObject({ status: 'sent' }));
+    expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+    expect(cacheImageFromBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'bot-group:g1', buffer: new Uint8Array([137, 80, 78, 71]),
+    }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    const sent = mocks.send.mock.calls[0]![0].attachments?.[0];
+    expect(sent).toMatchObject({ url });
+    expect(sent).not.toHaveProperty('base64');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('keeps the existing attachment serializer shape through Main claim, prepared save and real send admission', async () => {

@@ -75,11 +75,16 @@ function modelFields(path: string) {
   };
 }
 
+const quotaFields = { result: { kind: req, value: opt, ticket: opt, binding: opt, plan: opt, generation: opt } } as const;
+
 export const wave4ModelProvidersFamily = {
   family: 'wave4-model-providers',
   ports: { providerDocument: 'lazy', modelProviderCommand: 'lazy' },
   nativeOwnerPushChannels: ['maker:new-maker-draft:changed', 'provider-share:received-notes-changed'],
   resultFields: {
+    'maker:provider:account-usage': quotaFields,
+    'maker:provider:bailian-quota-connection': quotaFields,
+    'maker:provider:qianfan-quota-connection': quotaFields,
     'maker:provider:detect': {
       result: { candidates: req, reason: req, catalog: opt } satisfies ResultFields<DeploymentDetectionResult>,
       'result.catalog': catalogFields, ...modelFields('result.catalog.models[]'),
@@ -127,6 +132,9 @@ export const wave4ModelProvidersFamily = {
     },
   },
   bind: ctx => ({
+    'maker:provider:account-usage': (args, caller) => ctx.providerDocument(caller).quota(caller, 'usage', args),
+    'maker:provider:bailian-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'bailian', args),
+    'maker:provider:qianfan-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'qianfan', args),
     'maker:provider:detect': ([raw], caller) => {
       const input = raw as Parameters<Diagnostics['detect']>[1];
       checkId(input.requestId);
@@ -134,14 +142,14 @@ export const wave4ModelProvidersFamily = {
       return ctx.providerDocument(caller).diagnostics.detect(caller, input);
     },
     'maker:provider:import:cancel': ([id], caller) => {
-      ctx.providerDocument(caller).imports.cancel(caller, id as string);
+      ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
     },
     'maker:provider:import:local-edit': ([id, input], caller) =>
-      ctx.providerDocument(caller).imports.edit(caller, id as string, input),
-    'maker:provider:import:local-scan': (_, caller) => ctx.providerDocument(caller).imports.scan(caller),
+      ctx.providerDocument(caller).imports().edit(caller, id as string, input),
+    'maker:provider:import:local-scan': (_, caller) => ctx.providerDocument(caller).imports().scan(caller),
     'maker:provider:import:preview': ([id, target], caller) =>
-      ctx.providerDocument(caller).imports.preview(caller, id as string, target ?? undefined),
+      ctx.providerDocument(caller).imports().preview(caller, id as string, target ?? undefined),
     'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
     'maker:provider:models-fetch': ([raw], caller) => {
       const input = raw as Catalog;

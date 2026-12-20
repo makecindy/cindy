@@ -871,6 +871,28 @@ describe('buildHookSessionTitle', () => {
 });
 
 describe('normalizeTaskSource', () => {
+  it.each([
+    ['forced thread from the main chat', false, true, true],
+    ['native topic with default settings', true, undefined, false],
+    ['explicit in-place reply', false, false, false],
+    ['main chat with default settings', false, undefined, false],
+  ] as const)('passes the right Feishu placement to a dispatched turn (%s)', async (_label, inThread, replyInThread, inherits) => {
+    const { d, fr } = makeDispatcher();
+    const feishuGroup = {
+      chatId: 'oc_group', chatMode: 'group' as const, mentioned: true, repliedToBot: false, inThread,
+      ...(replyInThread === undefined ? {} : { replyInThread }),
+    };
+    d.handleDispatch('conn-1', dispatch({
+      externalKey: `feishu:topic:cli_app:oc_group:${inThread ? 'om_root' : 'oc_group'}:ou_user:g1`,
+      source: { im: 'feishu', triggerMessageId: 'om_trigger', feishuGroup },
+    }), collector().send);
+    await tick();
+
+    expect(fr.calls[0]?.source?.feishuGroup).toEqual(feishuGroup);
+    expect(fr.calls[0]?.feishuPlacementRequestId).toBe(inherits ? 'req-1' : undefined);
+    fr.finish();
+  });
+
   it('excludes the X trigger from references without mutating the wire chain', () => {
     const current = { messageId: 'current', author: '@user', text: '@bot request' };
     const source = {
@@ -958,7 +980,7 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道与企业微信群 externalKey → group, DM 与 Slack → dm', async () => {
+  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道、企业微信群与钉钉群 externalKey → group, DM 与 Slack → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -974,6 +996,8 @@ describe('normalizeTaskSource', () => {
       'discord:dm:100000000000000001:200000000000000002:g0',
       'wecom:grp:aib-bot-1:wrchat-1:member-1:g0',
       'wecom:dm:aib-bot-1:member-1:g0',
+      'dingtalk:grp:official:corp-1:cid1:staff-1:g0',
+      'dingtalk:dm:dingrobot1:staff-1:g0',
     ];
     for (const [i, externalKey] of keys.entries()) {
       d.handleDispatch('conn-1', dispatch({ requestId: `req-lane-${i}`, externalKey }), c.send);
@@ -982,7 +1006,7 @@ describe('normalizeTaskSource', () => {
       await tick();
     }
     expect(fr.calls.map((call) => call.laneKind)).toEqual([
-      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
+      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
     ]);
     expect(fr.calls[0]?.groupHistoryAccess).toEqual({
       access: 'lane',
@@ -2948,6 +2972,78 @@ describe('dispatcher 核心语义', () => {
     expect(fr.calls).toHaveLength(1);
     expect(c.ofType('task.ack')).toHaveLength(1);
     fr.finish();
+  });
+
+  it('warns on a buffered Telegram upload after reconnect to a legacy server without persisting its bytes or token', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const upload = vi.fn(async () => '12345678-1234-1234-1234-123456789abc');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    await fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4');
+    expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
+    c.setOnline(false);
+    d.onDisconnected('conn-1');
+    fr.finish({ finalText: 'done', attachments: [
+      { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: await upload() },
+    ] });
+    await tick();
+    expect(terminalLedger.records[0]?.turnEnd?.attachments).toBeUndefined();
+    c.setOnline(true);
+    d.onConnected('conn-1', c.send, []);
+    expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
+  it.each([true, false])('replays pending Telegram delivery once with usable attachments after losing upload support (ACK %s)', async (ack) => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const poster = { name: 'poster.png', mimeType: 'image/png', dataBase64: 'YWJj' };
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY, 'telegram-upload-v1'], async () => id);
+      d.handleDispatch('conn-1', telegramDispatch(), c.send);
+      await tick();
+      fr.finish({ finalText: 'done', attachments: [
+        poster, { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: id },
+      ] });
+      await tick();
+      expect(c.last('turn.end')?.payload.attachments).toHaveLength(2);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+      expect(c.ofType('turn.end')).toHaveLength(2);
+      const replay = c.last('turn.end')?.payload;
+      expect(replay?.attachments).toEqual([poster]);
+      expect(replay?.finalText).toContain('done');
+      expect(replay?.finalText).toContain('demo.mp4');
+      expect(replay?.finalText).not.toContain('poster.png');
+      expect(terminalLedger.records[0]?.delivery).toBe(ack ? 'pending' : 'sent');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    const stale = Object.assign(vi.fn(async () => 'stale'), { maxBytes: 20 });
+    const fresh = Object.assign(vi.fn(async () => 'fresh'), { maxBytes: 50 });
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(20);
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(50);
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    expect(stale).not.toHaveBeenCalled();
+    d.onDisconnected('conn-1');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
   });
 
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
@@ -7016,7 +7112,7 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  it.each(['telegram', 'feishu', 'discord', 'wecom', 'slack'] as const)(
+  it.each(['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {
       const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };

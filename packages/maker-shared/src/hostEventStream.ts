@@ -1,3 +1,4 @@
+import { bindModelProgress } from './hostModelProgress.js';
 import type { HostIpcOwnerStamp } from './hostIpcRegistry.js';
 
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
@@ -50,6 +51,19 @@ export function hostWallpaperProgressHeaders(query: URLSearchParams, authenticat
 const phases = ['preparing', 'queued', 'downloading', 'retrying', 'verifying', 'installing',
   'paused', 'completed', 'failed', 'cancelled'] as const;
 const retries = ['slow', 'network', 'timeout', 'server'] as const;
+
+export interface HostMarketInstallProgressFrame {
+  type: 'host_market_install_progress';
+  streamId: string;
+  documentId: string;
+  ownerStamp: HostIpcOwnerStamp;
+  progress: {
+    pluginId: string;
+    download: NonNullable<HostWallpaperProgressFrame['progress']['download']>;
+    awaitingConsent?: true;
+    deferredFailurePluginName?: string;
+  };
+}
 
 export interface HostWallpaperProgressFrame {
   type: 'host_wallpaper_progress';
@@ -118,12 +132,43 @@ export function createHostWallpaperProgressFrame(input: Omit<HostWallpaperProgre
   return frame;
 }
 
+function isMarketInstallProgress(value: unknown): value is HostMarketInstallProgressFrame {
+  if (!fields(value, ['type', 'streamId', 'documentId', 'ownerStamp', 'progress'])
+    || value.type !== 'host_market_install_progress' || typeof value.streamId !== 'string' || !streamIdPattern.test(value.streamId)
+    || typeof value.documentId !== 'string' || !documentIdPattern.test(value.documentId)) return false;
+  const { ownerStamp: owner, progress: p } = value;
+  if (!fields(owner, ['dataOwnerId', 'ownerGeneration']) || !count(owner.ownerGeneration)
+    || typeof owner.dataOwnerId !== 'string' || !owner.dataOwnerId.trim() || owner.dataOwnerId.length > 256
+    || !fields(p, ['pluginId', 'download', 'awaitingConsent', 'deferredFailurePluginName'])
+    || typeof p.pluginId !== 'string' || !p.pluginId.trim() || p.pluginId.length > 1024
+    || !validDownload(p.download)
+    || (p.awaitingConsent !== undefined && p.awaitingConsent !== true)
+    || (p.deferredFailurePluginName !== undefined
+      && (typeof p.deferredFailurePluginName !== 'string' || !p.deferredFailurePluginName || p.deferredFailurePluginName.length > 256))) {
+    return false;
+  }
+  return true;
+}
+
+export function parseHostMarketInstallProgress(value: unknown): HostMarketInstallProgressFrame | null {
+  return isMarketInstallProgress(value) ? value : null;
+}
+
+export function createHostMarketInstallProgressFrame(input: Omit<HostMarketInstallProgressFrame, 'type'>) {
+  const frame = parseHostMarketInstallProgress({ ...input, type: 'host_market_install_progress' });
+  if (!frame) throw new Error('Invalid Host market install progress');
+  return frame;
+}
+
 export interface HostWallpaperStream {
+  readonly models?: ReturnType<typeof bindModelProgress>['subscribe'];
   readonly windowChallenge?: string;
   readonly streamId: string;
   readonly signal: AbortSignal;
   subscribe(documentId: string, downloadId: string, signal: AbortSignal,
     receive: (progress: HostWallpaperProgressFrame['progress']) => void): () => void;
+  subscribeMarketInstallProgress?(documentId: string, signal: AbortSignal,
+    receive: (progress: HostMarketInstallProgressFrame['progress'], ownerStamp: HostIpcOwnerStamp) => void): () => void;
 }
 
 interface WallpaperPort {
@@ -144,8 +189,17 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
   };
   if (!current()) return;
   const targets = new Map<string, { deliver(progress: HostWallpaperProgressFrame['progress']): void; remove(): void }>();
-  signal.addEventListener('abort', () => { for (const target of targets.values()) target.remove(); }, { once: true });
+  const marketTargets = new Map<string, {
+    deliver(progress: HostMarketInstallProgressFrame['progress'], ownerStamp: HostIpcOwnerStamp): void;
+    remove(): void;
+  }>();
+  signal.addEventListener('abort', () => {
+    for (const target of targets.values()) target.remove();
+    for (const target of marketTargets.values()) target.remove();
+  }, { once: true });
+  const models = bindModelProgress(streamId, { dataOwnerId, ownerGeneration }, signal, current, validDownload);
   port.onReady({
+    models: models.subscribe,
     streamId, signal, windowChallenge: headers.get('x-cindy-window-challenge') ?? undefined,
     subscribe(documentId, downloadId, documentSignal, receive) {
       const key = documentId + '/' + downloadId;
@@ -159,11 +213,34 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
       documentSignal.addEventListener('abort', remove, { once: true });
       return remove;
     },
+    subscribeMarketInstallProgress(documentId, documentSignal, receive) {
+      if (!current() || documentSignal.aborted || !documentIdPattern.test(documentId)) {
+        throw new Error('Invalid market install progress subscription');
+      }
+      const remove = () => {
+        documentSignal.removeEventListener('abort', remove);
+        if (marketTargets.get(documentId)?.remove === remove) marketTargets.delete(documentId);
+      };
+      marketTargets.set(documentId, {
+        remove,
+        deliver(progress, ownerStamp) { if (!documentSignal.aborted) receive(progress, ownerStamp); },
+      });
+      documentSignal.addEventListener('abort', remove, { once: true });
+      return remove;
+    },
   });
-  return (frame: HostWallpaperProgressFrame) => {
-    if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
-      && frame.ownerStamp.ownerGeneration === ownerGeneration && current())
-      targets.get(frame.documentId + '/' + frame.downloadId)?.deliver(frame.progress);
+  return {
+    model: models.receive,
+    wallpaper(frame: HostWallpaperProgressFrame) {
+      if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
+        && frame.ownerStamp.ownerGeneration === ownerGeneration && current())
+        targets.get(frame.documentId + '/' + frame.downloadId)?.deliver(frame.progress);
+    },
+    marketInstall(frame: HostMarketInstallProgressFrame) {
+      if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
+        && frame.ownerStamp.ownerGeneration === ownerGeneration && current())
+        marketTargets.get(frame.documentId)?.deliver(frame.progress, frame.ownerStamp);
+    },
   };
 }
 
@@ -171,10 +248,12 @@ export function startHostEventStream(input: {
   wallpaperProgress?: WallpaperPort;
   confirmations?: boolean;
   nativeSkillProgress?: boolean;
+  pluginUi?: boolean;
   projectSearch?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
   onEvent: (event: Record<string, any>) => void;
+  onMarketInstallProgress?: (frame: HostMarketInstallProgressFrame) => void;
   onState: (state: HostConnectionState) => void;
   onError?: (error: unknown) => void;
 }) {
@@ -221,6 +300,7 @@ export function startHostEventStream(input: {
       if (input.confirmations) query.set('confirmations', '1');
       if (input.projectSearch) query.set('projectSearch', '1');
       if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
+      if (input.pluginUi) query.set('pluginUi', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
       const response = await input.open(`?${query}`, abort.signal);
@@ -238,10 +318,23 @@ export function startHostEventStream(input: {
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
         if (abort.signal.aborted) return;
+        if (frame.type === 'host_model_progress') {
+          try { progress?.model(frame); } catch (error) { input.onError?.(error); }
+          return;
+        }
         if (frame.type === 'host_wallpaper_progress') {
           const parsed = progress && parseHostWallpaperProgress(frame);
           if (parsed) {
-            try { progress?.(parsed); } catch (error) { input.onError?.(error); }
+            try { progress?.wallpaper(parsed); } catch (error) { input.onError?.(error); }
+          }
+          return;
+        }
+        if (frame.type === 'host_market_install_progress') {
+          if (!input.confirmations || !versioned || !ready) return;
+          const parsed = parseHostMarketInstallProgress(frame);
+          if (parsed) {
+            try { progress?.marketInstall(parsed); } catch (error) { input.onError?.(error); }
+            try { input.onMarketInstallProgress?.(parsed); } catch (error) { input.onError?.(error); }
           }
           return;
         }
@@ -283,10 +376,32 @@ export function startHostEventStream(input: {
           return;
         }
         if (frame.type === 'host_prompt') {
-          if (!input.confirmations || !versioned || !ready
-            || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))
-            || !frame.payload || typeof frame.payload !== 'object'
-            || typeof (frame.payload as { requestId?: unknown }).requestId !== 'string') throw new Error('Invalid Host confirmation frame');
+          const channel = String(frame.channel);
+          const payload = frame.payload && typeof frame.payload === 'object'
+            ? frame.payload as { requestId?: unknown; dismissed?: unknown; transferId?: unknown; stage?: unknown }
+            : null;
+          const isRequestOrDismissChannel = [
+            'ghosts:confirm-request',
+            'ghosts:confirm-dismissed',
+            'ghosts:install-consent:request',
+            'ghosts:install-consent:dismissed',
+            'ghosts:form-request',
+            'ghosts:form-dismissed',
+            'ghosts:model-picker:request',
+            'ghosts:model-picker:dismissed',
+            'forge-oidc-install:confirm-request',
+            'forge-oidc-install:confirm-dismissed',
+          ].includes(channel);
+          const isPublisherConfirm = channel === 'plugin-publisher:confirm';
+          const isPublisherProgress = channel === 'plugin-publisher:progress';
+          const validPayload = !!payload && (
+            (isRequestOrDismissChannel && typeof payload.requestId === 'string')
+            || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
+            || (isPublisherProgress && typeof payload.transferId === 'string' && typeof payload.stage === 'string')
+          );
+          if (!input.confirmations || !versioned || !ready || !validPayload) {
+            throw new Error('Invalid Host confirmation frame');
+          }
           input.onEvent({ type: 'plugin_push', channel: frame.channel, payload: frame.payload });
           return;
         }
@@ -295,6 +410,13 @@ export function startHostEventStream(input: {
             || !frame.ownerStamp || !frame.progress || typeof frame.progress !== 'object') return;
           input.onEvent({ type: 'plugin_push', channel: 'skillhub:install-progress',
             payload: { document: frame.document, progress: frame.progress }, ownerStamp: frame.ownerStamp });
+          return;
+        }
+        if (frame.type === 'host_plugin_ui') {
+          if (!input.pluginUi || !versioned || !ready || typeof frame.document !== 'string' || typeof frame.streamId !== 'string'
+            || !frame.ownerStamp || typeof frame.epoch !== 'string' || !Array.isArray(frame.updates)) return;
+          input.onEvent({ type: 'plugin_ui_state', document: frame.document, streamId: frame.streamId,
+            ownerStamp: frame.ownerStamp, epoch: frame.epoch, updates: frame.updates });
           return;
         }
         const nextSeq = frame.seq;

@@ -1,4 +1,5 @@
 import { hasWindowsMuteDiagnostic } from '../../../../remote-daemon/src/platform/windowsMute.js';
+import type { DesktopFileHost } from './desktopFilesTransportCore';
 import { ClipboardTransfer } from './clipboardTransfer';
 import { createHash, randomUUID } from 'node:crypto';
 import { createLogger } from '../logger';
@@ -228,9 +229,11 @@ export interface DesktopControllerDeps {
     isCurrent: () => boolean,
     options?: { sync?: boolean; version?: string },
   ): Promise<RemoteClipboardContent | { version: string } | void>;
+  files?: DesktopFileHost;
+  directFiles?(peer: string): boolean;
   clipboardVersion?(): Promise<string>;
   stopClipboardVersion?(): void;
-  privacyScreen?(enabled: boolean, isCurrent: () => boolean): Promise<void>;
+  privacyScreen?(enabled: boolean, isCurrent: () => boolean, purpose?: 'protected-start'): Promise<void>;
   stopPrivacyScreen?(): void;
   hostMute?(enabled: boolean): Promise<void>;
   stopHostMute?(): Promise<void>;
@@ -330,6 +333,7 @@ export class RemoteDesktopController {
     this.controlRevocation++;
     this.controlGeneration++;
     this.clipboardTransfer.reset();
+    this.deps.files?.reset();
     this.deps.stopInput();
     const restoring = preserveSafety
       ? Promise.resolve()
@@ -392,6 +396,9 @@ export class RemoteDesktopController {
   }
   get leaseId(): string | null {
     return this.active?.lease ?? null;
+  }
+  get privacyActive(): boolean {
+    return this.active?.privacyActive === true;
   }
   get changingDisplay(): boolean {
     return this.displayChanging && !this.switchingScreen;
@@ -532,6 +539,10 @@ export class RemoteDesktopController {
     }
     if (this.stopping) return this.stopping;
     const active = this.active;
+    if (['heartbeat-expired', 'peer-offline', 'signaling-lost', 'peer-closed', 'resume-replaced', 'remote-stop'].includes(reason))
+      this.deps.files?.disconnect();
+    else if (['authorization-lost', 'authentication-changed', 'user-stop', 'disabled', 'shutdown', 'takeover'].includes(reason))
+      this.deps.files?.reset(true);
     if (active && reason === 'takeover') {
       this.userStopped.set(active.peer, active.lease);
     }
@@ -570,6 +581,7 @@ export class RemoteDesktopController {
       active.controlling = false;
       this.controlRevocation++;
       this.controlGeneration++;
+      this.deps.files?.reset();
       this.settleInputRecovery('cancelled');
       this.deps.stopInput();
       if (active.privacyActive) this.deps.stopVideo();
@@ -605,6 +617,7 @@ export class RemoteDesktopController {
     }
     if (this.active) this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
     this.clipboardTransfer.reset();
+    this.deps.files?.reset();
     this.controlRevocation++;
     this.controlGeneration++;
     this.settleInputRecovery('cancelled');
@@ -750,6 +763,7 @@ export class RemoteDesktopController {
       active.controlling = false;
       this.controlRevocation++;
       this.controlGeneration++;
+      this.deps.files?.reset();
       this.deps.changed();
       const reply: RemoteDesktopLease = {
         lease: active.lease,
@@ -895,6 +909,7 @@ export class RemoteDesktopController {
     if (!recovering) this.inputRecoveryUsed = false;
     this.setBackgroundViewing(active, false);
     this.clipboardTransfer.reset();
+    this.deps.files?.reset();
     const generation = ++this.controlGeneration;
     if (!active.controlling) {
       let settle!: () => void;
@@ -1147,6 +1162,7 @@ export class RemoteDesktopController {
         advertised.privacyScreenOnStart = true;
       return {
         ...advertised,
+        ...(this.deps.files && caps.enabled && caps.canControl ? { desktopFiles: true, desktopFileStream: true, desktopFileDirect: true } : {}),
         displays: distinguishDesktopDisplays(publicDisplays),
         automaticReconnect: true,
         idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
@@ -1242,7 +1258,7 @@ export class RemoteDesktopController {
       if (!current()) cancel();
     }, 250);
     try {
-      await Promise.race([this.deps.privacyScreen!(true, current), cancellation]);
+      await Promise.race([this.deps.privacyScreen!(true, current, 'protected-start'), cancellation]);
       check();
       if (this.inputStarting) throw new Error('DESKTOP_BUSY');
       input = Promise.resolve().then(() => {
@@ -1732,6 +1748,7 @@ export class RemoteDesktopController {
           active.controlling = false;
           this.controlRevocation++;
           this.controlGeneration++;
+          this.deps.files?.reset();
           this.deps.changed();
           const reply: RemoteDesktopLease = {
             lease: active.lease,
@@ -1839,6 +1856,29 @@ export class RemoteDesktopController {
         }
         await this.takeControl(peer, active, false, source);
         return { controlling: active.controlling };
+      }
+      case 'desktopFiles': {
+        if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.files || source !== 'relay') throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+        const generation = this.controlGeneration;
+        const current = () => {
+          this.tick();
+          return this.active === active && active.controlling && generation === this.controlGeneration &&
+            !active.backgroundViewing && !this.locking && this.deps.authorized(peer);
+        };
+        const files = this.deps.files;
+        const handle = () => files.handle(request, current, events => this.deps.input(events),
+          JSON.stringify([peer, active.authenticationSession]), active.display.id, () => this.deps.directFiles?.(peer) === true);
+        if (request.action === 'read' || request.action === 'write') return handle();
+        if (request.action === 'begin' || request.action === 'offer' || request.action === 'resume')
+          active.lastInputAt = this.idleNow();
+        if (this.clipboardPending) throw new Error('DESKTOP_CLIPBOARD_BUSY');
+        this.clipboardPending = true;
+        try {
+          return await handle();
+        } finally {
+          this.clipboardPending = false;
+        }
       }
       case 'clipboardContent':
       case 'clipboard': {

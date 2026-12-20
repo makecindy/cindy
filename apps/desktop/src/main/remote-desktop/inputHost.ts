@@ -103,12 +103,14 @@ async function resolveBinary(): Promise<string> {
     if (process.platform === 'win32') {
       digest.update(windowsCargoTarget());
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'clipboard.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'mute.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'editable.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'standby.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'verify.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'scroll.rs')));
       digest.update(
         await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'selection.rs')),
       );
@@ -238,16 +240,34 @@ export async function readDesktopLockState(): Promise<DesktopLockState> {
   return probe;
 }
 
+type InputOperation = 'accessibility' | 'postEvents';
+type InputAccess = { status: DesktopPermissionStatus; chosenAppsOnly?: true };
+const inputChecks = new Map<InputOperation, Promise<InputAccess>>();
+
+export function forgetDesktopInputChecks(): void {
+  inputChecks.clear();
+}
+
 export async function readDesktopInputPermission(
-  operation: 'accessibility' | 'postEvents' = 'accessibility',
+  operation: InputOperation = 'accessibility',
 ): Promise<DesktopPermissionStatus> {
   return (await readDesktopInputAccess(operation)).status;
 }
 
 export async function readDesktopInputAccess(
-  operation: 'accessibility' | 'postEvents' = 'accessibility',
-): Promise<{ status: DesktopPermissionStatus; chosenAppsOnly?: true }> {
+  operation: InputOperation = 'accessibility',
+): Promise<InputAccess> {
   if (process.platform !== 'darwin') return { status: 'notRequired' };
+  const pending = inputChecks.get(operation);
+  if (pending) return pending;
+  const check = probeDesktopInputAccess(operation).finally(() => {
+    if (inputChecks.get(operation) === check) inputChecks.delete(operation);
+  });
+  inputChecks.set(operation, check);
+  return check;
+}
+
+async function probeDesktopInputAccess(operation: InputOperation): Promise<InputAccess> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const binary = await Promise.race([
@@ -319,15 +339,20 @@ export async function verifyDesktopOwner(
 export async function requestDesktopInputPermission(
   isCurrent: () => boolean,
   signal: AbortSignal,
-  operation: 'accessibility' | 'postEvents' = 'accessibility',
+  operation: InputOperation = 'accessibility',
 ): Promise<boolean> {
   if (process.platform !== 'darwin') return true;
   const binary = await resolveBinary();
   if (!isCurrent()) return false;
   const args = ['--request-permission'];
   if (operation === 'postEvents') args.push('--post-events');
-  const { stdout } = await exec(binary, args, { timeout: 5000, maxBuffer: 1024, signal });
-  return stdout.trim() === 'ready';
+  forgetDesktopInputChecks();
+  try {
+    const { stdout } = await exec(binary, args, { timeout: 5000, maxBuffer: 1024, signal });
+    return stdout.trim() === 'ready';
+  } finally {
+    forgetDesktopInputChecks();
+  }
 }
 
 export class DesktopInputHost {

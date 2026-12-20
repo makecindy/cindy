@@ -23,6 +23,11 @@ import {
   restoreDiagnosticEvents,
   type DiagnosticEvent,
 } from "./diagnosticEvents";
+import {
+  type NativeCrashRecord,
+  clearStoredCrashDiagnostics,
+  readStoredCrashDiagnostics,
+} from "./nativeCrashDiagnostics";
 
 const LOOP_LAG_SAMPLE_MS = 250;
 const KEY = "cindy.mobile.localDiagnostics.v1";
@@ -150,9 +155,82 @@ export function diagnosticsEnabled(): boolean {
   return enabled;
 }
 
+function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
+  return projectDiagnostic(["native crash", {
+    exitId: crash.id,
+    source: crash.source,
+    reason: crash.reason,
+    status: crash.status,
+    foreground: crash.foreground,
+    errorName: crash.exceptionClass,
+    sizeBucket: crash.pssBucket,
+    thread: crash.threadName,
+    trace: crash.detailTrace,
+    scene: crash.scene,
+    origin: crash.origin,
+    work: crash.work,
+    anr: crash.anr,
+    summaryMs: crash.summaryMs,
+  }], crash.timestampMs);
+}
+
+async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
+  try {
+    const stored = await readStoredCrashDiagnostics();
+    const projected: DiagnosticEvent[] = [];
+    for (const crash of stored.nativeCrashes) {
+      const event = projectNativeCrash(crash);
+      if (event) projected.push(event);
+    }
+    for (const crash of stored.launchJsCrashes) {
+      const event = projectDiagnostic(
+        [
+          "js error",
+          {
+            kind: crash.kind,
+            name: crash.name,
+            stage: "launch",
+            ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
+            ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
+            ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
+            ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
+            ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
+            ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
+          },
+        ],
+        crash.timestampMs,
+      );
+      if (event) projected.push(event);
+    }
+    return projected;
+  } catch {
+    return [];
+  }
+}
+
+function diagnosticEventKey(item: DiagnosticEvent): string {
+  if (item.event === "native crash" && item.fields.exitId) return String(item.fields.exitId);
+  return `${item.at}:${item.event}:${String(item.fields.reason ?? item.fields.name ?? "")}`;
+}
+
 export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
   await hydrateDiagnostics();
-  return retainedEvents(events);
+  const base = retainedEvents(events);
+  const crashes = await storedCrashDiagnosticEvents();
+  if (crashes.length === 0) return base;
+  const seen = new Set(base.map(diagnosticEventKey));
+  const uniqueCrashes: DiagnosticEvent[] = [];
+  for (const crash of crashes) {
+    const key = diagnosticEventKey(crash);
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueCrashes.push(crash);
+    }
+  }
+  const baseBudget = Math.max(0, MAX_DIAGNOSTIC_EVENTS - uniqueCrashes.length);
+  const merged = [...base.slice(-baseBudget), ...uniqueCrashes];
+  merged.sort((a, b) => a.at - b.at);
+  return merged.slice(-MAX_DIAGNOSTIC_EVENTS);
 }
 
 export function recordDiagnostic(...args: unknown[]): void {
@@ -296,6 +374,7 @@ export async function clearDiagnostics(): Promise<void> {
   const cleared = writes.then(clearMobileDebugFiles);
   writes = cleared.catch(() => {});
   await cleared;
+  await clearStoredCrashDiagnostics();
   await flushDiagnostics();
 }
 
@@ -310,6 +389,37 @@ export async function exportDiagnostics(): Promise<void> {
       throw new Error("sharing unavailable");
     file = new File(Paths.cache, `cindy-mobile-debug-${Date.now()}.ndjson`);
     copyMobileDebugFiles(file);
+    if (typeof file.writeSync === "function") {
+      const stored = await readStoredCrashDiagnostics();
+      for (const crash of stored.nativeCrashes) {
+        const event = projectNativeCrash(crash);
+        if (!event) continue;
+        const line = serializeMobileDebugRecord("error", "lifecycle", [event.event, event.fields], event.at);
+        file.writeSync(line, { append: true });
+      }
+      for (const crash of stored.launchJsCrashes) {
+        const line = serializeMobileDebugRecord(
+          "error",
+          "lifecycle",
+          [
+            "js error",
+            {
+              kind: crash.kind,
+              name: crash.name,
+              stage: "launch",
+              ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
+              ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
+              ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
+              ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
+              ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
+              ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
+            },
+          ],
+          crash.timestampMs,
+        );
+        file.writeSync(line, { append: true });
+      }
+    }
     await Sharing.shareAsync(file.uri, {
       mimeType: "text/plain",
       UTI: "public.plain-text",

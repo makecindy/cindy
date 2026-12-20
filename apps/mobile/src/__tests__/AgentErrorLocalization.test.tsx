@@ -336,13 +336,15 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
     const verifyRaw = 'Google account verification is required.';
     const licenseRaw = 'The Google account has no valid license for this product.';
-    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license] = normalizeRemoteMessages([
+    const sourceRaw = 'The current model source is unavailable.';
+    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license, source] = normalizeRemoteMessages([
       { ...row(quotaRaw), id: 'acp-limit', clientId: 'acp-limit', content: JSON.stringify({ message: quotaRaw, reason: 'acp-usage-limit' }) },
       { ...row(quotaRaw), id: 'acp-text', clientId: 'acp-text' },
       { ...row('Upstream busy'), id: 'acp-busy', clientId: 'acp-busy', content: JSON.stringify({ message: 'Upstream busy', reason: 'acp-overloaded' }) },
       { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
       { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
       { ...row(licenseRaw), id: 'acp-license', clientId: 'acp-license', content: JSON.stringify({ message: licenseRaw, reason: 'acp-auth-required' }) },
+      { ...row(sourceRaw), id: 'acp-source', clientId: 'acp-source', content: JSON.stringify({ message: sourceRaw, reason: 'provider_auth_or_access' }) },
     ]);
     expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
@@ -350,6 +352,7 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
     expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
+    expect(source.body).toBe(i18n.t('chat.subscriptionAccountError.sourceUnavailable'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
       readOnlyReason={null} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
@@ -663,6 +666,28 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
   expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
   expect(host.textContent).toContain('另有订阅账号已退出登录');
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
+});
+
+it('shows provider-group model cooling with model name and local reset time without claiming full-pool exhaustion', async () => {
+  const until = Date.now() + 4 * 86_400_000;
+  const error = `LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=${until}`;
+  await i18n.changeLanguage('zh-CN');
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('claude-fable-5-2');
+  expect(host.textContent).toContain('正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('REMOTE_AGENT_GROUP_COOLING');
+  expect(host.textContent).not.toContain('resetAtMs=');
+  expect(host.textContent).not.toContain('已达上限');
+
+  await i18n.changeLanguage('en');
+  const enText = localizeUnclassifiedAgentError(error);
+  expect(enText).toContain('claude-fable-5-2');
+  expect(enText).toContain('cooling down');
+  expect(enText).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(enText).not.toContain('usage limit');
 });
 
 it('localizes bound-account exhaustion and old ambiguous startup errors', async () => {

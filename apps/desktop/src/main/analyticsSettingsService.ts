@@ -1,19 +1,22 @@
 import { createReporterHandoverCore, type ProductReporter, type ReporterAuthority } from './product-token-usage/reporterHandoverCore.js';
 import { BrowserWindow, ipcMain } from 'electron';
 
-import { createAnalyticsSettingsWriter } from './analyticsSettingsCore.js';
+import { createAnalyticsTransfer } from './product-token-usage/analyticsTransferCore.js';
+import { createAnalyticsSettingsWriter, projectAnalyticsSettings } from './analyticsSettingsCore.js';
 import * as authManager from './authManager';
 import {
-  acceptPrivacyConsent, applyHandedOffSetting,
+  acceptPrivacyConsent, acknowledgeConsent, applyHandedOffSetting,
   clearAnalyticsEnabledOverride,
   closeLegacyConsentMigration,
-  isAnalyticsAllowed,
+  isAnalyticsAllowed, isReportingBuild, isAnalyticsConsentRecordReadable,
   isAnalyticsEnabledCustomized,
   migrateExistingLoginAsConsented,
   readAnalyticsSettings, refreshAnalyticsSettingsFromDisk,
   setAnalyticsEnabled,
 } from './analytics-settings-store';
-import { acceptCurrentLegalTerms, readLegalTermsConsentStatus } from './legal-terms-store';
+import { createAnalyticsWindowReporter, type AnalyticsWindowAuthority } from './product-token-usage/analyticsWindowCore.js';
+import type { captureConsent, ConsentInvoke, ConsentChannel } from './privacyConsentCore.js';
+import { acknowledgeCurrentTerms, acceptCurrentLegalTerms, hasSavedLegalTerms, readLegalTermsConsentStatus, saveCurrentLegalTerms } from './legal-terms-store';
 import { createLogger } from './logger';
 import { onQuit } from './lifecycle';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
@@ -26,16 +29,61 @@ import {
 const log = createLogger('analytics-settings');
 
 let suspended = false;
+let native: ReturnType<typeof createAnalyticsTransfer> | undefined;
+export async function invokeAnalyticsPreference(...args: Parameters<ReturnType<typeof createAnalyticsTransfer>['write']>) {
+  if (!native || suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics service unavailable');
+  return native.write(...args);
+}
+
 let permissionEpoch = 0;
 let stopTimers: () => void;
 let transfer: ReturnType<typeof createReporterHandoverCore> | undefined;
+let consentAttached = false;
+let accepting = false;
+
+export function attachConsentWriter() {
+  if (ipcRegistered || transfer || consentAttached) throw new Error('Statistics service already registered');
+  consentAttached = true;
+}
+
+export async function invokeHostConsent(channel: ConsentChannel, send: ReturnType<typeof captureConsent>, invoke: ConsentInvoke) {
+  if (!ipcRegistered || !consentAttached || transfer || accepting) throwIpcError('PRECONDITION_FAILED', 'Consent unavailable');
+  localWriter();
+  const epoch = permissionEpoch;
+  const current = () => {
+    localWriter();
+    if (epoch !== permissionEpoch || !ipcRegistered) throwIpcError('OWNER_CHANGED', 'Consent authority changed');
+  };
+  const first = channel === 'analytics:consent-accept' && !readAnalyticsSettings().privacyConsentAccepted;
+  accepting = true;
+  try {
+    const check = await send(body => { current(); return invoke(body); });
+    check();
+    current();
+    if (channel === 'analytics:consent-accept') acknowledgeConsent();
+    acknowledgeCurrentTerms();
+    if (first) applyPermissionChange();
+    else broadcastSettingsChange();
+    check();
+    return analyticsSettingsPayload();
+  } finally {
+    accepting = false;
+  }
+}
+
 function localWriter() {
-  if (suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics writer retired');
+  if (suspended || native?.busy()) throwIpcError('PRECONDITION_FAILED', 'Statistics writer retired');
+}
+
+export function connectAnalyticsWindows(authority: AnalyticsWindowAuthority) {
+  return createAnalyticsWindowReporter(authority, {
+    connect: connectAnalyticsReporter, alreadySaved: hasSavedLegalTerms, save: saveCurrentLegalTerms, analyticsSettingsPayload,
+  });
 }
 
 export function connectAnalyticsReporter(authority: ReporterAuthority) {
   const source = productTokens;
-  if (!source || !ipcRegistered || transfer) throw new Error('Statistics reporter unavailable');
+  if (!source || !ipcRegistered || transfer || native || consentAttached) throw new Error('Statistics reporter unavailable');
   const epoch = permissionEpoch;
   let valid = true;
   const core: ReturnType<typeof createReporterHandoverCore> = createReporterHandoverCore(authority, source, {
@@ -78,29 +126,12 @@ function isReportingAllowedNow(): boolean {
 }
 
 export function analyticsSettingsPayload(): AnalyticsSettingsPayload {
-  const value = readAnalyticsSettings();
-  return {
-    privacyConsentAccepted: value.privacyConsentAccepted,
-    analyticsEnabled: value.analyticsEnabled,
-    analyticsEnabledCustomized: isAnalyticsEnabledCustomized(),
-    allowed: isReportingAllowedNow(),
-    legalTermsUpdateRequired: isLegalTermsUpdateRequired(value.privacyConsentAccepted),
-  };
-}
-
-function isLegalTermsUpdateRequired(privacyConsentAccepted: boolean): boolean {
-  if (!privacyConsentAccepted) return false;
-  try {
-    return readLegalTermsConsentStatus() === 'outdated';
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AdmissionError') throw err;
-    log.warn('read legal terms consent failed (non-fatal)', err);
-    return false;
-  }
+  return projectAnalyticsSettings(readAnalyticsSettings(), isAnalyticsEnabledCustomized(), isReportingAllowedNow(),
+    () => readLegalTermsConsentStatus(), err => log.warn('read legal terms consent failed (non-fatal)', err));
 }
 
 function broadcastSettingsChange(): void {
-  productTokens?.prepare();
+  if (!native) productTokens?.prepare();
   const payload = analyticsSettingsPayload();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -149,7 +180,7 @@ const writeAnalyticsSettings = createAnalyticsSettingsWriter({
 });
 
 function migrateOrLog(): void {
-  if (suspended) return;
+  if (suspended || native?.busy()) return;
   try {
     if (migrateExistingLoginAsConsented(true)) applyPermissionChange();
   } catch (err) {
@@ -158,7 +189,7 @@ function migrateOrLog(): void {
 }
 
 function sealMigrationWindowOrLog(): void {
-  if (suspended) return;
+  if (suspended || native?.busy()) return;
   try {
     closeLegacyConsentMigration();
   } catch (err) {
@@ -211,7 +242,7 @@ export function noteAuthColdStartState(
   closeMigrationWindowOrLog();
 }
 
-export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
+export function initAnalyticsSettingsService(reporter?: ProductReporter, attached = false): void {
   if (ipcRegistered) {
     log.warn('initAnalyticsSettingsService called twice, ignoring');
     return;
@@ -219,10 +250,37 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
   ipcRegistered = true;
   productTokens = reporter;
   suspended = false;
-  reporter?.prepare();
-  const interval = reporter && setInterval(() => { if (!suspended) void reporter.report(); }, (45 + Math.random()*30)*60_000);
+  if (attached) {
+    const control = reporter?.report.control;
+    if (!reporter || !control?.matches(reporter) || !control.attach || !control.dispatch || !control.resume)
+      throw new Error('Statistics control unavailable');
+    control.attach();
+    native = createAnalyticsTransfer({
+      account() {
+        const auth = authManager.getAuthState();
+        return auth.isAuthenticated ? auth.user?.id ?? null : null;
+      },
+      eligible: () => isReportingBuild() && !authManager.isLocalMode(),
+      drain: control.stop, resume: control.resume, dispatch: control.dispatch,
+      read() {
+        refreshAnalyticsSettingsFromDisk();
+        if (!isAnalyticsConsentRecordReadable()) throwIpcError('PRECONDITION_FAILED', 'Statistics consent unavailable');
+        return analyticsSettingsPayload();
+      },
+      publish: applyPermissionChange,
+      consent: {
+        epoch: () => permissionEpoch,
+        write: check => applyHandedOffSetting('accept', check),
+        terms: () => writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed'),
+      },
+    });
+  } else reporter?.prepare();
+  const tick = () => {
+    if (!suspended) void (native ? native.tick() : reporter?.report());
+  };
+  const interval = reporter && setInterval(tick, (45 + Math.random()*30)*60_000);
   interval?.unref();
-  const first = reporter && setTimeout(() => { if (!suspended) void reporter.report(); }, (1 + Math.random()*4)*60_000);
+  const first = reporter && setTimeout(tick, (1 + Math.random()*4)*60_000);
   first?.unref();
   stopTimers = () => {
     if (interval) clearInterval(interval);
@@ -230,6 +288,7 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
   };
 
   unsubscribeAuthState = authManager.onAuthStateChange(() => {
+    native?.retire();
     if (!suspended) productTokens?.interrupt();
     if (authManager.isLocalMode()) sealMigrationWindowOrLog();
     applyPermissionChange();
@@ -237,28 +296,32 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
 
   ipcMain.handle('analytics:settings-get', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (native) refreshAnalyticsSettingsFromDisk();
     return analyticsSettingsPayload();
   });
 
-  ipcMain.handle('analytics:settings-set-enabled', (event, rawEnabled: unknown) => {
+  if (!attached) ipcMain.handle('analytics:settings-set-enabled', (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
+    if (accepting) throwIpcError('PRECONDITION_FAILED', 'Consent in progress');
     return writeAnalyticsSettings(rawEnabled === true);
   });
 
-  ipcMain.handle('analytics:settings-reset-enabled', (event) => {
+  if (!attached) ipcMain.handle('analytics:settings-reset-enabled', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
+    if (accepting) throwIpcError('PRECONDITION_FAILED', 'Consent in progress');
     return writeAnalyticsSettings('reset');
   });
 
-  ipcMain.handle('analytics:consent-accept', (event) => {
+  if (!consentAttached) ipcMain.handle('analytics:consent-accept', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
-    return writeAnalyticsSettings('accept');
+    if (!native) return writeAnalyticsSettings('accept');
+    return native.accept(() => { localWriter(); assertTrustedAppRendererEvent(event); });
   });
 
-  ipcMain.handle('analytics:legal-terms-accept', (event) => {
+  if (!consentAttached) ipcMain.handle('analytics:legal-terms-accept', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
     writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed');
@@ -270,8 +333,9 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
   onQuit('analytics-settings', () => {
     suspended = true;
     stopTimers();
-    stopped = transfer ? transfer.stopAndDrain('quit').then(() => {})
+    stopped = native ? native.close() : transfer ? transfer.stopAndDrain('quit').then(() => {})
       : reporter?.report.control?.stop() ?? reporter?.interrupt();
+    native = undefined;
     productTokens = undefined;
     ipcRegistered = false;
     unsubscribeAuthState?.();
@@ -284,6 +348,7 @@ export const __testing = {
   resetForTests(): void {
     ipcRegistered = false;
     migrationEvaluated = false;
+    consentAttached = false;
     unsubscribeAuthState?.();
     unsubscribeAuthState = null;
   },

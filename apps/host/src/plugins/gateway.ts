@@ -1,3 +1,4 @@
+import { dispatchPluginTaskOrigin, type NativeTaskOrigin } from './pluginTaskOriginCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
@@ -31,9 +32,14 @@ import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-br
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
+import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
+import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
+import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
 
 interface GatewayOptions {
+  maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
   runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
   profileDir: string;
   ownerId: string;
@@ -47,12 +53,14 @@ interface GatewayOptions {
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
+  contribution?(): ContributionSessionPublication | null;
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
 
 type AnswerGuard = ((confirmed?: AnswerSession) => void) & {
   receipt?: {
+    taskOrigin?: NativeTaskOrigin;
     committed: boolean;
     assertTarget(instance: string, revision: string): void;
     assertDeliveryCurrent?(session?: AnswerSession): void;
@@ -121,11 +129,14 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
         guard();
         if (guard.receipt && !guard.reserve) throw new Error('ANSWER_CALL_CHANGED');
         guard.reserve?.(request);
-        const pending = target.callGhostTool({ ...request, isCurrent: () => {
+        const receipt = guard.receipt;
+        const send = (call: typeof request) => target.callGhostTool({ ...call, isCurrent: () => {
           guard();
           return request.isCurrent?.() ?? true;
         } });
-        const receipt = guard.receipt;
+        const pending = receipt?.taskOrigin
+          ? dispatchPluginTaskOrigin(receipt.taskOrigin, target, request, send)
+          : send(request);
         if (!receipt) return pending;
         return pending.then(result => {
           if (result.ok && typeof receipt.assertDeliveryCurrent === 'function') receipt.committed = true;
@@ -138,6 +149,14 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
 
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
+  let inFlight = 0;
+  let closed = false;
+  let closeSettled = false;
+  async function trackGatewayOp<T>(work: () => Promise<T>): Promise<T> {
+    inFlight += 1;
+    try { return await work(); }
+    finally { inFlight -= 1; }
+  }
   const answerScope = new AsyncLocalStorage<AnswerGuard>();
   const checkAnswer = () => answerScope.getStore()?.();
   const apps = createMcpAppsRuntime();
@@ -181,6 +200,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     pluginFiles: runtime.files,
   });
   apps.setMcpAppsHost(host);
+  const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
+    createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -193,6 +215,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getGhostSetupAssessment: runtime.authorization.assess,
     captureGhostMutationOwnerForMcp: runtime.captureMutationOwner,
     acquireGhostMutationLeaseForMcp: runtime.acquireMutationLease,
+    createTaskInstallConsentPrompt: (...args) => runtime.forgeInstall.createTaskInstallConsentPrompt(...args),
+    ghostForgeForbiddenRootDirs: () => runtime.forgeInstall.ghostForgeForbiddenRootDirs(),
+    installOrUpdateLocalGhostPackageFromForge: (...args) => runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(...args),
     isGhostAvailableForActiveSession: id => runtime.current() && runtime.getGhost(id) !== null,
     getGhostHandoffStore: () => runtime.handoff,
     blobStore: hostBlobStore,
@@ -204,6 +229,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
+    contributionSource, contributionOwnerKey, assertContributionOwner,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
@@ -213,7 +239,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
       return { ...snapshot, permissionMode: permissionModeOrAsk(snapshot.permissionMode), isCurrent: () => runtime.current() && !snapshot.planModeEnabled
-        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true };
+        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true,
+      contributionAccountAllowed: contributionAccountAllowed(id, instanceId) };
     },
   };
   registry.setPluginPageToolRunner(async (grant, args, signal) => {
@@ -260,8 +287,10 @@ export function createHostPluginGateway(options: GatewayOptions) {
     run: registry.runPluginSurfaceTool,
     log: (message, fields) => answerLog.debug(message, fields),
   }, answerScope);
+  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner');
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
+    maintenanceActiveCount: () => (closed ? (closeSettled && inFlight === 0 ? 0 : null) : inFlight),
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),
     installedPlugins: () => runtime.availableGhosts().map(ghost => ({ id: ghost.manifest.id, enabled: ghost.enabled })),
@@ -271,42 +300,70 @@ export function createHostPluginGateway(options: GatewayOptions) {
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       listCustomMcpServers: () => customStore.listCustomMcpServers(),
       customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
-      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) =>
-        customStore.createCustomMcpServer(config),
-      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) =>
-        customStore.updateCustomMcpServer(id, config),
-      deleteCustomMcpServer: (id: string) => customStore.deleteCustomMcpServer(id),
-      refreshCustomMcpProviders: () => custom.refreshCustomMcpProviders(),
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.createCustomMcpServer(config));
+      },
+      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config));
+      },
+      deleteCustomMcpServer: (id: string) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customStore.deleteCustomMcpServer(id));
+      },
+      refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
     },
     async prepareMcpProviders(providers: McpProvider[]) {
-      runtime.assertCurrent();
-      custom.registerCustomMcpArrays(providers);
-      await custom.refreshCustomMcpProviders();
-      runtime.assertCurrent();
-      return providers;
+      return trackGatewayOp(async () => {
+        runtime.assertCurrent();
+        custom.registerCustomMcpArrays(providers);
+        await custom.refreshCustomMcpProviders();
+        runtime.assertCurrent();
+        return providers;
+      });
     },
     async refresh(settled?: Awaited<ReturnType<typeof runtime.list>>) {
-      const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
-      registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
-        evidence: id => runtime.manager.approvedInstallEvidence(id),
-        ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
+      return trackGatewayOp(async () => {
+        const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
+        registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
+          evidence: id => runtime.manager.approvedInstallEvidence(id),
+          ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
+      });
     },
-    invoke: createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner'),
+    invoke: (caller: string, sessionId: string, input: unknown) => {
+      options.maintenance?.assertAccepting();
+      return trackGatewayOp(() => invokeMcpApp(caller, sessionId, input));
+    },
     async answerPluginCall(caller: string, sessionId: string, raw: unknown, guard?: AnswerGuard) {
-      guard?.();
-      runtime.assertCurrent();
-      try {
-        return await answer(caller, sessionId, raw, guard);
-      } catch (error) {
-        const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
-        throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
-      } finally {
-        checkAnswerResult(guard);
+      options.maintenance?.assertAccepting();
+      return trackGatewayOp(async () => {
+        guard?.();
         runtime.assertCurrent();
-      }
+        try {
+          return await answer(caller, sessionId, raw, guard);
+        } catch (error) {
+          const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
+          throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
+        } finally {
+          checkAnswerResult(guard);
+          runtime.assertCurrent();
+        }
+      });
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
-    async close() { await host.reset(); custom.resetCustomMcpRegistry(); revisionKey.clear(); },
+    async close() {
+      closed = true;
+      let ok = false;
+      try {
+        await host.reset();
+        custom.resetCustomMcpRegistry();
+        revisionKey.clear();
+        ok = true;
+      } finally {
+        closeSettled = ok;
+      }
+    },
   };
 }

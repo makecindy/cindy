@@ -28,7 +28,6 @@ import type { BackgroundTaskSnapshot, CatastrophicDeleteMatch } from '@cindy/mak
 import { piGrep, type PiGrepInput } from './search';
 import {
   resolveExecutorShell,
-  runOnce,
   ShellSession,
   type LocalBackgroundJobReconnectSummary,
   type LocalBackgroundTaskLifecycleUpdate,
@@ -466,7 +465,7 @@ export class RemoteExecutor {
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
           try {
-            const result = await runOnce(command, { cwd, timeoutMs, signal });
+            const result = await this.shell.runForeground(command, { cwd, timeoutMs, signal });
             return {
               output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
               exitCode: result.exitCode,

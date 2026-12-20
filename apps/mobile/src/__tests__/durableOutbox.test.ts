@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
@@ -11,7 +12,7 @@ import {
   isAutoRecoveringRemoteError,
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, HistoryViewHandoff, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
@@ -828,10 +829,10 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
       && message.sessionId === record.item.sessionId && message.clientId === record.item.clientId),
     cacheHistory: async record => confirmedHistoryUserClientIds(view.getSnapshot(), []).has(record.item.clientId),
   });
-  const activity = () => {
+  const activity = (snapshot = view.getSnapshot()) => {
     const records = store.getSnapshot();
     const clientIds = new Set(records.filter(record => record.historyConfirmed).map(record => record.item.clientId));
-    const replied = repliedHistoryUserClientIds(view.getSnapshot(), raw, { sessionId: target.sessionId, clientIds });
+    const replied = repliedHistoryUserClientIds(snapshot, raw, { sessionId: target.sessionId, clientIds });
     return hasActiveOutboxHandoff(records, target, {
       relayOnline: true, targetAvailable: true, deviceUnresponsive: false, autoRecoveringError: false, syncInProgress: false,
     }, replied);
@@ -855,10 +856,23 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
   expect(activity()).toBe(true);
   raw = [...first, followUp, completedReply];
   expect(activity()).toBe(false);
+  const cached = { ...view.getSnapshot(), stale: true, items: projectHistoryView([...first, followUp], false) };
+  const handoff = new HistoryViewHandoff<RemoteMessage>(row => row.agentMeta?.isStreaming === true);
+  const later = [row('e3', 'user', 5), { ...row('e3-reply', 'assistant', 6), agentMeta: { turnCompleted: true } }];
+  for (const live of [raw, [completedReply], [completedReply, ...later], [followUp, completedReply, ...later]]) {
+    raw = live;
+    const visible = handoff.reconcile(cached, raw).messages;
+    expect(visible.map(row => row.clientId)).toEqual([
+      'e1', 'e1-reply', 'e2', 'e2-reply', ...(live.includes(later[0]) ? ['e3', 'e3-reply'] : []),
+    ]);
+    expect(activity(cached)).toBe(false);
+  }
+  runner.wake();
+  await runner.run();
   expect(store.getSnapshot()).toHaveLength(1);
   expect(deps.cleanup).not.toHaveBeenCalled();
 
-  page = raw;
+  page = [...first, ...raw];
   await view.refresh();
   runner.wake();
   await runner.run();
@@ -2767,18 +2781,80 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
 
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
     const link = { status: 'online', getPresenceAvailability: () => true };
+    const checks = { isDeviceUnresponsive: () => false, isDeviceRevoked: () => false };
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'available' },
     })).toBe(true);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'unavailable',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'unavailable' },
     })).toBe(false);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
+      ...checks, localNetwork: { status: 'available' },
       isDeviceUnresponsive: (id) => id === 'mac-1',
     })).toBe(false);
+  });
+
+  it.each([
+    { status: 'offline', presence: true, direct: false, blocked: undefined },
+    { status: 'online', presence: null, direct: false, blocked: undefined },
+    { status: 'online', presence: false, direct: true, blocked: undefined },
+    { status: 'online', presence: true, direct: false, blocked: 'revoked' },
+    { status: 'online', presence: null, direct: true, blocked: 'circuit' },
+  ])('keeps a LAN peer paused with %j despite an online relay', ({ status, presence, direct, blocked }) => {
+    const link = {
+      status: 'online',
+      getConnectionState: (id: string) => id === 'pc' ? { status, usingRetainedDirect: direct } : { status: 'online' },
+      getPresenceAvailability: (id: string) => id === 'pc' ? presence : true,
+    };
+    expect(canConnectOutboxPeer(link, 'pc', {
+      localNetwork: { status: 'unavailable', connectedType: 'WIFI' },
+      isDeviceUnresponsive: id => id === 'pc' && blocked === 'circuit',
+      isDeviceRevoked: id => id === 'pc' && blocked === 'revoked',
+    })).toBe(false);
+  });
+
+  it.each(['presence', 'retained direct'] as const)('delivers once on a connected LAN with %s evidence', async evidence => {
+    const { store, deps } = await setup();
+    const record = message();
+    await store.add(record);
+    const direct = evidence === 'retained direct';
+    const link = {
+      status: direct ? 'offline' : 'online',
+      getConnectionState: () => ({ status: 'online', usingRetainedDirect: direct }),
+      getPresenceAvailability: () => direct ? null : true,
+    };
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      canRun: r => canConnectOutboxPeer(link, r.deviceId, {
+        localNetwork: localNetworkStore.getSnapshot(),
+        isDeviceUnresponsive: () => false,
+        isDeviceRevoked: () => false,
+      }),
+    });
+    const scan = async () => {
+      delivery.wake(record.deviceId);
+      await delivery.run();
+    };
+    try {
+      localNetworkStore.update({ type: 'NONE', isConnected: false });
+      await scan();
+      expect(deps.projection).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toEqual([record]);
+      localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: false });
+      deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+      await scan();
+      expect(store.getSnapshot()[0]?.state).toBe('confirming');
+      deps.projection.mockResolvedValue(projection(record.item.clientId, 'pending'));
+      await scan();
+      await scan();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(deps.enqueue.mock.calls[0]?.[0].item.clientId).toBe(record.item.clientId);
+      expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    } finally {
+      delivery.stop();
+      localNetworkStore.update();
+    }
   });
 
   it('re-enters afterHostSessionReady after a transient failure before enqueuing the first message', async () => {

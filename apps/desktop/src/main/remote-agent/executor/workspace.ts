@@ -171,6 +171,114 @@ function followsDriveLetter(text: string, index: number): boolean {
   return /(?:^|[^A-Za-z0-9_])[A-Za-z]:$/.test(text.slice(Math.max(0, index - 3), index));
 }
 
+const QUOTED_WORD_END = /[\s/;|&()<>*?[{]/;
+
+function quotedWordContinues(text: string, index: number, inBacktick = false): boolean {
+  let position = index;
+  while (text[position] === '\\' && /[\r\n]/.test(text[position + 1] ?? '')) position += 2;
+  const char = text[position];
+  if (char === undefined || (inBacktick && char === '\x60')) return false;
+  if (QUOTED_WORD_END.test(char)) return false;
+  return !/['"\\]/.test(char);
+}
+
+type AssignedValue = { value: string; end: number };
+
+function readAssignedValue(command: string, from: number, limit: number): AssignedValue | undefined {
+  let index = from;
+  const quote = command[index] === '"' || command[index] === "'" ? command[index] : null;
+  if (quote) index += 1;
+  let value = '';
+  for (; index < limit; index += 1) {
+    const char = command[index];
+    if (quote) {
+      if (char === quote) return { value, end: index + 1 };
+      value += char;
+      continue;
+    }
+    if (char === '\\' && /[\r\n]/.test(command[index + 1] ?? '')) { index += 1; continue; }
+    if (/[\s;&|()\r\n]/.test(char)) return { value, end: index };
+    value += char;
+  }
+  return undefined;
+}
+
+function isStandaloneAssignment(command: string, end: number): boolean {
+  let index = end;
+  while (index < command.length && /[ \t]/.test(command[index])) index += 1;
+  const char = command[index];
+  return char === undefined || /[;&|\r\n]/.test(char);
+}
+
+function assignedVariableValue(
+  command: string,
+  upTo: number,
+  name: string,
+  isCode: (index: number, boundary: string) => boolean,
+): string | undefined {
+  const pattern = new RegExp(`(^|[\\n;&|(]|['"])(\\s*)((?:export\\s+|env\\s+)?)${name}=`, 'g');
+  let value: string | undefined;
+  for (const match of command.slice(0, upTo).matchAll(pattern)) {
+    const nameIndex = match.index + match[1].length + match[2].length + match[3].length;
+    if (!isCode(nameIndex, match[1])) continue;
+    const assigned = readAssignedValue(command, nameIndex + name.length + 1, upTo);
+    if (!assigned) continue;
+    if (!isStandaloneAssignment(command, assigned.end)) continue;
+    value = assigned.value;
+  }
+  return value;
+}
+
+function variableSuffixReachesPathBoundary(
+  command: string,
+  expansion: number,
+  upTo: number,
+  isCode: (index: number, boundary: string) => boolean,
+): boolean {
+  const matched = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(command.slice(expansion, expansion + 1024));
+  if (!matched) return false;
+  const value = assignedVariableValue(command, upTo, matched[1] ?? matched[2], isCode);
+  if (value === undefined) return false;
+  if (value === '') return true;
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : null;
+  const head = quote ? value.slice(1) : value;
+  if (head === '') return true;
+  return head[0] === '/' || head[0] === '\\';
+}
+
+function matchingExpansionClose(text: string, open: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let position = open + 2; position < text.length; position += 1) {
+    const char = text[position];
+    if (char === '\\' && quote !== "'") { position += 1; continue; }
+    if (quote) { if (char === quote) quote = null; continue; }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '$' && text[position + 1] === '{') { depth += 1; position += 1; continue; }
+    if (char === '}') {
+      if (depth === 0) return position;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
+function closesParameterExpansion(text: string, index: number): boolean {
+  if (text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index);
+  while (open >= 0) {
+    if (matchingExpansionClose(text, open) === index) return true;
+    open = text.lastIndexOf('${', open - 1);
+  }
+  return false;
+}
+
+function parameterExpansionEnd(text: string, index: number): number {
+  let position = index;
+  while (closesParameterExpansion(text, position)) position += 1;
+  return position;
+}
+
 function separatorToken(value: string): string | undefined {
   return /\\\\|[\\/]/.exec(value)?.[0];
 }
@@ -532,7 +640,14 @@ export class ExecutorWorkspace {
   private roots: string[];
   private extraDirs: string[];
   private aliases: ExecutorPathAlias[];
-  private derived?: { aliases: ExecutorPathAlias[]; toLocal?: ExecutorPathAlias[]; prefixes?: readonly string[]; toAgent?: ExecutorPathAlias[] };
+  private derived?: {
+    aliases: ExecutorPathAlias[];
+    toLocal?: ExecutorPathAlias[];
+    prefixes?: readonly string[];
+    toAgent?: ExecutorPathAlias[];
+    preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
+    preparingProjection?: Promise<ExecutorAgentProjection>;
+  };
   private virtualRoot?: string;
   private virtualRoots: string[] = [];
 
@@ -697,23 +812,44 @@ export class ExecutorWorkspace {
 
   async prepareAgentProjection(): Promise<ExecutorAgentProjection> {
     if (!this.virtualRoot) return { toAgentPath: (text) => text, mapTextForAgent: (text) => text, mapOutputForAgent: (data) => data };
+    const derived = this.derivedAliases();
+    if (derived.preparingProjection) return derived.preparingProjection;
     const aliases = this.aliases;
-    const targets = [...new Set(aliases.map((alias) => alias.to))];
-    const canonical = new Map(await Promise.all(targets.map(async (target) => {
-      const paths = [realPathOrAncestorAsync(target)];
-      if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
-      return [target, await Promise.all(paths)] as const;
-    })));
-    const projectedAliases = this.agentAliases(aliases, canonical);
-    const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
-    const project = (text: string, context: PathTextContext = 'text') =>
-      projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
-        { continuesName: this.continuesName });
-    return {
-      toAgentPath: (input) => this.pathToAgent(input, pathAliases),
-      mapTextForAgent: project,
-      mapOutputForAgent: (data) => projectUtf8Output(data, project),
-    };
+    const preparing = (async (): Promise<ExecutorAgentProjection> => {
+      const targets = [...new Set(aliases.map((alias) => alias.to))];
+      const resolvedEntries = await Promise.all(targets.map(async (target) => {
+        const paths = [realPathOrAncestorAsync(target)];
+        if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
+        return [target, await Promise.all(paths)] as const;
+      }));
+      const canonicalKey = resolvedEntries
+        .map(([target, paths]) => `${target}\0${paths.join('\u0001')}`)
+        .join('\u0002');
+      if (this.derived === derived && derived.preparedProjection?.canonicalKey === canonicalKey) {
+        return derived.preparedProjection.projection;
+      }
+      const canonical = new Map(resolvedEntries);
+      const projectedAliases = this.agentAliases(aliases, canonical);
+      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
+      const project = (text: string, context: PathTextContext = 'text') =>
+        projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
+          { continuesName: this.continuesName });
+      const projection: ExecutorAgentProjection = {
+        toAgentPath: (input) => this.pathToAgent(input, pathAliases),
+        mapTextForAgent: project,
+        mapOutputForAgent: (data) => projectUtf8Output(data, project),
+      };
+      if (this.derived === derived) {
+        derived.preparedProjection = { canonicalKey, projection };
+      }
+      return projection;
+    })();
+    derived.preparingProjection = preparing;
+    try {
+      return await preparing;
+    } finally {
+      if (derived.preparingProjection === preparing) derived.preparingProjection = undefined;
+    }
   }
 
   private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
@@ -733,14 +869,15 @@ export class ExecutorWorkspace {
 
   private buildAgentAliases(aliases: readonly ExecutorPathAlias[], canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
     const seen = new Set<string>();
+    const isWin32 = process.platform === 'win32';
+    const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
     return aliases.flatMap((alias) => {
       const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');
         const entries: ExecutorPathAlias[] = [{ from: real, to: alias.from }];
         if (/^[A-Za-z]:\//.test(real)) entries.push({ from: '/' + real[0].toLowerCase() + real.slice(2), to: alias.from });
-        if (process.platform === 'win32') {
-          const temporary = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (isWin32) {
           const relative = stripAliasPrefix(real, temporary);
           if (relative !== null) entries.push({ from: '/tmp' + (relative ? '/' + relative : ''), to: alias.from });
         }
@@ -919,6 +1056,9 @@ export class ExecutorWorkspace {
       segmentStart: number;
       wordStart: number;
       escaped: boolean;
+      inBacktick: boolean;
+      nestedBacktick: boolean;
+      payloadScript: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
     };
@@ -1003,30 +1143,40 @@ export class ExecutorWorkspace {
           continue;
         }
         if (dialect === 'cmd' && char === '^' && state.quote === 'none') { state.escaped = true; continue; }
+        if (dialect === 'bash' && state.quote === 'none' && char === '\x60') state.inBacktick = !state.inBacktick;
         if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
         if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
           state.quote = 'single';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single') {
           if (char === '\\' || char === '\x60') {
+            if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
             state.shellPayload = false;
             if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
               || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
@@ -1048,6 +1198,7 @@ export class ExecutorWorkspace {
             || (dialect === 'cmd' && (char === '%' || char === '!'))) {
             state.shellPayload = false;
             state.opaqueNested = true;
+            if (dialect === 'bash' && char === '\x60') state.nestedBacktick = !state.nestedBacktick;
           } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
@@ -1063,6 +1214,9 @@ export class ExecutorWorkspace {
       segmentStart: 0,
       wordStart: 0,
       escaped: false,
+      inBacktick: false,
+      nestedBacktick: false,
+      payloadScript: false,
       shellPayload: false,
       opaqueNested: false,
     };
@@ -1084,11 +1238,21 @@ export class ExecutorWorkspace {
         segmentStart: 0,
         wordStart: 0,
         escaped: false,
+        inBacktick: false,
+        nestedBacktick: false,
+        payloadScript: false,
         shellPayload: false,
         opaqueNested: false,
       };
       advanceState(fresh, index);
       return fresh;
+    };
+
+    const isCodePosition = (index: number, boundary: string): boolean => {
+      const state = contextAt(index);
+      if (state.opaqueNested) return false;
+      if (state.quote === 'none') return boundary !== '"' && boundary !== "'";
+      return state.shellPayload && state.innerQuote === 'none';
     };
 
     const quote = (value: string, context: QuoteState): string => {
@@ -1112,13 +1276,33 @@ export class ExecutorWorkspace {
     };
     const isSafeNestedTarget = (value: string, allowSpaces: boolean): boolean =>
       (allowSpaces ? /^[\p{L}\p{N}_./: +-]+$/u : /^[\p{L}\p{N}_./:+-]+$/u).test(value);
+    const listSeparator = dialect === 'cmd' ? ';' : ':';
+    const pathListSeparatorAt = (text: string, index: number, start: number, state: ScannerState): boolean => {
+      if (text[index] !== listSeparator) return false;
+      if (inPathList(state.wordStart, start)) return true;
+      if (!(state.shellPayload || state.opaqueNested) || state.wordStart >= start) return false;
+      let wordStart = state.wordStart;
+      while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
+      return inPathList(wordStart, start);
+    };
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState, upTo = nextIndex): boolean => {
+      if (dialect === 'bash' && text[nextIndex] === '$'
+        && variableSuffixReachesPathBoundary(text, nextIndex, upTo, isCodePosition)) return true;
+      const afterExpansion = parameterExpansionEnd(text, nextIndex);
+      if (afterExpansion > nextIndex) {
+        if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
+        return !quotedWordContinues(text, afterExpansion);
+      }
+      return pathListSeparatorAt(text, nextIndex, start, state);
+    };
     const isNestedQuoteBoundary = (
       text: string,
       index: number,
       stateAtStart: ScannerState,
       aliasTo: string,
+      start: number,
     ): boolean => {
-      if (stateAtStart.quote === 'none' || stateAtStart.opaqueNested) return false;
+      if (stateAtStart.quote === 'none') return false;
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
       const isOuterBoundary = (nextIndex: number): boolean => {
@@ -1130,7 +1314,7 @@ export class ExecutorWorkspace {
           const ch = text[pos];
           if (inOuter) {
             if (inner === 'none') {
-              if (/[\s/;|&()<>$\x60*?[{]/.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
+              if (QUOTED_WORD_END.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
               if (ch === outerClose) {
                 inOuter = false;
                 pos += 1;
@@ -1158,18 +1342,20 @@ export class ExecutorWorkspace {
         }
         return pos >= text.length && inner === 'none';
       };
-      if (stateAtStart.innerQuote === 'double' && char === '"') {
-        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
+      const closesNestedBacktick = (nextIndex: number): boolean =>
+        stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
+      if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
+        if (nestedWordEnd(text, index + 1, start, stateAtStart, index)) return isSafeNestedTarget(aliasTo, true);
+        if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
+        return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
-      if (stateAtStart.innerQuote === 'single' && char === "'") {
-        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
-      }
+      if (closesNestedBacktick(index) && isOuterBoundary(index + 1)) return isSafeNestedTarget(aliasTo, false);
+      if (stateAtStart.opaqueNested) return false;
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
       }
       return false;
     };
-    const listSeparator = dialect === 'cmd' ? ';' : ':';
     const commandBoundary = (
       text: string,
       index: number,
@@ -1179,13 +1365,21 @@ export class ExecutorWorkspace {
       const char = text[index];
       if (char === undefined || char === '/' || char === '\\') return 'separator';
       const stateAtStart = contextAt(start);
-      const { quote: context } = contextAt(index, stateAtStart);
-      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
+      const { quote: context, inBacktick } = contextAt(index, stateAtStart);
+      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
+        const afterExpansion = parameterExpansionEnd(text, index + 1);
+        if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        if (alias && dialect === 'bash' && text[afterExpansion] === '$'
+          && variableSuffixReachesPathBoundary(text, afterExpansion, index, isCodePosition)) {
+          return 'separator';
+        }
+        return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
+      }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
       if (char === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
       if (context !== 'none') {
-        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''))
+        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''), start)
           ? 'separator'
           : null;
       }

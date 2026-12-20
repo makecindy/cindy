@@ -1,3 +1,5 @@
+import type { SetupWriter } from './setupExecutionCore.js';
+import { installSetupWindow } from './setupWindowCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
 import { projectSkillList } from '../skillhub/customizationScanHost';
@@ -90,7 +92,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
 import { currentLocalSkillImportIdentity, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
 import * as skillInstallService from '../skillhub/installService.desktop.js';
-import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
 import { pack as packSkillZip } from '../skillhub/zipPacker.js';
@@ -170,6 +172,8 @@ function normalizeState(raw: unknown): PersistedSetupMigrationState {
       sourceName: typeof lastRunRaw.sourceName === 'string' ? lastRunRaw.sourceName.slice(0, 200) : '',
       finishedAt: typeof lastRunRaw.finishedAt === 'number' ? lastRunRaw.finishedAt : 0,
       checklist,
+      ...(typeof lastRunRaw.applyReceipt === 'string' && /^[a-f0-9-]{36}$/.test(lastRunRaw.applyReceipt)
+        ? { applyReceipt: lastRunRaw.applyReceipt } : {}),
     };
   }
   return {
@@ -220,6 +224,8 @@ function ghostRef(ghost: InstalledGhost) {
   return {
     instanceKey: installedGhostStoragePart(ghost),
     enabled: ghost.enabled,
+    version: ghost.manifest.version,
+    pluginId: ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined,
     approval: ghostInstallApprovalToken(ghost.approval),
   };
 }
@@ -423,7 +429,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   }>();
   const market = () => getPluginMarketService();
 
-  const globalSkills = async (): Promise<Skill[]> => {
+  const globalSkills = async (requireUnique?: string): Promise<Skill[]> => {
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
       { projects: [] },
@@ -436,17 +442,21 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     for (const skill of result.skills) {
       if (skill.scope !== 'global' || skill.kind !== 'skill' || skill.builtIn || skill.managedByPlugin) continue;
       const name = skill.registrySkillName ?? skill.name;
+      if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
       if (!byName.has(name)) byName.set(name, skill);
     }
     return [...byName.values()];
   };
 
-  const setSkillEnabled = async (absolutePath: string, enabled: boolean): Promise<void> => {
+  const setSkillEnabled = async (absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void> => {
     const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
     const release = tryAcquireSkillInstallLock(name, 'market-uninstall');
     if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
     try {
-      await setCindySkillEnabled(absolutePath, enabled);
+      await setCindySkillEnabled(absolutePath, enabled, () => {
+        writer?.assertCurrent();
+        return true;
+      }, [], writer?.publishLocked);
     } finally {
       release();
     }
@@ -668,10 +678,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           return { privateKeyPath: key.privateKeyPath, publicKey: key.pubkeyContent };
         },
         addSshHost: addAndCheckSetupSshHost,
-        importLocalSkill: async (expectedName, archive, assertCurrent) => {
+        importLocalSkill: async (expectedName, archive, assertCurrent, writer) => {
           const owner = {
             ...importIdentity,
+            beforePublish: writer?.check,
             assertCurrent: () => {
+              writer?.assertCurrent();
               assertCurrent();
               assertImportIdentity();
             },
@@ -704,6 +716,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     },
     settingsGroups: SETUP_SETTINGS_GROUPS,
     hostClient: options.hostClient,
+    executionRoot: () => ownerScopedUserDataPath(),
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {
@@ -717,12 +730,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         const detail = await market().detail(pluginId);
         return { releaseId: detail.releaseId, manifest: detail.manifest };
       },
-      installPlugin: async (pluginId, installOptions, prompt) => {
+      installPlugin: async (pluginId, installOptions, prompt, writer) => {
         const result = await market().install(
           pluginId,
           { ...installOptions, allowSourceReplacement: false },
-          { consent: { prompt, initiator: 'user' }, installSource: 'migration_restore' },
+          { consent: { prompt, initiator: 'user' }, installSource: 'migration_restore',
+            assertCurrent: writer?.assertCurrent, assertScope: writer?.assertCurrent },
         );
+        if (result.deferred) throw new Error('Migration requires installation readback');
         return ghostRef(result.ghost);
       },
       findGhost: (ghostId, namespace) => {
@@ -736,10 +751,18 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         }
         await setGhostEnabledForUser(ghost.instanceKey, enabled, ghost.approval);
       },
-      installSkill: async (name, catalogScope) => {
+      installSkill: async (name, catalogScope, writer) => {
         const result = await skillInstallService.install(
           { name, ...(catalogScope ? { catalogScope } : {}) },
           () => {},
+          writer && {
+            current() {
+              try { writer.assertCurrent(); return true; } catch { return false; }
+            },
+            async beforeCommit() {
+              try { await writer.check(); return true; } catch { return false; }
+            },
+          },
         );
         if (!result.success) {
           throw Object.assign(new Error(result.errorCode), { code: `SKILL_${result.errorCode}` });
@@ -749,10 +772,13 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       setSkillEnabled,
       findSkill: async (name) => {
-        const skill = (await globalSkills()).find(
+        if (getSkillInstallLockOwner(name)) throw new Error('Skill busy');
+        const skill = (await globalSkills(name)).find(
           (candidate) => (candidate.registrySkillName ?? candidate.name) === name,
         );
-        return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false } : null;
+        if (getSkillInstallLockOwner(name)) throw new Error('Skill busy');
+        return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false,
+          version: skill.registryEntry?.version ?? null, catalogScope: skill.registryEntry?.catalogScope ?? null } : null;
       },
       pluginSetupMissing,
     },
@@ -760,7 +786,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       stateFile.invalidateIfChanged();
       return stateFile.read();
     },
-    updateState: (edit, check) => stateFile.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable: check }),
+    updateState: (edit, check, publishLocked) => stateFile.updateAtomic(({ value }) => edit(value),
+      { preserveDefaults: true, assertWritable: check, publishLocked }),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
     checklistItemDone: (item) => createChecklistDoneChecker()(item),
     createChecklistDoneChecker,
@@ -930,6 +957,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
 
   const actions = createSetupMigrationActions(service);
   const capture = createFileCallerCapture(ownerKey, invalidate => onAppSessionInvalidated(invalidate));
+  if (options.hostClient) installSetupWindow({ capture, owner: ownerKey, service });
   ipcMain.handle(SETUP_MIGRATION_IPC.SOURCES, (event) => {
     assertTrustedAppRendererEvent(event);
     return actions.sources(capture(event.sender));
