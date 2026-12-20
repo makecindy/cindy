@@ -1,4 +1,4 @@
-import { useContext, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useContext, useRef, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Ban, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -55,6 +55,29 @@ interface DeviceLamp {
   dot: ReactNode;
 }
 
+function DeviceTip({
+  chip,
+  hint,
+  side,
+  children,
+}: {
+  chip: DeviceChip;
+  hint: string | undefined;
+  side: 'bottom' | 'right';
+  children: ReactElement;
+}): ReactNode {
+  return (
+    <Tip
+      text={hint ?? chip.name}
+      controlledOpen={hint ? undefined : false}
+      resetHoverOnControlChange
+      side={side}
+    >
+      {children}
+    </Tip>
+  );
+}
+
 function OverflowDeviceItem({
   chip,
   lamp,
@@ -69,35 +92,33 @@ function OverflowDeviceItem({
   const modifierHeldRef = useRef(false);
   const muted = chip.offline || chip.rejected;
   return (
-    <DropdownMenuItem
-      aria-description={lamp?.hint}
-      className={cn(MENU_ITEM_CLASS, muted && 'text-[var(--text-tertiary)]')}
-      onClick={(event) => {
-        if (event.isTrusted) modifierHeldRef.current = event.metaKey || event.ctrlKey;
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          modifierHeldRef.current = event.metaKey || event.ctrlKey;
-        }
-      }}
-      onSelect={(event) => {
-        const additive = modifierHeldRef.current && !chip.rejected;
-        modifierHeldRef.current = false;
-        if (chip.rejected || additive) event.preventDefault();
-        onPick(additive);
-      }}
-    >
-      {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
-      <Tip text={lamp?.hint} side="right">
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate">{chip.name}</span>
-          {lamp?.dot}
-        </span>
-      </Tip>
-      {chip.offline && !chip.rejected && (
-        <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{offlineLabel}</span>
-      )}
-    </DropdownMenuItem>
+    <DeviceTip chip={chip} hint={lamp?.hint} side="right">
+      <DropdownMenuItem
+        aria-description={lamp?.hint}
+        className={cn(MENU_ITEM_CLASS, muted && 'text-[var(--text-tertiary)]')}
+        onClick={(event) => {
+          if (event.isTrusted) modifierHeldRef.current = event.metaKey || event.ctrlKey;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            modifierHeldRef.current = event.metaKey || event.ctrlKey;
+          }
+        }}
+        onSelect={(event) => {
+          const additive = modifierHeldRef.current && !chip.rejected;
+          modifierHeldRef.current = false;
+          if (chip.rejected || additive) event.preventDefault();
+          onPick(additive);
+        }}
+      >
+        {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
+        <span className="min-w-0 flex-1 truncate">{chip.name}</span>
+        {lamp?.dot}
+        {chip.offline && !chip.rejected && (
+          <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{offlineLabel}</span>
+        )}
+      </DropdownMenuItem>
+    </DeviceTip>
   );
 }
 
@@ -168,25 +189,22 @@ export function DeviceChipStrip(): ReactNode {
         const lamp = lampFor(chip);
         const hint = chip.offline && !chip.rejected ? offlineLabel : lamp?.hint;
         return (
-          <button
-            key={chip.id}
-            type="button"
-            aria-pressed={selected}
-            aria-description={hint}
-            onClick={(event: MouseEvent) => pick(chip, event.metaKey || event.ctrlKey)}
-            className={cn(
-              CHIP_CLASS,
-              selected ? CHIP_SELECTED_CLASS : muted ? CHIP_MUTED_CLASS : CHIP_IDLE_CLASS,
-            )}
-          >
-            {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
-            <Tip text={hint} side="bottom">
-              <span className="inline-flex min-w-0 items-center gap-1.5">
-                <ChipName name={chip.name} />
-                {lamp?.dot}
-              </span>
-            </Tip>
-          </button>
+          <DeviceTip key={chip.id} chip={chip} hint={hint} side="bottom">
+            <button
+              type="button"
+              aria-pressed={selected}
+              aria-description={hint}
+              onClick={(event: MouseEvent) => pick(chip, event.metaKey || event.ctrlKey)}
+              className={cn(
+                CHIP_CLASS,
+                selected ? CHIP_SELECTED_CLASS : muted ? CHIP_MUTED_CLASS : CHIP_IDLE_CLASS,
+              )}
+            >
+              {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
+              <ChipName name={chip.name} />
+              {lamp?.dot}
+            </button>
+          </DeviceTip>
         );
       })}
       {overflow.length > 0 && (

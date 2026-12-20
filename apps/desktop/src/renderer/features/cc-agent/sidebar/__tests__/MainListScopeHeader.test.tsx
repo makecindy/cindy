@@ -55,8 +55,10 @@ vi.mock('@/hooks/useActiveMainView', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { warning: mocks.toastWarning } }));
 
 vi.mock('@/components/ui/tooltip', () => ({
-  Tip: ({ text, children }: { text?: React.ReactNode; children: React.ReactNode }) =>
-    typeof text === 'string' ? <span data-tip={text}>{children}</span> : <>{children}</>,
+  Tip: ({ text, controlledOpen, children }: import('@/components/ui/tooltip').TipProps) =>
+    typeof text === 'string' && text ? (
+      <span data-tip={controlledOpen === false ? undefined : text}>{children}</span>
+    ) : children,
 }));
 vi.mock('../MachineSwitcherMenu', () => ({ MachineSwitcherMenu: () => null }));
 vi.mock('../SidebarFilterPopover', () => ({
@@ -189,7 +191,7 @@ describe('MainListScopeHeader device view', () => {
     const { rerender } = render(strip(true));
     const expectHint = (item: HTMLElement, label: string) => {
       expect(item.getAttribute('aria-description')).toBe(label);
-      expect(item.querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(label);
+      expect(item.closest('[data-tip]')?.getAttribute('data-tip')).toBe(label);
     };
     const studio = screen.getByRole('button', { name: 'studio' });
     expectHint(studio, 'agentIsland.native.summaryUnread');
@@ -200,11 +202,13 @@ describe('MainListScopeHeader device view', () => {
     rerender(strip(false));
     expect(document.activeElement).toBe(studio);
     expect(studio.getAttribute('aria-description')).toBeNull();
-    expect(studio.querySelector('[data-tip]')).toBeNull();
+    expect(studio.closest('[data-tip]')).toBeNull();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.deviceView.moreDevices' }), { key: 'Enter' });
     const menu = within(await screen.findByRole('menu'));
-    expectHint(menu.getByRole('menuitem', { name: 'failed' }), 'agentIsland.native.error');
-    expect(menu.getByRole('menuitem', { name: /offline/ }).querySelector('[data-tip]')).toBeNull();
+    const failed = menu.getByRole('menuitem', { name: 'failed' });
+    expectHint(failed, 'agentIsland.native.error');
+    expect(within(failed).getByText('failed').getAttribute('data-menu-label')).toBe('failed');
+    expect(menu.getByRole('menuitem', { name: /offline/ }).closest('[data-tip]')).toBeNull();
     expect(menu.getByRole('menuitem', { name: 'revoked' }).getAttribute('aria-description')).toBeNull();
   });
 
@@ -274,7 +278,7 @@ describe('MainListScopeHeader device view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'revoked' }));
     expect(mocks.toastWarning).toHaveBeenCalledWith('settings.remoteControl.accessRevokedByPeer');
     expect(mocks.select).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'nas' }).querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(
+    expect(screen.getByRole('button', { name: 'nas' }).closest('[data-tip]')?.getAttribute('data-tip')).toBe(
       'ccAgent.sidebar.deviceGroup.offline',
     );
   });
