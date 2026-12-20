@@ -8,6 +8,7 @@ import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWind
 import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop } from '@/platform/windowGeometry';
 import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { MessageHistoryOverlay } from './RecentMessageHistories';
+import { sessionReturnsToTaskList } from './sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
 import { useConversationTaskDrawer } from './useConversationTaskDrawer';
@@ -18,7 +19,10 @@ function firstParam(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? '' : value ?? '';
 }
 
-export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat: boolean) => ReactNode }) {
+export function BotGroupPaneLayout({ children, sessionEntry }: {
+  children: (drawerCoveringChat: boolean) => ReactNode;
+  sessionEntry?: 'drillDown';
+}) {
   const paneLayout = useSessionPaneLayout();
   const geometry = useAdaptiveWindow();
   const { width, height } = geometry;
@@ -36,7 +40,8 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
     trailingReserve: sharedStatusRowTrailingReserve(geometry, headerHeight) });
   const { persistent, detail } = paneLayout;
   const drawer = useConversationTaskDrawer({ enabled: layout.enabled && !threadRootId, persistent, width: layout.drawerWidth });
-  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(!threadRootId);
+  const returnsToTaskList = sessionReturnsToTaskList({ sessionEntry }, true, !!threadRootId);
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
   const [sessionListDrawerDismissingToHome, setSessionListDrawerDismissingToHome] = useState(false);
   const dismissSessionListDrawerToHome = useCallback(() => {
     if (drawer.sessionListDrawerClosingRef.current || drawer.pendingDrawerNavigationRef.current) return;
@@ -56,8 +61,8 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   const drawerResize = useMemo(() => layout.resizeBounds ? {
     bounds: layout.resizeBounds,
     onResize: preference.setWidth,
-    ...(!threadRootId ? { home: { width, open: dismissSessionListDrawerToHome } } : {}),
-  } : undefined, [dismissSessionListDrawerToHome, layout.resizeBounds, preference.setWidth, threadRootId, width]);
+    ...(returnsToTaskList ? { home: { width, open: dismissSessionListDrawerToHome } } : {}),
+  } : undefined, [dismissSessionListDrawerToHome, layout.resizeBounds, preference.setWidth, returnsToTaskList, width]);
   const viewport = useMemo(() => ({ x: detail.x, y: detail.y, width: detail.width, height }),
     [detail.x, detail.y, detail.width, height]);
   const retain = Platform.OS === 'ios' && (persistent || (layout.enabled && !threadRootId));
@@ -73,7 +78,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>
     </ConversationTaskDrawerGesture>
-    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: !drawer.sessionListDrawerFloating && !drawer.sessionListDrawerOverlayMounted && nativeBackMatchesHome }} /> : null}
+    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: drawer.stackGestureEnabled && nativeBackMatchesHome }} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}
         open={persistent || drawer.sessionListDrawerOpen}
