@@ -54,6 +54,7 @@ export interface HostPromptDocumentTarget {
 
 export function createHostConfirmations(options: {
   current(): boolean;
+  canDeliverRegional?(channel: string): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
   onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
 }) {
@@ -276,6 +277,22 @@ export function createHostConfirmations(options: {
     return send.regional?.(frame) === true;
   };
 
+  function canSendToDocument(registration: DocumentRegistration, channel: string): boolean {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as {
+      regional?(frame: RegionalPushFrame): boolean;
+      canDeliverRegional?(channel: string, document: string, ownerStamp: HostIpcOwnerStamp): boolean;
+    };
+    if (typeof send.canDeliverRegional === 'function') {
+      return send.canDeliverRegional(channel, registration.document, registration.owner) === true;
+    }
+    if (typeof send.regional !== 'function') return false;
+    return options.canDeliverRegional ? options.canDeliverRegional(channel) === true : true;
+  }
+
   function sendPromptToDocument(registration: DocumentRegistration, channel: string, payload: unknown): boolean {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return false;
@@ -325,6 +342,7 @@ export function createHostConfirmations(options: {
 
   return {
     sendToDocument,
+    canSendToDocument,
     sendPromptToDocument,
     sendPluginUiToDocument,
     acceptsPluginUi: (registration: DocumentRegistration) => pluginUiConnection(registration) !== null,
@@ -373,6 +391,9 @@ export function createHostConfirmations(options: {
           return connectDocument(caller, document, owner, sendToDocument, lifetime.signal, id);
         },
       });
+    },
+    captureDocuments() {
+      return { revision: sequence, complete: current(), documents: [...targets.keys()] };
     },
     captureWindowSet(expected: ReadonlySet<DocumentRegistration>) {
       const generation = sequence;

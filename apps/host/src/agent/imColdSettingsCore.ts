@@ -43,9 +43,15 @@ export interface TelegramPersonaSetResult {
   profileSynced?: boolean;
 }
 
+export interface DiscordLifecycleSetResult {
+  ok: boolean;
+  lifecycleAnnouncement: boolean;
+}
+
 export interface ImColdSettingsTelegramRuntime {
   control(input: Record<string, unknown>, scope?: ImControlScope): Promise<unknown>;
   feishuControl(input: Record<string, unknown>, scope?: ImControlScope): Promise<unknown>;
+  discordControl(input: Record<string, unknown>, scope?: ImControlScope): Promise<unknown>;
 }
 
 export interface ImColdSettingsLaneRecovery {
@@ -99,6 +105,7 @@ const SOUL_MAX = 4000;
 
 const telegramQueues = new Map<string, Promise<unknown>>();
 const feishuQueues = new Map<string, Promise<unknown>>();
+const discordQueues = new Map<string, Promise<unknown>>();
 
 function enqueueScoped<T>(queues: Map<string, Promise<unknown>>, key: string, run: () => Promise<T>): Promise<T> {
   const prev = queues.get(key) ?? Promise.resolve();
@@ -125,6 +132,42 @@ function queueKeyFor(scope: ImColdSettingsScope): string {
   const ownerId = scope.owner.dataOwnerId;
   if (!ownerId) throwIpcError('OWNER_CHANGED', 'Active account is unavailable');
   return `${scope.profileDir}\0${ownerId}`;
+}
+
+function parseLifecycleEnabled(payload: unknown): boolean {
+  if (!isPlainRecord(payload) || typeof payload.enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  return payload.enabled;
+}
+
+function controlPersonalRuntime(
+  scope: ImColdSettingsScope,
+  queues: Map<string, Promise<unknown>>,
+  provider: 'Feishu' | 'Discord',
+  run: (runtime: ImColdSettingsTelegramRuntime, controlScope: ImControlScope) => Promise<unknown>,
+): Promise<unknown> {
+  const key = queueKeyFor(scope);
+  scope.assertCurrent();
+  const capturedRuntime = scope.telegram();
+  if (!capturedRuntime) throwIpcError('PRECONDITION_FAILED', `Personal ${provider} runtime is unavailable`);
+  return enqueueScoped(queues, key, async () => {
+    const assertRuntime = (delivery: boolean) => {
+      if (delivery) scope.assertDelivery();
+      else scope.assertCurrent();
+      if (scope.telegram() !== capturedRuntime) {
+        throwIpcError('OWNER_CHANGED', `Personal ${provider} runtime changed`);
+      }
+    };
+    assertRuntime(false);
+    const result = await run(capturedRuntime, {
+      nativeClient: true,
+      assertWritable: () => assertRuntime(false),
+      assertDelivery: () => assertRuntime(true),
+    });
+    assertRuntime(true);
+    return result;
+  });
 }
 
 function assertOwnerScopedFile(scope: ImColdSettingsScope, ownerRoot: string, fileName: string, delivery = false): void {
@@ -543,32 +586,20 @@ export function createImColdSettingsCore() {
     },
 
     async setFeishuLifecycleAnnouncement(scope: ImColdSettingsScope, payload: unknown): Promise<{ ok: true }> {
-      if (!isPlainRecord(payload) || typeof payload.enabled !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+      const enabled = parseLifecycleEnabled(payload);
+      await controlPersonalRuntime(scope, feishuQueues, 'Feishu',
+        (runtime, controlScope) => runtime.feishuControl({ action: 'set-lifecycle-announcement', enabled }, controlScope));
+      return { ok: true as const };
+    },
+
+    async setDiscordLifecycleAnnouncement(scope: ImColdSettingsScope, payload: unknown): Promise<DiscordLifecycleSetResult> {
+      const enabled = parseLifecycleEnabled(payload);
+      const result = await controlPersonalRuntime(scope, discordQueues, 'Discord',
+        (runtime, controlScope) => runtime.discordControl({ action: 'set-lifecycle-announcement', enabled }, controlScope));
+      if (!isPlainRecord(result) || typeof result.ok !== 'boolean' || typeof result.lifecycleAnnouncement !== 'boolean') {
+        throwIpcError('PRECONDITION_FAILED', 'Personal Discord runtime returned an invalid result');
       }
-      const { enabled } = payload;
-      const key = queueKeyFor(scope);
-      scope.assertCurrent();
-      const capturedRuntime = scope.telegram();
-      if (!capturedRuntime) throwIpcError('PRECONDITION_FAILED', 'Personal Feishu runtime is unavailable');
-      return enqueueScoped(feishuQueues, key, async () => {
-        const assertRuntime = (delivery: boolean) => {
-          if (delivery) scope.assertDelivery();
-          else scope.assertCurrent();
-          if (scope.telegram() !== capturedRuntime) {
-            throwIpcError('OWNER_CHANGED', 'Personal Feishu runtime changed');
-          }
-        };
-        assertRuntime(false);
-        const controlScope: ImControlScope = {
-          nativeClient: true,
-          assertWritable: () => assertRuntime(false),
-          assertDelivery: () => assertRuntime(true),
-        };
-        await capturedRuntime.feishuControl({ action: 'set-lifecycle-announcement', enabled }, controlScope);
-        assertRuntime(true);
-        return { ok: true as const };
-      });
+      return { ok: result.ok, lifecycleAnnouncement: result.lifecycleAnnouncement };
     },
 
     async listBotImLanes(scope: ImColdSettingsScope, payload: unknown): Promise<BotImConnectionLanesPayload> {

@@ -38,6 +38,7 @@ describe('instance retirement', () => {
       }),
     };
     const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
+    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }) };
     const pluginPipe = {
       pause: vi.fn(() => {
         order.push('pluginPipe.pause');
@@ -74,7 +75,7 @@ describe('instance retirement', () => {
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
-      sandbox, pluginPipe,
+      sandbox, pluginPipe, changeChecks,
     });
     const onResumed = vi.fn();
     fixture.resumeListeners.add(onResumed);
@@ -107,7 +108,8 @@ describe('instance retirement', () => {
     expect(await resume).toBe(resumed);
     expect(taskOrigins.reset.mock.calls).toEqual(resumed ? [[false], [true]] : [[false]]);
     expect(onResumed).toHaveBeenCalledTimes(resumed ? 1 : 0);
-    expect(order).toEqual(['pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
+    expect(changeChecks.dispose).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['changeChecks.dispose', 'pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     if (scenario === 'exit-failed') {
       expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ id: 'anonymous', kind: 'node' }));
       expect(warn).not.toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ kind: 'sandbox' }));
@@ -131,6 +133,7 @@ describe('instance retirement', () => {
       pause: vi.fn(),
       drain: vi.fn(async () => false),
     };
+    const changeChecks = { dispose: vi.fn() };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       resumeListeners: Set<() => void>;
@@ -155,7 +158,7 @@ describe('instance retirement', () => {
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {},
       marketInstalls: { clear: vi.fn(async () => {}) },
-      sandbox, pluginPipe,
+      sandbox, pluginPipe, changeChecks,
     });
     const onResumed = vi.fn();
     fixture.resumeListeners.add(onResumed);
@@ -167,6 +170,8 @@ describe('instance retirement', () => {
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(onResumed).not.toHaveBeenCalled();
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
+    expect(changeChecks.dispose).toHaveBeenCalledTimes(1);
+    expect(changeChecks.dispose.mock.invocationCallOrder[0]).toBeLessThan(pluginPipe.pause.mock.invocationCallOrder[0]!);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(2);
     expect(pluginPipe.drain).toHaveBeenNthCalledWith(1, undefined, 3_000);
     expect(pluginPipe.drain).toHaveBeenNthCalledWith(2, undefined, 3_000);

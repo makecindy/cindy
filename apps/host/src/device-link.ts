@@ -1,3 +1,4 @@
+import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
@@ -1320,7 +1321,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...guardedGroupOps,
       },
     });
-    const collection = createTeammatesCollection({ settings: true });
+    const collection = createTeammatesCollection({ settings: true,
+      create: deps.companionEntry?.collection.actions?.some(action => action.id === 'open-create') === true });
     resources.register({
       collection,
       list: (context, request) => deps.companionEntry?.list(context, request)
@@ -2914,7 +2916,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     : undefined;
   taskCopyInbound = createTaskMigrationInboundHandler({
-    handler: () => deps.requestTaskMigration,
+    handler: () => deps.requestTaskMigration ?? captureTaskCopyReceiver(runtime),
     current,
     canRegister: () => deps.canRegister(),
     selfDeviceId: () => client.getSelfDeviceId() ?? null,
@@ -3294,12 +3296,44 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       bindSharedTaskHandler,
     };
   }
+  const sshControllerLife = new AbortController();
+  const sshControllerDrains = new Set<() => Promise<void>>();
   void sshAccess?.activate();
-  return {
+  const runtime = {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       !desktopOwnsSettings && current() && deps.canRegister()),
     captureSharedTaskTransport,
     bindSharedTaskHandler,
+    sshController: {
+      signal: sshControllerLife.signal,
+      onPeerChange(refresh: () => Promise<void>) {
+        const presence = client.onPresenceChanged(() => { void refresh(); });
+        const configuration = settings.onDeviceLinkSettingChanged(() => { void refresh(); });
+        return () => { presence(); configuration(); };
+      },
+      self: () => current() && deps.canRegister() ? client.getSelfDeviceId() : null,
+      changed: (listener: () => void) => client.onStatusChange(listener),
+      onDrain(close: () => Promise<void>) {
+        assertCurrent();
+        sshControllerDrains.add(close);
+        return () => { sshControllerDrains.delete(close); };
+      },
+      peer(id: string) {
+        if (!current() || !deps.canRegister() || !id || isScopedPeer(id) || id === client.getSelfDeviceId() ||
+            !isDesktopPlatform(onlinePeers.get(id)) || presenceDisabledPeers.has(id) || client.isOutboundExplicitlyClosed(id)) return null;
+        return { desktop: true, name: dispatch.getControllerDisplayName(id) ?? undefined };
+      },
+      guard(id: string) {
+        const check = captureSameAccountDeviceAccess(id, true);
+        const closedAt = remoteLinkCloseEpochs.get(id) ?? 0;
+        const control = access.remoteControlAccessGeneration();
+        return () => {
+          check();
+          if ((remoteLinkCloseEpochs.get(id) ?? 0) !== closedAt || access.remoteControlAccessGeneration() !== control)
+            throwIpcError('PERMISSION_DENIED', 'Device SSH authorization retired');
+        };
+      },
+    },
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     readRelaySettings() {
@@ -3799,6 +3833,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true;
+      sshControllerLife.abort();
+      await Promise.allSettled([...sshControllerDrains].map(close => close()));
       companionLive?.dispose();
       sharedTaskHandlerToken = null;
       sharedTaskCapabilityActive = false;
@@ -3845,4 +3881,5 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       stopSettled = true;
     },
   };
+  return runtime;
 }
