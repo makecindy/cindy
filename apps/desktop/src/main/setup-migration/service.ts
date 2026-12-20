@@ -109,6 +109,7 @@ export interface SetupMigrationServiceDeps {
   settingsGroups: readonly SetupSettingsGroup[];
   hostClient?: boolean;
   executionRoot?(): string;
+  executionWriter?(): void;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
@@ -485,7 +486,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
     const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check,
-      () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'))
+      () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'),
+      deps.executionWriter)
       : undefined;
     check();
     if (deps.hostClient && deps.executionRoot && !authorize) setupError('SETUP_PLAN_EXPIRED', 'Original window required');
