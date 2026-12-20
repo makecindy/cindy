@@ -894,6 +894,45 @@ describe('pi translator', () => {
     },
   );
 
+  it.each(['chat', 'messages', 'wrong status', 'wrong error type', 'wrong message', 'malformed'])(
+    'keeps native progress and exposes only confirmed OpenCode Go guidance (%s)',
+    shape => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+      const error = {
+        type: shape === 'wrong error type' ? 'permission_error' : 'invalid_request_error',
+        message: shape === 'wrong message' ? 'Upstream request failed: some other 400' :
+          'Upstream request failed: ' + guidance + ' Authorization: Bearer synthetic-fixture-marker',
+      };
+      const errorMessage = shape === 'messages'
+        ? '400 ' + JSON.stringify({ type: 'error', error })
+        : shape === 'malformed' ? '400: {' : (shape === 'wrong status' ? '403: ' : '400: ') + JSON.stringify(error);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      for (const attempt of [1, 2]) {
+        translatePiEvent(ev({ type: 'auto_retry_start', attempt, maxAttempts: 6, errorMessage }), queue, ctx);
+        const progress = events.filter(event => event.type === 'error');
+        expect(progress).toHaveLength(attempt);
+        const data = progress.at(-1)?.data;
+        expect(data).toMatchObject({ isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6 });
+        if (shape === 'chat' || shape === 'messages') {
+          expect(data).toEqual({
+            message: JSON.stringify({ message: guidance }), errorStatus: 400,
+            isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6,
+          });
+        } else {
+          expect(data).not.toHaveProperty('message', JSON.stringify({ message: guidance }));
+        }
+      }
+      expect(events.some(event => event.type === 'done')).toBe(false);
+      translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(events.filter(event => event.type === 'done')).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
+      ]);
+    },
+  );
+
   it('drops a pending provider error when Pi auto-retry succeeds', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

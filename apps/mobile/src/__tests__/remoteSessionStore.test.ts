@@ -3838,6 +3838,28 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  it.each([
+    { type: 'done', data: { status: 'completed' } },
+    { type: 'error', data: { isTerminal: true, message: 'Provider refused' } },
+    { type: 'text', data: { text: 'Recovered', isFinal: true } },
+  ])('shows Pi region guidance with retry progress until $type', endEvent => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const push = (type: string, data: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: 's1', event: { source: 'pi', type, data } });
+    push('status', { isRunning: true });
+    push('error', {
+      message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+      willRetry: true, retryAttempt: 1, maxRetries: 6,
+    });
+    push('status', { isRunning: true });
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true, reconnectAttempt: { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance },
+    });
+    push(endEvent.type, endEvent.data);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.isSessionRunning('s1')).toBe(endEvent.type === 'text');
+  });
+
   it('shows an unclassified model retry until the turn ends', () => {
     const send = (type: string, data: Record<string, unknown>) => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1', event: { type, data },

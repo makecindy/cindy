@@ -181,6 +181,7 @@ export type RemoteSessionReconnectAttempt = {
   attempt?: number;
   maxAttempts?: number;
   kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
+  providerGuidance?: string;
 };
 
 interface SessionMessageSyncMarker {
@@ -6529,7 +6530,7 @@ export const remoteSessionStore = {
         if (hostTurnReset || textFlushed) emit();
         return;
       }
-      const retry = readModelRequestRetry(data);
+      const retry = readModelRequestRetry(data, event.source);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
@@ -6698,7 +6699,8 @@ export const remoteSessionStore = {
         runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
-        reconnectAttempt: null,
+        reconnectAttempt: isRunning && !isTurnStart && current.reconnectAttempt?.providerGuidance
+          ? current.reconnectAttempt : null,
         sideTaskRunning: isRunning ? data?.skipTurnReset === true : false,
         startedAt: isRunning ? (current.startedAt ?? Date.now()) : null,
         status: rawStatus ?? current.status,

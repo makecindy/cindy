@@ -41,7 +41,11 @@ export function modelRetryCounts(attempt: unknown, maxAttempts: unknown): { atte
     ? { attempt, maxAttempts } : null;
 }
 
-export function readModelRequestRetry(data: unknown): { attempt?: number; maxAttempts?: number } | null {
+export const OPEN_CODE_GO_REGION_GUIDANCE = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+
+export function readModelRequestRetry(data: unknown, source?: unknown): {
+  attempt?: number; maxAttempts?: number; providerGuidance?: string;
+} | null {
   if (!data || typeof data !== 'object') return null;
   const event = data as Record<string, unknown>;
   if (event.isTerminal === true || event.willRetry !== true) return null;
@@ -52,6 +56,10 @@ export function readModelRequestRetry(data: unknown): { attempt?: number; maxAtt
     || isAccountUsageLimitReachedText(message) || readProviderBillingCode(status, message)
     || /\b401\b|\bunauthori[sz]ed\b|Missing bearer|authentication_(?:error|failed)|invalid[\s_-]*api[\s_-]*key|api key not valid/i.test(message)) return null;
   const counts = modelRetryCounts(event.retryAttempt, event.maxRetries);
+  if (source === 'pi' && event.isTerminal === false && event.errorStatus === 400
+    && event.message === JSON.stringify({ message: OPEN_CODE_GO_REGION_GUIDANCE })) {
+    return { ...counts, providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE };
+  }
   if (counts) return counts;
   const legacy = typeof event.message === 'string' && /\bReconnecting(?:\.{3}|…)\s*(\d+)\s*\/\s*(\d+)\b/i.exec(event.message);
   return legacy ? modelRetryCounts(Number(legacy[1]), Number(legacy[2])) ?? {} : {};
