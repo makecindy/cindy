@@ -588,6 +588,7 @@ describe('task runtime plugin control', () => {
     expect(delivered).toHaveLength(2);
     for (const payload of delivered) expect(payload).toMatchObject({ phase: 'payload', ...requestIdentity, request });
     expect(result.request).toEqual({ model: 'm1', requestId: 'provider-value' });
+    expect(result.requestMode).toBe('replace');
   });
 
   it('shares one request budget across select and payload and resets it for the next request', async () => {
@@ -643,7 +644,7 @@ describe('task runtime plugin control', () => {
     const scoped = (await service.prepare('main', 'message'))![MODEL_REQUEST_CONTROL]!;
     expect(await scoped(select)).toEqual({});
     expect(screen).not.toHaveBeenCalled();
-    expect(await scoped(payload)).toEqual({ request: { model: 'm1', input: 'rewritten' } });
+    expect(await scoped(payload)).toEqual({ request: { model: 'm1', input: 'rewritten' }, requestMode: 'replace' });
     expect(original.input).toBe('marker');
     expect(screen).toHaveBeenCalledOnce();
 

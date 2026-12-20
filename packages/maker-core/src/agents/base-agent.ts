@@ -1430,6 +1430,7 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   degraded?: true;
   route?: ModelRequestRoute;
   request?: Record<string, unknown>;
+  requestMode?: 'replace';
 }>;
 
 export const REVIEW_LIVE_DELIVERY = Symbol('reviewLiveDelivery');
