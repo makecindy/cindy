@@ -596,6 +596,7 @@ import { createHostPluginConfirmationsBridge } from './host-window-adapters/host
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
 import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
+import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -1429,6 +1430,7 @@ import {
   redactConsumedDeepLinkInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
+  openMainWindowSession,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
@@ -2223,13 +2225,13 @@ function installHostClientMode(): boolean {
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
-  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+  const pluginWindowAccess = {
     readOwner: () => {
       const stamp = projectWindowOwnerStamp();
       return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
     },
     isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
-    findDocumentWindow: documentId => {
+    findDocumentWindow: (documentId: string) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
         const doc = capturePickerDocument?.(win.webContents);
@@ -2237,11 +2239,20 @@ function installHostClientMode(): boolean {
       }
       return undefined;
     },
-    isMainWindow: win => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+    isMainWindow: (win: BrowserWindow) => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
       && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
-    dialogText: ({ fileAccess }) => ({ title: t('settings.ghosts.pick.dialogTitle'),
-      message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') }),
+  };
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    ...pluginWindowAccess,
+    dialogText: ({ fileAccess, lane }) => lane === 'workspace'
+      ? { title: t('settings.ghosts.workspace.dialogTitle'), message: t('settings.ghosts.workspace.dialogMessage') }
+      : { title: t('settings.ghosts.pick.dialogTitle'),
+          message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') },
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+  });
+  const pluginTaskFocus = createHostPluginTaskFocus<BrowserWindow>({
+    ...pluginWindowAccess,
+    openSession: (_win, sessionId) => openMainWindowSession(sessionId, { focus: 'if-active' }),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2964,6 +2975,7 @@ function installHostClientMode(): boolean {
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
           pluginPickDialog,
+          pluginTaskFocus,
         ); platformOwner = owner;
       }
     });

@@ -1748,6 +1748,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
     readOwnerStamp: readSessionOwnerStamp,
     platform: () => platformClient,
+    sessionCreated: (sessionId, workdir) => {
+      sessionDraftPorts.emitSessionCreated(sessionId);
+      sessionDraftPorts.notifyPluginSessionCreated({ sessionId, ...(workdir ? { workdir } : {}) });
+    },
     log: hostLog,
   });
   const { confirmations } = wiredConfirmations;

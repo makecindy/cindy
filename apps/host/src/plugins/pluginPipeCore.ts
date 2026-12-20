@@ -23,6 +23,7 @@ import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspaceCall, HostPluginWorkspaceRequests } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
 import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
@@ -86,6 +87,10 @@ export interface HostPluginPipePorts {
   pickDialogs?: {
     dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
     call: Omit<HostPluginPickCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
+  workspaceRequests?: {
+    requests: Pick<HostPluginWorkspaceRequests, 'handleWorkspaceRequest'>;
+    call: Omit<HostPluginWorkspaceCall, 'getGhost' | 'isLive' | 'signal'>;
   };
   cindyRequests?: HostPluginCindyRequests;
   focusedSessionOf?(document: string): string | null;
@@ -387,6 +392,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!canWrite()) throw new Error(rejectionMessage());
         return await ports.pickDialogs.dialogs.handlePickRequest(id, payload,
           { ...ports.pickDialogs.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
+      }
+      if (type === 'workspace-request' && ports.workspaceRequests) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.workspaceRequests.requests.handleWorkspaceRequest(id, payload,
+          { ...ports.workspaceRequests.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
       }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
