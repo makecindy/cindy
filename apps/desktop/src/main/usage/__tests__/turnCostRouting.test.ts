@@ -347,6 +347,40 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       source: 'sdk',
     });
   });
+  it('preserves cost-only concrete settlements when Auto tokens have the same total', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', costUsdDelta: 2 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: { inputTokens: 1_000_000 },
+      money: { amount: 3, kind: 'actual-cost' },
+      source: 'sdk',
+    });
+  });
 
   it('does not mark a residual unpriced when SDK cost covers the cumulative target', () => {
     const result = resolveClaudeTurnCostSinks(

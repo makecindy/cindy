@@ -218,19 +218,23 @@ function autoUsageModelAlias(
   if (!selectedDelta) return undefined;
   const observedTokens = sumTurnUsageSegments(usageSegments);
   const selectedTokens = usageDeltaTokens(selectedDelta);
+  if (!observedDelta) {
+    return usageTokenDeltasEqual(observedTokens, selectedTokens)
+      ? { from: observedModel, to: selectedModel, mode: 'duplicate' }
+      : undefined;
+  }
+  const concreteTokens = usageDeltaTokens(observedDelta);
+  if (usageTokenDeltasEqual(observedTokens, addUsageTokenDeltas(selectedTokens, concreteTokens))) {
+    return { from: observedModel, to: selectedModel, mode: 'aggregate' };
+  }
   if (usageTokenDeltasEqual(observedTokens, selectedTokens)) {
     return { from: observedModel, to: selectedModel, mode: 'duplicate' };
   }
-  if (!observedDelta) return undefined;
-  const concreteTokens = usageDeltaTokens(observedDelta);
   if (
     usageTokenDeltasEqual(selectedTokens, concreteTokens) &&
     usageTokenDeltasAtLeast(selectedTokens, observedTokens)
   ) {
     return { from: observedModel, to: selectedModel, mode: 'duplicate' };
-  }
-  if (usageTokenDeltasEqual(observedTokens, addUsageTokenDeltas(selectedTokens, concreteTokens))) {
-    return { from: observedModel, to: selectedModel, mode: 'aggregate' };
   }
   return undefined;
 }
