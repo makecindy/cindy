@@ -1,5 +1,5 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
@@ -205,7 +205,7 @@ function collectFilteredActivityCandidates(
         waiting: isAwaiting || isError,
         running,
         unread: isUnread,
-        teammate: isTeammateOwnInboxTask(session),
+        teammate: isTeammateInboxTask(session),
         turnInboxPolicy,
         projectMuted,
       }, nowMs);

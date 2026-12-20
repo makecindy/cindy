@@ -2018,6 +2018,16 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
+  it('publishes the latest user message origin with a live send patch', async () => {
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('manual-origin', 'manual-origin', 'codex-local', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 10);
+    await touchUserSendInDb('codex-local', 1_786_500_050_000);
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', expect.objectContaining({
+      patch: expect.objectContaining({ lastUserMessageOrigin: 'desktop' }),
+    }));
+  });
+
   it('retains only the selected project on send and clears membership on an explicit move', async () => {
     h.sqlite!.prepare("UPDATE sessions SET workspace_kind = 'project', project_dir = '/product', working_dir = '/tmp/checkout' WHERE id = ?")
       .run('codex-local');

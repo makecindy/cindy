@@ -848,6 +848,7 @@ export async function touchUserSendInDb(id: string, atMs?: number, assertCommit?
         userSendAt: new Date(updated[0].userSendAt!).toISOString(),
         lastActivityAt: new Date(updated[0].lastActivityAt!).toISOString(),
         updatedAt: new Date(updated[0].updatedAt).toISOString(),
+        lastUserMessageOrigin: updated[0].lastUserMessageOrigin ?? null,
       },
       ownerScope,
     );

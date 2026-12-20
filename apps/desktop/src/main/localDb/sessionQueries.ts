@@ -313,5 +313,6 @@ export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: 
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       orcaRole: sessions.orcaRole,
+      lastUserMessageOrigin: lastUserMessageOriginSql,
     }).all();
 }

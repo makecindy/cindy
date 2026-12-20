@@ -1,6 +1,6 @@
 import { isTaskListSession, type TaskListSessionIdentity } from './sessionIdentity';
 import {
-  isTeammateOwnInboxTask,
+  isTeammateInboxTask,
   taskInboxSection,
   taskSnoozeUntil,
   type TaskInboxSection,
@@ -26,6 +26,7 @@ export interface PartnerTaskSessionLike extends TaskInboxState, TaskListSessionI
   createdAt?: string | null;
   updatedAt?: string | null;
   totalTokenUsage?: number | null;
+  lastUserMessageOrigin?: string | null;
 }
 
 export interface PartnerTaskSignals {
@@ -126,7 +127,7 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       waiting,
       running: isRunningRaw,
       unread: unreadRaw,
-      teammate: !signals.groupAssistant && isTeammateOwnInboxTask(session),
+      teammate: !signals.groupAssistant && isTeammateInboxTask(session),
       following: signals.following,
       quietRun: signals.quietRun,
       projectMuted: signals.projectMuted,

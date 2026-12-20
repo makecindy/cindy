@@ -3,6 +3,8 @@ import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdi
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
 import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoordination.js';
+import { isAutomaticInputOriginKind } from '@cindy/maker-shared/live-task-priority';
+export { isAutomaticInputOriginKind } from '@cindy/maker-shared/live-task-priority';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from '@cindy/device-link';
@@ -357,10 +359,6 @@ export type AgentInputRecovery =
   | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; failedLocalCodexProviderId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
-
-export function isAutomaticInputOriginKind(kind: unknown): boolean {
-  return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
-}
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
   if (value === null) return null;

@@ -1,4 +1,4 @@
-import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -717,7 +717,7 @@ export function buildInboxHomeSections(
           ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
             projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
           }),
-          teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          teammate: isTeammateInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy
             ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
         }, nowMs);

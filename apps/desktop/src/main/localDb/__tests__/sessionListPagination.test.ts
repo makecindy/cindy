@@ -43,6 +43,8 @@ it('projects the latest user message origin for inbox classification', async () 
     sqlite.exec("INSERT INTO sessions (id,status,source,updated_at,created_at) VALUES ('scheduler','active','scheduler',2,1)");
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('input', 'input', 'scheduler', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), 2);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('auto-resume', 'auto-resume', 'scheduler', 'user', 'continue', JSON.stringify({ autoResume: true }), 3);
     const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
     const [row] = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
     expect(projectSessionReadResult(flattenSessionReadRow(row)).lastUserMessageOrigin).toBe('orca');

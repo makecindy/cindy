@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { INDEFINITE_SNOOZE_UNTIL, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
+import { INDEFINITE_SNOOZE_UNTIL, isTeammateInboxTask, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
 
 describe('liveTaskPriorityRank', () => {
   it('puts waiting (including error) ahead of unread, then running, then rest', () => {
@@ -86,6 +86,8 @@ it('keeps background teammate work out of Pending without excluding ordinary tas
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'channel' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'group' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'scheduler', workingDir: project })).toBe(true);
+  expect(isTeammateInboxTask({ source: 'scheduler', workingDir: project, lastUserMessageOrigin: 'desktop' })).toBe(false);
+  expect(isTeammateInboxTask({ source: 'scheduler', workingDir: project, lastUserMessageOrigin: 'scheduler' })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app/.cindy-worktrees/calm-ada' })).toBe(false);

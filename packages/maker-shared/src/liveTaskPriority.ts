@@ -56,15 +56,32 @@ export function isHandledImTask(task: TaskInboxState): boolean {
   return task.status === 'active' && task.imInboxBound === true && !!task.inboxHandledAt && taskInboxHandled(task);
 }
 
-export function isTeammateOwnInboxTask(session: {
+export interface TeammateInboxTaskSession {
   source?: unknown;
   companion?: { role?: unknown } | null;
   projectDir?: string | null;
   workingDir?: string | null;
-}): boolean {
+  lastUserMessageOrigin?: unknown;
+}
+
+export function isAutomaticInputOriginKind(kind: unknown): boolean {
+  return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function isManualSchedulerContinuation(session: TeammateInboxTaskSession): boolean {
+  return session.source === 'scheduler'
+    && typeof session.lastUserMessageOrigin === 'string'
+    && !isAutomaticInputOriginKind(session.lastUserMessageOrigin);
+}
+
+export function isTeammateOwnInboxTask(session: TeammateInboxTaskSession): boolean {
   const role = session.companion?.role;
   return (session.source === 'bot' && (role === 'routine' || role === 'channel' || role === 'group'))
     || (session.source === 'scheduler' && isTeammateProjectPath(sessionProjectDirectory(session)));
+}
+
+export function isTeammateInboxTask(session: TeammateInboxTaskSession): boolean {
+  return isTeammateOwnInboxTask(session) && !isManualSchedulerContinuation(session);
 }
 
 export function taskInboxSection(
