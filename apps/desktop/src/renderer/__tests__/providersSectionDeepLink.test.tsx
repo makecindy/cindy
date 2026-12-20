@@ -325,7 +325,12 @@ describe('ProvidersSection — 深链定位', () => {
     expect(row.isConnected).toBe(true);
   });
 
-  it.each([false, true])('shows local image login only when the connected OpenAI pool needs it (image ready: %s)', async imageReady => {
+  it.each([
+    { imageReady: false, hostClientMode: false },
+    { imageReady: true, hostClientMode: false },
+    { imageReady: false, hostClientMode: true },
+  ])('shows local image login only when supported and needed (image ready: $imageReady, host client: $hostClientMode)', async ({ imageReady, hostClientMode }) => {
+    Object.assign(window.electronAPI, { hostClientMode });
     const imageModel = { id: 'openai/gpt-image-2', name: 'GPT Image Gen' };
     providersState.providers = [makeProvider('openai', {
       connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],
@@ -345,7 +350,7 @@ describe('ProvidersSection — 深链定位', () => {
     const action = { name: 'settings.providers.openai.connect' };
     expect(codexAuthActions.triggerLogin).not.toHaveBeenCalled();
 
-    if (imageReady) {
+    if (imageReady || hostClientMode) {
       expect(screen.queryByRole('button', action)).toBeNull();
       return;
     }

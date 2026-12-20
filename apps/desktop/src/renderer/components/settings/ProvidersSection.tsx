@@ -1051,7 +1051,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     && provider?.imageModels?.some(model => model.id === 'openai/gpt-image-2' && !model.disabled)
     && !provider.availableMediaModelIds?.includes('openai/gpt-image-2');
   return <DetailHeader provider={provider ? { ...provider, connected } : provider} children={children}
-    detail={target.kind === 'local' && (needsImageLogin || imageLoginPending) ? (
+    detail={target.kind === 'local' && can('localImageLogin') && (needsImageLogin || imageLoginPending) ? (
       <OpenAiImageLogin loggingIn={imageLoginPending} setLoggingIn={setImageLoginPending} onChanged={onChanged} />
     ) : undefined}
     icon={providerId === 'anthropic' ? <AnthropicMark size={18} /> : <OpenAIMark size={18} />}

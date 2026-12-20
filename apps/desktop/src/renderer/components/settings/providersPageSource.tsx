@@ -45,6 +45,7 @@ export const LOCAL_ONLY_PROVIDERS_PAGE_FEATURES = [
   'smartRouting',
   'fileImport',
   'localAppImport',
+  'localImageLogin',
   'otherDevices',
   'pluginEngines',
   'subscriptionAccounts',
@@ -206,7 +207,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     useXdAssetPrimaryAction: atCall(() => useXdAssetPrimaryAction),
     useProviderLoginPrompt: () => null,
   },
-  can: () => true,
+  can: feature => feature !== 'localImageLogin' || window.electronAPI?.hostClientMode !== true,
 };
 
 const ProvidersPageSourceContext = createContext<ProvidersPageSource>(localProvidersPageSource);
