@@ -29,10 +29,26 @@ export function createHostRemoteCompanionCreator(deps: {
   owner(): HostIpcOwnerStamp;
   rosterChanged(): void;
 }) {
-  return async (input: { id: string; name: string; avatarImageBase64: string; locale?: string }, assertAccess: () => void) => {
-    await invokeHostCompanionProfileFromDevice(deps.route, deps.instance, deps.owner(),
-      'local-db:bots:create', [{ ...input, prepareInvitation: true }], assertAccess);
+  const invoke = async (channel: string, args: unknown[], assertAccess: () => void) => {
+    await invokeHostCompanionProfileFromDevice(deps.route, deps.instance, deps.owner(), channel, args, assertAccess);
     deps.rosterChanged();
+  };
+  return {
+    createCompanion: (
+      input: { id: string; name: string; avatarImageBase64: string; locale?: string },
+      assertAccess: () => void,
+    ) => invoke('local-db:bots:create', [{ ...input, prepareInvitation: true }], assertAccess),
+    retryCompanionInvitation: (botId: string, assertAccess: () => void) =>
+      invoke('local-db:bots:retry-invitation', [botId], assertAccess),
+    createCompanionCanonicalSession: (
+      input: {
+        botId: string;
+        expectedCanonicalSessionId: string | null;
+        expectedProfileVersion: number;
+        recoverMissingOnly?: boolean;
+      },
+      assertAccess: () => void,
+    ) => invoke('local-db:bots:create-canonical-session', [input], assertAccess),
   };
 }
 
