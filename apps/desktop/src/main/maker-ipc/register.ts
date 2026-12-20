@@ -7118,7 +7118,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 }
 
 function routedLocalAccountStep(
-  sessionId: string, providerId: string, accountId: string | undefined, changes = false,
+  sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
 ) {
   const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
@@ -7139,6 +7139,7 @@ function routedLocalAccountStep(
       } else {
         await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
       }
+      commitRoute?.();
     },
   };
 }
