@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@/components/ui/badge';
 import { Tip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -94,11 +95,11 @@ function BadgeSlot({ entries, observe, sessionId, className }: Sources & { sessi
   return <span className={`relative h-0 [container-type:inline-size] min-w-0 flex-1 ${className}`}>
     <span ref={slot} className="absolute inset-x-0 top-1/2 hidden h-4 -translate-y-1/2 items-center justify-end [@container(min-width:56px)]:flex">
       {tip && <Tip text={tip}>
-        <span data-session-badge={tone} aria-label={`${tip} · ${label}`}
-          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-sidebar-item-hover px-1.5 text-11 font-medium leading-4 tabular-nums text-sidebar-foreground">
-          <span className={`size-1.5 shrink-0 rounded-full bg-current ${colors[tone]}`} />
+        <Badge data-session-badge={tone} aria-label={`${tip} · ${label}`}
+          className="min-w-0 max-w-full bg-sidebar-item-hover px-1.5 py-0 leading-4 tabular-nums text-sidebar-foreground"
+          icon={<span className={`size-1.5 rounded-full bg-current ${colors[tone]}`} />}>
           <bdi className="truncate">{label}</bdi>
-        </span>
+        </Badge>
       </Tip>}
     </span>
   </span>;
