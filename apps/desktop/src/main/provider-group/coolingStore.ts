@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -91,7 +92,7 @@ function mergeCooling(
 }
 
 export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable }).then(() => undefined).catch((error: unknown) => {
+  return runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
     if (assertWritable) throw error;
     log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
@@ -104,10 +105,11 @@ export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedC
 let accountWrites: Promise<void> = Promise.resolve();
 function updateAccountCooling(edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling): Promise<void> {
   const owner = activeOwnerScopeKey();
-  accountWrites = accountWrites.then(async () => {
+  const previous = accountWrites;
+  accountWrites = runDesktopProviderWork(() => previous.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
     await accountStore.updateAtomic(current => normalize({ cooling: edit(current.value.cooling) }));
-  }).catch((error: unknown) => {
+  })).catch((error: unknown) => {
     log.warn('subscription accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
   return accountWrites;
@@ -153,8 +155,8 @@ function updatePluginEngineCooling(edit: (current: ProviderGroupPersistedCooling
   const owner = activeOwnerScopeKey();
   pluginEngineWrites = pluginEngineWrites.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
-    await pluginEngineAccountStore.updateAtomic(current =>
-      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)));
+    await runDesktopProviderWork(() => pluginEngineAccountStore.updateAtomic(current =>
+      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key))));
   }).catch((error: unknown) => {
     log.warn('plugin engine accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
