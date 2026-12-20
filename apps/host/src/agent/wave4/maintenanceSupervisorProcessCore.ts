@@ -16,6 +16,7 @@ import {
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../../maintenance-launch.js';
 import {
+  proveColdStartExit,
   registerObservedReceipt,
   watchObservedExit,
   type prepareTreeObservation,
@@ -41,6 +42,12 @@ import {
   type MaintenanceTreeObserverBackend,
   type ObservedSpawnedChild,
 } from './maintenanceTreeObserverCore.js';
+import {
+  createRebootRecoveryEvidence,
+  maintenanceMachineFromOsBoot,
+  readOsBootIdentity,
+  readOsMachineIdentity,
+} from './maintenanceBootIdentityCore.js';
 
 export {
   HOST_MAINTENANCE_INSTANCE_ID_ENV,
@@ -251,10 +258,14 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   const evidenceDir = path.resolve(options.evidenceDir ?? path.join(profileDir, 'maintenance-evidence'));
   fs.mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
   const canonicalEvidenceDir = fs.realpathSync(evidenceDir);
-  const machine: MaintenanceMachine = options.machine ?? {
-    machineId: `host-machine:${os.hostname()}:${profileDir}`,
-    bootId: `boot:${Math.floor(Date.now() - os.uptime() * 1000)}:${randomUUID()}`,
-  };
+  const machineId = `host-machine:${readOsMachineIdentity() ?? os.hostname()}:${profileDir}`;
+  const osBootIdentity = options.machine ? null : readOsBootIdentity();
+  const bootStartedAtMs = Math.floor(Date.now() - os.uptime() * 1000);
+  const machine: MaintenanceMachine = options.machine
+    ?? (osBootIdentity
+      ? maintenanceMachineFromOsBoot(machineId, osBootIdentity, bootStartedAtMs)
+      : { machineId, bootId: `boot:${bootStartedAtMs}:${randomUUID()}` });
+  const proveLeftoverExit = proveColdStartExit(machine, createRebootRecoveryEvidence(machine));
   const command = options.command ?? process.execPath;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const exitTimeoutMs = options.exitTimeoutMs ?? timeoutMs;
@@ -358,7 +369,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       } catch {
         endpoint = null;
       }
-      const endpointCleared = !endpoint || endpoint.instanceId !== target.host.instanceId;
+      const reapedRoot = !!child && child.host.pid === target.host.pid
+        && (child.child.exitCode !== null || child.child.signalCode !== null);
+      const endpointCleared = !endpoint || endpoint.instanceId !== target.host.instanceId
+        || (reapedRoot && endpoint.pid === target.host.pid);
       let portClosed = true;
       if (baseUrl) {
         try {
@@ -786,8 +800,17 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       prior,
       ...(coldStart && nextGeneration === 1 ? {
         coldStart: {
+          prove: proveLeftoverExit,
+          owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(profileDir), ownerId: launchOwnerId }),
+          hostExecutables: [command],
           retired(receipts) {
             options.onEvent?.({ type: 'leftover-receipts-retired', receipts });
+          },
+          recovered(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-recovered', receipts });
+          },
+          held(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-held', receipts });
           },
         },
       } : {}),
@@ -1215,6 +1238,13 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
         }
         await raceWithTimeout(slot.exitPromise, 2_000);
       }
+    }
+    const retirements = [...childrenByInstance.values()].flatMap((slot) => [
+      ...slot.boundRetirements,
+      ...[...slot.registeredReceipts.values()].map((entry) => entry.retirement),
+    ]);
+    if (retirements.length > 0) {
+      await raceWithTimeout(Promise.allSettled(retirements), Math.min(maintenanceExitTimeoutMs, 15_000));
     }
     for (const slot of childrenByInstance.values()) {
       slot.observed.dispose();

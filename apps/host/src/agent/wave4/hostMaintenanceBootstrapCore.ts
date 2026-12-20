@@ -720,7 +720,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
 
   function openDatabasePorts(ownerId: string): Pick<OpenOwnerDatabaseOptions, 'checkMaintenance'> {
     const checkMaintenance: WorkspaceMaintenanceStartupCheck = async (receipt) => {
-      if (!supervised?.boundReceipts.some((item) => item.target.receipt.receiptId === receipt.id)) return 'unbound';
+      if (!supervised?.boundReceipts.some((item) => item.target.receipt.receiptId === receipt.id)) return 'hold';
       const verified = await resolveVerifiedBoundReceipt(ownerId, receipt.id);
       if (!verified) throw new Error('Wrong writer handover');
       const checker = createMaintenanceWriterCheck(

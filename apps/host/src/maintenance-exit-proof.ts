@@ -38,13 +38,45 @@ export interface RetiredMaintenanceReceipt {
   readonly exit: ExitRecord['exit'];
 }
 
+export type ProvenMaintenanceExit = Exclude<ExitRecord['exit'], 'pending'>;
+
 export interface MaintenanceColdStart {
+  prove(stamp: MaintenanceGeneration): Promise<ProvenMaintenanceExit | null>;
   retired(receipts: readonly RetiredMaintenanceReceipt[]): void;
+  recovered(receipts: readonly RetiredMaintenanceReceipt[]): void;
+  held(receipts: readonly RetiredMaintenanceReceipt[]): void;
 }
+
+export interface LeftoverMaintenanceRecord {
+  readonly receiptId: string;
+  readonly botId: string;
+  readonly stamp: MaintenanceGeneration;
+}
+
+export type LeftoverReceiptState =
+  | { readonly state: 'absent' }
+  | { readonly state: 'live'; readonly targets: readonly MaintenanceTarget[] }
+  | { readonly state: 'unknown' };
+
+export interface MaintenanceColdStartLaunch extends MaintenanceColdStart {
+  readonly machine: MaintenanceMachine;
+  classify(leftover: LeftoverMaintenanceRecord): LeftoverReceiptState;
+}
+
+export interface RecoveredMaintenanceBinding {
+  readonly target: MaintenanceTarget;
+  readonly stamp: MaintenanceGeneration;
+}
+
+export type BindRecoveredMaintenance = (
+  host: MaintenanceTarget['host'], ownerGeneration: number, observerId: string,
+  beforePublish?: (planned: readonly RecoveredMaintenanceBinding[]) => void,
+) => Promise<readonly RecoveredMaintenanceBinding[]>;
 
 export interface MaintenanceMachine {
   readonly machineId: string;
   readonly bootId: string;
+  readonly bootStartedAtMs?: number;
 }
 
 function hash(parts: readonly (string | number)[]) {
@@ -66,6 +98,10 @@ export function maintenanceTargetKey(target: MaintenanceTarget) {
 
 export function isOriginalBoot(stamp: MaintenanceGeneration, machine: MaintenanceMachine) {
   return stamp.machine === hash([machine.machineId]) && stamp.boot === hash([machine.bootId]);
+}
+
+export function isOriginalMachine(stamp: MaintenanceGeneration, machine: MaintenanceMachine) {
+  return !!machine.machineId.trim() && !!machine.bootId.trim() && stamp.machine === hash([machine.machineId]);
 }
 
 function hostKey(t: MaintenanceTarget) {
@@ -217,17 +253,59 @@ export function createMaintenanceEvidenceStore(
         if ((await current(stamp)).exit === 'pending') throw new Error('Old process tree still unverified');
       });
     },
-    async launchInitial<T>(launch: () => Promise<T>, coldStart?: MaintenanceColdStart) {
+    async launchInitial<T>(launch: (bind: BindRecoveredMaintenance) => Promise<T>, coldStart?: MaintenanceColdStartLaunch) {
       return transaction(async () => {
-        const leftovers = Object.values(await ledger());
-        if (leftovers.length && !coldStart) throw new Error('Outstanding maintenance receipts require handover');
-        const launched = await launch();
-        if (leftovers.length) {
-          const entries = await ledger();
-          for (const record of leftovers) delete entries[record.stamp.receipt];
-          await writeLedger(entries);
-          coldStart!.retired(leftovers.map(record => ({ receipt: record.stamp.receipt, exit: record.exit })));
+        const entries = await ledger();
+        const recover: { record: ExitRecord; target: MaintenanceTarget; exit: ProvenMaintenanceExit }[] = [];
+        const retire: { record: ExitRecord; exit: ProvenMaintenanceExit }[] = [];
+        const held: ExitRecord[] = [];
+        for (const record of Object.values(entries)) {
+          if (!coldStart) {
+            held.push(record);
+            continue;
+          }
+          const exit = record.exit === 'pending' ? await coldStart.prove(record.stamp) : record.exit;
+          if (!exit) {
+            held.push(record);
+            continue;
+          }
+          const state = coldStart.classify({ receiptId: record.receiptId, botId: record.botId, stamp: record.stamp });
+          const target = state.state === 'live'
+            ? state.targets.find(candidate => isValidMaintenanceTarget(candidate)
+              && candidate.receipt.receiptId === record.receiptId && candidate.receipt.botId === record.botId
+              && receiptKey(candidate) === record.stamp.receipt && hostKey(candidate) === record.stamp.target
+              && candidate.ownerGeneration === record.stamp.ownerGeneration)
+            : undefined;
+          if (state.state === 'absent') retire.push({ record, exit });
+          else if (target) recover.push({ record, target, exit });
+          else held.push(record);
         }
+        let bound = false;
+        const launched = await launch(async (host, ownerGeneration, observerId, beforePublish) => {
+          if (bound) throw new Error('Maintenance generation already bound');
+          bound = true;
+          if (!recover.length) return [];
+          const next = recover.map(({ record, target }) => {
+            const successor = { ...target, host, ownerGeneration };
+            const stamp = generationFor(successor, coldStart!.machine, observerId);
+            if (stamp.instance === record.stamp.instance || (stamp.boot === record.stamp.boot && stamp.birth === record.stamp.birth))
+              throw new Error('Unsafe maintenance handover');
+            entries[record.stamp.receipt] = { ...record, stamp, predecessor: record.stamp.generation, exit: 'pending' };
+            return { target: successor, stamp };
+          });
+          beforePublish?.(next);
+          await writeLedger(entries);
+          return next;
+        });
+        if (recover.length && !bound) throw new Error('Recovered maintenance receipts were not bound');
+        const summary = (record: ExitRecord, exit: ExitRecord['exit']) => ({ receipt: record.stamp.receipt, exit });
+        if (retire.length) {
+          for (const { record } of retire) delete entries[record.stamp.receipt];
+          await writeLedger(entries);
+          coldStart!.retired(retire.map(({ record, exit }) => summary(record, exit)));
+        }
+        if (recover.length) coldStart!.recovered(recover.map(({ record, exit }) => summary(record, exit)));
+        if (held.length && coldStart) coldStart.held(held.map(record => summary(record, record.exit)));
         return launched;
       });
     },

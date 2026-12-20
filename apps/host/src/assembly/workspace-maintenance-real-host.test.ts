@@ -720,7 +720,7 @@ test('every loader a spawned Host is told to --import is a file URL or a relativ
   assert.match(esmImportSpecifier(slowFsLoader), /^file:/);
 });
 
-test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses schedule/restart fail-closed, blocks a cold-start marker while its registrar lives, and runs it once after the registrar exits', { timeout: 240_000 }, async (context) => {
+test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses schedule/restart fail-closed, blocks a cold-start marker while its registrar lives, and keeps holding it after the registrar exits because only a supervisor can prove the old tree is gone', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-unsupervised-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -806,24 +806,16 @@ test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses sc
     pid: gone.pid,
     processToken: marker.processToken.replace(/:[^:]+$/, ':exited-registrar'),
   }));
+  const exitedBytes = fs.readFileSync(markerPath);
   const third = await launchUnsupervisedRealHost({ t, profileDir, windowSpki: spki });
   const ready3 = await waitForRuntimeState(profileDir, third.endpoint.instanceId, ['ready', 'error']);
   assert.equal(ready3.runtime?.state, 'ready', JSON.stringify(ready3.runtime));
-  assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'completed');
-  assert.equal(fs.readFileSync(path.join(plannedTarget, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
-  assert.equal(fs.lstatSync(sourceWorkspace).isSymbolicLink(), true);
-  fs.writeFileSync(path.join(plannedTarget, 'after-move.txt'), 'kept', 'utf8');
-  const settled = fs.readFileSync(markerPath);
+  assert.deepEqual(fs.readFileSync(markerPath), exitedBytes);
+  assert.equal(fs.existsSync(plannedTarget), false);
+  assert.equal(fs.lstatSync(sourceWorkspace).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(sourceWorkspace, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
   await requestHostStop(profileDir);
   await third.exited;
-
-  const fourth = await launchUnsupervisedRealHost({ t, profileDir, windowSpki: spki });
-  const ready4 = await waitForRuntimeState(profileDir, fourth.endpoint.instanceId, ['ready', 'error']);
-  assert.equal(ready4.runtime?.state, 'ready', JSON.stringify(ready4.runtime));
-  assert.deepEqual(fs.readFileSync(markerPath), settled);
-  assert.equal(fs.readFileSync(path.join(plannedTarget, 'after-move.txt'), 'utf8'), 'kept');
-  await requestHostStop(profileDir);
-  await fourth.exited;
   assertSlowFsPositiveDelay(t, 'unsupervised-real-host');
 });
 
@@ -1473,7 +1465,7 @@ test('unreadable workspace journal retains handover receipt, retries same handov
   assertSlowFsPositiveDelay(t, 'ledger-retain-and-retry');
 });
 
-test('supervised cold start runs a registered move that never got a controlled restart, exactly once, after next-start scheduling, a refused restart, or a Host crash', { skip: needsObserver, timeout: 600_000 }, async (context) => {
+test('supervised cold start rebinds a registered move that never got a controlled restart to the new Host and runs it exactly once, after next-start scheduling, a refused restart, or a Host crash', { skip: needsObserver, timeout: 600_000 }, async (context) => {
   for (const scenario of ['next-start', 'refused-restart', 'host-crash'] as const) {
     await context.test(scenario, async (sub) => {
       const t = lifoCleanup(sub);
@@ -1550,6 +1542,7 @@ test('supervised cold start runs a registered move that never got a controlled r
 
       async function coldStart() {
         const retired: Array<{ receipt: string; exit: string }> = [];
+        const recovered: Array<{ receipt: string; exit: string }> = [];
         const supervisor = createHostMaintenanceSupervisor({
           profileDir,
           ownerId: LOCAL_OWNER,
@@ -1560,19 +1553,21 @@ test('supervised cold start runs a registered move that never got a controlled r
           timeoutMs: 120_000,
           onEvent(event) {
             if (event.type === 'leftover-receipts-retired') retired.push(...(event.receipts as typeof retired));
+            if (event.type === 'leftover-receipts-recovered') recovered.push(...(event.receipts as typeof recovered));
           },
         });
         t.after(() => supervisor.dispose());
         const host = await supervisor.startInitialHost();
         const status = await waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error']);
-        return { supervisor, status, retired };
+        return { supervisor, status, retired, recovered };
       }
 
       const second = await coldStart();
       assert.equal(second.status.runtime?.state, 'ready', JSON.stringify(second.status.runtime));
-      t.diagnostic(`${scenario} retired ${JSON.stringify(second.retired.map(entry => entry.exit))}`);
-      assert.equal(second.retired.length, 1);
-      assert.deepEqual(Object.keys(second.retired[0]!).sort(), ['exit', 'receipt']);
+      t.diagnostic(`${scenario} recovered ${JSON.stringify(second.recovered.map(entry => entry.exit))}`);
+      assert.deepEqual(second.recovered.map(entry => entry.exit), ['observed']);
+      assert.deepEqual(second.retired, []);
+      assert.deepEqual(Object.keys(second.recovered[0]!).sort(), ['exit', 'receipt']);
       assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'completed');
       assert.equal(fs.readFileSync(path.join(expectedTarget, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
       assert.equal(fs.lstatSync(sourceWorkspace).isSymbolicLink(), true);
@@ -1584,10 +1579,165 @@ test('supervised cold start runs a registered move that never got a controlled r
       assert.equal(third.status.runtime?.state, 'ready', JSON.stringify(third.status.runtime));
       assert.deepEqual(fs.readFileSync(markerPath), settled);
       assert.equal(fs.readFileSync(path.join(expectedTarget, 'after-move.txt'), 'utf8'), 'kept');
-      assert.deepEqual(third.retired, []);
+      assert.deepEqual(third.recovered, []);
+      assert.deepEqual(third.retired.map(entry => entry.exit), ['observed']);
       await third.supervisor.dispose();
     });
   }
+});
+
+test('a cold start holds a crashed registration while a surviving descendant may still write the source, keeps controlled restarts working meanwhile, and recovers it with that write after a full reboot', { skip: needsObserver, timeout: 300_000 }, async (context) => {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-survivor-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profileDir = dedicatedHostProfile(root, 'profile');
+  const targetParent = path.join(root, 'ws-dest-parent');
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
+  await prepareLocalProfileSession(profileDir);
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  const botId = 'bot-cold-survivor';
+  const sourceWorkspace = path.join(ownerScopedPath(profileDir, LOCAL_OWNER), 'bots', botId, 'workspace');
+  const observationPath = path.join(root, 'survivor.json');
+  const challengePath = path.join(root, 'survivor-challenge');
+  const donePath = path.join(root, 'survivor-done');
+  const probe = writeEarlyDescendantProbe({
+    root,
+    observationPath,
+    challengePath,
+    answerPath: path.join(sourceWorkspace, 'late-write.json'),
+    donePath,
+    lifetimeMs: 240_000,
+  });
+  t.after(async () => {
+    fs.rmSync(observationPath, { force: true });
+    await awaitFilePresent(donePath, 5_000);
+  });
+  const firstBoot = { machineId: 'survivor-machine', bootId: 'os-boot:first' };
+
+  const registrarSupervisor = createHostMaintenanceSupervisor({
+    profileDir,
+    ownerId: LOCAL_OWNER,
+    args: (generation) =>
+      generation === 1
+        ? [...controlledChildArgs().slice(0, -1), '--import', esmImportSpecifier(probe), controlledDrainChild]
+        : controlledChildArgs(),
+    cwd: hostDir,
+    env: buildIsolatedHostEnv(profileDir),
+    machine: firstBoot,
+    windowPublicKeySpki: spki,
+    timeoutMs: 120_000,
+    maintenanceExitTimeoutMs: 3_000,
+  });
+  t.after(() => registrarSupervisor.dispose());
+  const host1 = await registrarSupervisor.startInitialHost();
+  await waitForRuntimeState(profileDir, host1.instanceId, ['ready']);
+  assert.equal(seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId), sourceWorkspace);
+  assert.equal(await awaitFilePresent(observationPath, 10_000), true);
+  const survivor = JSON.parse(fs.readFileSync(observationPath, 'utf8')) as { parent: number; pid: number };
+  assert.equal(survivor.parent, host1.pid);
+  const client = await connectRealHostClient({
+    t,
+    profileDir,
+    baseUrl: host1.baseUrl,
+    instanceId: host1.instanceId,
+    privateKey,
+    owner: { dataOwnerId: LOCAL_OWNER, ownerGeneration: 1 },
+    pickDialog: async () => ({ canceled: false, filePaths: [targetParent] }),
+  });
+  const picked = await client.invoke<{ selected: boolean; preview?: { grantId: string; target: string } }>(
+    CH_WS_CHOOSE,
+    [botId, false],
+  );
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const expectedTarget = picked.body.result!.preview!.target;
+  const scheduled = await client.invoke<{ status: { phase: string } }>(CH_WS_SCHEDULE, [
+    { botId, grantId: picked.body.result!.preview!.grantId, restartNow: false },
+  ]);
+  assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
+  const [markerPath] = workspaceJournalFiles(profileDir);
+  assert.ok(markerPath);
+  await client.close();
+  process.kill(host1.pid, 'SIGKILL');
+  assert.equal(await awaitCondition(() => {
+    try {
+      process.kill(host1.pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }), true);
+  await registrarSupervisor.dispose();
+  process.kill(survivor.pid, 0);
+  const markerBytes = fs.readFileSync(markerPath);
+  assert.equal((JSON.parse(markerBytes.toString('utf8')) as { phase: string }).phase, 'pending');
+
+  async function coldStart(machine: { machineId: string; bootId: string; bootStartedAtMs?: number }) {
+    const retired: Array<{ receipt: string; exit: string }> = [];
+    const recovered: Array<{ receipt: string; exit: string }> = [];
+    const held: Array<{ receipt: string; exit: string }> = [];
+    const supervisor = createHostMaintenanceSupervisor({
+      profileDir,
+      ownerId: LOCAL_OWNER,
+      args: realMainArgs(),
+      cwd: hostDir,
+      env: buildIsolatedHostEnv(profileDir),
+      machine,
+      windowPublicKeySpki: spki,
+      timeoutMs: 120_000,
+      onEvent(event) {
+        if (event.type === 'leftover-receipts-retired') retired.push(...(event.receipts as typeof retired));
+        if (event.type === 'leftover-receipts-recovered') recovered.push(...(event.receipts as typeof recovered));
+        if (event.type === 'leftover-receipts-held') held.push(...(event.receipts as typeof held));
+      },
+    });
+    t.after(() => supervisor.dispose());
+    const host = await supervisor.startInitialHost();
+    const status = await waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error']);
+    return { supervisor, status, retired, recovered, held };
+  }
+
+  const sameBoot = await coldStart(firstBoot);
+  assert.equal(sameBoot.status.runtime?.state, 'ready', JSON.stringify(sameBoot.status.runtime));
+  assert.deepEqual([sameBoot.retired, sameBoot.recovered], [[], []]);
+  assert.deepEqual(sameBoot.held.map(entry => entry.exit), ['pending']);
+  assert.deepEqual(fs.readFileSync(markerPath), markerBytes);
+  assert.equal(fs.existsSync(expectedTarget), false);
+  const nonce = randomUUID();
+  fs.writeFileSync(challengePath, nonce);
+  const lateWrite = path.join(sourceWorkspace, 'late-write.json');
+  assert.equal(await awaitFilePresent(lateWrite, 10_000), true);
+  assert.equal(fs.lstatSync(sourceWorkspace).isDirectory(), true);
+  const restarted = await sameBoot.supervisor.restartCurrentHost();
+  assert.equal(restarted.ok, true, JSON.stringify(restarted));
+  if (!restarted.ok) return;
+  const restartedStatus = await waitForRuntimeState(profileDir, restarted.instanceId, ['ready', 'error']);
+  assert.equal(restartedStatus.runtime?.state, 'ready', JSON.stringify(restartedStatus.runtime));
+  assert.deepEqual(fs.readFileSync(markerPath), markerBytes);
+  assert.equal(fs.existsSync(expectedTarget), false);
+  await sameBoot.supervisor.dispose();
+
+  fs.rmSync(observationPath, { force: true });
+  assert.equal(await awaitFilePresent(donePath, 10_000), true);
+  const rebooted = { ...firstBoot, bootId: 'os-boot:second', bootStartedAtMs: Date.now() };
+  const afterReboot = await coldStart(rebooted);
+  assert.equal(afterReboot.status.runtime?.state, 'ready', JSON.stringify(afterReboot.status.runtime));
+  assert.deepEqual(afterReboot.recovered.map(entry => entry.exit), ['full-boot']);
+  assert.deepEqual([afterReboot.retired, afterReboot.held], [[], []]);
+  assert.equal((JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { phase: string }).phase, 'completed');
+  assert.equal(fs.readFileSync(path.join(expectedTarget, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
+  assert.equal((JSON.parse(fs.readFileSync(path.join(expectedTarget, 'late-write.json'), 'utf8')) as { nonce: string }).nonce, nonce);
+  assert.equal(fs.lstatSync(sourceWorkspace).isSymbolicLink(), true);
+  const settled = fs.readFileSync(markerPath);
+  await afterReboot.supervisor.dispose();
+
+  const again = await coldStart(rebooted);
+  assert.equal(again.status.runtime?.state, 'ready', JSON.stringify(again.status.runtime));
+  assert.deepEqual(again.retired.map(entry => entry.exit), ['observed']);
+  assert.deepEqual([again.recovered, again.held], [[], []]);
+  assert.deepEqual(fs.readFileSync(markerPath), settled);
+  await again.supervisor.dispose();
 });
 
 test('a supervised cold start beside an orphaned Host that still holds the profile lease neither retires its pending record nor becomes a second writer', { skip: needsObserver, timeout: 300_000 }, async (context) => {

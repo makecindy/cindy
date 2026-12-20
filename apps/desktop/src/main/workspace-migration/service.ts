@@ -36,7 +36,7 @@ const processToken = randomUUID();
 const managedTokenPrefix = 'maintenance-v1:';
 type MaintenanceReceiptIdentity = Pick<Receipt, 'id' | 'botId' | 'pid' | 'processIdentity' | 'processToken'>;
 export type WorkspaceMaintenanceCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void>;
-export type WorkspaceMaintenanceStartupCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void | 'unbound'>;
+export type WorkspaceMaintenanceStartupCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void | 'hold'>;
 
 function maintenanceIdentity(r: Receipt): MaintenanceReceiptIdentity {
   return { id: r.id, botId: r.botId, pid: r.pid, processIdentity: r.processIdentity && { ...r.processIdentity }, processToken: r.processToken };
@@ -511,19 +511,22 @@ export function isWorkspaceRegistrarActive(receipt: Readonly<MaintenanceReceiptI
 }
 
 export async function withWorkspaceMaintenanceLaunch<T>(
-  ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
+  ownerRoot: string,
+  launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>, settled: ReadonlySet<string>) => Promise<T>,
 ): Promise<T> {
   return locked(ownerRoot, async () => {
     const directory = path.join(workspaceOwnerRoot(ownerRoot), 'workspace-migrations');
     const receipts: MaintenanceReceiptIdentity[] = [];
+    const settled = new Set<string>();
     for (const name of await withJournal(ownerRoot, false, d => fs.readdir(d.path))) {
       if (!name.endsWith('.json')) continue;
       const receipt = await readJournal(ownerRoot, path.join(directory, name));
-      if (receipt && receipt.processToken.startsWith(managedTokenPrefix) && receipt.phase !== 'cancelled'
-        && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining))
+      if (!receipt || !receipt.processToken.startsWith(managedTokenPrefix)) continue;
+      if (receipt.phase !== 'cancelled' && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining))
         receipts.push(maintenanceIdentity(receipt));
+      else settled.add(receipt.id);
     }
-    return launch(receipts);
+    return launch(receipts, settled);
   });
 }
 
@@ -855,10 +858,17 @@ export async function recoverWorkspaceMovesAtStartup(
       for (const { journal, receipt } of receipts) {
         if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
           && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
-          const proof = checkMaintenance ? await checkMaintenance(maintenanceIdentity(receipt)) : 'unbound';
-          if (proof === 'unbound' && receipt.processToken !== managedTokenPrefix + processToken
-            && await requesterIsActive(receipt))
-            throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+          const proof = checkMaintenance ? await checkMaintenance(maintenanceIdentity(receipt)) : 'hold';
+          if (proof !== undefined && receipt.processToken !== managedTokenPrefix + processToken) {
+            if (await requesterIsActive(receipt)) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+            if (proof === 'hold') {
+              if (receipt.phase === 'completed') continue;
+              if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))
+                throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+              startupWarnings.set(journal, { id: receipt.id, code: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP' });
+              continue;
+            }
+          }
         }
         try {
           if (receipt.phase === 'completed') {
