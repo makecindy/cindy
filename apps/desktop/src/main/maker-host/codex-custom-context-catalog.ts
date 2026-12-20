@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
+import { desktopMakerLogger } from './logger-adapter.js';
 import {
   inspectCodexConfigExternalOverrides,
   isCindyManagedCodexCatalogPath,
@@ -94,7 +95,10 @@ export async function readNativeCodexCatalog(
   options?: { ignoreExternalConfigCatalog?: boolean },
 ): Promise<CodexModelCatalog> {
   const configured = await readConfiguredCodexCatalogPath(codexHome);
-  const overrides = await inspectCodexConfigExternalOverrides(codexHome);
+  const overrides = await inspectCodexConfigExternalOverrides(codexHome, {
+    diagnosticScope: 'codex-native-catalog',
+    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+  });
   const skipExternalCatalog = options?.ignoreExternalConfigCatalog === true
     || overrides.externalOpenAiBaseUrl
     || overrides.externalChatgptBaseUrl;
@@ -128,7 +132,10 @@ export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCod
       return { kind: 'unconfirmed' };
     }
     if (!override) {
-      const overrides = await inspectCodexConfigExternalOverrides(codexHome);
+      const overrides = await inspectCodexConfigExternalOverrides(codexHome, {
+        diagnosticScope: 'codex-native-request-catalog',
+        warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+      });
       if (
         (overrides.externalOpenAiBaseUrl || overrides.externalChatgptBaseUrl)
         && !isCindyManagedCodexCatalogPath(codexHome, configured)

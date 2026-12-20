@@ -38,6 +38,8 @@ export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null
   if (!(await hasActiveDesktopCodexOAuth(codexHome))) return [];
   const overrides = await inspectCodexConfigExternalOverrides(codexHome, {
     userDataDir: app.getPath('userData'),
+    diagnosticScope: 'codex-models-cache',
+    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
   });
   reportCodexExternalConfigOverrideOnce('codex-models-cache', codexHome, overrides, (message, fields) => {
     desktopMakerLogger.warn(message, fields);

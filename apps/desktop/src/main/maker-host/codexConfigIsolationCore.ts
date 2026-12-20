@@ -12,6 +12,8 @@ import {
 export const CODEX_OFFICIAL_CHATGPT_BASE_URL = 'https://chatgpt.com/backend-api';
 export const CODEX_EXTERNAL_CONFIG_OVERRIDE_CODE = 'CODEX_EXTERNAL_CONFIG_OVERRIDE_IGNORED';
 export const CODEX_NON_OFFICIAL_MODEL_SLUG_CODE = 'CODEX_NON_OFFICIAL_MODEL_SLUG_FILTERED';
+export const CODEX_CONFIG_READ_FAILED_CODE = 'CODEX_CONFIG_READ_FAILED';
+export const CODEX_CONFIG_PARSE_FAILED_CODE = 'CODEX_CONFIG_PARSE_FAILED';
 
 const BUILTIN_CODEX_MODEL_PROVIDERS = new Set([
   'openai',
@@ -24,6 +26,16 @@ const BUILTIN_CODEX_MODEL_PROVIDERS = new Set([
 const MAX_DIAGNOSTIC_KEYS = 128;
 const reportedExternalOverrideByKey = new Map<string, string>();
 const reportedFilteredModelsByScope = new Map<string, number>();
+const reportedConfigDiagnosticsByKey = new Map<string, string>();
+
+type CodexConfigDiagnosticStage = 'root-config' | 'profile-config';
+type CodexConfigDiagnosticReporter = (message: string, fields: Record<string, unknown>) => void;
+
+export interface CodexConfigInspectionOptions {
+  userDataDir?: string;
+  diagnosticScope?: string;
+  warn?: CodexConfigDiagnosticReporter;
+}
 
 export interface CodexConfigExternalOverrides {
   hasExternalOverride: boolean;
@@ -96,17 +108,68 @@ export function isCindyManagedCodexCatalogPath(
   return false;
 }
 
-async function readTomlRecordIfPresent(filePath: string): Promise<Record<string, unknown> | null> {
+function configDiagnosticKey(
+  codexHome: string,
+  stage: CodexConfigDiagnosticStage,
+  scope: string,
+): string {
+  return `${scope}:${path.resolve(codexHome)}:${stage}`;
+}
+
+function reportCodexConfigDiagnosticOnce(
+  codexHome: string,
+  stage: CodexConfigDiagnosticStage,
+  code: string,
+  options?: CodexConfigInspectionOptions,
+): void {
+  if (!options?.warn) return;
+  const scope = options.diagnosticScope ?? 'codex-config-inspection';
+  const key = configDiagnosticKey(codexHome, stage, scope);
+  if (reportedConfigDiagnosticsByKey.get(key) === code) return;
+  setBoundedMap(reportedConfigDiagnosticsByKey, key, code);
+  options.warn('Codex config inspection failed', { code, scope, stage });
+}
+
+function clearCodexConfigDiagnostic(
+  codexHome: string,
+  stage: CodexConfigDiagnosticStage,
+  options?: CodexConfigInspectionOptions,
+): void {
+  const scope = options?.diagnosticScope ?? 'codex-config-inspection';
+  reportedConfigDiagnosticsByKey.delete(configDiagnosticKey(codexHome, stage, scope));
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+
+async function readTomlRecordIfPresent(
+  filePath: string,
+  codexHome: string,
+  stage: CodexConfigDiagnosticStage,
+  options?: CodexConfigInspectionOptions,
+): Promise<Record<string, unknown> | null> {
   let raw: string;
   try {
     raw = await fs.readFile(filePath, 'utf8');
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
+    } else {
+      clearCodexConfigDiagnostic(codexHome, stage, options);
+    }
     return null;
   }
   try {
     const parsed = parseCodexConfigToml(raw);
-    return isRecord(parsed) ? parsed : null;
+    if (!isRecord(parsed)) {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_PARSE_FAILED_CODE, options);
+      return null;
+    }
+    clearCodexConfigDiagnostic(codexHome, stage, options);
+    return parsed;
   } catch {
+    reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_PARSE_FAILED_CODE, options);
     return null;
   }
 }
@@ -119,17 +182,33 @@ function openAiProviderBaseUrl(config: Record<string, unknown>): string | undefi
   return nonEmptyString(openai.base_url);
 }
 
-function readTomlRecordIfPresentSync(filePath: string): Record<string, unknown> | null {
+function readTomlRecordIfPresentSync(
+  filePath: string,
+  codexHome: string,
+  stage: CodexConfigDiagnosticStage,
+  options?: CodexConfigInspectionOptions,
+): Record<string, unknown> | null {
   let raw: string;
   try {
     raw = readFileSync(filePath, 'utf8');
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
+    } else {
+      clearCodexConfigDiagnostic(codexHome, stage, options);
+    }
     return null;
   }
   try {
     const parsed = parseCodexConfigToml(raw);
-    return isRecord(parsed) ? parsed : null;
+    if (!isRecord(parsed)) {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_PARSE_FAILED_CODE, options);
+      return null;
+    }
+    clearCodexConfigDiagnostic(codexHome, stage, options);
+    return parsed;
   } catch {
+    reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_PARSE_FAILED_CODE, options);
     return null;
   }
 }
@@ -138,7 +217,7 @@ function resolveOverridesFromConfigs(
   codexHome: string,
   rootConfig: Record<string, unknown>,
   profileFileConfig: Record<string, unknown> | null,
-  options?: { userDataDir?: string },
+  options?: CodexConfigInspectionOptions,
 ): CodexConfigExternalOverrides {
   let effective: Record<string, unknown> = { ...rootConfig };
   const profileName = nonEmptyString(rootConfig.profile);
@@ -187,29 +266,37 @@ function resolveOverridesFromConfigs(
 
 export function inspectCodexConfigExternalOverridesSync(
   codexHome: string,
-  options?: { userDataDir?: string },
+  options?: CodexConfigInspectionOptions,
 ): CodexConfigExternalOverrides {
   if (!codexHome) return { ...EMPTY_OVERRIDES };
-  const rootConfig = readTomlRecordIfPresentSync(path.join(codexHome, 'config.toml'));
-  if (!rootConfig) return { ...EMPTY_OVERRIDES };
+  const rootConfig = readTomlRecordIfPresentSync(path.join(codexHome, 'config.toml'), codexHome, 'root-config', options);
+  if (!rootConfig) {
+    clearCodexConfigDiagnostic(codexHome, 'profile-config', options);
+    return { ...EMPTY_OVERRIDES };
+  }
   const profileName = nonEmptyString(rootConfig.profile);
   const profileFileConfig = profileName
-    ? readTomlRecordIfPresentSync(path.join(codexHome, `${profileName}.config.toml`))
+    ? readTomlRecordIfPresentSync(path.join(codexHome, `${profileName}.config.toml`), codexHome, 'profile-config', options)
     : null;
+  if (!profileName) clearCodexConfigDiagnostic(codexHome, 'profile-config', options);
   return resolveOverridesFromConfigs(codexHome, rootConfig, profileFileConfig, options);
 }
 
 export async function inspectCodexConfigExternalOverrides(
   codexHome: string,
-  options?: { userDataDir?: string },
+  options?: CodexConfigInspectionOptions,
 ): Promise<CodexConfigExternalOverrides> {
   if (!codexHome) return { ...EMPTY_OVERRIDES };
-  const rootConfig = await readTomlRecordIfPresent(path.join(codexHome, 'config.toml'));
-  if (!rootConfig) return { ...EMPTY_OVERRIDES };
+  const rootConfig = await readTomlRecordIfPresent(path.join(codexHome, 'config.toml'), codexHome, 'root-config', options);
+  if (!rootConfig) {
+    clearCodexConfigDiagnostic(codexHome, 'profile-config', options);
+    return { ...EMPTY_OVERRIDES };
+  }
   const profileName = nonEmptyString(rootConfig.profile);
   const profileFileConfig = profileName
-    ? await readTomlRecordIfPresent(path.join(codexHome, `${profileName}.config.toml`))
+    ? await readTomlRecordIfPresent(path.join(codexHome, `${profileName}.config.toml`), codexHome, 'profile-config', options)
     : null;
+  if (!profileName) clearCodexConfigDiagnostic(codexHome, 'profile-config', options);
   return resolveOverridesFromConfigs(codexHome, rootConfig, profileFileConfig, options);
 }
 
@@ -315,4 +402,5 @@ export function reportCodexNonOfficialModelsFilteredOnce(
 export function resetCodexConfigIsolationDiagnosticsForTest(): void {
   reportedExternalOverrideByKey.clear();
   reportedFilteredModelsByScope.clear();
+  reportedConfigDiagnosticsByKey.clear();
 }

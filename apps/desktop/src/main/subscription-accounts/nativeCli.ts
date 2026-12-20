@@ -420,7 +420,11 @@ async function runCodexAccountRpcOnce(
   const args = ['app-server'];
   const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
     || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
-  const overrides = inspectCodexConfigExternalOverridesSync(directory, { userDataDir: getUserDataDir() });
+  const overrides = inspectCodexConfigExternalOverridesSync(directory, {
+    userDataDir: getUserDataDir(),
+    diagnosticScope: 'subscription-native-cli',
+    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+  });
   reportCodexExternalConfigOverrideOnce('subscription-native-cli', directory, overrides, (message, fields) => {
     desktopMakerLogger.warn(message, fields);
   });

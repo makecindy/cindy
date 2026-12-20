@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOfficialCodexConfigOverrideArgs,
+  CODEX_CONFIG_PARSE_FAILED_CODE,
+  CODEX_CONFIG_READ_FAILED_CODE,
   CODEX_EXTERNAL_CONFIG_OVERRIDE_CODE,
   CODEX_NON_OFFICIAL_MODEL_SLUG_CODE,
   CODEX_OFFICIAL_CHATGPT_BASE_URL,
@@ -124,6 +126,50 @@ describe('codexConfigIsolationCore', () => {
     }, { includeModelProvider: false })).toEqual([
       '-c', `openai_base_url=${JSON.stringify(CODEX_OAUTH_UPSTREAM)}`,
     ]);
+  });
+
+  it('reports controlled diagnostics for unreadable and invalid root or profile config', async () => {
+    const root = await makeTempDir();
+    const warn = vi.fn();
+    const diagnosticOptions = { diagnosticScope: 'test-config-inspection', warn };
+
+    await fs.writeFile(path.join(root, 'config.toml'), 'openai_base_url = "');
+    expect(await inspectCodexConfigExternalOverrides(root, diagnosticOptions)).toMatchObject({
+      hasExternalOverride: false,
+    });
+    expect(warn).toHaveBeenCalledWith('Codex config inspection failed', {
+      code: CODEX_CONFIG_PARSE_FAILED_CODE,
+      scope: 'test-config-inspection',
+      stage: 'root-config',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    await inspectCodexConfigExternalOverrides(root, diagnosticOptions);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    await fs.writeFile(path.join(root, 'config.toml'), 'profile = "relay"');
+    await fs.writeFile(path.join(root, 'relay.config.toml'), 'model_provider = "');
+    await inspectCodexConfigExternalOverrides(root, diagnosticOptions);
+    expect(warn).toHaveBeenLastCalledWith('Codex config inspection failed', {
+      code: CODEX_CONFIG_PARSE_FAILED_CODE,
+      scope: 'test-config-inspection',
+      stage: 'profile-config',
+    });
+
+    const unreadableHome = path.join(root, 'config-home-file');
+    await fs.writeFile(unreadableHome, 'not a directory');
+    const syncWarn = vi.fn();
+    expect(inspectCodexConfigExternalOverridesSync(unreadableHome, {
+      diagnosticScope: 'test-sync-config-inspection',
+      warn: syncWarn,
+    })).toMatchObject({ hasExternalOverride: false });
+    expect(syncWarn).toHaveBeenCalledWith('Codex config inspection failed', {
+      code: CODEX_CONFIG_READ_FAILED_CODE,
+      scope: 'test-sync-config-inspection',
+      stage: 'root-config',
+    });
+    expect(JSON.stringify(syncWarn.mock.calls)).not.toContain(unreadableHome);
   });
 
   it('leaves the credential store and forced workspace to the original CLI profile', async () => {

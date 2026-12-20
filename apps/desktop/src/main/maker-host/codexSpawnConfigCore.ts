@@ -240,7 +240,10 @@ export function createCodexSpawnConfig(ports: {
           codexCustomProviderRoutes,
         );
         const externalConfigOverrides = useOAuthBearer
-          ? await inspectCodexConfigExternalOverrides(effectiveCodexHome)
+          ? await inspectCodexConfigExternalOverrides(effectiveCodexHome, {
+              diagnosticScope: isControlPlane ? 'codex-control-plane-spawn' : 'codex-task-spawn',
+              warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+            })
           : undefined;
         if (externalConfigOverrides) {
           reportCodexExternalConfigOverrideOnce(
