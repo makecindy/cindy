@@ -25,6 +25,7 @@ import {
   canDiscardUncreatedSession,
   captureOutboxTimelineAnchor,
   createDurableOutbox,
+  DURABLE_OUTBOX_PREFIX,
   hasUncreatedHostSession,
   isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
@@ -1408,6 +1409,92 @@ describe("durable mobile outbox ownership", () => {
     await store.ready();
     expect(store.getAccountId()).toBe('bob');
     expect(keys).toHaveBeenCalledTimes(2);
+  });
+  it('issues every ledger key read before the first read settles', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    await seed.add(message('id-2'));
+    await seed.add(message('id-3'));
+    const keys = [...storage.data.keys()].sort();
+    expect(keys).toHaveLength(3);
+    const calls: string[] = [];
+    const releases: Array<() => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      const gate = deferred<void>();
+      releases.push(() => gate.resolve());
+      return gate.promise.then(() => storage.data.get(key) ?? null);
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    for (const release of [...releases].reverse()) release();
+    await activation;
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3]);
+    await store.add(message('id-4'));
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3', 'id-4']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3, 4]);
+  });
+  it('skips a corrupt ledger row while reading the remaining keys concurrently', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    const corruptKey = `${DURABLE_OUTBOX_PREFIX}alice/mac-a/session-a/id-corrupt`;
+    storage.data.set(corruptKey, '{broken');
+    await seed.add(message('id-2'));
+    const keys = [...storage.data.keys()].sort();
+    expect(keys).toHaveLength(3);
+    const calls: string[] = [];
+    const releases: Array<() => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      const gate = deferred<void>();
+      releases.push(() => gate.resolve());
+      return gate.promise.then(() => storage.data.get(key) ?? null);
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    for (const release of [...releases].reverse()) release();
+    await activation;
+    expect(storage.data.get(corruptKey)).toBe('{broken');
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2]);
+    await store.add(message('id-3'));
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3]);
+  });
+  it('rejects activation when one concurrent key read fails', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    await seed.add(message('id-2'));
+    const keys = [...storage.data.keys()].sort();
+    const calls: string[] = [];
+    const releases: Array<(error?: Error) => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      return new Promise<string | null>((resolve, reject) => {
+        releases.push((error) => {
+          if (error) reject(error);
+          else resolve(storage.data.get(key) ?? null);
+        });
+      });
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    releases.forEach((release, index) => release(index === 1 ? new Error('row read failed') : undefined));
+    await expect(activation).rejects.toThrow('row read failed');
+    expect(store.getSnapshot()).toEqual([]);
   });
   it('reconfirms a cancellation tombstone after its first response is lost', async () => {
     const { store, runner, deps } = await setup();

@@ -2024,7 +2024,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         targetSessionId: sessionId, message: CONTINUE_AFTER_APP_EXIT_PROMPT, hostContinuation: expect.any(Function),
       }), expect.any(Function));
-      if (admitted) expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
+      if (admitted) expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt, 'startup-continue');
       else expect(noteDispatchStarting).not.toHaveBeenCalled();
       owner = 'other-account';
       await expect(assertWorkerCurrent!()).rejects.toThrow('superseded');
