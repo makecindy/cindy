@@ -93,6 +93,7 @@ import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
 import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
+import { createSetupHostExecution, hostSetupExecutionSources } from '../setup-host-execution.js';
 
 const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
@@ -218,6 +219,7 @@ type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
   captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 } & Partial<Pick<DeviceLink,
+  'sshController' | 'sshDeviceControlDisabled' | 'invokeRemoteWorker' | 'onRemoteLinkClosed' |
   'canAuthorize' | 'getRemoteLinkCloseEpoch' | 'invokeRemoteAgent' | 'listAccountDevices' | 'invokeGuardedProviderCatalog'>>;
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
@@ -313,6 +315,13 @@ export function createLiveRuntimePorts(source: {
   };
   return { retire, beginStartup, ports: {
     captureLocalSshAccess,
+    captureSshController() {
+      const captured = capture(source.device, () => {});
+      if (!captured) return null;
+      const { sshController, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed } = captured.instance;
+      if (!sshController || !sshDeviceControlDisabled || !invokeRemoteWorker || !onRemoteLinkClosed) return null;
+      return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
+    },
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
@@ -801,6 +810,14 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
+    setupExecution: createSetupHostExecution(hostSetupExecutionSources(s, {
+      maker: () => { check(); return graph?.maker; },
+      managedRoots: () => {
+        check();
+        if (plugins !== s.plugins) missing();
+        return plugins?.manager.managedRootDirs() ?? [];
+      },
+    })),
     taskLink: source.taskLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
