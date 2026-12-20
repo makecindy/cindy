@@ -3,7 +3,7 @@ import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desk
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
 export { SETUP_HOST_EXECUTION_CHANNEL } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import {
-  isSetupHostExecutionKey, isSetupHostSettings, isSetupHostSkill, SETUP_HOST_EXECUTION_SELECTION,
+  isSetupHostExecutionKey, isSetupHostSettingsKey, isSetupHostSkill, SETUP_HOST_EXECUTION_SELECTION,
   SETUP_HOST_EXECUTION_VERSION,
 } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import type { SetupMigrationApplyResponse, SetupMigrationProgress } from '../../../../desktop/src/shared/setupMigration.js';
@@ -82,12 +82,14 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
     const accepted = (keys as string[]).every(key => {
       const skill = plan.skills.find(item => item.key === key);
       if (skill) return isSetupHostSkill(skill, version);
-      const settings = plan.settings.find(item => item.key === key);
-      return !!settings && isSetupHostSettings(settings, version);
+      return plan.settings.some(item => item.key === key) && isSetupHostSettingsKey(key, version);
     });
     if (!accepted) expired();
-    answer = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
+    const applied = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
+    const idle = (keys as string[]).filter(key => isSetupHostSettingsKey(key, version) &&
+      !applied.results.some(result => result.key === key));
+    answer = { ...applied, results: [...applied.results, ...idle.map(key => ({ key, outcome: 'skipped' as const }))] };
     await delivery;
     if (lost) throw lost;
     await window({ action: 'finished', results: answer.results });

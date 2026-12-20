@@ -21,9 +21,13 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   return item.state === 'ready' && (item.localTransfer === true || version >= 3);
 }
 
+export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+}
+
 export function isSetupHostSettings(item: { key: string; state: string },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
-  return version >= 4 && item.state === 'ready' && HOST_SETTINGS_KEYS.has(item.key);
+  return item.state === 'ready' && isSetupHostSettingsKey(item.key, version);
 }
 
 export function isSetupHostExecutionKey(key: unknown): key is string {

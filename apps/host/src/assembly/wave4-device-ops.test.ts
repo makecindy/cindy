@@ -1832,6 +1832,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {},
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
     beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
+    staleView: undefined as (() => Record<string, unknown>) | undefined,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
     const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
@@ -1951,7 +1952,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
   });
   const settings = portableOverrideSettings(openSettings());
   const counted = (portable: PortableOverrideSettings): PortableOverrideSettings => ({
-    readCustomized: () => portable.readCustomized(),
+    readCustomized: () => effects.staleView?.() ?? portable.readCustomized(),
     applyPatch(...args) {
       effects.desktopSettings++;
       return portable.applyPatch(...args);
@@ -2539,6 +2540,23 @@ test('setup apply hands a selection of only Host-owned settings to Host without 
   assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   assert.ok(f.effects.events.some(item => item.key === 'settings:providerOrder' && item.phase === 'done'));
+});
+
+test('setup apply skips a Host-owned setting that a stale window preview offered and still finishes the rest', async t => {
+  const f = await hostExecution(t);
+  assert.equal(await providerOrderPortableSettings.applyPatch(() => hostOrder), true);
+  f.effects.staleView = () => ({});
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.settings.map(item => item.state), ['ready', 'ready']);
+  const answer = await f.a.apply({ planId: plan.planId,
+    keys: ['skill:notes', 'settings:providerOrder', 'settings:collaboration'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' },
+    { key: 'settings:providerOrder', outcome: 'skipped' }, { key: 'settings:collaboration', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktopSettings, f.effects.continued], [1, 0, 1]);
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
 });
 
 test('setup apply writes a Host-owned global settings file into the shared Host profile', async t => {
