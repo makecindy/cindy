@@ -26,6 +26,7 @@ import {
   WAKE_WORD_CHANNELS,
   type WakeWordDetection,
   type WakeWordStatus,
+  type WakeWordTriggerError,
   type WakeWordTiming,
 } from '../../../shared/wakeWordIpc.js';
 import { WakeWordEngine } from './engine.js';
@@ -86,6 +87,10 @@ export class WakeWordService {
       void this.handleDetection(keyword).catch((error) => {
         const summary = redact(describeErrorChain(error));
         log.warn('wake word trigger failed', { error: summary });
+        const target = this.targets.get(keyword);
+        if (target && this.isCaptureActive() && !hasVoiceConversationLease()) {
+          this.notifyTriggerFailure(target, 'error');
+        }
       });
     },
     (message) => this.fail('engine', message),
@@ -180,6 +185,10 @@ export class WakeWordService {
     this.engine.stop('quit');
     this.detachMainWindowLoadListener();
     if (this.status.listening) this.updateStatus({ listening: false });
+    sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, {
+      enabled: false,
+      epoch: this.captureEpoch,
+    });
   }
 
   private clearRefreshTimer(): void {
@@ -364,6 +373,9 @@ export class WakeWordService {
         botId: target.bot.id,
         errorCode: ensured.errorCode,
       });
+      if (this.isDetectionCurrent(label, target, epoch)) {
+        this.notifyTriggerFailure(target, 'no_target');
+      }
       return;
     }
     const sessionId = ensured.sessionId;
@@ -430,6 +442,13 @@ export class WakeWordService {
   private sendCapture(enabled: boolean): void {
     if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled, epoch: this.captureEpoch })) return;
     this.awaitMainWindowReady();
+  }
+
+  private notifyTriggerFailure(target: WakeWordTarget, reason: WakeWordTriggerError['reason']): void {
+    sendMainWindowMessage(WAKE_WORD_CHANNELS.triggerError, {
+      botId: target.bot.id,
+      reason,
+    });
   }
 
   private awaitMainWindowReady(): void {

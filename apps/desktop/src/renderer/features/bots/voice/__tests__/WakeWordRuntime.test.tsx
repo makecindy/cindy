@@ -8,10 +8,12 @@ import type { WakeWordDetection } from '../../../../../shared/wakeWordIpc';
 import { WakeWordRuntime } from '../WakeWordRuntime';
 import { readVoiceCallConfiguration } from '../voiceConfiguration';
 import { sendVoiceCallCommand, useVoiceCallSlot, useVoiceCallStatus } from '../voiceCallStore';
+import { toast } from '@/lib/toast';
 
 const wake = vi.hoisted(() => ({
   detected: null as ((detection: WakeWordDetection) => void) | null,
   capture: null as ((command: { enabled: boolean; epoch: number }) => void) | null,
+  triggerError: null as ((error: { botId: string; reason: 'no_target' | 'error' }) => void) | null,
   engines: [] as Array<{
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped: boolean;
@@ -118,6 +120,7 @@ function renderRuntime() {
 beforeEach(() => {
   wake.detected = null;
   wake.capture = null;
+  wake.triggerError = null;
   wake.settingsChanged = null;
   wake.microphoneDeviceId = null;
   wake.engines.length = 0;
@@ -126,6 +129,7 @@ beforeEach(() => {
   wake.reportTiming.mockClear();
   wake.sendAudio.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
+  vi.mocked(toast.warning).mockClear();
   vi.mocked(useVoiceCallSlot).mockReturnValue(null);
   vi.mocked(useVoiceCallStatus).mockReturnValue(null);
   (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -150,6 +154,12 @@ beforeEach(() => {
         wake.detected = callback;
         return () => {
           wake.detected = null;
+        };
+      },
+      onTriggerError: (callback: (error: { botId: string; reason: 'no_target' | 'error' }) => void) => {
+        wake.triggerError = callback;
+        return () => {
+          wake.triggerError = null;
         };
       },
       sendAudio: wake.sendAudio,
@@ -221,6 +231,14 @@ const makeCallStatus = (
 });
 
 describe('WakeWordRuntime', () => {
+  it('shows a no-target warning when the main process reports a trigger failure', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.triggerError?.({ botId: 'bot-1', reason: 'no_target' });
+    });
+    expect(toast.warning).toHaveBeenCalledWith('bots.wakeWord.errors.noTarget');
+  });
+
   it('opens the detected companion session and starts the call once the composer slot is ready', async () => {
     const view = renderRuntime();
     await act(async () => {

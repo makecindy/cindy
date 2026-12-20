@@ -195,6 +195,14 @@ export function WakeWordRuntime() {
   }, [navigate, t]);
 
   useEffect(() => {
+    const api = window.electronAPI?.wakeWord;
+    if (!api) return undefined;
+    return api.onTriggerError(() => {
+      toast.warning(t('bots.wakeWord.errors.noTarget'));
+    });
+  }, [t]);
+
+  useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(() => {
       attemptRef.current += 1;

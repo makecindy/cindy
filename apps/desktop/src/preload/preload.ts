@@ -2042,6 +2042,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on(WAKE_WORD_CHANNELS.detected, listener);
       return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.detected, listener);
     },
+    onTriggerError: (callback) => {
+      const listener = (_event: unknown, failure: Parameters<typeof callback>[0]) => callback(failure);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.triggerError, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.triggerError, listener);
+    },
   } satisfies WakeWordApi,
   voiceInput: createVoiceInputBridge(),
 

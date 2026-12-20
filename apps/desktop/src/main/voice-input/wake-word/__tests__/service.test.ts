@@ -513,7 +513,31 @@ describe('WakeWordService', () => {
 
     expect(m.engineStarts).toHaveLength(0);
     expect(service.getStatus().listening).toBe(false);
-    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)).toBe(false);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(false);
+  });
+
+  it('sends a disabled capture command when shutting down an active listener', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const activeEpoch = service.getStatus().epoch;
+    m.sent.length = 0;
+
+    service.shutdown();
+
+    expect(m.engineStops).toContain('quit');
+    expect(m.sent).toContainEqual({
+      channel: WAKE_WORD_CHANNELS.capture,
+      payload: { enabled: false, epoch: activeEpoch + 1 },
+    });
+    expect(service.getStatus().listening).toBe(false);
   });
 
   it('keeps capture disabled after shutdown when pause reasons change', async () => {
@@ -634,6 +658,46 @@ describe('WakeWordService', () => {
     expect(logged).toContain('canonical lookup failed <- socket closed');
     expect(logged).toContain('(ECONNRESET) (-54)');
     expect(logged).not.toContain('secret-value');
+    expect(m.sent).toContainEqual({
+      channel: WAKE_WORD_CHANNELS.triggerError,
+      payload: { botId: 'bot-1', reason: 'error' },
+    });
+  });
+
+  it('notifies the renderer when a wake target has no canonical session', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.ensure = async () => ({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(m.focus).not.toHaveBeenCalled();
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+    expect(m.sent).toContainEqual({
+      channel: WAKE_WORD_CHANNELS.triggerError,
+      payload: { botId: 'bot-1', reason: 'no_target' },
+    });
+  });
+
+  it('skips the trigger failure notification once capture is inactive', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    let resolveEnsure: ((value: { ok: false; errorCode: string }) => void) | undefined;
+    m.ensure = () => new Promise((resolve) => { resolveEnsure = resolve; });
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    m.detected?.('wake_bot-1');
+    service.setPaused('screen-lock', true);
+    resolveEnsure?.({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.triggerError)).toBe(false);
   });
 
   it('stops capture immediately when wake word settings are disabled', async () => {
