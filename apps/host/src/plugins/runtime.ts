@@ -48,7 +48,8 @@ import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghos
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import type { Session } from '@cindy/maker-core';
 import { GhostFsSlot } from '../../../desktop/src/main/cindy-brain/fsSlot.js';
-import { getGhostPickedDirectory } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
+import { getGhostPickedDirectory, recordGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
+import { issueHostPickedDirectory, type HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
 import { HostStorageService } from '../../../desktop/src/main/cindy-brain/storageService.js';
 import { createHostStorageProviders } from '../../../desktop/src/main/cindy-brain/storageProviders.js';
 import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlot.js';
@@ -126,6 +127,7 @@ import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
 import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -161,7 +163,10 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
-  pluginWindowPrompts?: HostPluginWindowPrompts & { readonly windowOpens?: HostPluginWindowOpens };
+  pluginWindowPrompts?: HostPluginWindowPrompts & {
+    readonly windowOpens?: HostPluginWindowOpens;
+    readonly pickDialogs?: HostPluginPickDialogs;
+  };
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -172,6 +177,7 @@ interface PluginRuntimeOptions {
   createSandbox?: typeof createHeadlessPluginSandbox;
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
+  oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -726,6 +732,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const sniffed = sniffMediaMime(buffer);
       return sniffed && hostBlobStore.supportedMime(sniffed) ? sniffed : null;
     },
+    ...(options.oneshotText ? { oneshot: {
+      ...options.oneshotText,
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
+    } } : {}),
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
@@ -844,6 +854,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     catalogServicesForCapabilities: options.catalogServicesForCapabilities,
     pluginWindowPrompts: options.pluginWindowPrompts,
     windowOpens: options.pluginWindowPrompts?.windowOpens,
+    pickDialogs: options.pluginWindowPrompts?.pickDialogs && {
+      dialogs: options.pluginWindowPrompts.pickDialogs,
+      call: {
+        getMutationTarget: id => (current() ? revision(getGhost(id)) || null : null),
+        getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+        holdCall: (id, callId, budgetMs) => dispatcher.holdCall(id, callId, budgetMs),
+        releaseCall: (id, callId) => dispatcher.releaseCall(id, callId),
+        depositDir: (id, dirAbs) => getDirDepositVault().deposit({ ghostId: id, dirAbs, workdirAbs: null, userGranted: true }),
+        recordPickedDir: recordGhostPickedDir,
+        issueDirectory: (id, dirAbs, assertCurrent) => issueHostPickedDirectory(options.profileDir, id, dirAbs, assertCurrent),
+      },
+    },
     cindyRequests,
     focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,

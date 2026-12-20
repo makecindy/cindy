@@ -326,7 +326,7 @@ import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
-import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
+import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -380,6 +380,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1746,6 +1747,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     admission: taskWriteAdmission,
     lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
     readOwnerStamp: readSessionOwnerStamp,
+    platform: () => platformClient,
     log: hostLog,
   });
   const { confirmations } = wiredConfirmations;
@@ -1958,6 +1960,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+    oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
+      modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -4358,6 +4362,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 
 const serverDeps = {
   migrationProgress, isStartupSettled: () => startupSettled,
+  bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,

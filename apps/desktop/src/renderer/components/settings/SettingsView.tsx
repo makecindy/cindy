@@ -20,7 +20,8 @@ import { helpSettings } from './HelpSection.settings-search';
 import { aboutSettings } from './AboutSection.settings-search';
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 import { Activity, lazy, Suspense, useTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from 'react-router-dom';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
@@ -136,6 +137,17 @@ interface SettingsOutletContext {
 }
 const NO_PLUGIN_SETTINGS: readonly InstalledGhost[] = [];
 
+function safeSettingsReturnPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')
+    || value.includes('\\') || /[\t\n\r]/.test(value)) return undefined;
+  try {
+    const path = decodeURI(new URL(value, 'https://settings.invalid').pathname);
+    return path.toLowerCase().startsWith('/settings') ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SettingsView() {
   const { mode, dataOwnerId } = useAuth();
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
@@ -197,6 +209,29 @@ function SettingsViewContent() {
   const navigate = useNavigate();
   const outletContext = useOutletContext<SettingsOutletContext | null>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const readReturn = () => ({
+    key: location.key,
+    to: safeSettingsReturnPath(location.state?.returnTo),
+    state: location.state?.returnState as unknown,
+    owner: (location.state?.returnOwner as DataOwnerGeneration | undefined) ?? getDataOwnerGeneration(),
+  });
+  const [openedReturn, setOpenedReturn] = useState(readReturn);
+  const sameEntry = openedReturn.key === location.key || (navigationType === 'REPLACE'
+    && location.state?.settingsReturnKey === openedReturn.key);
+  const savedReturn = sameEntry ? openedReturn : readReturn();
+  if (!sameEntry) setOpenedReturn(savedReturn);
+  const latestReturn = useRef<typeof savedReturn | null>(null);
+  useLayoutEffect(() => {
+    latestReturn.current = savedReturn;
+    return () => { latestReturn.current = null; };
+  }, [savedReturn]);
+  const replaceSettingsSearch = useCallback((next: URLSearchParams) => {
+    setSearchParams(next, savedReturn.to ? {
+      replace: true, state: { ...location.state, settingsReturnKey: savedReturn.key },
+    } : { replace: true });
+  }, [location.state, savedReturn, setSearchParams]);
   const [isTabPending, startTransition] = useTransition();
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
@@ -250,8 +285,8 @@ function SettingsViewContent() {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'storage');
     if (!next.has('section')) next.set('section', 'task-management');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
   const refreshVoiceModelSelection = voiceModelSelection.refresh;
   useEffect(() => {
     if (previousTabRef.current !== activeTab && activeTab === 'voice-input') {
@@ -280,15 +315,15 @@ function SettingsViewContent() {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('intent');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [canAccessBilling, rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [canAccessBilling, rawTab, searchParams, replaceSettingsSearch]);
 
   useEffect(() => {
     if (rawTab !== 'cindy-make') return;
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
 
   const activeImGroupRaw = activeTab === 'im-bot' ? searchParams.get('imGroup') : null;
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
@@ -309,8 +344,8 @@ function SettingsViewContent() {
     next.delete('imApp');
     next.delete('imGroup');
     next.delete('imConn');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
@@ -349,9 +384,9 @@ function SettingsViewContent() {
         }
       }
       pendingTabRef.current = tab;
-      startTransition(() => setSearchParams(next, { replace: true }));
+      startTransition(() => replaceSettingsSearch(next));
     }),
-    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, setSearchParams],
+    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, replaceSettingsSearch],
   );
 
   const handleSelectSidebarTab = useCallback(
@@ -377,8 +412,8 @@ function SettingsViewContent() {
     next.set('tab', 'ghosts'); next.set('plugin', page.instanceId);
     if (page.contributionId) next.set('pluginView', page.contributionId);
     if (sectionId) next.set('section', sectionId);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [replaceSettingsSearch]);
 
   const handleSelectSearchResult = useCallback(
     ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => afterMemoryPanelLeave(() => {
@@ -392,9 +427,9 @@ function SettingsViewContent() {
       if (tab === 'general') next.delete('tab');
       else next.set('tab', tab);
       next.set('section', sectionId);
-      startTransition(() => setSearchParams(next, { replace: true }));
+      startTransition(() => replaceSettingsSearch(next));
     }),
-    [afterMemoryPanelLeave, searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
+    [afterMemoryPanelLeave, searchParams, replaceSettingsSearch, pluginSearchDocuments, selectPluginPage],
   );
 
   const handleOpenPiExtensions = useCallback(() => {
@@ -402,27 +437,34 @@ function SettingsViewContent() {
     next.delete('tab');
     next.delete('section');
     next.set('openPanel', 'pi-extensions');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const handleClosePiExtensions = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const handleMemoryPanelBack = useCallback(async () => {
     if (await memoryBackRef.current?.()) return;
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
     for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const exitSettings = useCallback(
-    () => afterMemoryPanelLeave(() => navigate('/')),
-    [afterMemoryPanelLeave, navigate],
+    () => afterMemoryPanelLeave(() => {
+      if (latestReturn.current !== savedReturn) return;
+      if (savedReturn.to && isDataOwnerGenerationCurrent(savedReturn.owner)) {
+        navigate(savedReturn.to, { replace: true, state: savedReturn.state });
+      } else {
+        navigate('/');
+      }
+    }),
+    [afterMemoryPanelLeave, navigate, savedReturn],
   );
   const settingsRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -442,8 +484,8 @@ function SettingsViewContent() {
     setHelpAssistantOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [activeTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [activeTab, searchParams, replaceSettingsSearch]);
 
   const visibleTabIds = useMemo(
     () =>
