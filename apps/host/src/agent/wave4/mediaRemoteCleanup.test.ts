@@ -759,6 +759,34 @@ test('stored references protect current, planned and queued media independently 
   f.item.exists(false);
 });
 
+test('every reference recheck gets the first scan limits, and one oversized scan still keeps every file', async t => {
+  const f = await fixture(t);
+  const insert = f.db.prepare('INSERT INTO messages(content,agent_meta) VALUES (?,NULL)');
+  const fill = f.db.transaction((count: number, bytes: number) => { for (let i = 0; i < count; i++) insert.run('x'.repeat(bytes)); });
+  async function clean(label: string) {
+    const items = [];
+    for (let i = 0; i < 6; i++) items.push(await f.seed(label + '-' + i, 'local'));
+    const { result } = (await f.b.call({ ...f.params, scope: undefined, evictCacheHashes: items.map(item => item.hash) })).body;
+    return { result, items };
+  }
+  for (const [label, count, bytes] of [['bytes', 3, 3 * 1024 * 1024], ['rows', 10_000, 0]] as const) {
+    f.db.exec('DELETE FROM messages');
+    fill(count, bytes);
+    const { result, items } = await clean(label);
+    assert.equal(result.protectionComplete, true, label);
+    assert.equal(result.cacheEvicted.deleted, 6, label);
+    for (const item of items) item.exists(false);
+  }
+  for (const [label, count, bytes] of [['large-bytes', 6, 3 * 1024 * 1024], ['many-rows', 17_000, 0]] as const) {
+    f.db.exec('DELETE FROM messages');
+    fill(count, bytes);
+    const { result, items } = await clean(label);
+    assert.equal(result.protectionComplete, false, label);
+    assert.equal(result.cacheEvicted.deleted, 0, label);
+    for (const item of items) item.exists(true);
+  }
+});
+
 test('recovery copies, late send intents and unbound event streams invalidate the cleanup', async t => {
   const f = await fixture(t);
   const disconnect = f.controllers.connect('pending-native', () => true);
