@@ -8107,7 +8107,30 @@
           "workingDeviceLabel": "Ordinateur de travail : {{name}}",
           "workingDeviceThisComputer": "Cet ordinateur",
           "workingDeviceUnknown": "Ordinateur de travail pas encore synchronisé",
-          "workingDeviceUnnamed": "Ordinateur sans nom"
+          "workingDeviceUnnamed": "Ordinateur sans nom",
+          "groupSettings": {
+            "title": "Discussions de groupe",
+            "deviceHint": "Les réglages des discussions de groupe sont enregistrés sur cet ordinateur. Si vous changez d’ordinateur de travail, les réglages du nouvel ordinateur s’appliquent.",
+            "requireMention": "Exiger une @mention dans les groupes",
+            "requireMentionHint": "Si cette option est activée, Cindy répond uniquement aux messages de groupe qui la mentionnent avec @, y compris dans les fils et les réponses directes à Cindy. Les discussions privées ne sont pas concernées.",
+            "alwaysUseThread": "Toujours répondre dans un fil",
+            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond là où le message a été envoyé, sans ouvrir de nouveau fil.",
+            "overrides": "Réponses en fil par groupe",
+            "overrideCount_many": "{{count}} groupes configurés",
+            "overrideCount_one": "{{count}} groupe configuré",
+            "overrideCount_other": "{{count}} groupes configurés",
+            "default": "Par défaut",
+            "mentionRequired": "@mention obligatoire",
+            "threadReply": "Réponses en fil",
+            "inherit": "Suivre les réglages généraux",
+            "replyInPlace": "Ne pas imposer de fil",
+            "groupsHint": "Les groupes ordinaires où vous avez mentionné Cindy apparaissent ici.",
+            "empty": "Aucun groupe pour le moment.",
+            "loading": "Chargement des groupes…",
+            "listFailed": "Impossible de charger la liste des groupes.",
+            "retry": "Réessayer",
+            "saveFailed": "Impossible de synchroniser les réglages de groupe. Réessayez."
+          }
         },
         "discord": {
           "description": "Associez votre compte Discord et transmettez des tâches à Cindy via le bot officiel, en message privé ou sur un serveur.",
