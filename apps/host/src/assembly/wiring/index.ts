@@ -32,6 +32,7 @@ import { wireWave4DeviceTraffic, type Wave4DeviceTrafficServices } from './wave4
 import { wireWave4GroupRooms, type Wave4GroupRoomsServices } from './wave4-group-rooms.js';
 import { wireWave4ImPairing, type Wave4ImPairingServices } from './wave4-im-pairing.js';
 import { wireWave4ImRegional, type Wave4ImRegionalServices } from './wave4-im-regional.js';
+import { wireWave4ImRegionalProduction, type Wave4ImRegionalProductionServices } from './wave4-im-regional-production.js';
 import { wireWave4ImSettings, type Wave4ImSettingsServices } from './wave4-im-settings.js';
 import { wireWave4Maintenance, type Wave4MaintenanceServices } from './wave4-maintenance.js';
 import { wireWave4Market, type Wave4MarketServices } from './wave4-market.js';
@@ -81,6 +82,7 @@ type HostWiringServices =
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
+  & Wave4ImRegionalProductionServices
   & AnalyticsServices
   & Wave4ImSettingsServices
   & Wave4MaintenanceServices
@@ -131,6 +133,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4GroupRooms(ports),
     ...wireWave4ImPairing(ports),
     ...wireWave4ImRegional(ports),
+    ...wireWave4ImRegionalProduction(ports),
     ...wireWave4ImSettings(ports),
     ...wireWave4Maintenance(ports),
     ...wireWave4Market(ports),

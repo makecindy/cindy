@@ -4,7 +4,6 @@ import {
 } from '../../agent/wave4/regionalChannelsCore.js';
 import type { HostAssemblySources } from '../context.js';
 import type { ImServices } from './im.js';
-import { wireWave4ImRegionalProduction, type Wave4ImRegionalProductionServices } from './wave4-im-regional-production.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4ImRegionalServices = Pick<
@@ -19,7 +18,7 @@ export type Wave4ImRegionalServices = Pick<
   | 'profileDir'
   | 'profileHolds'
   | 'taskWriteAdmission'
-> & Pick<ImServices, 'telegram'> & Wave4ImRegionalProductionServices;
+> & Pick<ImServices, 'telegram'>;
 
 export function wireWave4ImRegional(ports: Wave4ImRegionalServices) {
   let regional: ReturnType<typeof createRegionalChannelsRuntime> | undefined;
@@ -48,6 +47,5 @@ export function wireWave4ImRegional(ports: Wave4ImRegionalServices) {
     captureRegionalImChannel(request, channel: RegionalImChannel) {
       return runtime().invoke(request, channel);
     },
-    ...wireWave4ImRegionalProduction(ports),
-  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel' | 'imRegionalProduction'>;
+  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel'>;
 }
