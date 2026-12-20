@@ -400,11 +400,15 @@ let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
-const agentNetRefusalScope = () => JSON.stringify([
-  authManager.getCurrentUserId(),
-  authManager.getDeviceId(),
-  agentNetSelectionKey(),
-]);
+const agentNetRefusalScope = () => {
+  const relay = activeSelfHostedRelay();
+  return JSON.stringify([
+    authManager.getCurrentUserId(),
+    authManager.getDeviceId(),
+    agentNetSelectionKey(),
+    relay ? null : officialAgentNetSlot(),
+  ]);
+};
 const agentNetSessionScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
 function notifyRefusalChanged(): void {
   for (const listener of [...refusalListeners]) {

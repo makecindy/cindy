@@ -9,7 +9,7 @@ import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-
 import { AgentNetClient, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 const state = vi.hoisted(() => ({ owner: 'membership-a', generation: 0, pending: false, enabled: true, onlyEncrypted: false, removed: false, secrets: null as any, writes: [] as any[],
-  official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
+  official: false, officialBase: 'https://agent-net.example.test', officialSlot: 'unit-slot', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostics, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { getAppPath: () => '/unit-only-app' } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.owner, getDeviceId: () => 'device-a' }));
@@ -26,7 +26,7 @@ vi.mock('../selfHostedRelayConfig.js', () => ({
 }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ createOutboundHttpAgent: vi.fn(), outboundFetch: vi.fn() }));
 vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.official ? state.officialBase : '',
-  currentOfficialAgentNetClient: () => state.officialApi, ensureOfficialAgentNetClient: state.officialEnsure, officialAgentNetSlot: () => 'unit-slot',
+  currentOfficialAgentNetClient: () => state.officialApi, ensureOfficialAgentNetClient: state.officialEnsure, officialAgentNetSlot: () => state.officialSlot,
   officialAgentNetStatementIdentity: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
@@ -300,7 +300,7 @@ it('reports a removal instead of opening a connection every computer of the acco
 const relayId = '11111111-1111-4111-8111-111111111111';
 beforeEach(() => { state.owner = 'membership-a'; state.generation = 0; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.removed = false; state.writes = [];
   state.diagnostics.mockClear();
-  state.official = false; state.officialBase = 'https://agent-net.example.test'; state.officialApi = null; state.officialEnsure.mockReset(); state.relayCredential = 'unit';
+  state.official = false; state.officialBase = 'https://agent-net.example.test'; state.officialSlot = 'unit-slot'; state.officialApi = null; state.officialEnsure.mockReset(); state.relayCredential = 'unit';
   resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });
 
@@ -321,6 +321,21 @@ it('does not store a refusal from a connection attempt that crosses a session ge
   expect(agentNetIdentityUnreadable()).toBe(false);
   expect(isAgentNetActive()).toBe(true);
   expect(legacy).not.toHaveBeenCalled();
+});
+it('does not carry an official refusal across auth realms sharing an Agent-Net base', async () => {
+  state.official = true;
+  state.owner = 'realm-refusal-account';
+  state.officialEnsure.mockRejectedValueOnce(Object.assign(new Error('approval required'), {
+    code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL',
+  }));
+  const legacy = vi.fn(async () => 'device-link-socket');
+
+  await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
+  expect(agentNetIdentityRefused()).toBe(true);
+
+  state.officialSlot = 'unit-slot-other-realm';
+  expect(agentNetIdentityRefused()).toBe(false);
+  expect(isAgentNetActive()).toBe(true);
 });
 it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network', 'timeout'] as const)('diagnoses host authorization and grant issuance (%s)', async outcome => {
   const host = generateIdentity('PRIVATE_HOST'), guest = generateIdentity('PRIVATE_GUEST');
