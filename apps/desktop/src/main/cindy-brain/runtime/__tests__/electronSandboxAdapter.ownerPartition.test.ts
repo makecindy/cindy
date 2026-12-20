@@ -790,10 +790,14 @@ describe('electronSandboxAdapter owner partition', () => {
     ).toThrow('ghost protocol partition already belongs to a different data owner');
   });
 
-  it('逻辑沙箱也使用当前 owner 的同一非持久 partition', () => {
+  it('逻辑沙箱也使用当前 owner 的同一非持久 partition 且禁用隐藏初始绘制', () => {
     harness.activeOwner = { mode: 'local', dataOwnerId: 'local-owner', generation: 4 };
     const handle = electronSandboxAdapter.create(ghost('panel-owner'));
 
+    expect(harness.browserWindowOptions[0]).toMatchObject({
+      show: false,
+      paintWhenInitiallyHidden: false,
+    });
     expect(harness.browserWindowOptions[0]?.webPreferences).toMatchObject({
       partition: approvedPartition('cindy-ghost-owner:local:opaque-local-owner:panel-owner', 4),
     });

@@ -591,6 +591,7 @@ class ElectronSandboxHandle implements SandboxHandle {
     registerGhostProtocol(partition, ghost, ghostProtocolOwnerSnapshot(activeOwner));
     this.win = new BrowserWindow({
       show: false,
+      paintWhenInitiallyHidden: false,
       width: 480,
       height: 320,
       webPreferences: createSecureWebPreferences({
