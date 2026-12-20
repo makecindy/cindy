@@ -250,6 +250,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
   assert.equal(b.calls.length, 0);
 });
 
+test('buddy list and profile reads route through the Host buddy endpoints', async () => {
+  const b = browser((url, body) => (url === '/api/bots/list' ? [{ id: 'bot-1', name: 'Mochi' }] : { id: body.botId, name: 'Mochi' }));
+  const query = { lastReadAtByBotId: { 'bot-1': 5 }, locale: 'zh-CN' };
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.list(query))), [{ id: 'bot-1', name: 'Mochi' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.get('bot-1'))), { id: 'bot-1', name: 'Mochi' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls.map(({ url, body }) => ({ url, body })))), [
+    { url: '/api/bots/list', body: query },
+    { url: '/api/bots/get', body: { botId: 'bot-1' } },
+  ]);
+});
+
 test('the model groups API routes through the Host contract endpoints', async () => {
   const b = browser((url) => (url === '/api/model-groups/get' ? { version: 3, routes: [] } : { ok: true, unbound: true }));
   const config = await b.api.modelGroups.get({ includeSourceRoutes: true });

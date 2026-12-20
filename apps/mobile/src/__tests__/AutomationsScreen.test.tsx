@@ -7,6 +7,18 @@ import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/Automati
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
 
+const foreground = vi.hoisted(() => ({
+  state: 'active',
+  listeners: new Set<(state: string) => void>(),
+}));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => foreground.state,
+  subscribeAppForegroundState: (listener: (state: string) => void) => {
+    foreground.listeners.add(listener);
+    return { remove: () => foreground.listeners.delete(listener) };
+  },
+}));
+
 const h = vi.hoisted(() => ({
   push: vi.fn(),
   alert: vi.fn(),
@@ -321,8 +333,28 @@ vi.mock('@/platform/chrome/SimpleStackHeader', async () => {
 vi.mock('@/session/SheetModal', async () => {
   const { createElement } = await import('react');
   return {
-    SheetModal: ({ visible, children }: { visible: boolean; children?: ReactNode }) =>
-      visible ? createElement('div', { 'data-testid': 'sheet-modal' }, children) : null,
+    SheetModal: ({
+      visible,
+      onRequestClose,
+      children,
+    }: {
+      visible: boolean;
+      onRequestClose?: () => void;
+      children?: ReactNode;
+    }) =>
+      visible
+        ? createElement(
+            'div',
+            { 'data-testid': 'sheet-modal' },
+            onRequestClose
+              ? createElement('button', {
+                  'data-testid': 'sheetModal.requestClose',
+                  onClick: () => onRequestClose(),
+                })
+              : null,
+            children,
+          )
+        : null,
   };
 });
 
@@ -484,6 +516,8 @@ describe('AutomationsScreen', () => {
     ];
     h.presence.set('mac-1', true);
     h.presence.set('win-2', true);
+    foreground.state = 'active';
+    foreground.listeners.clear();
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -494,6 +528,34 @@ describe('AutomationsScreen', () => {
     vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('pauses the relative-time tick while the app is backgrounded and resumes it on foreground', async () => {
+    vi.useFakeTimers();
+    h.invoke.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'tick', name: 'Daily', prompt: 'Check', kind: 'cron', cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+      }];
+      return [];
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const deliver = (state: string) => act(async () => {
+      foreground.state = state;
+      foreground.listeners.forEach((listener) => listener(state));
+    });
+    const activeTimers = vi.getTimerCount();
+    expect(activeTimers).toBeGreaterThan(0);
+    await deliver('background');
+    expect(vi.getTimerCount()).toBe(activeTimers - 1);
+    await act(async () => { vi.advanceTimersByTime(120_000); });
+    expect(vi.getTimerCount()).toBe(activeTimers - 1);
+    await deliver('active');
+    expect(vi.getTimerCount()).toBe(activeTimers);
+    expect(foreground.listeners.size).toBeGreaterThan(0);
+    await act(async () => root.unmount());
+    expect(foreground.listeners.size).toBe(0);
   });
 
   it('opens the exact failed schedule and rechecks a timed out start without repeating the run', async () => {
@@ -696,6 +758,63 @@ describe('AutomationsScreen', () => {
       prompt: 'Summarize yesterday commits',
       cronExpr: '30 18 * * 1-5',
     });
+  });
+
+  it('closes a pristine automation form immediately on Android back without a confirm dialog', async () => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    const backBtn = container.querySelector('[data-testid="sheetModal.requestClose"]') as HTMLButtonElement;
+    await act(async () => backBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('confirms before discarding a typed automation form on Android back and closes only from the alert', async () => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    await act(async () => {
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      nativeValueSetter.call(promptInput, 'Summarize yesterday commits');
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const backBtn = container.querySelector('[data-testid="sheetModal.requestClose"]') as HTMLButtonElement;
+    await act(async () => backBtn.click());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('automations.form.unsavedTitle');
+    expect(h.alert.mock.calls[0]?.[1]).toBe('automations.form.unsavedBody');
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ style?: string; onPress?: () => void }>;
+    expect(buttons[0]?.style).toBe('cancel');
+    expect(buttons[1]?.style).toBe('destructive');
+    await act(async () => buttons[1]?.onPress?.());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
   });
 
   it('collapses long prompts by default and paginates run history incrementally on demand', async () => {

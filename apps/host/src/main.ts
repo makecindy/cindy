@@ -249,11 +249,11 @@ import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstance
 import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
 import { createWave4RuntimeOwners, createHostWindowKeyBinding, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
+import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
-import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
-import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
+import { createHostGroupStorage } from './assembly/provider-group-storage.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
@@ -324,7 +324,9 @@ import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
-import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
+import { settingsObservationRuntimeFor } from './assembly/device-link-settings-observation-runtime.js';
+import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
+import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -378,6 +380,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1538,6 +1541,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   await sweepLeftoverProvisionalSessions();
   await hostWorktreeProvisioning?.reconcileForCurrentOwner().catch(error =>
     hostLog.warn('worktree provisioning reconcile failed', { error }));
+  sharedGlobalSkills.open();
+  botDirectory.open();
   void sharedGlobalSkills.ensureSharedGlobalSkills();
   void reconcileSavepointRefsForDeletedSessions().catch(error =>
     hostLog.warn('savepoint reconcile postponed', { error: error instanceof Error ? error.message : String(error) }));
@@ -1742,6 +1747,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     admission: taskWriteAdmission,
     lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
     readOwnerStamp: readSessionOwnerStamp,
+    platform: () => platformClient,
     log: hostLog,
   });
   const { confirmations } = wiredConfirmations;
@@ -1954,6 +1960,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+    oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
+      modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -2600,6 +2608,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     clearSessionIntent: id => runtimeSelection.clearIntent(id),
     pinned: hostTaskSummary.pinned, markManuallyRenamed: id => hostAutoTitle.markManuallyRenamed(id),
     acknowledgeSessionRead: (id, intent) => deviceLink?.acknowledgeSessionRead(id, intent),
+    regional: hostRegionalIm.startOwner({ credentials, current: wave4Current })?.regional,
   }, {
     translate: groupI18n.t,
     log: groupLog,
@@ -2739,10 +2748,7 @@ setSessionOpeningModelAdmission(async body => {
   return { ...body, ...execution, effort: execution.effort ?? '',
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
-const hostProviderGroups = createProviderGroupStore({
-  withAvailabilityPolicyMutation: async () => { throw new Error('[UNSUPPORTED_CAPABILITY] Host cannot change provider groups'); },
-});
-const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
+const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
@@ -3985,6 +3991,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
     return lease && !hostWriteRefusal() ? hostConfirmations?.captureDocument(context, readSessionOwnerStamp, lease) ?? null : null;
   },
   get targetedConfirmations() { return wiredMaintenance.capture() ? hostConfirmations : null; },
+  get ownerConfirmations() { return hostConfirmations; },
   get modelAccessSync() { return modelServices.modelAccessSync(); },
   gatewayMedia: modelServices.gatewayMedia,
   admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
@@ -4025,6 +4032,8 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
+const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
@@ -4351,6 +4360,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 
 const serverDeps = {
   migrationProgress, isStartupSettled: () => startupSettled,
+  bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
@@ -5033,6 +5043,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
+  hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
@@ -5048,6 +5059,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     startupResume.cancel();
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
+    await attempt(() => hostRegionalIm.closeOwner());
     await attempt(() => hostScheduler.stop());
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
@@ -5100,6 +5112,8 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => drainedApps);
     pluginManager?.disposeNotificationIndex();
     await attempt(() => usageRecording.drain());
+    await attempt(() => botDirectory.drain());
+    await attempt(() => sharedGlobalSkills.drain());
     await attempt(disposeBotSkillRuntimeCache);
     await attempt(() => closeStorage?.());
   } finally {
@@ -5418,6 +5432,7 @@ const windowKey = createHostWindowKeyBinding(await receiveHostWindowKey(instance
 const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read,
   bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
   platformClient: () => platformClient, declareStartupResume,
+  regionalHandover: hostRegionalIm.attachServer(instanceId, windowKey),
   ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
@@ -6165,6 +6180,10 @@ function startDeviceLink(): void {
       eventHub.publish({ type: 'companion_roster_changed' });
       return pinnedAt;
     },
+    createCompanion: createHostRemoteCompanionCreator({
+      route: ipcRoute, instance: instanceId, owner: getActiveDataOwnerPushStamp,
+      rosterChanged: () => eventHub.publish({ type: 'companion_roster_changed' }),
+    }),
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -6354,7 +6373,8 @@ function startDeviceLink(): void {
       return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
     },
   });
-  deviceLink = createHostDeviceLink({
+  deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
+    ...hook,
     maintenance,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
@@ -6595,7 +6615,7 @@ function startDeviceLink(): void {
       createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
         codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     }),
-  });
+  }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
@@ -6761,6 +6781,7 @@ const stop = () => {
       releaseMaintenanceHold();
       void selfHostedRelayOwner.dispose();
       maintenanceLifecycle.dispose();
+      hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();

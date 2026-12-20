@@ -7,6 +7,11 @@ import {
 } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createHostPluginWindowOpens, type HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import {
+  createHostPluginPickDialogs,
+  type HostPluginPickDialogs,
+  type HostPluginPickPlatform,
+} from '../agent/wave4/pluginPickDialogsCore.js';
+import {
   createWave4CaptureTrafficRegistrar,
   createWave4WindowRegistrar,
   type createWave4RuntimeOwners,
@@ -26,6 +31,7 @@ export interface Wave4ConfirmationsWiringPorts {
   admission: HostTaskWriteAdmissionDeps;
   lease(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
+  platform?(): HostPluginPickPlatform | null | undefined;
   now?: () => number;
   forgeConfirmTimeoutMs?: number;
   confirmTimeoutMs?: number;
@@ -37,22 +43,44 @@ export interface Wave4ConfirmationsWiringPorts {
 
 export interface Wave4ConfirmationsWiring {
   confirmations: ReturnType<typeof createHostConfirmations>;
-  pluginWindowPrompts: HostPluginWindowPrompts & { readonly windowOpens: HostPluginWindowOpens };
+  pluginWindowPrompts: HostPluginWindowPrompts & {
+    readonly windowOpens: HostPluginWindowOpens;
+    readonly pickDialogs: HostPluginPickDialogs;
+  };
   close(): void;
 }
 
 export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   prompts: T,
   confirmations: Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>,
-  ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'now' | 'log'>,
-): T & { readonly windowOpens: HostPluginWindowOpens } {
+  ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'platform' | 'now' | 'log'>,
+): T & { readonly windowOpens: HostPluginWindowOpens; readonly pickDialogs: HostPluginPickDialogs } {
   const windowOpens = createHostPluginWindowOpens({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });
-  return Object.assign(prompts, { windowOpens });
+  const pickDialogs = createHostPluginPickDialogs({
+    selectMainDocument: () => confirmations.selectMainPromptDocument(),
+    readOwnerStamp: ports.readOwnerStamp,
+    platform: () => ports.platform?.(),
+    ...(ports.now ? { now: ports.now } : {}),
+    log: ports.log,
+  });
+  const { invalidatePlugin, invalidateAll } = prompts;
+  return Object.assign(prompts, {
+    windowOpens,
+    pickDialogs,
+    invalidatePlugin(id: string) {
+      pickDialogs.invalidatePlugin(id);
+      invalidatePlugin(id);
+    },
+    invalidateAll() {
+      pickDialogs.invalidateAll();
+      invalidateAll();
+    },
+  });
 }
 
 export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPorts): Wave4ConfirmationsWiring {
@@ -87,6 +115,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     confirmations,
     pluginWindowPrompts,
     close() {
+      pluginWindowPrompts.pickDialogs.close();
       pluginWindowPrompts.close();
       confirmations.close();
     },
