@@ -16271,6 +16271,7 @@
         "thinking": "Thinking…",
         "speaking": "Speaking…",
         "paused": "Paused · microphone off",
+        "notStarted": "Call didn’t start",
         "error": "Voice connection lost · microphone off",
         "question": "Choose an option · say its number or name",
         "confirmation": "Waiting for your confirmation · microphone off",
@@ -16288,6 +16289,7 @@
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out",
+        "companionSpeechUnsupported": "Your buddy’s current engine doesn’t support text-to-speech calls. Choose Realtime Audio in voice settings or switch the buddy’s engine and retry.",
         "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
         "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
         "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
@@ -25019,6 +25021,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Custom",
+        "roleName": "Custom role name",
+        "customRoleRequired": "Enter a custom role name",
+        "identityConflict": "This field was changed elsewhere. Discard your edit to use the latest value.",
+        "saveChanges": "Save changes",
+        "saving": "Saving…",
+        "saved": "Saved",
+        "saveAndContinue": "Save and continue",
+        "editingMember": "Editing {{name}}",
+        "remainingChanges": "Some changes were saved. Retry the remaining changes.",
+        "deferred-engine": "The engine has changed. Review the permission mode before saving again.",
+        "clearPendingMembers": "Clear members to add",
         "contextConfirmationRequired": "The new model has a smaller context window. Open this member’s session to switch models. Your changes are still here.",
         "runtime": "Runtime configuration",
         "saveRuntime": "Save runtime configuration",
@@ -28128,6 +28142,8 @@
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
     "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
     "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
+    "pluginLoginFailed": "The plugin couldn’t complete sign-in. Try again.",
+    "pluginLoginUnconfirmed": "The plugin reported a successful sign-in, but the account status is still unconfirmed. Try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",

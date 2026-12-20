@@ -37,6 +37,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -593,7 +594,11 @@ import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
+import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
+import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
@@ -2017,6 +2022,20 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginWindowOpen = createHostPluginWindowOpenRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    isMainShellWindow: win => isMainShellWindowUrl(win.webContents.getURL()),
+    sendToWindow: (win, channel, payload, ownerStamp) => { win.webContents.send(channel, payload, ownerStamp); },
+  });
   const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
     readStream: () => modelConnection,
     readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -2079,6 +2098,7 @@ function installHostClientMode(): boolean {
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
     contributionHandoff: contributionHandoffClient,
+    documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
@@ -2195,6 +2215,26 @@ function installHostClientMode(): boolean {
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+  });
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
+    },
+    isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    findDocumentWindow: documentId => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+        const doc = capturePickerDocument?.(win.webContents);
+        if (doc && !doc.signal.aborted && doc.id === documentId) return { window: win, signal: doc.signal };
+      }
+      return undefined;
+    },
+    isMainWindow: win => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+      && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+    dialogText: ({ fileAccess }) => ({ title: t('settings.ghosts.pick.dialogTitle'),
+      message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') }),
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2672,6 +2712,12 @@ function installHostClientMode(): boolean {
     },
     isFocusedSender: (event) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(event.sender)),
   });
+  if (delegation.instanceId) {
+    installSetupHostApply(createSetupHostApplyPort({
+      instance: delegation.instanceId, document: sender => capturePickerDocument?.(sender),
+      invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+    }));
+  }
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
   }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);
@@ -2910,6 +2956,7 @@ function installHostClientMode(): boolean {
           applySessionPreference,
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+          pluginPickDialog,
         ); platformOwner = owner;
       }
     });
@@ -3183,6 +3230,7 @@ function installHostClientMode(): boolean {
         deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
+      if (relayPluginWindowOpen(channel, payload)) return;
       hostPluginConfirmations.handleHostPrompt(channel, payload);
     },
     onTerminalData: (payload, ownerStamp) => {

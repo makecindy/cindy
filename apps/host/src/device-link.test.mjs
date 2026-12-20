@@ -3270,16 +3270,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(miss.error.code, 'NOT_FOUND');
           await f.store.update(f.store.getSnapshot()[0], { historyConfirmation: 'requested' });
           await f.run();
-          const firstRecord = f.store.getSnapshot()[0];
-          assert.equal(firstRecord.state, 'failed');
-          assert.equal(firstRecord.historyConfirmation, inQueue ? 'unconfirmed' : undefined);
-          await f.run();
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(count(f.first), 0);
-          assert.equal(count(f.next), 0);
-          if (inQueue) return;
+          if (inQueue) {
+            const firstRecord = f.store.getSnapshot()[0];
+            assert.equal(firstRecord.state, 'failed');
+            assert.equal(firstRecord.historyConfirmation, 'unconfirmed');
+            await f.run();
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(count(f.first), 0);
+            assert.equal(count(f.next), 0);
+            return;
+          }
 
-          await f.store.update(firstRecord, { state: 'queued' });
           for (let pass = 0; pass < 4; ++pass) await f.run();
           assert.deepEqual(f.enqueued, [f.first, f.next]);
           assert.equal(count(f.first), 1);
@@ -3335,11 +3336,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           const exactRead = f.calls.find(([, name]) => name === channel);
           assert.deepEqual(exactRead, ['host', channel, sessionId, f.first, { radius: 1 }]);
           const retained = f.store.getSnapshot().find(row => row.item.clientId === f.first);
-          if (committed) assert.ok(!retained || retained.historyConfirmed);
-          else assert.equal(retained?.state, 'failed');
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
-          assert.equal(count(f.first), Number(committed));
+          if (committed) {
+            assert.ok(!retained || retained.historyConfirmed);
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
+          } else {
+            assert.notEqual(retained?.state, 'failed');
+            assert.deepEqual(f.enqueued, [f.first]);
+          }
+          assert.equal(count(f.first), 1);
         } finally {
           cutOutboxFrame = () => false;
           outboxDisconnectSocket = undefined;

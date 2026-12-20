@@ -1279,12 +1279,13 @@ export function useDeviceLinkRemoteProjects(
         }
       }
       if (push.channel === 'maker:schedule:event') {
+        const { event, refresh, runPatch } = projectScheduleEvent(push.payload);
+        remoteProjectsStore.applyScheduleRunPatch(push.deviceId, runPatch);
         if (!watching()) {
           markScheduleEventMissed(push.deviceId);
           return;
         }
         const deviceId = push.deviceId;
-        const { event, refresh } = projectScheduleEvent(push.payload);
         if (
           event.type === 'changed' &&
           event.skippedRunId &&

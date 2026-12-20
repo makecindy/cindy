@@ -32,6 +32,7 @@ import { admitHostProfile } from '../agent/handover-admission.ts';
 import { serializeTeammateChange } from '../agent/im-teammate-sources.ts';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
+import { createHostDiscord } from '../discord.ts';
 import { createHostFeishu } from '../feishu.ts';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { mergeHostIpcBindings } from '../ipc-bindings/index.ts';
@@ -207,6 +208,23 @@ async function createFixture(context: TestContext, options: {
     });
   };
 
+  const createDiscordForOwner = (ownerId: string, ownerRoot: string) => {
+    const initialStamp = getActiveDataOwnerPushStamp();
+    return createHostDiscord({
+      profileDir: profile,
+      ownerRoot,
+      ownerId,
+      credentials,
+      isCurrent: () => getActiveDataOwnerPushStamp().ownerGeneration === initialStamp.ownerGeneration
+        && getActiveDataOwnerPushStamp().dataOwnerId === ownerId,
+      assertWritable,
+      media: {} as never,
+      files: {} as never,
+      resolveImageUrl: () => '',
+      attach: () => ({ async drain() {}, unregister() {} }),
+    });
+  };
+
   const createTelegramForOwner = (ownerId: string) => {
     const initialStamp = getActiveDataOwnerPushStamp();
     return createHostTelegram({
@@ -227,14 +245,17 @@ async function createFixture(context: TestContext, options: {
 
   let hostTelegram = createTelegramForOwner(currentOwner.ownerId);
   let hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+  let hostDiscord = createDiscordForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
   await hostTelegram.start();
   await hostFeishu.start();
+  await hostDiscord.start();
   if (options.telegramConnected) {
     await hostTelegram.control({ action: 'connect', token: TELEGRAM_TOKEN, ownerUserId: TELEGRAM_OWNER });
   }
   t.after(async () => {
     await hostTelegram.close();
     await hostFeishu.close();
+    await hostDiscord.close();
   });
 
   const runningSessions = new Set<string>();
@@ -291,6 +312,8 @@ async function createFixture(context: TestContext, options: {
       hostTelegram.control(input, scope),
     feishuControl: (input: Record<string, unknown>, scope?: Parameters<typeof hostFeishu.control>[1]) =>
       hostFeishu.control(input, scope),
+    discordControl: (input: Record<string, unknown>, scope?: Parameters<typeof hostDiscord.control>[1]) =>
+      hostDiscord.control(input, scope),
   };
 
   const wired = wireImConnections({
@@ -470,6 +493,7 @@ async function createFixture(context: TestContext, options: {
     restartEvents,
     setMyNameCalls,
     feishuLifecycleApplied,
+    get hostDiscord() { return hostDiscord; },
     get currentOwner() { return currentOwner; },
     waitNextCapture() {
       return new Promise<void>(resolve => {
@@ -491,18 +515,22 @@ async function createFixture(context: TestContext, options: {
       const previous = currentOwner;
       await hostTelegram.close();
       await hostFeishu.close();
+      await hostDiscord.close();
       previous.close();
       currentOwner = await openOwner(nextOwnerId);
       hostTelegram = createTelegramForOwner(currentOwner.ownerId);
       hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+      hostDiscord = createDiscordForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
       await hostTelegram.start();
       await hostFeishu.start();
+      await hostDiscord.start();
       return currentOwner;
     },
     async handoverWriter() {
       const ownerId = currentOwner.ownerId;
       await hostTelegram.close();
       await hostFeishu.close();
+      await hostDiscord.close();
       currentOwner.close();
       const previousGate = activeGate;
       const previousAdmission = sessionAdmission;
@@ -525,8 +553,10 @@ async function createFixture(context: TestContext, options: {
       currentOwner = await openOwner(ownerId);
       hostTelegram = createTelegramForOwner(currentOwner.ownerId);
       hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+      hostDiscord = createDiscordForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
       await hostTelegram.start();
       await hostFeishu.start();
+      await hostDiscord.start();
     },
   };
 }
@@ -592,7 +622,7 @@ async function seedTeammateConnectionWithLanes(db: NonNullable<ReturnType<typeof
   return { botId, connection, dmId, groupId, guestId };
 }
 
-test('im-cold-settings manifest and all 7 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
+test('im-cold-settings manifest and all 8 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
   const f = await createFixture(context, { telegramConnected: true });
 
   const manifestRes = await fetch(`${f.baseUrl}/control/ipc-manifest`, {
@@ -762,6 +792,45 @@ test('feishu lifecycle failure does not mutate wsClient, and invalid params / re
     }, () => f.wired.captureImColdSettings(fakeCaller)),
     { code: 'PERMISSION_DENIED' },
   );
+});
+
+test('the Discord lifecycle switch starts off on Host, saves through the original window and stays with its account', async context => {
+  const f = await createFixture(context);
+  const scope = { nativeClient: true, assertWritable() {}, assertDelivery() {} };
+  const readSwitch = async () => (await f.hostDiscord.control({ action: 'list' }, scope) as { lifecycleAnnouncement?: boolean })
+    .lifecycleAnnouncement;
+  assert.equal(await readSwitch(), false);
+
+  const on = await f.primaryDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: true }]);
+  assert.equal(on.status, 200);
+  assert.deepEqual(on.body, { ok: true, result: { ok: true, lifecycleAnnouncement: true } });
+  assert.equal(await readSwitch(), true);
+
+  const invalid = await f.primaryDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: 'yes' }]);
+  assert.equal(invalid.body.ok, false);
+  assert.equal(await readSwitch(), true);
+
+  const offline = await f.primaryDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: false }], { offline: true });
+  assert.equal(offline.body.ok, false);
+  assert.equal(await readSwitch(), true);
+
+  f.setHold(true);
+  const held = await f.primaryDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: false }]);
+  f.setHold(false);
+  assert.equal(held.body.ok, false);
+  assert.equal(await readSwitch(), true);
+
+  const oldStamp = getActiveDataOwnerPushStamp();
+  await f.switchOwner('owner-beta');
+  assert.equal(await readSwitch(), false);
+  const stale = await f.primaryDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: true }], { owner: oldStamp });
+  assert.equal(stale.body.ok, false);
+  assert.equal(await readSwitch(), false);
+  const betaClient = await f.connectClient();
+  const betaDoc = await betaClient.openDocument('doc-beta');
+  const betaOn = await betaDoc.call('discordBot:set-lifecycle-announcement', [{ enabled: true }]);
+  assert.deepEqual(betaOn.body, { ok: true, result: { ok: true, lifecycleAnnouncement: true } });
+  assert.equal(await readSwitch(), true);
 });
 
 test('queued writes crossing hold fail before touching disk, and writer handover & owner switch preserve isolation', async context => {

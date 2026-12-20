@@ -18,8 +18,13 @@ export interface BotCompactRuntimeSession {
   readonly id: string;
   readonly instanceId: string;
   isTurnRunning(): boolean;
+  getTurnControlSnapshot(): { active: boolean };
   listBackgroundTasks(): ReadonlyArray<unknown>;
   countPendingWakeContinuations?(): number;
+}
+
+export function isBotRuntimeTurnActive(session: BotCompactRuntimeSession): boolean {
+  return session.isTurnRunning() || session.getTurnControlSnapshot().active;
 }
 
 export interface BotCompactBoundary {
@@ -126,7 +131,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
       return attemptRefresh(session);
     }
     if (
-      session.isTurnRunning()
+      isBotRuntimeTurnActive(session)
       || session.listBackgroundTasks().length > 0
       || (session.countPendingWakeContinuations?.() ?? 0) > 0
       || deps.hasPendingInteraction(session.id)
@@ -162,7 +167,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
   }
 
   function isBlockedOnlyByBackgroundTasks(session: BotCompactRuntimeSession): boolean {
-    return !session.isTurnRunning()
+    return !isBotRuntimeTurnActive(session)
       && !deps.hasPendingInteraction(session.id)
       && !inFlight.has(session.id)
       && (session.listBackgroundTasks().length > 0
