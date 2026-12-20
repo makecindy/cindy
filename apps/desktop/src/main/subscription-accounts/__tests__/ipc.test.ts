@@ -490,6 +490,12 @@ describe('upgrade split repair', () => {
 });
 
 describe('subscription management boundary', () => {
+  it.each(['anthropic', 'openai'] as const)('accepts moving the built-in default %s account to its own provider', async providerId => {
+    const command = { action: 'place', providerId, accountId: 'default', target: null };
+    await expect(invoke(command)).resolves.toEqual({ accounts: [] });
+    expect(h.execute).toHaveBeenLastCalledWith(command);
+  });
+
   it('forwards valid plugin status retries only for local settings reads', async () => {
     const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
     const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';

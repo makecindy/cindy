@@ -126,6 +126,7 @@ import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
+import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -964,6 +965,7 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  taskLink?(): TaskCopyReceiverLink | null;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -2341,6 +2343,20 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
         recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
+      if (binding && originalOwner.dataOwnerId && sources?.second) {
+        attachTaskCopyReceiver({
+          owner: originalOwner.dataOwnerId, profile: originalLease.profile, signal: life.signal, source: sources.second, verify,
+          captureWritable() {
+            const generation = ports.profileHoldGeneration();
+            return () => {
+              if (generation !== ports.profileHoldGeneration() || ports.heldReason()) retired();
+              ports.assertWritable();
+              originalLease.assertCurrent();
+            };
+          },
+          track(job) { calls.add(job); void job.finally(() => calls.delete(job)).catch(() => {}); },
+        });
+      }
       supplied = true;
       extra.regional?.bindStartup?.((term, input) => {
         verify();
