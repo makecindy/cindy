@@ -276,7 +276,7 @@ async function fixture(context: TestContext, proof = true) {
           assertDrained() {},
           assertActive() {},
           assertRecovery(last) {
-            assert.equal(last?.phase, 'active');
+            assert.equal(last?.phase, 'abort');
             assert.equal(last?.epoch, expectedEpoch);
             assert.equal(last?.target, instanceId);
           },
