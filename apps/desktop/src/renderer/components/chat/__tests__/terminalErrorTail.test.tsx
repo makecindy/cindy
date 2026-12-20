@@ -123,12 +123,12 @@ it.each([
   const agentKind = isCodex ? 'codex' : 'pi';
   const messages = makerChatStore.__mapServerMessagesForTest([
     {
-      id: assistantId, clientId: 'partial', sessionId: 'pi-tail', role: 'assistant',
+      id: assistantId, clientId: 'partial', sessionId: 'pi-tail', role: 'assistant', agentKind,
       content, createdAt: new Date(1000).toISOString(),
       agentMeta: { replyToClientId, turnCompleted },
     },
     {
-      id: errorId, clientId: 'failure', sessionId: 'pi-tail', role: 'error',
+      id: errorId, clientId: 'failure', sessionId: 'pi-tail', role: 'error', agentKind,
       content: { message: 'Stream ended without finish_reason' }, createdAt: new Date(2000).toISOString(),
       agentMeta: { replyToClientId: 'request' },
     },
@@ -149,4 +149,32 @@ it.each([
     name: showsSavedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry',
   }));
   expect(resume).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['Codex history after switching to Pi', 'codex', 'codex', 3, false],
+  ['missing error origin', 'pi', null, 0, false],
+  ['missing reply origin', undefined, 'pi', 0, false],
+  ['mixed engines', 'codex', 'pi', 0, false],
+  ['switch between reply and error', 'pi', 'pi', 2, false],
+  ['remote Pi switched back to local Pi', 'pi', 'pi', 3, false],
+  ['new local Pi turn after switching', 'pi', 'pi', 1, true],
+] as const)('checks the persisted turn origin: %s', (_, replyKind, errorKind, boundary, expected) => {
+  const row = (id: string, role: Message['role'], content: unknown, time: number, agentKind?: Message['agentKind']): Message => ({
+    id, clientId: id, sessionId: 'history', role, content, agentKind, toolUseId: null,
+    agentMeta: { replyToClientId: 'request', turnCompleted: false },
+    createdAt: new Date(time * 1000).toISOString(),
+  });
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    row('reply', 'assistant', 'saved text', 3, replyKind),
+    row('failure', 'error', { message: 'Interrupted', reason: 'upstream-stream-interrupted' }, 5, errorKind),
+    ...(boundary ? [row('switch', 'agent_switch', {
+      fromAgentKind: boundary === 1 ? 'codex' : replyKind, toAgentKind: 'pi',
+      fromAgentDeviceId: boundary === 3 && replyKind === 'pi' ? 'remote' : null, toAgentDeviceId: null,
+    }, boundary * 2)] : []),
+  ]);
+  const error = findErrorTailMessage(messages);
+  expect(error?.clientId).toBe('failure');
+  expect(isLocalPiExecution({ agentKind: 'pi' }, null)
+    && hasSavedPiInterruptedReply(messages, error ?? undefined)).toBe(expected);
 });

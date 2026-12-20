@@ -491,6 +491,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -19376,8 +19377,7 @@ function historyToolName(m: Message): string | undefined {
 
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   const createdAtById = new Map(serverMsgs.map((m) => [m.clientId, m.createdAt]));
-  const serverIdByClientId = new Map(serverMsgs.map((m) => [m.clientId, m.id]));
-  const rowidById = new Map(serverMsgs.map((m) => [m.clientId, m.rowid]));
+  const rowByClientId = new Map(serverMsgs.map((m) => [m.clientId, m]));
   const receiptById = new Map(serverMsgs.map((m) => [m.clientId, m.cacheReceipt]));
   const remoteContentTruncatedById = new Map(
     serverMsgs.map((m) => [m.clientId, m.agentMeta?.remoteContentTruncated === true]),
@@ -20034,8 +20034,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   return mapped.map((cm): ChatMessage => {
     const ts = createdAtById.get(cm.clientId);
     const iso = mapServerCreatedAt(cm, ts);
-    const serverId = serverIdByClientId.get(cm.clientId);
-    const rowid = rowidById.get(cm.clientId);
+    const row = rowByClientId.get(cm.clientId);
+    const serverId = row?.id;
+    const rowid = row?.rowid;
     const cacheReceipt = receiptById.get(cm.clientId);
     const remoteContentTruncated = remoteContentTruncatedById.get(cm.clientId) === true;
     const remoteRowsTrimmed = remoteRowsTrimmedById.get(cm.clientId) === true;
@@ -20049,6 +20050,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       !remoteRowsTrimmed &&
       !legacyUserTurnCost &&
       !serverId &&
+      !row?.agentKind &&
       !hiddenBefore &&
       !hiddenAfter
     ) {
@@ -20062,6 +20064,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(iso ? { createdAt: iso } : {}),
       ...(typeof serverId === 'string' && serverId.length > 0 ? { id: serverId } : {}),
       ...(rowid !== undefined ? { rowid } : {}),
+      ...(row?.agentKind ? { persistedAgentKind: row.agentKind } : {}),
       ...(cacheReceipt !== undefined ? { cacheReceipt } : {}),
       ...(remoteContentTruncated ? { remoteContentTruncated: true } : {}),
       ...(remoteRowsTrimmed ? { remoteRowsTrimmed: true } : {}),

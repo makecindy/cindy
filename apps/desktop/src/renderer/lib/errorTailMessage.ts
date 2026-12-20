@@ -49,18 +49,18 @@ export function hasSavedPiInterruptedReply(
   messages: readonly ChatMessage[],
   error: ChatMessage | undefined,
 ): boolean {
-  if (!error?.id || error.role !== 'error' || !error.replyToClientId) return false;
+  if (!error?.id || error.role !== 'error' || error.persistedAgentKind !== 'pi' || !error.replyToClientId) return false;
   const interrupted = error.errorReason === UPSTREAM_STREAM_INTERRUPTED_REASON
     || (!error.errorReason && error.content.trim() === 'Stream ended without finish_reason');
   if (!interrupted) return false;
 
-  return messages.some(message =>
-    message.role === 'assistant'
-    && message.replyToClientId === error.replyToClientId
-    && Boolean(message.id)
-    && (message.rowid === undefined || error.rowid === undefined || message.rowid < error.rowid)
-    && message.turnCompleted === false
-    && !message.systemCardType
-    && message.content.trim().length > 0,
-  );
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move') return false;
+    if (message.role !== 'assistant' || message.systemCardType || message.replyToClientId !== error.replyToClientId) continue;
+    if (message.persistedAgentKind !== 'pi') return false;
+    if (message.id && message.turnCompleted === false && message.content.trim()
+      && (message.rowid === undefined || error.rowid === undefined || message.rowid < error.rowid)) return true;
+  }
+  return false;
 }

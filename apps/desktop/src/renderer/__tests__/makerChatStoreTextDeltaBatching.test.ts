@@ -4022,13 +4022,13 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe('pi');
     makerChatStore.enterView(SESSION_ID);
     onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
-      id: 'partial-row', clientId: 'partial', sessionId: SESSION_ID, role: 'assistant',
+      id: 'partial-row', clientId: 'partial', sessionId: SESSION_ID, role: 'assistant', agentKind: 'pi',
       content: 'The saved part', createdAt: '2026-10-16T00:00:02.000Z',
       agentMeta: { replyToClientId: 'tail-user', turnCompleted: false },
     }) });
     const error = { ...persistedErrorRow('pi-error', 'Stream ended without finish_reason',
       { reason: 'upstream-stream-interrupted' }, '2026-10-16T00:00:03.000Z'),
-      agentMeta: { replyToClientId: 'tail-user' } };
+      agentKind: 'pi' as const, agentMeta: { replyToClientId: 'tail-user' } };
     vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([error]);
     const errorInstanceId = hostClientMode ? 'current' : undefined;
     onEvent?.({ sessionId: SESSION_ID, persistId: hostClientMode ? undefined : 'pi-error', event: {
