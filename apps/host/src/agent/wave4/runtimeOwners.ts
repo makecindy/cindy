@@ -970,7 +970,7 @@ export interface BatchTwoPorts {
   setupLink?(): SetupLink | null;
   setupExecution?: SetupHostExecutor;
   taskLink?(): TaskCopyReceiverLink | null;
-  taskVersion?: string;
+  taskVersion?(): string | undefined;
   drainTaskHistories?(): Promise<void>;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];

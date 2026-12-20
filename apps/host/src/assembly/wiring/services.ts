@@ -817,7 +817,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
         return plugins?.manager.managedRootDirs() ?? [];
       },
     })),
-    taskLink: source.taskLink, taskVersion: s.layout.version,
+    taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,

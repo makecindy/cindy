@@ -25,7 +25,7 @@ export function assembleTaskCopySource(
       const maker = engine.getMaker();
       if (!maker) notReady();
       return {
-        profile, device, version: input.taskVersion,
+        profile, device, version: input.taskVersion?.(),
         busy: id => input.records.busy(id),
         drain,
         check() {

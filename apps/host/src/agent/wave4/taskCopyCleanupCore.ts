@@ -4,8 +4,7 @@ import { copyDigest } from '../../../../desktop/src/main/task-migration/copyRece
 import { TaskCopyPeerDiscardError } from '../../device-link/taskCopyPeerAttachmentCore.js';
 import type { OutgoingCopy, TaskSettlement } from './taskSendCore.js';
 
-export const peerExpiresParts = (error: unknown) =>
-  error instanceof TaskCopyPeerDiscardError && error.code === 'MIGRATION_UNSUPPORTED' && !error.retryable;
+export const peerExpiresParts = (error: unknown) => error instanceof TaskCopyPeerDiscardError && error.peerExpires;
 
 type Outcome = 'complete' | 'cancelled';
 type Progress = { files: MigrationFiles | string[]; next: number; outcome?: Outcome };

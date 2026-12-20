@@ -34,7 +34,7 @@ function fakePeer() {
   const state = {
     calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, failAfterFinish: 0, providers: [providerId],
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
-    bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true,
+    bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
   const ok = (result: object) => ({ ok: true as const, result: { supported: true, deviceId: 'peer', ...result } });
   const join = (file: MigrationFile) => Buffer.concat(('parts' in file ? file.parts : [file]).map(part =>
@@ -86,10 +86,11 @@ function fakePeer() {
       assert.equal(device, 'peer');
       options.preSend();
       state.calls.push('discard');
-      if (!state.verifiedDiscard) {
+      if (!state.verifiedDiscard || state.discardBlocked) {
         const parsed = parsePeerAttachmentRef(ref)!;
         throw new TaskCopyPeerDiscardError({
-          code: 'MIGRATION_UNSUPPORTED', detail: 'no verifiedDiscard', retryable: false, outcome: 'failed',
+          code: 'MIGRATION_UNSUPPORTED', detail: state.discardBlocked ? 'private relay active' : 'no verifiedDiscard',
+          retryable: false, outcome: 'failed', peerExpires: !state.discardBlocked,
           peerDeviceId: device, ref, ticket: parsed.ticket, sha256: parsed.sha256, size: parsed.size,
         });
       }
@@ -340,6 +341,22 @@ test('Host finishes copies to a peer without verified discard and leaves its par
   f.remote.failAfterFinish = 0;
   f.remote.cancelled = false;
   assert.equal((await f.open()(null, f.start)).stage, 'complete');
+});
+
+test('Host keeps its peer cleanup progress when a relay policy blocks discard on a peer that still holds the parts', async t => {
+  const f = await copyFixture(t);
+  f.remote.discardBlocked = true;
+  await assert.rejects(f.open()(null, f.start), /private relay active/);
+  const pending = f.record()!;
+  assert.equal(pending.stage, 'transferring');
+  assert.deepEqual([(pending.peerCleanup as { next?: number }).next, (pending.peerCleanup as { outcome?: string }).outcome], [0, 'complete']);
+  assert.equal(f.stored.size, 3);
+  f.remote.discardBlocked = false;
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  assert.equal((await call(null, { action: 'retry', sessionId: 'task' })).stage, 'complete');
+  assert.equal(f.record()!.peerCleanup, undefined);
+  assert.equal(f.stored.size, 0);
 });
 
 for (const event of ['hold', 'revoke', 'owner'] as const) {
