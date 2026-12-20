@@ -31,6 +31,7 @@ import {
 
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
+const MAC_VIDEO_STARTUP_MS = 2500;
 
 function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
   const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
@@ -70,7 +71,7 @@ export interface PlatformDesktopAdapter {
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
-  readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
+  readFrame?(displayId: string, cursorOverlay?: boolean, signal?: AbortSignal): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
   editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
@@ -113,6 +114,7 @@ export interface RemoteDesktopServiceOptions {
 
 interface MediaOffer {
   lease: string;
+  resumeSnapshotsAt?: number;
 }
 
 function isCredentialRequest(value: unknown): value is { op: 'credential'; version?: unknown; kind?: unknown } {
@@ -134,6 +136,7 @@ export class RemoteDesktopService {
   private readonly now: () => number;
   private pendingOffer: MediaOffer | null = null;
   private mediaOffer: MediaOffer | null = null;
+  private macSnapshot: AbortController | null = null;
   private activeConnectedAt = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -253,9 +256,21 @@ export class RemoteDesktopService {
           } : {}),
         };
       },
-      frame: async (displayId, cursorOverlay) => {
+      frame: async (displayId, cursorOverlay, lease) => {
         if (!this.adapter.readFrame) return null;
-        return this.adapter.readFrame(displayId, cursorOverlay);
+        if (this.adapter.platform !== 'darwin') return this.adapter.readFrame(displayId, cursorOverlay);
+        const offer = this.mediaOffer;
+        if (offer && offer.lease === lease && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
+          return null;
+        }
+        const snapshot = new AbortController();
+        this.macSnapshot = snapshot;
+        try {
+          const frame = await this.adapter.readFrame(displayId, cursorOverlay, snapshot.signal);
+          return snapshot.signal.aborted ? null : frame;
+        } finally {
+          if (this.macSnapshot === snapshot) this.macSnapshot = null;
+        }
       },
       ...(this.adapter.hostMute ? {
         hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
@@ -285,7 +300,7 @@ export class RemoteDesktopService {
         : undefined,
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
-        const offer = { lease: lease.lease };
+        const offer: MediaOffer = { lease: lease.lease };
         this.pendingOffer = offer;
         let replacedNativeLease: string | null = null;
         const requireCurrentLease = () => {
@@ -321,6 +336,12 @@ export class RemoteDesktopService {
             this.retireMedia(this.mediaOffer, false);
           }
           this.mediaOffer = offer;
+          const protectMacCaptureStartup = () => {
+            if (this.adapter.platform !== 'darwin' || videoSource.kind !== 'h264-command') return;
+            offer.resumeSnapshotsAt = this.now() + MAC_VIDEO_STARTUP_MS + (videoContext.postUnlockDelayMs ?? 0);
+            this.macSnapshot?.abort();
+          };
+          protectMacCaptureStartup();
           const requireCurrentMedia = () => {
             requireCurrentLease();
             if (this.mediaOffer !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -336,6 +357,7 @@ export class RemoteDesktopService {
           }, requireCurrentMedia);
           replacedNativeLease = null;
           requireCurrentMedia();
+          protectMacCaptureStartup();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
             const current = (target: string) => target === offer.lease &&
               this.mediaOffer === offer && this.controller.hasLease(target);
@@ -519,6 +541,7 @@ export class RemoteDesktopService {
   }
 
   private cancelVideo(): void {
+    this.macSnapshot?.abort();
     this.pendingOffer = null;
     if (this.mediaOffer) this.retireMedia(this.mediaOffer);
   }

@@ -1,10 +1,15 @@
+mod capture_clock;
 mod encoder;
 mod input_order;
 mod mac_capture;
 mod peer;
 mod protocol;
 mod video_bitrate;
+mod video_fec;
+mod video_feedback;
 mod video_flight;
+mod video_pacer;
+mod video_repair;
 mod windows_capture;
 #[cfg(target_os = "windows")]
 mod windows_gpu;

@@ -4,16 +4,47 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::VideoSettings;
 
-#[derive(Default)]
-pub struct CaptureClock {
-    last: Option<(Instant, Duration)>,
+pub fn clear_unlock_delay(args: &mut Vec<String>) {
+    if let Some(index) = args
+        .windows(2)
+        .position(|pair| pair[0] == "--post-unlock-delay-ms")
+    {
+        args.drain(index..index + 2);
+    }
 }
 
-impl CaptureClock {
-    pub fn advance(&mut self, now: Instant, duration: Duration) -> Option<Duration> {
-        let (last, previous) = self.last.replace((now, duration))?;
-        let gap = now.saturating_duration_since(last).saturating_sub(previous);
-        (gap > previous / 2).then_some(gap.min(Duration::from_secs(3600)))
+pub struct FirstFrameTimeout {
+    waiting_since: Option<Instant>,
+    budget: Duration,
+}
+
+impl FirstFrameTimeout {
+    pub fn new(args: &[String], retry: bool, now: Instant) -> Self {
+        let settle = args
+            .windows(2)
+            .find(|pair| pair[0] == "--post-unlock-delay-ms")
+            .and_then(|pair| pair[1].parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(3000);
+        let capture_ms = if retry { 4500 } else { 1600 };
+        Self {
+            waiting_since: Some(now),
+            budget: Duration::from_millis(capture_ms + settle),
+        }
+    }
+
+    pub fn received(&mut self) {
+        self.waiting_since = None;
+    }
+
+    pub fn timed_out(&mut self, now: Instant, hidden: bool) -> bool {
+        let Some(started) = self.waiting_since.as_mut() else {
+            return false;
+        };
+        if hidden {
+            *started = now;
+        }
+        now.saturating_duration_since(*started) >= self.budget
     }
 }
 
@@ -30,6 +61,15 @@ impl CaptureControl {
             bitrate,
             previous: None,
         }
+    }
+
+    pub fn hold_for_send(&mut self, bytes: usize, limit: Option<u32>) -> Option<String> {
+        let (bitrate, fps, held) = self.previous?;
+        if held || bytes as u64 * 8_000 < u64::from(limit?) * 22 {
+            return None;
+        }
+        self.previous = Some((bitrate, fps, true));
+        Some(format!("v{bitrate},{fps},1\n"))
     }
 
     pub fn update(
@@ -63,52 +103,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn skipped_capture_time_advances_the_rtp_clock_without_losing_sequence_numbers() {
-        use bytes::Bytes;
-        use webrtc::rtp::{
-            codecs::h264::H264Payloader,
-            packetizer::{new_packetizer, Packetizer},
-            sequence::new_fixed_sequencer,
-        };
-
-        let mut clock = CaptureClock::default();
+    fn first_video_timeout_excludes_unlock_and_hidden_time_and_ends_on_video() {
         let start = Instant::now();
-        let frame = Duration::from_millis(17);
-        assert_eq!(clock.advance(start, frame), None);
-        assert_eq!(
-            clock.advance(start + Duration::from_millis(19), frame),
-            None
-        );
-        let now = start + Duration::from_millis(119);
-        let gap = clock.advance(now, Duration::from_millis(33)).unwrap();
-        assert_eq!(gap, Duration::from_millis(83));
-        assert_eq!(clock.advance(now + Duration::from_millis(33), frame), None);
-        let mut packetizer = new_packetizer(
-            1200,
-            96,
-            7,
-            Box::<H264Payloader>::default(),
-            Box::new(new_fixed_sequencer(1)),
-            90000,
-        );
-        let nal = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]);
-        let before = packetizer.packetize(&nal, 1530).unwrap();
-        assert!(packetizer
-            .packetize(&Bytes::new(), gap.as_millis() as u32 * 90)
-            .unwrap()
-            .is_empty());
-        let after = packetizer.packetize(&nal, 2970).unwrap();
-        assert_eq!(
-            after[0].header.sequence_number,
-            before[0].header.sequence_number + 1
-        );
-        assert_eq!(
-            after[0]
-                .header
-                .timestamp
-                .wrapping_sub(before[0].header.timestamp),
-            9000
-        );
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut args = vec![
+            "3".into(),
+            "--post-unlock-delay-ms".into(),
+            "750".into(),
+            "--cursor-overlay".into(),
+        ];
+        let mut first = FirstFrameTimeout::new(&args, false, start);
+        assert!(!first.timed_out(at(2349), false));
+        assert!(first.timed_out(at(2350), false));
+        clear_unlock_delay(&mut args);
+        assert_eq!(args, ["3", "--cursor-overlay"]);
+        let mut retry = FirstFrameTimeout::new(&args, true, start);
+        assert!(!retry.timed_out(at(4400), false));
+        assert!(!retry.timed_out(at(10000), true));
+        assert!(!retry.timed_out(at(14499), false));
+        assert!(retry.timed_out(at(14500), false));
+        retry.received();
+        assert!(!retry.timed_out(at(80000), false));
     }
 
     #[test]
@@ -122,6 +137,21 @@ mod tests {
         assert_eq!(c.update(false, true, true).unwrap(), "v2400000,60,1\n");
         assert_eq!(c.update(true, true, true).unwrap(), "v1200000,15,0\n");
         assert_eq!(c.update(false, false, false).unwrap(), "v2400000,30,0\n");
+    }
+
+    #[test]
+    fn only_large_paced_frames_hold_capture_and_the_next_tick_resumes_at_the_same_rate() {
+        let mut c = CaptureControl::new(VideoSettings::default(), None);
+        assert!(c.hold_for_send(6000, Some(1_600_000)).is_none());
+        assert_eq!(c.update(false, true, false).unwrap(), "v4000000,60,0\n");
+        assert!(c.hold_for_send(6000, None).is_none());
+        assert!(c.hold_for_send(4000, Some(1_600_000)).is_none());
+        assert_eq!(
+            c.hold_for_send(4400, Some(1_600_000)).unwrap(),
+            "v4000000,60,1\n"
+        );
+        assert!(c.hold_for_send(6000, Some(1_600_000)).is_none());
+        assert_eq!(c.update(false, true, false).unwrap(), "v4000000,60,0\n");
     }
 
     #[test]

@@ -50,11 +50,25 @@ static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
 static const uint8_t kFlagKeyframe = 0x01;
 static const uint8_t kFlagCursorJson = 0x02;
 static const uint8_t kFlagHardwareUHD = 0x04;
+static const uintptr_t kForcedKeyframe = 1;
+static const unsigned kMaxFrameRetries = 2;
 
 static const int kContentMaxAttempts = 4;
 static const int64_t kContentRetryDelayNs = 300 * NSEC_PER_MSEC;
 static const int kStreamMaxRestarts = 3;
 static const int64_t kStreamRestartDelayNs = 350 * NSEC_PER_MSEC;
+
+typedef struct {
+  unsigned startup;
+  unsigned streaming;
+} CaptureRestartBudget;
+
+static BOOL takeCaptureRestart(CaptureRestartBudget *budget, BOOL sentVideo) {
+  unsigned *used = sentVideo ? &budget->streaming : &budget->startup;
+  if (*used >= kStreamMaxRestarts) return NO;
+  *used += 1;
+  return YES;
+}
 
 typedef void (^H264PacketCallback)(NSData *annexB, uint8_t flags, uint32_t durationMs);
 
@@ -131,7 +145,8 @@ static BOOL dirtyRectArrayHasChanges(NSArray *dirtyRects) {
 - (void)applyBitrate:(int32_t)bitrate fps:(int32_t)fps;
 - (void)requestKeyframe;
 - (BOOL)hasPendingKeyframe;
-- (BOOL)lastFrameDropped;
+@property(nonatomic, readonly) uintptr_t submission;
+@property(atomic, copy) void (^onFrameDropped)(uintptr_t);
 - (BOOL)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts duration:(CMTime)duration;
 - (void)flushAndInvalidate;
 @end
@@ -217,16 +232,21 @@ static BOOL preferLowLatency(int64_t pixels, BOOL active, int32_t bitrate, int32
   return bitrate >= (active ? pixels * 3 / 4 : pixels);
 }
 
+static NSTimeInterval lowLatencyResumeDeadline(BOOL eligible, NSTimeInterval deadline, NSTimeInterval now) {
+  if (!eligible) return 0;
+  return deadline > 0 ? deadline : now + 1.0;
+}
+
 @implementation CindyVTH264Encoder {
   VTCompressionSessionRef _session;
   H264PacketCallback _callback;
   atomic_bool _forceKeyframe;
-  atomic_bool _dropped;
   uint32_t _defaultDurationMs;
   double _durationRemainder;
   CMTime _lastPTS;
   BOOL _canUseLowLatency;
   BOOL _lowLatency;
+  NSTimeInterval _lowLatencyResumeAt;
   BOOL _hardware;
 }
 
@@ -239,19 +259,18 @@ static void vtOutputCallback(void *outputCallbackRefCon,
   if (!self || !self->_callback) return;
   if (status != noErr || (infoFlags & kVTEncodeInfo_FrameDropped) ||
       !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
-    atomic_store(&self->_dropped, true);
-    if (sourceFrameRefCon || status != noErr) [self requestKeyframe];
+    if (((uintptr_t)sourceFrameRefCon & kForcedKeyframe) || status != noErr) [self requestKeyframe];
+    [self reportDrop:(uintptr_t)sourceFrameRefCon];
     return;
   }
 
   BOOL keyframe = isSampleKeyframe(sampleBuffer);
   NSData *annexB = extractAnnexBFromSampleBuffer(sampleBuffer, keyframe);
   if (annexB.length == 0) {
-    atomic_store(&self->_dropped, true);
     [self requestKeyframe];
+    [self reportDrop:(uintptr_t)sourceFrameRefCon];
     return;
   }
-  atomic_store(&self->_dropped, false);
 
   CMTime dur = CMSampleBufferGetDuration(sampleBuffer);
   uint32_t durMs = self->_defaultDurationMs;
@@ -285,7 +304,6 @@ static void vtOutputCallback(void *outputCallbackRefCon,
     _callback = [callback copy];
     _lastPTS = kCMTimeInvalid;
     atomic_init(&_forceKeyframe, true);
-    atomic_init(&_dropped, false);
     _canUseLowLatency = YES;
     if (preferLowLatency((int64_t)_width * _height, NO, bitrateBps, fps)) {
       if ([self startSession:YES bitrate:bitrateBps fps:fps]) return self;
@@ -361,7 +379,7 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   _bitrateBps = bitrate;
   _hardware = hardware;
   _lowLatency = lowLatency;
-  atomic_store(&_dropped, false);
+  _lowLatencyResumeAt = 0;
   [self requestKeyframe];
   return YES;
 }
@@ -370,16 +388,18 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   if (!_session) return;
   fps = MAX(5, MIN(60, fps));
   bitrate = boundedVideoBitrate(MAX(_width, _height), fps, bitrate);
-  BOOL low = _canUseLowLatency && preferLowLatency((int64_t)_width * _height, _lowLatency, bitrate, fps);
-  if (low != _lowLatency && (bitrate != _bitrateBps || fps != _fps)) {
-    if ([self startSession:low bitrate:bitrate fps:fps]) return;
-    if (low) _canUseLowLatency = NO;
-  }
+  int64_t pixels = (int64_t)_width * _height;
+  if (_lowLatency && !preferLowLatency(pixels, YES, bitrate, fps) &&
+      (bitrate != _bitrateBps || fps != _fps) && [self startSession:NO bitrate:bitrate fps:fps]) return;
   if (fps != _fps) {
     _fps = fps;
     configureFrameRate(_session, fps);
   }
   if (bitrate != _bitrateBps && configureBitrate(_session, bitrate)) _bitrateBps = bitrate;
+  if (!_lowLatency && _canUseLowLatency) {
+    _lowLatencyResumeAt = lowLatencyResumeDeadline(preferLowLatency(pixels, NO, _bitrateBps, _fps),
+                                                  _lowLatencyResumeAt, NSProcessInfo.processInfo.systemUptime);
+  }
 }
 
 - (void)requestKeyframe {
@@ -390,12 +410,17 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   return atomic_load(&_forceKeyframe);
 }
 
-- (BOOL)lastFrameDropped {
-  return atomic_load(&_dropped);
+- (void)reportDrop:(uintptr_t)submission {
+  void (^notify)(uintptr_t) = self.onFrameDropped;
+  if (notify) notify(submission);
 }
 
 - (BOOL)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts duration:(CMTime)duration {
   if (!_session || !pixelBuffer) return NO;
+  if (_lowLatencyResumeAt > 0 && NSProcessInfo.processInfo.systemUptime >= _lowLatencyResumeAt) {
+    _lowLatencyResumeAt = 0;
+    if (![self startSession:YES bitrate:_bitrateBps fps:_fps]) _canUseLowLatency = NO;
+  }
   NSDictionary *props = nil;
   if (atomic_exchange(&_forceKeyframe, false)) {
     props = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
@@ -404,11 +429,15 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   if (CMTIME_IS_NUMERIC(_lastPTS) && CMTimeCompare(pts, _lastPTS) <= 0) {
     pts = CMTimeAdd(_lastPTS, CMTimeMake(1, 90000));
   }
+  _submission = ((_submission & ~kForcedKeyframe) + 2) | (props ? kForcedKeyframe : 0);
   OSStatus status = VTCompressionSessionEncodeFrame(
       _session, pixelBuffer, pts, duration, (__bridge CFDictionaryRef)props,
-      props ? (__bridge void *)self : NULL, NULL);
+      (void *)_submission, NULL);
   if (status == noErr) _lastPTS = pts;
-  else [self requestKeyframe];
+  else {
+    [self requestKeyframe];
+    [self reportDrop:_submission];
+  }
   return status == noErr;
 }
 
@@ -587,13 +616,30 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, assign) BOOL emittedFirstFrame;
 @property(nonatomic, assign) atomic_bool *pausedFlag;
 - (void)reencodeCachedKeyframe;
+- (void)refreshIdleFrame;
 @end
+
+static CMTime captureInterval(int32_t fps) {
+  return CMTimeMake(1, fps == 30 ? 31 : fps);
+}
+
+static uint64_t nextFrameDeadline(uint64_t now, uint64_t previous) {
+  const uint64_t interval = NSEC_PER_SEC / 30;
+  return now > previous + interval / 2 ? now + interval : previous + interval;
+}
+
+static BOOL canRetryFrame(uintptr_t dropped, uintptr_t latest, BOOL pending, unsigned retries) {
+  return dropped == latest && !pending && retries < kMaxFrameRetries;
+}
 
 @implementation H264ScreenOutput {
   CVPixelBufferRef _lastPixelBuffer;
   CMTime _capturePTS;
   BOOL _pending;
-  BOOL _checkingDrop;
+  uintptr_t _submitted;
+  unsigned _retries;
+  uint64_t _deadline;
+  BOOL _waitingForDeadline;
 }
 
 - (void)dealloc {
@@ -603,21 +649,16 @@ API_AVAILABLE(macos(12.3))
   }
 }
 
-- (void)checkForDroppedFinalFrame {
-  if (_checkingDrop || !self.encoder.lowLatency) return;
-  _checkingDrop = YES;
+- (void)retryDroppedFrame:(uintptr_t)submission {
+  if (!canRetryFrame(submission, _submitted, _pending, _retries)) return;
   __weak H264ScreenOutput *weakOutput = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), self.encodeQueue, ^{
+  int64_t delay = NSEC_PER_SEC / self.encoder.fps;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), self.encodeQueue, ^{
     H264ScreenOutput *out = weakOutput;
-    if (!out) return;
-    out->_checkingDrop = NO;
-    if (![out.encoder lastFrameDropped]) return;
-    CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
-    if (CMTimeGetSeconds(CMTimeSubtract(now, out->_capturePTS)) < 0.1) {
-      [out checkForDroppedFinalFrame];
-      return;
-    }
-    out->_capturePTS = now;
+    if (!out || !canRetryFrame(submission, out->_submitted, out->_pending, out->_retries)) return;
+    if (out.encoder.submission != submission || (out.pausedFlag && atomic_load(out.pausedFlag))) return;
+    out->_retries++;
+    out->_capturePTS = CMClockGetTime(CMClockGetHostTimeClock());
     out->_pending = YES;
     [out encodePendingFrame];
   });
@@ -627,16 +668,45 @@ API_AVAILABLE(macos(12.3))
   if (!_lastPixelBuffer || !self.encoder || self.held || !_pending) return;
   if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
   if (self.writeBacklog && atomic_load(self.writeBacklog) >= 2) return;
-  CMTime dur = CMTimeMake(1, self.encoder.fps);
-  if ([self.encoder encodePixelBuffer:_lastPixelBuffer pts:_capturePTS duration:dur]) {
-    _pending = NO;
-    self.emittedFirstFrame = YES;
-    [self checkForDroppedFinalFrame];
+  int32_t fps = self.encoder.fps;
+  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (fps != 30 || [self.encoder hasPendingKeyframe] || _retries) _deadline = 0;
+  if (_deadline > now + NSEC_PER_MSEC) {
+    if (!_waitingForDeadline) {
+      _waitingForDeadline = YES;
+      __weak H264ScreenOutput *weakOutput = self;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, _deadline - now), self.encodeQueue, ^{
+        H264ScreenOutput *out = weakOutput;
+        if (!out) return;
+        out->_waitingForDeadline = NO;
+        [out encodePendingFrame];
+      });
+    }
+    return;
   }
+  _deadline = fps == 30 ? nextFrameDeadline(now, _deadline) : 0;
+  CMTime dur = CMTimeMake(1, fps);
+  _pending = NO;
+  if ([self.encoder encodePixelBuffer:_lastPixelBuffer pts:_capturePTS duration:dur]) {
+    self.emittedFirstFrame = YES;
+  }
+  _submitted = self.encoder.submission;
+}
+
+- (void)refreshIdleFrame {
+  if (!_lastPixelBuffer || _pending || self.held || [self.encoder hasPendingKeyframe]) return;
+  if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
+  if (self.writeBacklog && atomic_load(self.writeBacklog) != 0) return;
+  CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+  if (CMTimeCompare(CMTimeSubtract(now, _capturePTS), CMTimeMake(60, 1000)) < 0) return;
+  _capturePTS = now;
+  _pending = YES;
+  [self encodePendingFrame];
 }
 
 - (void)reencodeCachedKeyframe {
   if (![self.encoder hasPendingKeyframe]) return;
+  _retries = 0;
   _capturePTS = CMClockGetTime(CMClockGetHostTimeClock());
   _pending = YES;
   [self encodePendingFrame];
@@ -660,8 +730,12 @@ API_AVAILABLE(macos(12.3))
       NSInteger st = statusNum.integerValue;
       // Skip stationary/idle frames unless a viewer explicitly requested an IDR keyframe (#15027).
       if (st == SCFrameStatusIdle || st == SCFrameStatusBlank || st == SCFrameStatusSuspended) {
-        if (st == SCFrameStatusIdle && [self.encoder hasPendingKeyframe] && _lastPixelBuffer) {
-          [self reencodeCachedKeyframe];
+        if (st == SCFrameStatusIdle && !_pending && _retries < kMaxFrameRetries &&
+            [self.encoder hasPendingKeyframe] && _lastPixelBuffer) {
+          _retries++;
+          _capturePTS = CMClockGetTime(CMClockGetHostTimeClock());
+          _pending = YES;
+          [self encodePendingFrame];
         }
         return;
       }
@@ -694,6 +768,7 @@ API_AVAILABLE(macos(12.3))
       if (_lastPixelBuffer) CVPixelBufferRelease(_lastPixelBuffer);
       _lastPixelBuffer = CVPixelBufferRetain(pb);
     }
+    _retries = 0;
     _capturePTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     _pending = YES;
     [self encodePendingFrame];
@@ -806,6 +881,19 @@ static BOOL parseVideoControl(const char *line, int *bitrate, int *fps, int *hel
 }
 
 static int runSelfTest(void) {
+  CaptureRestartBudget restarts = {0};
+  for (int i = 0; i < kStreamMaxRestarts; ++i) {
+    if (!takeCaptureRestart(&restarts, NO)) return 21;
+  }
+  if (takeCaptureRestart(&restarts, NO)) return 21;
+  for (int i = 0; i < kStreamMaxRestarts; ++i) {
+    if (!takeCaptureRestart(&restarts, YES)) return 21;
+  }
+  if (takeCaptureRestart(&restarts, YES) || takeCaptureRestart(&restarts, NO)) return 21;
+  NSTimeInterval resume = lowLatencyResumeDeadline(YES, 0, 10.0);
+  if (resume <= 10.253 || lowLatencyResumeDeadline(NO, resume, 10.253) != 0 ||
+      lowLatencyResumeDeadline(YES, resume, 10.9) != 11.0 ||
+      lowLatencyResumeDeadline(YES, 0, 11.0) != 12.0) return 22;
   const int64_t pixels4K = 3840 * 2160;
   if (!preferLowLatency(pixels4K, NO, 16000000, 60) || preferLowLatency(pixels4K, YES, 10000000, 60) ||
       !preferLowLatency(pixels4K, YES, 12000000, 60) || preferLowLatency(pixels4K, NO, 12000000, 60) ||
@@ -920,6 +1008,8 @@ static int runSelfTest(void) {
     return 10;
   }
 
+  __block uintptr_t dropped = 0;
+  enc.onFrameDropped = ^(uintptr_t submission) { dropped = submission; };
   for (int i = 0; i < 6; i++) {
     if (i == 4) [enc requestKeyframe];
     CVPixelBufferRef pb = NULL;
@@ -954,16 +1044,21 @@ static int runSelfTest(void) {
 
   [enc flushAndInvalidate];
   if (packetCount < 6 || elapsedMs != 200 || keyframeCount < 2 || !sawAnnexB || !sawSpsAndIdr ||
-      [enc lastFrameDropped] || [enc hasPendingKeyframe]) {
+      dropped != 0 || [enc hasPendingKeyframe]) {
     fprintf(stderr,
             "VideoToolbox self-test failed: packets=%lu keyframes=%lu annexB=%d spsIdr=%d\n",
             (unsigned long)packetCount, (unsigned long)keyframeCount, sawAnnexB, sawSpsAndIdr);
     return 4;
   }
-  vtOutputCallback((__bridge void *)enc, NULL, noErr, kVTEncodeInfo_FrameDropped, NULL);
-  if (![enc lastFrameDropped] || [enc hasPendingKeyframe]) return 12;
-  vtOutputCallback((__bridge void *)enc, (__bridge void *)enc, noErr, kVTEncodeInfo_FrameDropped, NULL);
-  if (![enc hasPendingKeyframe]) return 13;
+  if (captureInterval(30).timescale != 31 || captureInterval(15).timescale != 15 || captureInterval(60).timescale != 60 ||
+      nextFrameDeadline(NSEC_PER_SEC, 0) != NSEC_PER_SEC + NSEC_PER_SEC / 30 ||
+      nextFrameDeadline(NSEC_PER_SEC + 1000, NSEC_PER_SEC) != NSEC_PER_SEC + NSEC_PER_SEC / 30) return 15;
+  vtOutputCallback((__bridge void *)enc, (void *)2, noErr, kVTEncodeInfo_FrameDropped, NULL);
+  if (dropped != 2 || [enc hasPendingKeyframe]) return 12;
+  vtOutputCallback((__bridge void *)enc, (void *)3, noErr, kVTEncodeInfo_FrameDropped, NULL);
+  if (dropped != 3 || ![enc hasPendingKeyframe]) return 13;
+  if (!canRetryFrame(2, 2, NO, 0) || !canRetryFrame(2, 2, NO, 1) ||
+      canRetryFrame(2, 4, NO, 0) || canRetryFrame(2, 2, YES, 0) || canRetryFrame(2, 2, NO, 2)) return 14;
   printf("{\"ok\":true,\"encoder\":\"VideoToolbox\",\"hardware\":%s,\"lowLatency\":%s,\"packets\":%lu,\"keyframes\":%lu,\"cursorCacheEncodes\":%lu,\"dirtyRectSkipVerified\":true}\n",
          enc.hardware ? "true" : "false", enc.lowLatency ? "true" : "false",
          (unsigned long)packetCount, (unsigned long)keyframeCount, (unsigned long)cursorCache.encodeCount);
@@ -1087,7 +1182,8 @@ int main(int argc, const char *argv[]) {
     atomic_init(&writeBacklog, 0);
     __block H264ScreenOutput *activeOutput = nil;
     __block uint64_t streamGeneration = 0;
-    __block int streamRestarts = 0;
+    __block CaptureRestartBudget restarts = {0};
+    __block atomic_bool sentVideo = false;
     __block CindyVTH264Encoder *encoder = nil;
     __block dispatch_source_t cursorTimer = nil;
 
@@ -1147,6 +1243,7 @@ int main(int argc, const char *argv[]) {
              bitrateBps:bitrate
                callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
                  if (atomic_load(&stopping)) return;
+                 atomic_store(&sentVideo, true);
                  emitPacket(annexB, flags, durationMs);
                }];
         if (encoder || MAX(width, height) <= 2560) break;
@@ -1157,7 +1254,14 @@ int main(int argc, const char *argv[]) {
       if (!encoder) return 4;
     }
 
-    // Start capture with PR #15027 bounded retry on SCShareableContent and transient SCStream code=5.
+    void (^finishSnapshot)(CVPixelBufferRef) = ^(CVPixelBufferRef pixels) {
+      if (atomic_load(&stopping)) return;
+      NSData *jpeg = pixels ? encodeSnapshot(pixels) : nil;
+      BOOL wrote = jpeg.length && fwrite(jpeg.bytes, 1, jpeg.length, stdout) == jpeg.length && fflush(stdout) == 0;
+      shutdown(wrote ? 0 : 5);
+    };
+
+    __block BOOL triedScreenshot = NO;
     __block void (^startStreamAttempt)(int);
     __weak __block void (^weakStartStreamAttempt)(int);
     startStreamAttempt = ^(int contentAttempt) {
@@ -1202,26 +1306,43 @@ int main(int argc, const char *argv[]) {
           SCStreamConfiguration *cfg = [SCStreamConfiguration new];
           cfg.width = width;
           cfg.height = height;
-          cfg.minimumFrameInterval = CMTimeMake(1, targetFPS);
+          cfg.minimumFrameInterval = captureInterval(targetFPS);
           cfg.showsCursor = !cursorOverlay;
           cfg.pixelFormat = preferNV12 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
           activeConfig = cfg;
           cfg.queueDepth = MAX(width, height) > 2560 ? 4 : 3;
+
+          if (@available(macOS 14.0, *)) {
+            if (snapshot && !triedScreenshot) {
+              triedScreenshot = YES;
+              [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:cfg
+                completionHandler:^(CMSampleBufferRef sample, NSError *shotError) {
+                  CVPixelBufferRef pixels = !shotError && sample && CMSampleBufferIsValid(sample)
+                      ? CMSampleBufferGetImageBuffer(sample) : NULL;
+                  if (pixels) {
+                    finishSnapshot(pixels);
+                    return;
+                  }
+                  dispatch_async(controlQueue, ^{
+                    void (^strongFn)(int) = weakStartStreamAttempt;
+                    if (strongFn && !atomic_load(&stopping)) strongFn(0);
+                  });
+                }];
+              return;
+            }
+          }
 
           streamGeneration += 1;
           uint64_t thisGen = streamGeneration;
           H264ScreenOutput *out = [H264ScreenOutput new];
           out.encoder = encoder;
           out.encodeQueue = encodeQueue;
+          __weak H264ScreenOutput *weakOutput = out;
+          encoder.onFrameDropped = ^(uintptr_t submission) {
+            dispatch_async(encodeQueue, ^{ [weakOutput retryDroppedFrame:submission]; });
+          };
           out.writeBacklog = &writeBacklog;
-          if (snapshot) {
-            out.onSnapshot = ^(CVPixelBufferRef pixels) {
-              if (atomic_load(&stopping)) return;
-              NSData *jpeg = encodeSnapshot(pixels);
-              BOOL wrote = jpeg.length && fwrite(jpeg.bytes, 1, jpeg.length, stdout) == jpeg.length && fflush(stdout) == 0;
-              shutdown(wrote ? 0 : 5);
-            };
-          }
+          if (snapshot) out.onSnapshot = finishSnapshot;
           out.pausedFlag = &gPaused;
           out.onStreamStopped = ^{
             dispatch_async(controlQueue, ^{
@@ -1233,8 +1354,7 @@ int main(int argc, const char *argv[]) {
               if (failedStream) {
                 [failedStream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }];
               }
-              if (streamRestarts < kStreamMaxRestarts) {
-                streamRestarts += 1;
+              if (takeCaptureRestart(&restarts, atomic_load(&sentVideo))) {
                 [encoder requestKeyframe];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kStreamRestartDelayNs), controlQueue, ^{
                   void (^strongFn)(int) = weakStartStreamAttempt;
@@ -1262,8 +1382,7 @@ int main(int argc, const char *argv[]) {
                 streamGeneration += 1;
                 activeStream = nil;
                 activeOutput = nil;
-                if (streamRestarts < kStreamMaxRestarts) {
-                  streamRestarts += 1;
+                if (takeCaptureRestart(&restarts, atomic_load(&sentVideo))) {
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kStreamRestartDelayNs), controlQueue, ^{
                     void (^strongFn)(int) = weakStartStreamAttempt;
                     if (strongFn) strongFn(0);
@@ -1322,7 +1441,7 @@ int main(int argc, const char *argv[]) {
             H264ScreenOutput *out = activeOutput;
             if (targetFPS != newFPS) {
               targetFPS = newFPS;
-              activeConfig.minimumFrameInterval = CMTimeMake(1, newFPS);
+              activeConfig.minimumFrameInterval = captureInterval(newFPS);
               if (activeStream && activeConfig) {
                 [activeStream updateConfiguration:activeConfig completionHandler:^(NSError *err) {
                   if (err && out.onStreamStopped) out.onStreamStopped();
@@ -1334,6 +1453,12 @@ int main(int argc, const char *argv[]) {
               out.held = held != 0;
               [out encodePendingFrame];
             });
+          });
+        } else if (cmd == 'f') {
+          dispatch_async(controlQueue, ^{
+            if (atomic_load(&stopping)) return;
+            H264ScreenOutput *out = activeOutput;
+            if (out) dispatch_async(encodeQueue, ^{ [out refreshIdleFrame]; });
           });
         } else if (cmd == 'k') {
           [encoder requestKeyframe];

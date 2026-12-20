@@ -147,10 +147,11 @@ async function probeMacDisplays(executable: string | null): Promise<NativeInputD
   }
 }
 
-async function readMacSnapshot(executable: string | null, displayId: string): Promise<string | null> {
+async function readMacSnapshot(executable: string | null, displayId: string, signal?: AbortSignal): Promise<string | null> {
   if (!executable || !/^[1-9][0-9]{0,9}$/.test(displayId) || Number(displayId) > 0xffff_ffff) return null;
   try {
     const { stdout: jpeg } = await execFileAsync(executable, ['--snapshot', displayId], {
+      signal,
       encoding: 'buffer',
       timeout: 4000,
       maxBuffer: REMOTE_DESKTOP_MAX_FRAME_BYTES,
@@ -366,8 +367,8 @@ export function createDefaultPlatformAdapter(
     async canControl() {
       return nativeInput.canControl();
     },
-    async readFrame(displayId, cursorOverlay = false) {
-      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId);
+    async readFrame(displayId, cursorOverlay = false, signal) {
+      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId, signal);
       if (platform === 'win32') {
         const displays =
           lastWindowsDisplays.length > 0

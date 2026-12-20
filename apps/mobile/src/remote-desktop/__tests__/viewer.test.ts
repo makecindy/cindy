@@ -688,6 +688,26 @@ describe("native media overlay", () => {
     expect(batches()).toHaveLength(1);
   });
 
+  it("moves the cursor without rewriting the native video geometry until it changes", async () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mode", mode: "pointer" });
+    await Promise.resolve();
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toEqual([{ kind: "release" }]);
+    v.ack();
+    const videoWidth = vi.fn();
+    Object.defineProperty(v.elements.video.style, "width", { set: videoWidth });
+    const before = v.elements.cursor.style.left;
+    v.pointer("pointerdown", 1, 100, 300);
+    for (let x = 110; x <= 180; x += 2) v.pointer("pointermove", 1, x, 300);
+    await Promise.resolve();
+    expect(videoWidth).not.toHaveBeenCalled();
+    expect(v.elements.cursor.style.left).not.toBe(before);
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toMatchObject([{ kind: "move" }]);
+    v.elements.stage.clientWidth = 320;
+    v.pointer("pointermove", 1, 190, 300);
+    expect(videoWidth).toHaveBeenCalledWith("320px");
+  });
+
   it("skips unchanged native viewports during drag and resends geometry on resize and reconnect", () => {
     const v = liveTouchViewer();
     const viewports = () => v.messages.filter((m) => m.type === "nativeViewport");

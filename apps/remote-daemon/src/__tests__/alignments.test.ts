@@ -65,6 +65,90 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('keeps macOS preview capture out of video startup and restores it on timeout, failure and lease replacement', async () => {
+    let now = 10000;
+    const date = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const opening = Promise.withResolvers<string>();
+    const preview = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<void>();
+    const latePreview = Promise.withResolvers<void>();
+    const lateReading = Promise.withResolvers<void>();
+    let pending: AbortSignal | undefined;
+    const readFrame = vi.fn(async (_display: string, _cursor?: boolean, signal?: AbortSignal) => {
+      pending = signal;
+      reading.resolve();
+      await preview.promise;
+      return 'preview';
+    });
+    const offer = vi.fn(async () => opening.promise);
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '3', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => false,
+        readFrame,
+        resolveVideoSource: async () => ({ kind: 'h264-command', executable: 'capture' }),
+      },
+      mediaClient: { offer, stop: vi.fn(async () => {}), dispose: vi.fn() } as unknown as NativeMediaClient,
+      now: () => now,
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    const start = async () => (await service.handleRequest('viewer', {
+      op: 'start', displayId: '3', control: false,
+    }) as { lease: string }).lease;
+    let lease = await start();
+    const frame = () => service.handleRequest('viewer', { op: 'frame', lease });
+    const connect = () => service.handleRequest('viewer', { op: 'offer', lease, sdp: 'v=0\r\n' });
+    try {
+      const early = frame();
+      await reading.promise;
+      const answer = connect();
+      await vi.waitFor(() => expect(offer).toHaveBeenCalledOnce());
+      expect(pending?.aborted).toBe(true);
+      preview.resolve();
+      await expect(early).resolves.toEqual({ jpeg: null });
+      now += 350;
+      await expect(frame()).resolves.toEqual({ jpeg: null });
+      now += 3000;
+      await expect(frame()).resolves.toEqual({ jpeg: 'preview' });
+      now += 350;
+      readFrame.mockImplementationOnce(async (_display, _cursor, signal) => {
+        pending = signal;
+        lateReading.resolve();
+        await latePreview.promise;
+        return 'stale preview';
+      });
+      const late = frame();
+      await lateReading.promise;
+      expect(pending?.aborted).toBe(false);
+      opening.resolve('v=0\r\n');
+      await answer;
+      latePreview.resolve();
+      await expect(late).resolves.toEqual({ jpeg: null });
+      expect(pending?.aborted).toBe(true);
+      now += 350;
+      await expect(frame()).resolves.toEqual({ jpeg: null });
+      expect(readFrame).toHaveBeenCalledTimes(3);
+      now += 3000;
+      await expect(frame()).resolves.toEqual({ jpeg: 'preview' });
+      offer.mockRejectedValueOnce(new Error('capture unavailable'));
+      await expect(connect()).rejects.toThrow('capture unavailable');
+      now += 350;
+      await expect(frame()).resolves.toEqual({ jpeg: 'preview' });
+      await connect();
+      await service.handleRequest('viewer', { op: 'stop', lease });
+      lease = await start();
+      now += 350;
+      await expect(frame()).resolves.toEqual({ jpeg: 'preview' });
+    } finally {
+      opening.resolve('v=0\r\n');
+      preview.resolve();
+      latePreview.resolve();
+      date.mockRestore();
+      service.dispose();
+    }
+  });
+
   it('enforces authenticationSession gate, handles op=credential auto-unlock, passes 750ms post-unlock settle, and blocks self-upgrade during auth', async () => {
     let clock = 10_000;
     const authSessions = new Map<string, string>();

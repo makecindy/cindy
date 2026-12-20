@@ -33,6 +33,7 @@ use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
 use webrtc::rtp::extension::{playout_delay_extension::PlayoutDelayExtension, HeaderExtension};
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpHeaderExtensionCapability;
 use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTPCodecType};
@@ -40,7 +41,9 @@ use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirecti
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
 
+use crate::capture_clock::CaptureClock;
 use crate::encoder::{H264Encoder, H264StreamFramer, SyntheticFrameGenerator};
+use crate::input_order::CaptureActivity;
 use crate::protocol::{
     is_link_local_host_candidate, is_valid_channel_request_id, HostEvent, IceCandidateWire,
     IceReplyPayload, IceServerConfig, VideoSettings, VideoSourceConfig, CURSOR_PUSH_INTERVAL_MS,
@@ -64,6 +67,18 @@ async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: 
 }
 
 #[cfg(any(target_os = "windows", test))]
+async fn until_windows_capture_stops<T>(
+    stop: &tokio::sync::Notify,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stop.notified() => None,
+        result = work => Some(result),
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_frame_interval(fps: u32, background: bool) -> Duration {
     let rate = fps.clamp(5, if background { 15 } else { 60 });
     Duration::from_secs_f64(1.0 / f64::from(rate))
@@ -77,6 +92,24 @@ fn windows_frame_wait(
 ) -> Duration {
     *deadline = (*deadline + interval).max(now);
     deadline.saturating_duration_since(now)
+}
+
+#[cfg(any(target_os = "windows", test))]
+async fn wait_for_windows_interaction(
+    order: &Mutex<crate::input_order::InputOrder>,
+    started: &tokio::sync::Notify,
+    deadline: std::time::Instant,
+) -> bool {
+    tokio::time::timeout_at(deadline.into(), async {
+        loop {
+            started.notified().await;
+            if order.lock().await.interacting(std::time::Instant::now()) {
+                return;
+            }
+        }
+    })
+    .await
+    .is_ok()
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -106,8 +139,8 @@ struct WindowsFrameDelivery {
 
 #[cfg(any(target_os = "windows", test))]
 impl WindowsFrameDelivery {
-    fn skip_id(&self, force_keyframe: bool) -> Option<u64> {
-        if force_keyframe {
+    fn skip_id(&self, require_frame: bool) -> Option<u64> {
+        if require_frame {
             None
         } else {
             self.last_sent
@@ -170,6 +203,7 @@ fn zero_playout_delay() -> HeaderExtension {
 
 async fn write_captured_frame(
     track: &TrackLocalStaticSample,
+    clock: &mut CaptureClock,
     encoded: Option<Vec<u8>>,
     duration: Duration,
 ) -> FrameOutcome {
@@ -178,6 +212,15 @@ async fn write_captured_frame(
     };
     if nal.is_empty() {
         return FrameOutcome::Skipped;
+    }
+    if let Some(gap) = clock.advance(std::time::Instant::now(), duration) {
+        let advance = Sample {
+            duration: gap,
+            ..Default::default()
+        };
+        if track.write_sample(&advance).await.is_err() {
+            return FrameOutcome::WriteFailed;
+        }
     }
     let sample = Sample {
         data: Bytes::from(nal),
@@ -215,6 +258,7 @@ impl VideoWrites {
 struct ActiveSession {
     stream_id: Uuid,
     writes: Arc<VideoWrites>,
+    transport: crate::video_feedback::VideoFeedback,
     lease: String,
     attempt_id: Option<String>,
     pc: Arc<RTCPeerConnection>,
@@ -233,12 +277,16 @@ struct ActiveSession {
     pending_channel_requests: Arc<AtomicUsize>,
     disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(target_os = "windows")]
+    stop_capture: Arc<tokio::sync::Notify>,
     stopped: Arc<AtomicBool>,
 }
 
 impl ActiveSession {
     async fn shutdown(self) {
         self.stopped.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        self.stop_capture.notify_one();
         let _ = self.h264_stdin.lock().await.take();
         if let Some(dt) = self.disconnect_task.lock().await.take() {
             dt.abort();
@@ -438,6 +486,7 @@ impl MediaHost {
                 && !session.background.load(Ordering::Relaxed),
             "directUhdFrames": session.writes.direct_uhd.load(Ordering::Relaxed),
             "otherFrames": session.writes.other.load(Ordering::Relaxed),
+            "twcc": session.transport.stats(),
         })
     }
 
@@ -492,10 +541,19 @@ impl MediaHost {
             register_video_playout(&mut media_engine)?;
         }
         let mut registry = Registry::new();
+        let transport = crate::video_feedback::VideoFeedback::default();
+        if pointer_channel {
+            registry.add(Box::new(transport.clone()));
+        }
         registry = register_default_interceptors(registry, &mut media_engine)
             .context("register default interceptors")?;
 
-        let flight = crate::video_flight::VideoFlight::default();
+        let offered_fec = native_capture.then(|| crate::video_fec::Payloads::from_sdp(&offer)).flatten();
+        if offered_fec.is_some() {
+            crate::video_fec::Payloads::register(&mut media_engine)
+                .context("register video redundancy")?;
+        }
+        let flight = crate::video_flight::VideoFlight::new(transport.clone());
         if native_capture {
             registry.add(Box::new(flight.clone()));
         }
@@ -552,6 +610,8 @@ impl MediaHost {
             .context("add H.264 video track")?;
 
         let stopped = Arc::new(AtomicBool::new(false));
+        #[cfg(target_os = "windows")]
+        let stop_capture = Arc::new(tokio::sync::Notify::new());
         let viewer_hidden = Arc::new(AtomicBool::new(false));
         let bg_flag = Arc::new(AtomicBool::new(background));
         let keyframe_needed = Arc::new(AtomicBool::new(true));
@@ -581,12 +641,17 @@ impl MediaHost {
             None
         };
         let target_bitrate = feedback.as_ref().map(|control| control.target());
+        if let Some(target) = &target_bitrate {
+            transport.enable_pacing(target.clone());
+        }
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
         let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
         {
+            let transport = transport.clone();
+            let confirmed = flight.clone();
             let feedback_bg = Arc::clone(&bg_flag);
             let feedback_hidden = Arc::clone(&viewer_hidden);
             let encoder_ref = Arc::clone(&encoder);
@@ -601,13 +666,17 @@ impl MediaHost {
                         Ok((packets, _)) => {
                             let mut needs_idr = false;
                             for pkt in packets {
+                                let now = std::time::Instant::now();
+                                let suspended = feedback_bg.load(Ordering::Relaxed)
+                                    || feedback_hidden.load(Ordering::Relaxed);
+                                if let Some(report) = pkt.as_any().downcast_ref::<TransportLayerCc>() {
+                                    let rate = transport.observe(report, now, &confirmed, suspended);
+                                    if let (Some(control), Some(bps)) = (&mut feedback, rate) {
+                                        control.on_queue_growth(bps, now);
+                                    }
+                                }
                                 if let Some(control) = &mut feedback {
-                                    control.observe(
-                                        pkt.as_ref(),
-                                        std::time::Instant::now(),
-                                        feedback_bg.load(Ordering::Relaxed)
-                                            || feedback_hidden.load(Ordering::Relaxed),
-                                    );
+                                    control.observe(pkt.as_ref(), now, suspended);
                                 }
                                 if pkt
                                     .as_any()
@@ -1039,6 +1108,11 @@ impl MediaHost {
                 .create_answer(None)
                 .await
                 .context("create WebRTC answer")?;
+            if let Some(types) = offered_fec {
+                if crate::video_fec::Payloads::from_sdp(&answer) == Some(types) {
+                    transport.enable_fec(types);
+                }
+            }
             let mut gather_complete = pc.gathering_complete_promise().await;
             pc.set_local_description(answer)
                 .await
@@ -1078,6 +1152,7 @@ impl MediaHost {
         let writes = Arc::new(VideoWrites::default());
         if let Some(source) = video_source {
             let written = Arc::clone(&writes);
+            let pacing = transport.clone();
             match source {
                 VideoSourceConfig::External => {}
                 VideoSourceConfig::Synthetic { width, height, fps } => {
@@ -1089,6 +1164,7 @@ impl MediaHost {
                     let effective_fps = fps.clamp(5, 60);
                     tasks.lock().await.push(tokio::spawn(async move {
                         let mut gen = SyntheticFrameGenerator::new(width, height);
+                        let mut clock = CaptureClock::default();
                         let mut interval = tokio::time::interval(Duration::from_millis(
                             (1000 / u64::from(effective_fps)).max(16),
                         ));
@@ -1115,7 +1191,7 @@ impl MediaHost {
                             .await
                             .ok()
                             .and_then(|r| r.ok());
-                            let _ = write_captured_frame(&track_ref, encoded, frame_dur).await;
+                            let _ = write_captured_frame(&track_ref, &mut clock, encoded, frame_dur).await;
                         }
                     }));
                 }
@@ -1127,95 +1203,130 @@ impl MediaHost {
                     let stdin_slot = Arc::clone(&h264_stdin);
                     let failure_tx = self.failure_tx.clone();
                     let background = Arc::clone(&bg_flag);
-                    let mut control = crate::mac_capture::CaptureControl::new(settings.clone(), target_bitrate);
                     tasks.lock().await.push(tokio::spawn(async move {
-                        let Ok(mut child) = Command::new(&executable)
-                            .args(&args)
-                            .stdin(std::process::Stdio::piped())
-                            .stdout(std::process::Stdio::piped())
-                            .stderr(std::process::Stdio::null())
-                            .kill_on_drop(true)
-                            .spawn()
-                        else {
-                            fail_session(&failure_tx, &stopped_ref, "capture-helper-spawn-failed");
-                            return;
-                        };
-                        if let Some(child_stdin) = child.stdin.take() {
-                            *stdin_slot.lock().await = Some(child_stdin);
-                        }
-                        let Some(mut stdout) = child.stdout.take() else {
-                            let _ = child.kill().await;
-                            fail_session(&failure_tx, &stopped_ref, "capture-helper-no-stdout");
-                            return;
-                        };
-                        if hidden_ref.load(Ordering::SeqCst) {
-                            send_h264_child_cmd(&stdin_slot, b"p").await;
-                        }
-                        let mut framer = H264StreamFramer::new();
-                        let mut clock = crate::mac_capture::CaptureClock::default();
-                        let mut buf = vec![0u8; 64 * 1024];
-                        let mut tick = tokio::time::interval(Duration::from_millis(16));
-                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                        while !stopped_ref.load(Ordering::SeqCst) {
-                            let read = tokio::select! {
-                                _ = tick.tick() => {
-                                    if !hidden_ref.load(Ordering::Relaxed) {
-                                        let now = std::time::Instant::now();
-                                        let interacting = input_order.lock().await.interacting(now);
-                                        if let Some(cmd) = control.update(
-                                            background.load(Ordering::Relaxed),
-                                            interacting,
-                                            flight.draining(now),
-                                        ) {
-                                            send_h264_child_cmd(&stdin_slot, cmd.as_bytes()).await;
-                                        }
-                                    }
-                                    continue;
-                                }
-                                read = stdout.read(&mut buf) => read,
+                        let mut clock = CaptureClock::default();
+                        let mut args = args;
+                        for retry in [false, true] {
+                            if stopped_ref.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            if retry {
+                                crate::mac_capture::clear_unlock_delay(&mut args);
+                            }
+                            let Ok(mut child) = Command::new(&executable)
+                                .args(&args)
+                                .stdin(std::process::Stdio::piped())
+                                .stdout(std::process::Stdio::piped())
+                                .stderr(std::process::Stdio::null())
+                                .kill_on_drop(true)
+                                .spawn()
+                            else {
+                                fail_session(&failure_tx, &stopped_ref, "capture-helper-spawn-failed");
+                                return;
                             };
-                            match read {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    let Ok(packets) = framer.push(&buf[..n]) else {
-                                        break;
-                                    };
-                                    for pkt in packets {
-                                        if pkt.is_cursor {
-                                            if let Ok(val) =
-                                                serde_json::from_slice::<Value>(&pkt.payload)
-                                            {
-                                                *cursor_ref.lock().await = Some(val);
+                            if let Some(child_stdin) = child.stdin.take() {
+                                *stdin_slot.lock().await = Some(child_stdin);
+                            }
+                            let Some(mut stdout) = child.stdout.take() else {
+                                let _ = child.kill().await;
+                                fail_session(&failure_tx, &stopped_ref, "capture-helper-no-stdout");
+                                return;
+                            };
+                            if hidden_ref.load(Ordering::SeqCst) {
+                                send_h264_child_cmd(&stdin_slot, b"p").await;
+                            }
+                            let mut control = crate::mac_capture::CaptureControl::new(
+                                settings.clone(), target_bitrate.clone(),
+                            );
+                            let mut startup = crate::mac_capture::FirstFrameTimeout::new(
+                                &args, retry, std::time::Instant::now(),
+                            );
+                            let mut timed_out = false;
+                            let mut framer = H264StreamFramer::new();
+                            let mut buf = vec![0u8; 64 * 1024];
+                            let interaction_started = input_order.lock().await.interaction_started.clone();
+                            let mut tick = tokio::time::interval(Duration::from_millis(16));
+                            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            while !stopped_ref.load(Ordering::SeqCst) {
+                                let read = tokio::select! {
+                                    _ = async {
+                                        tokio::select! {
+                                            _ = tick.tick() => {},
+                                            _ = interaction_started.notified() => {},
+                                        }
+                                    } => {
+                                        let now = std::time::Instant::now();
+                                        let hidden = hidden_ref.load(Ordering::Relaxed);
+                                        if startup.timed_out(now, hidden) {
+                                            timed_out = true;
+                                            break;
+                                        }
+                                        let bg = background.load(Ordering::Relaxed);
+                                        let CaptureActivity { interacting, draining, refresh } =
+                                            input_order.lock().await.capture_activity(
+                                                now, &flight, hidden || bg,
+                                            );
+                                        if !hidden {
+                                            let boost = interacting && pacing.permits_boost(now);
+                                            if let Some(cmd) = control.update(bg, boost, draining) {
+                                                send_h264_child_cmd(&stdin_slot, cmd.as_bytes()).await;
                                             }
-                                            continue;
+                                            if refresh {
+                                                send_h264_child_cmd(&stdin_slot, b"f").await;
+                                            }
                                         }
-                                        if hidden_ref.load(Ordering::SeqCst) {
-                                            continue;
-                                        }
-                                        let duration = Duration::from_millis(u64::from(pkt.duration_ms));
-                                        if let Some(gap) = clock.advance(std::time::Instant::now(), duration) {
-                                            let advance = Sample { duration: gap, ..Default::default() };
-                                            if track_ref.write_sample(&advance).await.is_err() {
-                                                send_h264_child_cmd(&stdin_slot, b"k").await;
+                                        continue;
+                                    }
+                                    read = stdout.read(&mut buf) => read,
+                                };
+                                match read {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        let Ok(packets) = framer.push(&buf[..n]) else {
+                                            break;
+                                        };
+                                        for pkt in packets {
+                                            if pkt.is_cursor {
+                                                if let Ok(val) =
+                                                    serde_json::from_slice::<Value>(&pkt.payload)
+                                                {
+                                                    *cursor_ref.lock().await = Some(val);
+                                                }
                                                 continue;
                                             }
-                                        }
-                                        let outcome = write_captured_frame(
-                                            &track_ref,
-                                            Some(pkt.payload),
-                                            duration,
-                                        )
-                                        .await;
-                                        written.record(&outcome, pkt.hardware_uhd);
-                                        if matches!(outcome, FrameOutcome::WriteFailed) {
-                                            send_h264_child_cmd(&stdin_slot, b"k").await;
+                                            if hidden_ref.load(Ordering::SeqCst) {
+                                                continue;
+                                            }
+                                            startup.received();
+                                            if !background.load(Ordering::Relaxed) {
+                                                let limit = pacing.limit(std::time::Instant::now());
+                                                if let Some(cmd) = control.hold_for_send(pkt.payload.len(), limit) {
+                                                    send_h264_child_cmd(&stdin_slot, cmd.as_bytes()).await;
+                                                }
+                                            }
+                                            let duration = Duration::from_millis(u64::from(pkt.duration_ms));
+                                            let outcome = write_captured_frame(
+                                                &track_ref,
+                                                &mut clock,
+                                                Some(pkt.payload),
+                                                duration,
+                                            )
+                                            .await;
+                                            written.record(&outcome, pkt.hardware_uhd);
+                                            if matches!(outcome, FrameOutcome::WriteFailed) {
+                                                send_h264_child_cmd(&stdin_slot, b"k").await;
+                                            }
                                         }
                                     }
                                 }
                             }
+                            let _ = stdin_slot.lock().await.take();
+                            let killed = child.kill().await.is_ok();
+                            if !timed_out || !killed || retry {
+                                break;
+                            }
+                            *cursor_ref.lock().await = None;
                         }
-                        let _ = stdin_slot.lock().await.take();
-                        let _ = child.kill().await;
                         fail_session(&failure_tx, &stopped_ref, "capture-helper-exited");
                     }));
                 }
@@ -1242,6 +1353,7 @@ impl MediaHost {
                         let effective_cursor_overlay = source_cursor_overlay || cursor_overlay;
                         let target_fps = fps.clamp(5, 60);
                         let capture_settings = settings.clone();
+                        let stop_capture = Arc::clone(&stop_capture);
                         tasks
                             .lock()
                             .await
@@ -1249,6 +1361,7 @@ impl MediaHost {
                                 let runtime = tokio::runtime::Handle::current();
                                 let mut hardware =
                                     crate::windows_encoder::HardwareEncoder::default();
+                                let mut last_software_source = None;
                                 let mut capturer =
                                     match crate::windows_capture::WindowsScreenCapturer::new(
                                         x,
@@ -1271,36 +1384,38 @@ impl MediaHost {
                                     };
                                 let mut deadline = std::time::Instant::now();
                                 let mut delivery = WindowsFrameDelivery::default();
+                                let mut clock = CaptureClock::default();
+                                let interaction_started = input_order.blocking_lock().interaction_started.clone();
                                 let mut consecutive_errors: u32 = 0;
                                 while !stopped_ref.load(Ordering::SeqCst) {
-                                    if hidden_ref.load(Ordering::SeqCst) {
+                                    let now = std::time::Instant::now();
+                                    let hidden = hidden_ref.load(Ordering::SeqCst);
+                                    let is_bg = bg_ref.load(Ordering::SeqCst);
+                                    let CaptureActivity { interacting, draining, refresh } =
+                                        input_order.blocking_lock().capture_activity(
+                                            now, &flight, hidden || is_bg,
+                                        );
+                                    if hidden {
                                         std::thread::sleep(Duration::from_millis(100));
                                         deadline = std::time::Instant::now();
                                         continue;
                                     }
-                                    let is_bg = bg_ref.load(Ordering::SeqCst);
-                                    if !is_bg && flight.draining(std::time::Instant::now()) {
+                                    if !is_bg && draining {
                                         std::thread::sleep(Duration::from_millis(5));
                                         deadline = std::time::Instant::now();
                                         continue;
                                     }
                                     let auto = capture_settings.quality == "auto";
-                                    let interacting = auto
-                                        && !is_bg
-                                        && target_fps == 30
-                                        && input_order
-                                            .blocking_lock()
-                                            .interacting(std::time::Instant::now());
                                     let (rate, encoder_rate) = windows_capture_rates(
                                         target_fps,
                                         auto,
                                         is_bg,
                                         hardware.available(),
-                                        interacting,
+                                        interacting && pacing.permits_boost(now),
                                     );
                                     let frame_dur = windows_frame_interval(rate, is_bg);
                                     let force_kf = kf_ref.swap(false, Ordering::SeqCst);
-                                    let skip_id = delivery.skip_id(force_kf);
+                                    let skip_id = delivery.skip_id(force_kf || refresh);
                                     use crate::windows_capture::VideoImage;
                                     use crate::windows_encoder::Input;
                                     let bitrate = target_bitrate.as_ref()
@@ -1330,34 +1445,46 @@ impl MediaHost {
                                                 let direct_uhd = uhd_surface && matches!(&image, VideoImage::Encoded(_));
                                                 let encoded = match image {
                                                     VideoImage::Encoded(bytes) => Some(bytes),
-                                                    VideoImage::Pixels(image) => hardware
-                                                        .encode(
-                                                            Input::Pixels(&image),
-                                                            bitrate,
-                                                            encoder_rate,
-                                                            force_kf,
-                                                        )
-                                                        .or_else(|| {
+                                                    VideoImage::Pixels(image, source) => source.encode(
+                                                        || {
+                                                            if let Some(bytes) = hardware.encode(
+                                                                Input::Pixels(&image),
+                                                                bitrate,
+                                                                encoder_rate,
+                                                                force_kf,
+                                                            ) {
+                                                                return Some(bytes);
+                                                            }
                                                             if capturer.reduce_unsupported_4k() {
                                                                 hardware = crate::windows_encoder::HardwareEncoder::default();
                                                                 kf_ref.store(true, Ordering::SeqCst);
                                                                 return Some(Vec::new());
                                                             }
+                                                            None
+                                                        },
+                                                        || {
                                                             let mut enc = enc_ref.blocking_lock();
                                                             enc.reconfigure(bitrate.min(capture_settings.target_bitrate_bps(is_bg)), encoder_rate);
-                                                            if force_kf {
+                                                            if source.starts_software_stream(&mut last_software_source) || force_kf {
                                                                 enc.request_keyframe();
                                                             }
                                                             enc.encode_yuv(&image).ok()
-                                                        }),
+                                                        },
+                                                    ),
                                                 };
                                                 if stopped_ref.load(Ordering::SeqCst) {
                                                     break;
                                                 }
-                                                let outcome =
-                                                    runtime.block_on(write_captured_frame(
-                                                        &track_ref, encoded, frame_dur,
-                                                    ));
+                                                let Some(outcome) = runtime.block_on(
+                                                    until_windows_capture_stops(
+                                                        &stop_capture,
+                                                        write_captured_frame(
+                                                            &track_ref, &mut clock, encoded, frame_dur,
+                                                        ),
+                                                    ),
+                                                ) else {
+                                                    break;
+                                                };
                                                 written.record(&outcome, direct_uhd);
                                                 if let Some(reason) =
                                                     delivery.record(id, outcome, force_kf, &kf_ref)
@@ -1388,7 +1515,16 @@ impl MediaHost {
                                         frame_dur,
                                         std::time::Instant::now(),
                                     );
-                                    if !remaining.is_zero() {
+                                    if remaining.is_zero() {
+                                        continue;
+                                    }
+                                    if rate < encoder_rate {
+                                        if runtime.block_on(wait_for_windows_interaction(
+                                            &input_order, &interaction_started, deadline,
+                                        )) {
+                                            deadline = std::time::Instant::now();
+                                        }
+                                    } else {
                                         std::thread::sleep(remaining);
                                     }
                                 }
@@ -1406,6 +1542,7 @@ impl MediaHost {
         self.active = Some(ActiveSession {
             stream_id: Uuid::new_v4(),
             writes,
+            transport,
             lease,
             attempt_id,
             pc,
@@ -1424,6 +1561,8 @@ impl MediaHost {
             pending_channel_requests,
             disconnect_task,
             tasks,
+            #[cfg(target_os = "windows")]
+            stop_capture,
             stopped,
         });
 
@@ -1771,6 +1910,50 @@ mod tests {
         assert_eq!(writes.other.load(Ordering::Relaxed), 1);
     }
 
+    #[tokio::test]
+    async fn windows_stop_preempts_an_inflight_paced_frame_and_a_ready_write() {
+        let stop = tokio::sync::Notify::new();
+        assert_eq!(until_windows_capture_stops(&stop, async { 7 }).await, Some(7));
+        let paced = async {
+            stop.notify_one();
+            std::future::pending::<()>().await
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            until_windows_capture_stops(&stop, paced),
+        ).await.unwrap();
+        assert_eq!(result, None);
+        stop.notify_one();
+        assert_eq!(until_windows_capture_stops(&stop, async { 8 }).await, None);
+    }
+
+    #[tokio::test]
+    async fn windows_idle_capture_wakes_for_a_fresh_burst_even_if_input_beat_the_wait() {
+        use std::time::Instant;
+        let order = Mutex::new(crate::input_order::InputOrder::default());
+        let started = order.lock().await.interaction_started.clone();
+        let now = Instant::now();
+        order.lock().await.reliable(1, &[json!({"kind": "button"})], now);
+        assert!(wait_for_windows_interaction(&order, &started, now + Duration::from_secs(1)).await);
+        order.lock().await.reliable(2, &[json!({"kind": "move"})], now);
+        assert!(!wait_for_windows_interaction(&order, &started, now).await);
+    }
+
+    #[tokio::test]
+    async fn windows_expired_or_unrelated_input_does_not_interrupt_the_capture_deadline() {
+        use std::time::Instant;
+        let order = Mutex::new(crate::input_order::InputOrder::default());
+        let started = order.lock().await.interaction_started.clone();
+        let now = Instant::now();
+        order.lock().await.reliable(
+            1,
+            &[json!({"kind": "move"})],
+            now - Duration::from_secs(3),
+        );
+        order.lock().await.reliable(2, &[json!({"kind": "key"})], now);
+        assert!(!wait_for_windows_interaction(&order, &started, now).await);
+    }
+
     #[test]
     fn windows_capture_charges_work_against_each_frame_without_accumulating_debt() {
         let period = windows_frame_interval(30, false);
@@ -1861,13 +2044,16 @@ mod tests {
         let mut delivery = WindowsFrameDelivery::default();
         let keyframe = AtomicBool::new(false);
         assert_eq!(delivery.record(1, FrameOutcome::Sent, true, &keyframe), None);
+        let mut clock = CaptureClock::default();
         for _ in 0..60 {
             assert_ne!(delivery.skip_id(false), Some(2));
-            let outcome = write_captured_frame(&track, Some(Vec::new()), Duration::ZERO).await;
+            let outcome =
+                write_captured_frame(&track, &mut clock, Some(Vec::new()), Duration::ZERO).await;
             assert_eq!(delivery.record(2, outcome, false, &keyframe), None);
             assert!(!keyframe.load(Ordering::SeqCst));
             assert_eq!(delivery.skip_id(false), Some(1));
         }
+        assert_eq!(clock.advance(std::time::Instant::now(), Duration::ZERO), None);
     }
 
     #[test]
@@ -2038,6 +2224,13 @@ mod tests {
                 (uri == zero_playout_delay().uri()).then(|| id.parse::<u8>().unwrap())
             })
             .expect("viewer and host agree on the playout extension");
+        let transport_id = answer_sdp
+            .lines()
+            .find_map(|line| {
+                let (id, uri) = line.strip_prefix("a=extmap:")?.split_once(' ')?;
+                (uri == webrtc::sdp::extmap::TRANSPORT_CC_URI).then(|| id.parse::<u8>().unwrap())
+            })
+            .expect("transport feedback extension negotiated");
         let audio_section = answer_sdp
             .split("m=audio")
             .nth(1)
@@ -2073,6 +2266,7 @@ mod tests {
             .expect("open signal");
 
         let mut received_packets = 0usize;
+        let mut previous_transport: Option<u16> = None;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while received_packets < 3 && tokio::time::Instant::now() < deadline {
             if let Ok(Some((len, header))) =
@@ -2082,6 +2276,12 @@ mod tests {
                     header.get_extension(delay_id).as_deref(),
                     Some([0u8; 3].as_slice())
                 );
+                let extension = header.get_extension(transport_id).unwrap();
+                let number = u16::from_be_bytes(extension.as_ref().try_into().unwrap());
+                if let Some(previous) = previous_transport {
+                    assert_eq!(number, previous.wrapping_add(1));
+                }
+                previous_transport = Some(number);
                 assert!(len > 0);
                 received_packets += 1;
             }

@@ -14,12 +14,14 @@ let contextOptions: unknown[];
 let pushFrame: (frame: Frame) => void;
 let cancel: ReturnType<typeof vi.fn>;
 let copyStop: ReturnType<typeof vi.fn>;
+let processorBufferSize: number | undefined;
 
 function frame(width = 2560, height = 1440): Frame {
   return { displayWidth: width, displayHeight: height, close: vi.fn() };
 }
 
 function installProcessor() {
+  processorBufferSize = undefined;
   const pending: Frame[] = [];
   let waiting: ((result: { value?: Frame; done: boolean }) => void) | null = null;
   cancel = vi.fn(async () => {
@@ -36,6 +38,9 @@ function installProcessor() {
   vi.stubGlobal(
     'MediaStreamTrackProcessor',
     class {
+      constructor(options: { maxBufferSize?: number }) {
+        processorBufferSize = options.maxBufferSize;
+      }
       readable = {
         getReader: () => ({
           read: () =>
@@ -248,6 +253,7 @@ it('paints each decoded frame straight onto a desynchronized canvas laid over th
   await connect(video);
   const canvas = document.getElementById('video-fast') as HTMLCanvasElement;
   expect(canvas.previousElementSibling).toBe(video);
+  expect(processorBufferSize).toBe(1);
   expect(contextOptions).toContainEqual({ desynchronized: true, alpha: false });
   expect(canvas.style.display).toBe('none');
   expect(video.style.visibility).not.toBe('hidden');
