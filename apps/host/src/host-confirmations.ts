@@ -68,7 +68,7 @@ export function createHostConfirmations(options: {
     send(event: Event): boolean;
   }>();
   const documents = createRequestDocumentRegistry();
-  const targets = new Map<DocumentRegistration, { id: number; cancel(): void }>();
+  const targets = new Map<DocumentRegistration, { id: number; parentId: number; bound(): boolean; cancel(): void }>();
   const requests = new Map<string, Set<AbortController>>();
   let sequence = 0;
   let closed = false;
@@ -176,7 +176,7 @@ export function createHostConfirmations(options: {
     }
   }
 
-  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
+  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal, parentId: number) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
     if (send.bindWindow && send.bindCaptureTrafficWindow) return null;
     const isCaptureTraffic = Boolean(send.bindCaptureTrafficWindow);
@@ -195,7 +195,7 @@ export function createHostConfirmations(options: {
       installs.cancelRequester(id);
     };
     connections.set(id, { caller, document: registration, isCaptureTraffic, send });
-    targets.set(registration, { id, cancel });
+    targets.set(registration, { id, parentId, bound: () => Boolean(send.bindWindow) && state === 'bound', cancel });
     parent.addEventListener('abort', cancel, { once: true });
     return {
       bindAuthenticatedRequest(context: HostIpcHandlerContext) {
@@ -369,9 +369,25 @@ export function createHostConfirmations(options: {
       return Object.assign(disconnect, {
         registerDocument(document: string, owner: HostIpcOwnerStamp, sendToDocument: (event: Event) => boolean) {
           if (!connections.has(id)) return null;
-          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal);
+          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal, id);
         },
       });
+    },
+    captureWindowSet(expected: ReadonlySet<DocumentRegistration>) {
+      const generation = sequence;
+      const check = () => {
+        const streams = new Set<number>();
+        if (!current() || generation !== sequence || targets.size !== expected.size) throw Error('WINDOW_SET_CHANGED');
+        for (const registration of expected) {
+          const target = targets.get(registration);
+          if (!target?.bound() || registration.signal.aborted || !connections.has(target.parentId) ||
+              connections.get(target.id)?.document !== registration) throw Error('WINDOW_SET_CHANGED');
+          streams.add(target.parentId);
+        }
+        if (connections.size !== targets.size + streams.size) throw Error('WINDOW_SET_CHANGED');
+      };
+      check();
+      return check;
     },
     retireDocuments() { for (const target of targets.values()) target.cancel(); },
     confirm: (payload: Confirm) => requestConfirm(payload.ghostId, payload),

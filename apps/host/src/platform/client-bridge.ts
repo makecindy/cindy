@@ -15,7 +15,7 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -45,12 +45,66 @@ export function createPlatformClientBridge(options: {
     }
   }
 
+  let sequence = 0;
+  type MediaHold = { socket: WebSocket; retry?: () => Promise<void> };
+  let mediaHold: MediaHold | undefined;
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
     isRetired: options.isRetired ?? (async (identity: DesktopIdentity) => isRetiredDesktop(identity)),
   });
+  function status() {
+    const state = gate.status();
+    return mediaHold ? { ...state, inFlight: state.inFlight + 1 } : state;
+  }
   return {
     call: gate.call,
+    async captureMediaClient() {
+      const selected = current;
+      const channel = selected?.mediaChannel;
+      if (!selected || typeof channel !== 'string' || !/^[a-f0-9-]{36}$/.test(channel)) throw Error('MEDIA_CLIENT_REQUIRED');
+      const check = () => {
+        options.assertCurrent();
+        const status = gate.status();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
+          throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      check();
+      if (mediaHold) {
+        if (mediaHold.socket !== selected.socket || !mediaHold.retry) throw Error('PLATFORM_OPERATIONS_BUSY');
+        await mediaHold.retry();
+        check();
+        if (mediaHold) throw Error('PLATFORM_OPERATIONS_BUSY');
+      }
+      const ticket = ++sequence;
+      const active = () => {
+        check();
+        if (sequence !== ticket) throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      return {
+        channel, sequence: ticket, check: active,
+        reserveHold(release: () => Promise<void>) {
+          active();
+          if (mediaHold) throw Error('PLATFORM_OPERATIONS_BUSY');
+          const claim: MediaHold = { socket: selected.socket };
+          mediaHold = claim;
+          async function settle() {
+            if (mediaHold !== claim) throw Error('PLATFORM_CLIENT_CHANGED');
+            claim.retry = undefined;
+            try {
+              active();
+              await release();
+              active();
+              if (mediaHold !== claim) throw Error('PLATFORM_CLIENT_CHANGED');
+              mediaHold = undefined;
+            } catch (error) {
+              if (mediaHold === claim) claim.retry = settle;
+              throw error;
+            }
+          }
+          return settle;
+        },
+      };
+    },
     callReviewWindow(peer: string, request: Record<string, unknown>, signal: AbortSignal) {
       const status = gate.status();
       if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
@@ -243,7 +297,7 @@ export function createPlatformClientBridge(options: {
       };
     },
     cleanupSession: gate.cleanupSession,
-    status: gate.status,
+    status,
     async accept(socket: WebSocket) {
       options.assertCurrent();
       if (attaching) throw Error('PLATFORM_CLIENT_ATTACHING');
@@ -288,6 +342,7 @@ export function createPlatformClientBridge(options: {
         current = selected;
         const disconnected = options.onExecutorAttach?.(identity);
         socket.once('close', () => {
+          if (mediaHold?.socket === socket) mediaHold = undefined;
           disconnected?.();
           try { if (current === selected) gate.lost(selected); } catch { }
         });
@@ -296,8 +351,12 @@ export function createPlatformClientBridge(options: {
     },
     async control(action: string, identity: { id: string; pid: number }) {
       options.assertCurrent();
-      if (action === 'status') return { ...gate.status(), client: current && { id: current.id, pid: current.pid } };
-      if (action === 'prepare') return gate.prepare(identity);
+      if (action === 'status') return { ...status(), client: current && { id: current.id, pid: current.pid } };
+      if (action === 'prepare') {
+        if (mediaHold && current?.socket === mediaHold.socket && current.id === identity.id && current.pid === identity.pid)
+          throw Error('PLATFORM_OPERATIONS_BUSY');
+        return gate.prepare(identity);
+      }
       if (action === 'cancel') { await gate.cancel(identity); return { resumed: true }; }
       throw Error('PLATFORM_CONTROL_INVALID');
     },
