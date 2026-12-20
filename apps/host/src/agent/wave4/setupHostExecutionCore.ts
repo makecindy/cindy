@@ -45,7 +45,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
   const { offer, token, deviceId, name, keys, continues = false } = offered ?? {};
   if (typeof offer !== 'string' || typeof token !== 'string' || typeof deviceId !== 'string' || !deviceId ||
       typeof name !== 'string' || !Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
-      keys.some(key => !isSetupHostExecutionKey(key, version)) || typeof continues !== 'boolean' ||
+      keys.some(key => !isSetupHostExecutionKey(key)) || typeof continues !== 'boolean' ||
       (continues && version === 1) || (ports.source !== undefined && deviceId !== ports.source)) expired();
   const snapshot = parseSetupSnapshot(offered!.snapshot);
   ports.accept?.(continues);
@@ -78,9 +78,8 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
         };
       });
     const local = { planId: plan.planId };
-    const skills = (keys as string[]).filter(key => key.startsWith('skill:')).map(key => plan.skills.find(skill => skill.key === key));
-    if (skills.some(item => !item || item.state !== 'ready' || !item.localTransfer)) expired();
-    if ((keys as string[]).some(key => key.startsWith('settings:') && !plan.settings.some(item => item.key === key && item.state === 'ready'))) expired();
+    const selected = (keys as string[]).map(key => plan.skills.find(skill => skill.key === key));
+    if (selected.some(item => !item || item.state !== 'ready' || !item.localTransfer)) expired();
     answer = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
     await delivery;

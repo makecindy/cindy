@@ -13,9 +13,6 @@ import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { memoryPortableSettingsFor } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
-import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
-import { SETUP_HOST_SETTINGS_GROUPS } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
@@ -59,11 +56,6 @@ export interface SetupHostExecutionSources {
   changed(): void;
 }
 
-function setupHostSettingsGroups(root: string): SetupSettingsGroup[] {
-  return [{ id: 'memory', settings: memoryPortableSettingsFor(root) }]
-    .filter(group => SETUP_HOST_SETTINGS_GROUPS.has(group.id));
-}
-
 function unsupported(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Only a single local Skill can move to this service');
 }
@@ -104,7 +96,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         marketNames: async () => new Set(), localSkills: setupLocalSkillState(() => list()),
         mcpIds: async () => new Set(), providerIds: async () => new Set(), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: () => new Set(),
-        sshHostIds: async () => new Set(), settingsGroups: setupHostSettingsGroups(ports.root),
+        sshHostIds: async () => new Set(), settingsGroups: [],
         readState: () => store.readStrict(), writeState: unsupported,
         updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value), {
           assertWritable: () => { ports.admission(); writer(); check(); }, preserveDefaults: true, publishLocked,

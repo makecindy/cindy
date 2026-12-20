@@ -130,13 +130,5 @@ export function resetMemorySettings(): MemorySettings {
   return currentStore().reset();
 }
 
-export function memoryPortableSettingsFor(ownerRoot?: string) {
-  return portableOverrideSettings(() => {
-    const store = currentStore(ownerRoot);
-    store.invalidateIfChanged();
-    return store;
-  });
-}
-
-export const memoryPortableSettings = memoryPortableSettingsFor();
+export const memoryPortableSettings = portableOverrideSettings(() => currentStore());
 export function getMemorySettingsStore(ownerRoot?: string) { return currentStore(ownerRoot); }

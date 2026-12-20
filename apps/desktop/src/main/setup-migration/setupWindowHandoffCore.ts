@@ -6,13 +6,10 @@ import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWrit
 
 export const SETUP_HOST_EXECUTION_VERSION = 2;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
-export const SETUP_HOST_SETTINGS_GROUPS: ReadonlySet<string> = new Set(['memory']);
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
-export function isSetupHostExecutionKey(key: unknown, version: number = SETUP_HOST_EXECUTION_VERSION): key is string {
-  if (typeof key !== 'string') return false;
-  if (key.startsWith('skill:')) return true;
-  return version >= 2 && key.startsWith('settings:') && SETUP_HOST_SETTINGS_GROUPS.has(key.slice('settings:'.length));
+export function isSetupHostExecutionKey(key: unknown): key is string {
+  return typeof key === 'string' && key.startsWith('skill:');
 }
 
 export type SetupHostExecutionRequest = {
