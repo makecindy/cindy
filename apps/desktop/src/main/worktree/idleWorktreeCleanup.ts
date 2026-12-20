@@ -2,6 +2,7 @@ import { STORAGE_CHECKOUT_SAMPLE, STORAGE_OVERVIEW_PROBE_CANDIDATES, STORAGE_PRO
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -120,7 +121,8 @@ function readMacImportantCapacity(pathname: string): number | null {
       macImportantCapacityNative = null;
     } else {
       try {
-        const native = createRequire(__filename)(modulePath) as Partial<MacImportantCapacityNative>;
+        const moduleFile = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+        const native = createRequire(moduleFile)(modulePath) as Partial<MacImportantCapacityNative>;
         if (typeof native.volumeAvailableCapacityForImportantUsage !== 'function') {
           macImportantCapacityNative = null;
           log.warn('macOS disk-space native module fallback', {
