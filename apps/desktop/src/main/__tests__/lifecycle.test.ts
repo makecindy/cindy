@@ -901,6 +901,47 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('retries from main-frame load failures and shuts down after the recovery budget', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries from a recovery timeout and shuts down when the retry budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.exit).toHaveBeenCalledWith(1);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
   it('falls back to app shutdown after repeated main renderer kills', async () => {
     const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
     const { handler, app, restore } = await installAndGrabHandler(contents);
