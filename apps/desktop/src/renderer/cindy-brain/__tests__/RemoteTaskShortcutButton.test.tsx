@@ -150,6 +150,63 @@ describe('remote task shortcuts', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('stops probing a legacy peer on pushes and window shows until the link reopens', async () => {
+    const host = stub();
+    host.get.mockRejectedValue(new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] Card does not exist"));
+    render(<Header />);
+    await tick();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      for (let i = 0; i < 2; i++) {
+        host.push();
+        await tick(200);
+        visibility.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        visibility.mockReturnValue('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+        await tick(200);
+      }
+    } finally {
+      visibility.mockRestore();
+    }
+    expect(host.get).toHaveBeenCalledTimes(1);
+    host.get.mockResolvedValue(resource());
+    host.reopen();
+    await tick(200);
+    expect(host.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button')).toBeTruthy();
+    host.push();
+    await tick(200);
+    expect(host.get).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a late refusal from the previous link and retries task-specific failures', async () => {
+    const host = stub();
+    const old = Promise.withResolvers<unknown>();
+    host.get.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('[NOT_FOUND] Task unavailable'));
+    render(<Header />);
+    host.reopen();
+    old.reject(new Error('[NOT_FOUND] Card does not exist'));
+    await tick(200);
+    expect(host.get).toHaveBeenCalledTimes(2);
+    host.push();
+    await tick(200);
+    expect(screen.getByRole('button')).toBeTruthy();
+  });
+
+  it('absorbs in-flight changes on a missing capability and probes on demand after expiry', async () => {
+    const host = stub();
+    host.get.mockRejectedValueOnce(new Error('[NOT_FOUND] Task shortcuts unavailable'));
+    render(<Header />);
+    host.push();
+    await tick(5 * 60_000);
+    expect(host.get).toHaveBeenCalledTimes(1);
+    host.push();
+    await tick(200);
+    expect(host.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button')).toBeTruthy();
+  });
+
   it('never sends a pending click after a task switch and rejects a stale result after an account change', async () => {
     const host = stub();
     const page = Promise.withResolvers<unknown>();

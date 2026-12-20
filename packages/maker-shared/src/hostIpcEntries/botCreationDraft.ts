@@ -18,6 +18,18 @@ export const BOT_CREATION_DRAFT_IPC: readonly HostIpcEntry[] = [
   },
   {
     contractVersion: 1,
+    channel: 'local-db:bots:generate-avatar',
+    access: 'write',
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    documentScope: 'connection',
+    timeoutMs: 180_000,
+    params: [boundedText(200)],
+    result: { type: 'object', properties: { avatarImageBase64: text } },
+  },
+  {
+    contractVersion: 1,
     channel: 'local-db:bots:generate-draft',
     access: 'write',
     audience: ['local'],
