@@ -27925,6 +27925,8 @@
     "pluginLoginBusy": "正在登录，请等待本次登录结束。",
     "pluginLoginUnsupported": "插件不支持这种登录方式。",
     "pluginLoginInvalidSecret": "插件无法使用此密钥，请检查后重试。",
+    "pluginLoginFailed": "插件未能完成登录，请重试。",
+    "pluginLoginUnconfirmed": "插件报告登录成功，但未能确认账号状态。请重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",

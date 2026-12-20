@@ -28085,6 +28085,8 @@
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",
     "pluginLoginUnsupported": "Das Plugin unterstützt diese Anmeldemethode nicht.",
     "pluginLoginInvalidSecret": "Das Plugin kann diesen Schlüssel nicht verwenden. Prüfe ihn und versuche es erneut.",
+    "pluginLoginFailed": "Das Plugin konnte die Anmeldung nicht abschließen. Versuche es erneut.",
+    "pluginLoginUnconfirmed": "Das Plugin meldet eine erfolgreiche Anmeldung, aber der Kontostatus konnte nicht bestätigt werden. Versuche es erneut.",
     "existing": {
       "menu": "Weitere Anmeldeoptionen",
       "connect": "Vorhandene Anmeldung verbinden…",

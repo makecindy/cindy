@@ -156,7 +156,7 @@ import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLeg
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
-import { AccountServiceUnreachableError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, PluginAccountLoginError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
 import {
   normalizePlacementFile,
@@ -599,6 +599,25 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new Error('not_a_subscription'));
     await expect(invoke({ ...command, providerId: 'openai', loginKey: 'new' }))
       .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
+  });
+
+  it.each([
+    ['login', 'plugin_login_failed'],
+    ['confirmation', 'plugin_login_unconfirmed'],
+  ] as const)('limits the %s stage to local plugin sign-in commands', async (stage, detail) => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    const generic = '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account';
+    h.execute.mockRejectedValue(new Error(detail));
+    await expect(invoke(command)).rejects.toThrow(generic);
+    h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
+    for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
+      await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'login', providerId: command.providerId, reason: 'login_failed' });
+    await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
+    await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow(generic);
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
