@@ -51,6 +51,7 @@ export function WakeWordRuntime() {
     let token = 0;
     let starting = false;
     let startingDevice: string | undefined;
+    let pendingEngine: WebMicAudioEngine | null = null;
     let engineDevice: string | undefined;
     let settingsDevice = getVoiceInputSettings().microphoneDeviceId ?? undefined;
     const api = window.electronAPI?.wakeWord;
@@ -59,6 +60,9 @@ export function WakeWordRuntime() {
       token += 1;
       starting = false;
       startingDevice = undefined;
+      const pending = pendingEngine;
+      pendingEngine = null;
+      if (pending) void pending.stop().catch(() => undefined);
       const engine = engineRef.current;
       engineRef.current = null;
       engineDevice = undefined;
@@ -69,6 +73,9 @@ export function WakeWordRuntime() {
       const myToken = token;
       starting = true;
       startingDevice = deviceId;
+      const previousPending = pendingEngine;
+      pendingEngine = null;
+      if (previousPending) void previousPending.stop().catch(() => undefined);
       const engine = new WebMicAudioEngine({
         workletUrl: getVoiceInputWorkletUrl(),
         deviceId,
@@ -78,6 +85,7 @@ export function WakeWordRuntime() {
         audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         onInterrupted: () => {
           if (myToken !== token) return;
+          if (pendingEngine === engine) pendingEngine = null;
           if (engineRef.current === engine) {
             engineRef.current = null;
             engineDevice = undefined;
@@ -87,10 +95,11 @@ export function WakeWordRuntime() {
         },
         onStateChange: () => undefined,
       });
+      pendingEngine = engine;
       engine.onPcm16k((chunk) => api.sendAudio(chunk.pcm16k));
       try {
         await engine.start();
-        if (disposed || !desiredRef.current || myToken !== token) {
+        if (disposed || !desiredRef.current || myToken !== token || pendingEngine !== engine) {
           await engine.stop().catch(() => undefined);
           return;
         }
@@ -101,6 +110,7 @@ export function WakeWordRuntime() {
           api.reportCaptureError(error instanceof Error ? error.message : String(error));
         }
       } finally {
+        if (pendingEngine === engine) pendingEngine = null;
         if (myToken === token) {
           starting = false;
           startingDevice = undefined;

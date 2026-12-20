@@ -15,7 +15,9 @@ const wake = vi.hoisted(() => ({
   engines: [] as Array<{
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped: boolean;
+    resolveStart: (() => void) | null;
   }>,
+  deferStart: false,
   settingsChanged: null as
     ((snapshot: { settings: { microphoneDeviceId: string | null } }) => void) | null,
   microphoneDeviceId: null as string | null,
@@ -53,12 +55,21 @@ vi.mock('@/voice-input/WebMicAudioEngine', () => ({
   WebMicAudioEngine: class {
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped = false;
+    resolveStart: (() => void) | null = null;
     constructor(options: { deviceId?: string; onInterrupted?: () => void }) {
       this.options = options;
       wake.engines.push(this);
     }
     onPcm16k() {}
-    async start() {}
+    start() {
+      if (!wake.deferStart) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        this.resolveStart = () => {
+          this.resolveStart = null;
+          resolve();
+        };
+      });
+    }
     async stop() {
       this.stopped = true;
     }
@@ -94,6 +105,7 @@ beforeEach(() => {
   wake.settingsChanged = null;
   wake.microphoneDeviceId = null;
   wake.engines.length = 0;
+  wake.deferStart = false;
   wake.reportCaptureError.mockClear();
   wake.reportTiming.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
@@ -266,6 +278,65 @@ describe('WakeWordRuntime', () => {
     });
     expect(wake.engines).toHaveLength(1);
     expect(wake.engines[0].options.deviceId).toBe('mic-2');
+  });
+
+  it('stops an in-flight microphone start when capture is disabled', async () => {
+    wake.deferStart = true;
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(1);
+    expect(wake.engines[0].stopped).toBe(false);
+
+    await act(async () => {
+      wake.capture?.({ enabled: false });
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+
+    await act(async () => {
+      wake.engines[0].resolveStart?.();
+      await Promise.resolve();
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.reportCaptureError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(2);
+    await act(async () => {
+      wake.engines[1].resolveStart?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(2);
+  });
+
+  it('stops an in-flight microphone start when the selected microphone changes', async () => {
+    wake.deferStart = true;
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    await act(async () => {
+      wake.microphoneDeviceId = 'mic-2';
+      wake.settingsChanged?.({ settings: { microphoneDeviceId: 'mic-2' } });
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.engines).toHaveLength(2);
+    expect(wake.engines[1].options.deviceId).toBe('mic-2');
+
+    await act(async () => {
+      wake.engines[0].resolveStart?.();
+      await Promise.resolve();
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.engines[1].stopped).toBe(false);
   });
 
   it('cancels a timed-out wake attempt before it starts a call', async () => {

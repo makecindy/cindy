@@ -4,13 +4,21 @@ import { app, powerMonitor } from 'electron';
 import { asc } from 'drizzle-orm';
 
 import { createLogger } from '../../logger.js';
-import { tryGetDbClient } from '../../localDb/client/current.js';
+import { isDbClientNotReadyError, tryGetDbClient } from '../../localDb/client/current.js';
 import { botProfiles } from '../../localDb/schema.js';
+import { isHostClientMode } from '../../host-client-mode.js';
 import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../../deepLink.js';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
 import { hasVoiceConversationLease } from '../../voice-conversation/lease.js';
-import { getDefaultVoiceInputSettings, type VoiceInputSettings } from '../../../shared/voiceInputData.js';
-import { defaultWakeWordPhrase, normalizeWakeWordPhrase, WAKE_WORD_THRESHOLDS } from '../../../shared/wakeWord.js';
+import {
+  getDefaultVoiceInputSettings,
+  type VoiceInputSettings,
+} from '../../../shared/voiceInputData.js';
+import {
+  defaultWakeWordPhrase,
+  normalizeWakeWordPhrase,
+  WAKE_WORD_THRESHOLDS,
+} from '../../../shared/wakeWord.js';
 import {
   WAKE_WORD_CHANNELS,
   type WakeWordDetection,
@@ -22,13 +30,25 @@ import { buildWakeWordKeywords, loadWakeWordLexicon, type WakeWordLexicon } from
 import { resolveWakeWordModelSpec, wakeWordModelDir } from './model.js';
 
 const log = createLogger('voice-wake-word');
-const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+const SUPPORTED_PLATFORMS = new Set([
+  'darwin-arm64',
+  'darwin-x64',
+  'win32-x64',
+  'linux-x64',
+  'linux-arm64',
+]);
 const REFRESH_DEBOUNCE_MS = 250;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 
 type WakeWordTarget = {
-  bot: { id: string; name: string; kind: 'companion'; avatar?: string | null; avatarColor?: string | null };
+  bot: {
+    id: string;
+    name: string;
+    kind: 'companion';
+    avatar?: string | null;
+    avatarColor?: string | null;
+  };
   sessionId: string | null;
   phrase: string;
 };
@@ -52,15 +72,19 @@ const INITIAL_STATUS: WakeWordStatus = {
   error: null,
 };
 
-class WakeWordService {
+export class WakeWordService {
   private settings: VoiceInputSettings = getDefaultVoiceInputSettings();
-  private status: WakeWordStatus = { ...INITIAL_STATUS };
+  private status: WakeWordStatus = { ...INITIAL_STATUS, supported: this.isSupported() };
   private readonly targets = new Map<string, WakeWordTarget>();
   private readonly paused = new Set<string>();
   private readonly lastDetectionAt = new Map<string, number>();
   private readonly keywordsPath = path.join(app.getPath('userData'), 'wake-word', 'keywords.txt');
   private readonly engine = new WakeWordEngine(
-    (keyword) => { void this.handleDetection(keyword).catch((error) => log.warn('wake word trigger failed', { error: String(error) })); },
+    (keyword) => {
+      void this.handleDetection(keyword).catch((error) =>
+        log.warn('wake word trigger failed', { error: String(error) }),
+      );
+    },
     (message) => this.fail('engine', message),
   );
   private lexicon: WakeWordLexicon | null = null;
@@ -77,7 +101,7 @@ class WakeWordService {
   }
 
   getStatus(): WakeWordStatus {
-    return { ...this.status };
+    return { ...this.status, supported: this.isSupported() };
   }
 
   onListeningChanged(listener: (listening: boolean) => void): void {
@@ -119,7 +143,9 @@ class WakeWordService {
       readyToStartMs: timing.startAcceptedAt - timing.readyAt,
       detectedToStartMs: timing.startAcceptedAt - timing.detectedAt,
       startAccepted: timing.startAccepted,
-      ...(timing.connectedAt ? { detectedToConnectedMs: timing.connectedAt - timing.detectedAt } : {}),
+      ...(timing.connectedAt
+        ? { detectedToConnectedMs: timing.connectedAt - timing.detectedAt }
+        : {}),
     });
   }
 
@@ -141,14 +167,23 @@ class WakeWordService {
 
   private async refresh(): Promise<void> {
     const generation = ++this.generation;
+    const supported = this.isSupported();
+    if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
       this.engine.stop('disabled');
       this.targets.clear();
-      this.updateStatus({ enabled: false, listening: false, phraseCount: 0, unresolved: [], error: null, detail: undefined });
+      this.updateStatus({
+        enabled: false,
+        listening: false,
+        phraseCount: 0,
+        unresolved: [],
+        error: null,
+        detail: undefined,
+      });
       this.sendCapture(false);
       return;
     }
-    if (!this.status.supported) {
+    if (!supported) {
       this.fail('unsupported');
       return;
     }
@@ -159,6 +194,20 @@ class WakeWordService {
     }
     const sources = await this.readTargets();
     if (generation !== this.generation) return;
+    if (sources === null) {
+      this.engine.stop('db_not_ready');
+      this.targets.clear();
+      this.updateStatus({
+        enabled: false,
+        listening: false,
+        phraseCount: 0,
+        unresolved: [],
+        error: null,
+        detail: undefined,
+      });
+      this.sendCapture(false);
+      return;
+    }
     if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
       this.lexicon = loadWakeWordLexicon(spec);
       this.lexiconDir = wakeWordModelDir();
@@ -199,24 +248,37 @@ class WakeWordService {
     this.syncCapture();
   }
 
-  private async readTargets(): Promise<Array<{ target: WakeWordTarget }>> {
+  private isSupported(): boolean {
+    return SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`) && !isHostClientMode();
+  }
+
+  private async readTargets(): Promise<Array<{ target: WakeWordTarget }> | null> {
     const client = tryGetDbClient();
-    if (!client) return [];
-    const rows = await client.drizzle
-      .select({
-        id: botProfiles.id,
-        displayName: botProfiles.displayName,
-        avatar: botProfiles.avatar,
-        avatarColor: botProfiles.avatarColor,
-        status: botProfiles.status,
-        hiddenAt: botProfiles.hiddenAt,
-        canonicalSessionId: botProfiles.canonicalSessionId,
-      })
-      .from(botProfiles)
-      .orderBy(asc(botProfiles.createdAt));
+    if (!client) return null;
+    let rows: BotRow[];
+    try {
+      rows = (await client.drizzle
+        .select({
+          id: botProfiles.id,
+          displayName: botProfiles.displayName,
+          avatar: botProfiles.avatar,
+          avatarColor: botProfiles.avatarColor,
+          status: botProfiles.status,
+          hiddenAt: botProfiles.hiddenAt,
+          canonicalSessionId: botProfiles.canonicalSessionId,
+        })
+        .from(botProfiles)
+        .orderBy(asc(botProfiles.createdAt))) as BotRow[];
+    } catch (error) {
+      if (isDbClientNotReadyError(error)) return null;
+      throw error;
+    }
     const overrides = this.settings.wakeWordPhrases ?? {};
     return rows
-      .filter((row: BotRow) => (row.status === 'active' || row.status === 'paused') && row.hiddenAt === null)
+      .filter(
+        (row: BotRow) =>
+          (row.status === 'active' || row.status === 'paused') && row.hiddenAt === null,
+      )
       .map((row: BotRow): { target: WakeWordTarget } => ({
         target: {
           bot: {
@@ -227,7 +289,8 @@ class WakeWordService {
             avatarColor: row.avatarColor,
           },
           sessionId: row.canonicalSessionId,
-          phrase: normalizeWakeWordPhrase(overrides[row.id]) || defaultWakeWordPhrase(row.displayName),
+          phrase:
+            normalizeWakeWordPhrase(overrides[row.id]) || defaultWakeWordPhrase(row.displayName),
         },
       }))
       .filter(({ target }) => target.phrase.length > 0);
@@ -244,7 +307,10 @@ class WakeWordService {
     if (!sessionId) {
       const ensured = await ensureBotCanonicalSession(target.bot.id);
       if (!ensured.ok) {
-        log.warn('wake word target has no canonical session', { botId: target.bot.id, errorCode: ensured.errorCode });
+        log.warn('wake word target has no canonical session', {
+          botId: target.bot.id,
+          errorCode: ensured.errorCode,
+        });
         return;
       }
       sessionId = ensured.sessionId;
@@ -294,7 +360,12 @@ class WakeWordService {
 
   private fail(error: WakeWordStatus['error'], detail?: string): void {
     this.engine.stop(error ?? 'error');
-    this.updateStatus({ enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true, listening: false, error, detail });
+    this.updateStatus({
+      enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true,
+      listening: false,
+      error,
+      detail,
+    });
     this.sendCapture(false);
     log.warn('wake word unavailable', { error, detail });
   }
