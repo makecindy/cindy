@@ -131,7 +131,7 @@ afterEach(() => {
 });
 
 describe('production reader to v2 coverage seam', () => {
-  it.each(['darwin', 'win32', 'linux'] as const)('reads all 472 native leaves and projects the 453 v2 leaves on %s without placeholder fill', platform => {
+  it.each(['darwin', 'win32', 'linux'] as const)('reads all native leaves and projects the 453 v2 leaves on %s without placeholder fill', platform => {
     state.platform = platform;
     const { parts, inspection, report } = noWrites(() => read());
     assertCoverage(parts);
@@ -141,6 +141,7 @@ describe('production reader to v2 coverage seam', () => {
     expect(Object.keys(report.fields)).toEqual([...SETTINGS_SNAPSHOT_V2_FIELD_IDS]);
     expect(Object.keys(inspection.fields).filter(id => !Object.hasOwn(report.fields, id)).sort())
       .toEqual([
+        'deviceLink.keepAwakeOnBattery',
         'gitSafety.autoInitProjectGit',
         'gitSafety.mode',
         'im.imessage.agentKind',
