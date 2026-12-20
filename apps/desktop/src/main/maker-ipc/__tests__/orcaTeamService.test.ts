@@ -9,6 +9,7 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { PluginTaskError } from '../pluginTaskError.js';
 import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -138,6 +139,69 @@ describe('model Orca cleanup authority', () => {
     const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', 'workerArchiveFailure', ...Object.keys(bindings), transpiled);
     return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, workerArchiveFailure, ...Object.values(bindings));
   }
+
+  it('refuses Worker startup continuation when the account starts switching during the last authorization read', async () => {
+    const leadRow = { status: 'active', clearedAt: null, permissionMode: 'bypassPermissions', planModeEnabled: false };
+    const enteredFinalRead = Promise.withResolvers<void>();
+    const finishFinalRead = Promise.withResolvers<void>();
+    let reads = 0;
+    let switching = false;
+    let live = false;
+    const query = {
+      from: () => query,
+      where: () => query,
+      limit: async () => {
+        if (++reads === 3) {
+          enteredFinalRead.resolve();
+          await finishFinalRead.promise;
+        }
+        return [leadRow];
+      },
+    };
+    const snapshot = { client: { drizzle: { select: () => query } } };
+    const captureSource = source.slice(
+      source.indexOf('  const captureOrcaDeliveryAuthority = '), source.indexOf('  async function discardWorkerWorktree('),
+    );
+    const captureDeliveryAuthority = compile({
+      getCurrentDbClientSnapshot: () => snapshot,
+      isAppSessionBoundaryPending: () => switching,
+      sessions: { id: 'id' },
+      eq: vi.fn(),
+      PluginTaskError,
+      captureOrcaDeliveryBaselines,
+      evaluateOrcaDeliveryScope,
+      maker: { getSession: () => live ? {
+        stablePermissionModeState: { mode: leadRow.permissionMode },
+        stablePlanModeState: { enabled: leadRow.planModeEnabled },
+      } : null },
+    }, captureSource + '\nreturn captureOrcaDeliveryAuthority;') as NonNullable<OrcaTeamServiceDeps['captureDeliveryAuthority']>;
+    const deliver = vi.fn();
+    const { service, getWorker } = createDeps({
+      captureDeliveryAuthority,
+      dispatchWorkerMessage: async (params) => {
+        live = true;
+        await params.onAccepted?.();
+        deliver();
+        return {
+          ok: true, mode: 'dispatched', clientId: 'startup', targetTitle: null, targetLastUserSendAt: null,
+          dispatchOutcome: { kind: 'session-dispatch', source: 'test', dispatched: true },
+        };
+      },
+    });
+    const dispatch = service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1', message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      hostContinuation: () => true, dispatchMeta: { source: 'test', context: 'startup-worker' },
+    });
+    const reachedFinalRead = await Promise.race([enteredFinalRead.promise.then(() => true), dispatch.then(() => false)]);
+    switching = true;
+    finishFinalRead.resolve();
+    expect(await dispatch).toMatchObject({
+      dispatched: false, dispatchOutcome: { message: expect.stringContaining('Account is switching') },
+    });
+    expect(reachedFinalRead).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(getWorker().status).toBe('idle');
+  });
 
   const ordinaryRemotePorts = {
     endTeamWithOwnedWorkers: async (_team: string, end: (check?: () => void) => Promise<void>, check?: () => void) => end(check),

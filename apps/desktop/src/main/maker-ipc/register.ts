@@ -3452,13 +3452,13 @@ async function resumeStartupInterruptedSessionNow(
   const isCurrent = () => isOwnerCurrent() && (row.orcaRole === 'worker'
     ? coordinator.canResumeStartupInterruptedWorker(sessionId)
     : coordinator.canResumeStartupInterruptedTurn(sessionId));
-  const noteDispatchStarting = (workerClientId?: string) => {
+  const noteDispatchStarting = (...worker: [clientId?: string]) => {
     const startedAt = readHostAutoContinueInterruption(row.source, {
       ...row,
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
       hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
     });
-    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt, workerClientId);
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt, ...worker);
   };
   if (row.orcaRole === 'worker') {
     const continueWorker = startupOrcaWorkerContinuationHolder;
@@ -21236,6 +21236,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (isAppSessionBoundaryPending()) throw new PluginTaskError('HOST_NOT_READY', 'Account is switching');
       const row = await readSessionRow();
       if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+      if (isAppSessionBoundaryPending()) throw new PluginTaskError('HOST_NOT_READY', 'Account is switching');
       const verdict = evaluateOrcaDeliveryScope({
         ...baselines,
         allowColdStartupLead: startup === true && liveAtCapture === null,
