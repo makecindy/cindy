@@ -612,3 +612,27 @@ for (const reason of ['disabled', 'continuation', 'authority', 'exception'] as c
     assert.equal(binding()?.memberKey, 'local');
   });
 }
+
+test('a binding replaced under the group mutation lock stops publication and preserves the new member', async t => {
+  const { core, turn, binding, state } = await fixture(t);
+  const lock = ownerScopedUserDataPath('provider-group-mutation.lock');
+  const file = ownerScopedUserDataPath('provider-group-bindings.json');
+  let replaced = false;
+  const replacement = { providerId: 'anthropic', memberKey: MINI_KEY, at: 42 };
+  host.watch(() => {
+    if (!replaced && fs.existsSync(lock)) {
+      replaced = true;
+      const previous = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+      const sessions = { ...previous.sessions, [turn.sessionId]: replacement };
+      fs.writeFileSync(file + '.next', JSON.stringify({ ...previous, sessions }), { flag: 'wx' });
+      fs.renameSync(file + '.next', file);
+    }
+    return false;
+  });
+  let sent = 0;
+  await assert.rejects(core.execute(turn, async (_, send) => { send(); sent++; return accepted('stale'); }), /conflict/i);
+  assert.equal(replaced, true);
+  assert.equal(sent, 0);
+  assert.equal(state.releases, 1);
+  assert.deepEqual(binding(), replacement);
+});

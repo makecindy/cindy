@@ -1,3 +1,4 @@
+import { MEDIA_MIME } from '@cindy/im/media';
 import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
 import type { AttachmentUpload } from './attachmentUpload.js';
 import { withVideoCopy } from './attachmentVideoCopy.js';
@@ -140,21 +141,7 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
 export const SLACK_HOOK_PROMPT_NOTE = buildHookPromptNote('slack');
 
 const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.mp4': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.webm': 'video/webm',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.wav': 'audio/wav',
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
+  ...MEDIA_MIME,
   '.glb': 'model/gltf-binary',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
@@ -429,7 +416,7 @@ export async function collectOutboundAttachments(
             return false;
           }
           const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
-          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const send = (file: string) => upload(file, report, undefined, deps.signal);
           const large = info.size > limit;
           const copyName = path.parse(fileName).name + '.compressed.mp4';
           deps.signal?.throwIfAborted();

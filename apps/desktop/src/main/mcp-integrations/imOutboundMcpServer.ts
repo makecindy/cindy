@@ -1,3 +1,4 @@
+import { MEDIA_MIME, mediaDisplayName } from '@cindy/im/media';
 import { DISCORD_CREATE_MESSAGE_MAX_BYTES, MAX_DINGTALK_FILE_BYTES, WECOM_MAX_MEDIA_BYTES } from '@cindy/im/outboundLimits';
 import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { createHash, randomUUID } from 'node:crypto';
@@ -441,6 +442,7 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
     requesterIsOwner: boolean;
     assertCurrent?: () => void;
   } | null;
+  resolveFeishuPlacement?(context: LiziMcpSessionContext): FeishuOutboundPlacement | undefined;
   isSharedGuestTurnActive(sessionId: string): boolean;
   isActiveInputAccountScoped(sessionId: string): boolean;
   loadSessionRow(
@@ -514,8 +516,16 @@ export function createImOutboundCallerAuthorizer<TDb>(
       throw new ImOutboundError(decision.code, decision.message);
     }
     assertCurrent();
-    return { assertCurrent };
+    const feishuPlacement = deps.resolveFeishuPlacement?.(context);
+    return { assertCurrent, ...(feishuPlacement ? { feishuPlacement } : {}) };
   };
+}
+
+export interface FeishuOutboundPlacement {
+  requestId: string;
+  appId: string;
+  openId: string;
+  chatId: string;
 }
 
 export interface ImOutboundAdapter {
@@ -538,6 +548,7 @@ export interface ImOutboundAdapter {
       silent?: boolean;
       format?: 'auto' | 'plain';
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -554,6 +565,7 @@ export interface ImOutboundAdapter {
       asDocument?: boolean;
       silent?: boolean;
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -620,18 +632,14 @@ export interface ImOutboundAdapter {
 
 export interface ImOutboundMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
-  authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
+  authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void; feishuPlacement?: FeishuOutboundPlacement }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;
   peer?: PeerOutboundPort;
 }
 
 const EXT_TO_MIME: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
+  ...MEDIA_MIME,
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
@@ -642,12 +650,6 @@ const EXT_TO_MIME: Record<string, string> = {
   '.htm': 'text/html',
   '.xml': 'application/xml',
   '.zip': 'application/zip',
-  '.mp4': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.wav': 'audio/wav',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel',
@@ -663,7 +665,7 @@ export function inferMimeType(fileName: string): string {
 
 function sanitizeDisplayName(raw: string): string {
   const base = path.posix.basename(raw.replace(/\\/g, '/')).replace(/[\r\n\0]/g, '').trim();
-  return base.length > 0 ? base.slice(0, 200) : 'attachment';
+  return base || 'attachment';
 }
 
 function jsonResult(data: unknown, isError = false) {
@@ -760,7 +762,7 @@ const IM_SEND_FILE_SCHEMA = z.object({
   caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
   thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
   reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-  as_document: z.boolean().optional().describe('Send images (Telegram, Feishu) or MP4 videos (Telegram) as document attachments.'),
+  as_document: z.boolean().optional().describe('Send media as document attachments on Telegram or Feishu.'),
   silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
   idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
 });
@@ -811,7 +813,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_im', version: '2.0.0' });
 
   async function runAuthorized<T>(
-    work: (ctx: LiziMcpSessionContext, assertCurrent: () => void) => Promise<T>,
+    work: (ctx: LiziMcpSessionContext, assertCurrent: () => void, feishuPlacement?: FeishuOutboundPlacement) => Promise<T>,
   ) {
     let assertCurrent: (() => void) | null = null;
     try {
@@ -819,7 +821,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       const lease = await deps.authorizeCaller(ctx);
       assertCurrent = lease.assertCurrent;
       assertCurrent();
-      const data = await work(ctx, assertCurrent);
+      const data = await work(ctx, assertCurrent, lease.feishuPlacement);
       assertCurrent();
       return jsonResult(data, (data as { ok?: boolean } | null)?.ok === false);
     } catch (error) {
@@ -888,7 +890,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement) => {
         const trimmed = text.trim();
         if (!trimmed) {
           throw new ImOutboundError('INVALID_ARGS', 'text must be non-empty.');
@@ -910,6 +912,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(silent !== undefined ? { silent } : {}),
             ...(format ? { format } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );
@@ -923,7 +926,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement) => {
         const target = requireTarget(target_id);
         if (ctx.remoteHostId) {
           throw new ImOutboundError('FILE_HOST_UNAVAILABLE', 'Sending files from a remote SSH host is not supported.');
@@ -974,8 +977,9 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         const handle = await fs
           .open(realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
           .catch(rejectFileError);
-        const fileName = sanitizeDisplayName(display_name ?? path.basename(realFile));
-        const mimeType = inferMimeType(fileName);
+        const sourceName = path.basename(realFile);
+        const fileName = mediaDisplayName(sourceName, sanitizeDisplayName(display_name ?? sourceName));
+        const mimeType = inferMimeType(sourceName);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
 
         const send = (bytes: Buffer, fileStream?: OutboundFileStream) => deps.adapter.sendFile(
@@ -990,6 +994,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(as_document !== undefined ? { asDocument: as_document } : {}),
             ...(silent !== undefined ? { silent } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );

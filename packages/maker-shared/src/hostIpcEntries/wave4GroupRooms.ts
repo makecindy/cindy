@@ -56,7 +56,25 @@ const planWrite = {
   ] },
 } as const;
 
+const groupResult = (properties: Record<string, HostIpcSchema>): HostIpcSchema => ({
+  type: 'oneOf', variants: [
+    object({ ok: { ...flag, literal: true }, ...properties }),
+    object({ ok: { ...flag, literal: false }, errorCode: text, message: text, ...slowmodeFailure }),
+  ],
+});
+const mutation = groupResult({ folderRepository: optional(object({ repo: text, filled: flag })) });
+const choice = (values: string[]) => optional({ ...text, enum: values });
+const nullableText = optional({ ...text, nullable: true });
+
 export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
+  {
+    ...write, channel: 'maker:bot-group:continue', params: [id], result: mutation,
+  },
+  {
+    ...write, channel: 'maker:bot-group:create',
+    params: [object({ name: text, botIds: array(id) })], result: groupResult({ groupId: id }),
+  },
+  { ...write, channel: 'maker:bot-group:delete', params: [id], result: mutation },
   {
     ...read, channel: 'maker:bot-group:get',
     params: [id, optional(getOptions)],
@@ -75,6 +93,23 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
   { ...planWrite, channel: 'maker:bot-group:plan-retry' },
   { ...planWrite, channel: 'maker:bot-group:plan-start' },
   {
+    ...write, channel: 'maker:bot-group:set-members',
+    params: [object({ groupId: id, botIds: array(id), addOnly: optional(flag) })], result: mutation,
+  },
+  { ...write, channel: 'maker:bot-group:stop', params: [id, choice(['all'])], result: mutation },
+  {
+    ...write, channel: 'maker:bot-group:update',
+    params: [object({
+      groupId: id, expectedRevision: optional(integer), name: optional(text), replyMode: choice(['all', 'mentioned']),
+      speakingMode: choice(['auto', 'sequential']), chatMode: choice(['standard', 'topic']),
+      topicPostPermission: choice(['all', 'managers']), slowmodeSeconds: optional(integer),
+      topicPostSlowmodeSeconds: optional(integer), organizerBotId: optional({ ...id, nullable: true }),
+      projectDir: nullableText, repository: nullableText, autoContinue: optional(flag), allowMemberInvites: optional(flag),
+      botReplyInThread: optional(flag), allowMemberMentionAll: optional(flag), allowMentionAllBots: optional(flag),
+    })],
+    result: mutation,
+  },
+  {
     ...write, channel: 'maker:chat-server:followThread',
     params: [object({ ...topic, following: flag })], result: result({ following: flag }),
   },
@@ -88,7 +123,23 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     ...read, channel: 'maker:chat-server:previewInvite',
     params: [object({ link: { ...text, nonBlank: true } })],
     result: result({ groupId: id, name: text, expiresAt: { ...text, nullable: true }, joined: flag,
-      inviterName: optional(text), reusable: optional(flag), publicAddress: optional(text) }),
+      inviterName: optional(text), reusable: optional(flag), publicAddress: optional(text),
+      joinScope: optional({ ...text, enum: ['any', 'org_only'] }),
+      joinVerification: optional({ ...text, enum: ['open', 'external_approval', 'approval_required', 'closed'] }),
+      requiresApproval: optional(flag),
+      orgName: optional({ ...text, nullable: true }),
+      externalNotice: optional(flag),
+      pendingRequest: optional({
+        type: 'object', nullable: true,
+        properties: {
+          id: text,
+          status: { ...text, enum: ['pending'] },
+          note: optional({ ...text, nullable: true }),
+          createdAt: text,
+          expiresAt: { ...text, nullable: true },
+        },
+      }),
+    }),
   },
   {
     ...read, channel: 'maker:chat-server:reactors',

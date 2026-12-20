@@ -168,7 +168,7 @@ const D_GHOST_FORGE_GUIDE = [
   "读取内置 cindy-plugin-creator Skill 中的插件编写参考资料，随当前主机版本发布。",
   "普通对话与专门创建入口都用该 Skill。新建或接续修改前按 §0 恢复已定需求与已知待办，把本轮相关规范对应到源码和验收结果。",
   '不传参数返回目录。传 section（完整章号，例如 "7.1"，或标题关键词）读取对应章节或小节。',
-  'section "pages" 返回 MCP Apps 页面生成手册。',
+  'section "pages" 返回 交互视图页面生成手册。',
   "本工具只读文档，不安装或发布插件。",
   "发布前另读 §2 的 releaseNotes、§7.3 个人发布和 §7.4 平台署名。",
 ].join("\n");
@@ -1155,7 +1155,7 @@ export async function handleGhostCall(
 
 const FORGE_GUIDE_PAGES_SECTION = "pages";
 const FORGE_GUIDE_PAGES_HINT =
-  '写 MCP Apps 页面前传 {"section":"pages"} 读《Cindy MCP Apps 页面生成手册》。';
+  '编写插件交互视图前传 {"section":"pages"} 读《Cindy 交互视图生成手册》。';
 
 export async function handleForgeGuide(
   deps: CindyGhostsMcpDeps,
@@ -1583,7 +1583,7 @@ const GHOST_FORGE_SCAFFOLD_INPUT_SCHEMA = z.object({
   template: z
     .enum(["plain", "agent-action", "node-json-rpc", "node-mcp"])
     .describe("依次为沙箱工具、Agent 操作卡（继续、分叉或新建任务）、随包 Node 服务、stdio MCP"),
-  withUi: z.boolean().optional().describe("为任一模板添加免构建的 MCP Apps 页面和 main.js 工具（§4.23，最低版本 0.1.122-beta）"),
+  withUi: z.boolean().optional().describe("为任一模板添加免构建的插件交互视图和 main.js 工具（§4.23，最低版本 0.1.122-beta）"),
   id: z.string().describe("插件 id:小写字母、数字、连字符，1–32 位"),
   name: z.string().describe("给用户看的插件名称"),
   description: z

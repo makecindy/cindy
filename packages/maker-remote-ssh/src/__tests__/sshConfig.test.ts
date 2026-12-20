@@ -1183,6 +1183,151 @@ describe('managed config writers', () => {
     }
   });
 
+  describe('replacing the config while Windows briefly holds it open', () => {
+    const lockedByReader = () => Object.assign(new Error('EPERM: operation not permitted, rename'), {
+      code: 'EPERM', syscall: 'rename',
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const asPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { ...platform, value });
+    const leftovers = async () => (await fs.readdir(path.dirname(mainConfig))).filter((name) => name.includes('.cindy-'));
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform);
+    });
+
+    it('publishes once the reader lets go, keeping mode and leaving no staged file', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original, { mode: 0o640 });
+      await fs.chmod(mainConfig, 0o640);
+      const modeBefore = (await fs.stat(mainConfig)).mode & 0o777;
+      const rename = fs.rename.bind(fs);
+      let refused = 0;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === mainConfig && refused < 2) {
+          refused += 1;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      asPlatform('win32');
+      try {
+        await ensureManagedConfigInclude(mainConfig, managedConfig);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(refused).toBe(2);
+      expect(parsedIncludeEntries(await fs.readFile(mainConfig, 'utf8'))).toEqual([
+        { value: path.normalize(managedConfig), before: '' },
+      ]);
+      expect((await fs.stat(mainConfig)).mode & 0o777).toBe(modeBefore);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('gives up with the original error after a bounded number of attempts and leaves the config untouched', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(7);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying and keeps an edit made by someone else while the config was locked', async () => {
+      const original = '# original\nHost existing\n';
+      const concurrent = '# edited externally\nHost existing\n  User external\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        await fs.writeFile(mainConfig, concurrent);
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig))
+          .rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(concurrent);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying once the caller loses write authority', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        authority = false;
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not publish when write authority is lost while the retry rereads the config', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      let retrying = false;
+      const rename = fs.rename.bind(fs);
+      const readFile = fs.readFile.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (!retrying) {
+          retrying = true;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+        const content = await readFile(file, options);
+        if (retrying && file === mainConfig) authority = false;
+        return content;
+      }) as typeof fs.readFile);
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        readSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(authority).toBe(false);
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not retry a refused rename outside Windows', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('linux');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+  });
+
   it('writes through an existing symlink without replacing the link', async ({ skip }) => {
     const target = path.join(scratchDir, 'real-config');
     await fs.writeFile(target, 'Host foo\n');

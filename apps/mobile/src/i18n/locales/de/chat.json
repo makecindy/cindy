@@ -254,6 +254,10 @@
     "providerGroupMemberPaused": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
     "providerGroupMemberRemoved": "Der dieser Aufgabe zugewiesene Computer wurde aus seiner Computergruppe entfernt, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
     "providerGroupMemberUnavailable": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert oder nicht mehr verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+    "providerGroupModelCoolingUntil": "Modell {{model}} befindet sich in der Computergruppe bis {{resetAt}} in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+    "providerGroupModelCooling": "Modell {{model}} befindet sich in der Computergruppe in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+    "providerGroupCoolingUntil": "Die Computer in der Computergruppe befinden sich bis {{resetAt}} in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+    "providerGroupCooling": "Die Computer in der Computergruppe befinden sich in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
     "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
   }
 }

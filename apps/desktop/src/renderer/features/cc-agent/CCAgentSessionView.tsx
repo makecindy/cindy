@@ -159,6 +159,7 @@ import {
 } from '@/components/new-chat/SessionSubscriptionAccount';
 import {
   bindModelGroupSession,
+  deviceLinkNameSources,
   stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
   modelGroupLocationNameFrom,
@@ -1570,6 +1571,11 @@ function CCAgentSessionContent({
   const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
   const isBotSearch = Boolean(botChatIdentity);
+  const locateCloudMessageRef = useRef<((clientId: string) => Promise<boolean>) | null>(null);
+  const locateCloudMessage = useCallback(
+    (clientId: string) => locateCloudMessageRef.current?.(clientId) ?? Promise.resolve(false),
+    [],
+  );
   const {
     focusedMessageTarget,
     requestFocusMessage,
@@ -1579,7 +1585,9 @@ function CCAgentSessionContent({
     locateNavRailTarget,
     jumpToSearchHit,
   } =
-    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
+    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch, {
+      locateCloudMessage,
+    });
 
   useEffect(() => {
     if (!sessionId || !searchJump) return;
@@ -3008,8 +3016,15 @@ function CCAgentSessionContent({
     return rawModelGroupSwitchOffer;
   }, [rawModelGroupSwitchOffer, isSafetyRefusalOffer, refusedCanonicalModel]);
   const modelGroupSwitchLocationName = useMemo(
-    () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
-    [selectableDevices, providerShareDeviceName],
+    () => modelGroupLocationNameFrom(
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      {
+        shareName: providerShareDeviceName,
+        isReceivedShare: isReceivedProviderShare,
+        remoteLocations: controlledModelRoute.devices,
+      },
+    ),
+    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
@@ -6980,9 +6995,36 @@ function CCAgentSessionContent({
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
   });
+  locateCloudMessageRef.current = cloudScrollback.loadUntilMessage;
   const handleLoadMoreMessages = useCallback(
-    (automatic?: boolean) => (hasMoreMessages ? loadOlderMessages(automatic) : cloudScrollback.loadMore()),
-    [hasMoreMessages, loadOlderMessages, cloudScrollback.loadMore],
+    async (automatic?: boolean) => {
+      if (hasMoreMessages) {
+        const localResult = await loadOlderMessages(automatic);
+        if (cloudScrollback.eligible && cloudScrollback.localPrunedBefore !== undefined && confirmedSessionId) {
+          let oldestLocalMs: number | null = null;
+          for (const msg of makerChatStore.getSnapshot(confirmedSessionId).messages) {
+            const parsedMs = msg.createdAt ? Date.parse(msg.createdAt) : Number.NaN;
+            if (Number.isFinite(parsedMs) && (oldestLocalMs === null || parsedMs < oldestLocalMs)) {
+              oldestLocalMs = parsedMs;
+            }
+          }
+          if (oldestLocalMs !== null && oldestLocalMs < cloudScrollback.localPrunedBefore) {
+            await cloudScrollback.loadUpToTime(oldestLocalMs);
+          }
+        }
+        return localResult;
+      }
+      return cloudScrollback.loadMore();
+    },
+    [
+      hasMoreMessages,
+      loadOlderMessages,
+      confirmedSessionId,
+      cloudScrollback.eligible,
+      cloudScrollback.localPrunedBefore,
+      cloudScrollback.loadUpToTime,
+      cloudScrollback.loadMore,
+    ],
   );
   const effectiveHasMoreMessages = hasMoreMessages || cloudScrollback.hasMoreCloud;
   const effectiveIsLoadingMore = isLoadingMore || cloudScrollback.loading;

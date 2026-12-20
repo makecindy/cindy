@@ -21,6 +21,7 @@ import {
   ImOutboundError,
   inferMimeType,
   parseImTargetId,
+  type FeishuOutboundPlacement,
   type ImOutboundAdapter,
 } from '../imOutboundMcpServer.js';
 import { createSlackImOutboundHelper } from '../imOutboundSlackAdapter.js';
@@ -180,6 +181,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
     } | null;
     sharedGuestTurnActive?: boolean;
     accountScopedInput?: boolean;
+    resolveFeishuPlacement?: NonNullable<Parameters<typeof createImOutboundCallerAuthorizer>[0]['resolveFeishuPlacement']>;
     onLoadSessionRow?: () => Promise<void> | void;
   }) {
     const dbToken = { id: 'db-1' };
@@ -207,6 +209,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
       getInputBoundary: () => state.inputBoundary,
       getInputKey: () => state.inputKey,
       readChannelScope: () => state.channelScope,
+      resolveFeishuPlacement: overrides?.resolveFeishuPlacement,
       isSharedGuestTurnActive: () => state.sharedGuestTurnActive,
       isActiveInputAccountScoped: () => state.accountScopedInput,
       loadSessionRow: async () => {
@@ -306,6 +309,23 @@ describe('cindy_im caller authorizer lifecycle', () => {
     }
   });
 
+  it('resolves Feishu placement only after authorizing the current turn', async () => {
+    const placement = { appId: 'cli_app', openId: 'ou_user', chatId: 'oc_group', requestId: 'inbound-turn' };
+    const resolveFeishuPlacement = vi.fn(() => placement);
+    const { state, authorize } = createAuthorizerHarness({
+      source: 'feishu',
+      channelScope: { companion: false, chatKind: 'group', requesterIsOwner: true },
+      resolveFeishuPlacement,
+    });
+    const lease = await authorize();
+    expect(lease.feishuPlacement).toEqual(placement);
+    expect(resolveFeishuPlacement).toHaveBeenCalledOnce();
+    state.channelScope = { ...state.channelScope!, requesterIsOwner: false };
+    expect(() => lease.assertCurrent()).toThrow(ImOutboundError);
+    await expect(authorize()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(resolveFeishuPlacement).toHaveBeenCalledOnce();
+  });
+
   it('rejects mid-authorization boundary changes while loadSessionRow is in flight', async () => {
     let mutateDuringLoad: (() => void) | undefined;
     const { state, authorize } = createAuthorizerHarness({
@@ -369,6 +389,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
     adapter?: Partial<ImOutboundAdapter>;
     peer?: PeerOutboundPort;
+    feishuPlacement?: FeishuOutboundPlacement;
   } = {}) {
     let valid = true;
     const adapter: ImOutboundAdapter = {
@@ -487,6 +508,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
         assertCurrent: () => {
           if (!valid) throw new ImOutboundError('CALLER_CHANGED', 'Account changed');
         },
+        ...(options.feishuPlacement ? { feishuPlacement: options.feishuPlacement } : {}),
       }),
       authorizeFile,
       adapter,
@@ -535,6 +557,50 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const { body } = await h.call('list_targets');
     expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
       .toEqual([30, 20, 20, 8, 30, 50, 20, 25, 25, 50, null, 1_000_000_000 / (1024 * 1024), 20]);
+  });
+
+  it('inherits the current Feishu placement only for unspecified sends to the same binding and group', async () => {
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-feishu-placement-'));
+    cleanups.push(() => fs.rm(workingDir, { recursive: true, force: true }));
+    const file = path.join(workingDir, 'report.txt');
+    await fs.writeFile(file, 'test');
+    const callTool = vi.fn<ImOutboundBridge['callTool']>(async () => ({ ok: true, result: { messageId: 'om_sent' } }));
+    const availability = (provider: 'feishu' | 'telegram' | 'discord' | 'dingtalk' | 'wecom') => ({
+      provider, enabled: true, connected: true, bound: true, serverSupportsOutbound: true, serverSupportsOutboundV2: true,
+      bindings: [
+        { bindingId: 'bind-1', principalId: 'ou_user', principalName: null, scopeId: 'cli_app', scopeName: null },
+        { bindingId: 'bind-2', principalId: 'ou_other', principalName: null, scopeId: 'cli_app', scopeName: null },
+      ],
+    });
+    registerImOutboundBridge({
+      availability: () => ({
+        feishu: availability('feishu'), telegram: availability('telegram'), discord: availability('discord'),
+        dingtalk: availability('dingtalk'), wecom: availability('wecom'),
+      }),
+      callTool, listOfficialTelegramLocalGroups: async () => [], readOfficialTelegramLocalMessages: async () => [],
+    });
+    cleanups.push(unregisterImOutboundBridge);
+    const h = await createHarness({
+      workingDir,
+      adapter: createDesktopImOutboundAdapter(vi.fn()),
+      feishuPlacement: { appId: 'cli_app', openId: 'ou_user', chatId: 'oc_group', requestId: 'inbound-turn' },
+    });
+    const sameGroup = 'official:feishu:bind-1:group:oc_group';
+    for (const [target_id, options, forwarded] of [
+      [sameGroup, {}, { feishuPlacementRequestId: 'inbound-turn' }],
+      [sameGroup + ':om_target_topic', {}, { threadId: 'om_target_topic' }],
+      [sameGroup, { thread_id: 'om_explicit_topic' }, { threadId: 'om_explicit_topic' }],
+      [sameGroup, { reply_to_message_id: 'om_explicit_reply' }, { replyToMessageId: 'om_explicit_reply' }],
+      ['official:feishu:bind-1:group:oc_other', {}, {}],
+      ['official:feishu:bind-2:group:oc_group', {}, {}],
+    ] as const) {
+      for (const [tool, input] of [['send_message', { text: 'Intermediate' }], ['send_file', { path: file }]] as const) {
+        expect((await h.call(tool, { target_id, ...input, ...options })).isError).toBe(false);
+        const args = callTool.mock.lastCall?.[2];
+        expect(args).toMatchObject(forwarded);
+        if (!('feishuPlacementRequestId' in forwarded)) expect(args).not.toHaveProperty('feishuPlacementRequestId');
+      }
+    }
   });
 
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
@@ -835,6 +901,25 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const missing = await bare.call('send_message', { target_id: peerTarget, text: 'hi' });
     expect(missing.isError).toBe(true);
     expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
+  });
+
+  it('preserves the source media type across renames and filename truncation', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'clip.mp4');
+    await fs.writeFile(file, 'video');
+    const h = await createHarness({ workingDir: root });
+    for (const name of ['年度回顾', 'x'.repeat(230), '视频'.repeat(110)]) {
+      const result = await h.call('send_file', {
+        target_id: 'official:telegram:bind-1:group:-100888', path: file, display_name: name,
+      });
+      expect(result.isError).toBe(false);
+      const sent = vi.mocked(h.adapter.sendFile).mock.calls.at(-1)![1];
+      expect(sent.mimeType).toBe('video/mp4');
+      expect(sent.fileName.endsWith('.mp4')).toBe(true);
+      expect(sent.fileName.length).toBeLessThanOrEqual(200);
+      expect(Buffer.byteLength(sent.fileName)).toBeLessThanOrEqual(255);
+    }
   });
 
   it('enforces local path security and forwards v2 send_file options', async () => {

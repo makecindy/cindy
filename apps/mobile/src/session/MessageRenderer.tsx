@@ -9,6 +9,7 @@ import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupChat';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
@@ -120,9 +121,11 @@ import {
   Ellipsis,
   ExternalLink,
   Ghost,
+  Info,
   ListTodo,
   MessageSquare,
   Monitor,
+  Plug,
   RefreshCw,
   Pencil,
   PencilLine,
@@ -435,7 +438,7 @@ import type {
   MobileMediaPlayerKind,
   MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
-import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
+import { formatAgentSwitchLocationLabel, formatMobilePluginModelRouteCard, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
 import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import {
@@ -478,8 +481,10 @@ import {
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
+  isMobileReplyForSendRequest,
   mobileMessageListBottomPadding,
   mobileMessageListEffectiveContentHeight,
+  parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -2493,8 +2498,25 @@ export function MessageRenderer({
       if (followedLocalSendKeysRef.current.has(item.key)) return;
       followedLocalSendKeysRef.current.add(item.key);
       if (focusedItemKeyRef.current && lastAppliedFocusKeyRef.current !== focusRunKey) return;
+      const currentReply = findMobileLatestTurnReply(listData);
+      if (currentReply && currentReply.index > index) {
+        if (explicitBottomOverrideKeyRef.current !== currentReply.key) {
+          explicitBottomOverrideKeyRef.current = null;
+        }
+        if (anchoredTurnTopKeyRef.current === currentReply.key) return;
+        const turnAnchorDecision = checkTurnTopAnchorRef.current(scrollMetricsRef.current.contentHeight);
+        if (turnAnchorDecision === 'anchor-reply-top' || turnAnchorDecision === 'hold-reply-top') return;
+        scrollToBottom();
+        return;
+      }
       explicitBottomOverrideKeyRef.current = null;
       anchoredTurnTopKeyRef.current = null;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = null;
+      }
+      if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+        reopeningAnchorRef.current = null;
+      }
       replyBaselineContentHeightRef.current = null;
       scrollToBottom();
       return;
@@ -2507,8 +2529,40 @@ export function MessageRenderer({
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
     const currentReply = findMobileLatestTurnReply(currentItems);
+    const parsedRequest = parseMobileFollowLatestRequest(requestKey);
+    if (parsedRequest.isSend && currentReply) {
+      const now = Date.now();
+      const replyBelongsToSend = isMobileReplyForSendRequest(currentItems, currentReply.index, {
+        sendItemKey: parsedRequest.sendItemKey,
+        isFreshLocalSendKey: typeof localSendStartedAt === 'function'
+          ? (key) => {
+              const sentAt = localSendStartedAt(key);
+              return sentAt !== null && now - sentAt < LOCAL_SEND_FRESH_MS;
+            }
+          : undefined,
+      });
+      if (replyBelongsToSend) {
+        if (anchoredTurnTopKeyRef.current === currentReply.key) {
+          return;
+        }
+        if (typeof checkTurnTopAnchorRef !== 'undefined' && typeof checkTurnTopAnchorRef.current === 'function') {
+          const turnAnchorDecision = checkTurnTopAnchorRef.current(scrollMetricsRef.current.contentHeight);
+          if (turnAnchorDecision === 'anchor-reply-top' || turnAnchorDecision === 'hold-reply-top') {
+            return;
+          }
+        }
+        scrollToBottom();
+        return;
+      }
+    }
     explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
     anchoredTurnTopKeyRef.current = null;
+    if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+      anchoredTurnTopTargetIndexRef.current = null;
+    }
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
+    }
     replyBaselineContentHeightRef.current = null;
     scrollToBottom();
   }, [listData, scrollToBottom]);
@@ -6978,6 +7032,7 @@ function MobileSystemCard({
   }
   if (type === 'agent-switch') return <MobileAgentSwitchCard data={data} />;
   if (type === 'input-handoff') return <InputHandoffRecordRow data={data} />;
+  if (type === 'plugin-model-route') return <MobilePluginModelRouteRow data={data} />;
   if (type === 'auto-resume') {
     return (
       <MobileAutoResumeActionRow data={data} inFlight={autoResumeInFlight === true} />
@@ -7001,6 +7056,58 @@ function MobileSystemCard({
               <Text style={styles.systemCardValue}>{row.value}</Text>
             </View>
           ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function MobilePluginModelRouteRow({
+  data,
+}: {
+  data?: Record<string, unknown>;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  const [expanded, setExpanded] = useRecyclingState(false);
+  const view = formatMobilePluginModelRouteCard(data);
+  if (!view) return null;
+  const Icon = view.kind === 'kept' ? Info : view.kind === 'model-group' ? Sparkles : Plug;
+  const accessibilityLabel = view.reason ? `${view.fullTitle} · ${view.reason}` : view.fullTitle;
+  return (
+    <View style={styles.pluginModelRouteRow} testID="message.systemCard.plugin-model-route">
+      <Pressable
+        accessibilityLabel={accessibilityLabel}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
+        onPress={() => setExpanded((value) => !value)}
+        style={({ pressed }) => [styles.pluginModelRouteHeader, pressed && styles.pressed]}
+      >
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={styles.pluginModelRouteIconSlot}
+        >
+          <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        </View>
+        <Text style={styles.pluginModelRouteSummary} numberOfLines={1} ellipsizeMode="tail">
+          {view.summaryPrefix}
+          <Text style={styles.pluginModelRouteHighlight}>{view.summaryHighlight}</Text>
+        </Text>
+        {expanded ? (
+          <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        ) : (
+          <ChevronRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        )}
+      </Pressable>
+      {expanded ? (
+        <View style={styles.pluginModelRouteDetail}>
+          <Text selectable style={styles.pluginModelRouteDetailTitle}>{view.fullTitle}</Text>
+          {view.reason ? (
+            <Text selectable style={styles.pluginModelRouteDetailBody}>{view.reason}</Text>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -7300,6 +7407,8 @@ function MarkdownBodyBase({
   boundTextRuns = false,
   publicMediaOnly = false,
   groupExternalLinks,
+  inlineAttachmentIds,
+  onOpenInlineAttachment,
   markdownImageCacheKey,
   layout,
   onOpenPayload,
@@ -7316,6 +7425,8 @@ function MarkdownBodyBase({
   renderRichAnswers?: boolean;
   publicMediaOnly?: boolean;
   groupExternalLinks?: 'interactive' | 'static';
+  inlineAttachmentIds?: ReadonlySet<string>;
+  onOpenInlineAttachment?: (attachmentId: string) => void;
   richStateKey?: string;
   allowIosUITextView?: boolean;
   boundTextRuns?: boolean;
@@ -7497,6 +7608,8 @@ function MarkdownBodyBase({
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
         groupExternalLinks,
+        inlineAttachmentIds,
+        onOpenInlineAttachment,
         keyPrefix,
         onOpenImage: openMarkdownImage,
         renderManagedImage,
@@ -7508,7 +7621,7 @@ function MarkdownBodyBase({
         streaming,
       })
     ),
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, inlineAttachmentIds, onOpenInlineAttachment, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7961,6 +8074,8 @@ function renderInline(
   styles: ReturnType<typeof makeStyles>,
   ctx: {
     groupExternalLinks?: 'interactive' | 'static';
+    inlineAttachmentIds?: ReadonlySet<string>;
+    onOpenInlineAttachment?: (attachmentId: string) => void;
     baseStyle?: StyleProp<TextStyle>;
     keyPrefix?: string;
     onOpenImage?: (url: string, alt?: string) => void;
@@ -8057,6 +8172,22 @@ function renderInline(
             styles={styles}
             url={inline.url}
           />
+        );
+      }
+      const inlineAttachmentId = parseBotGroupAttachmentLinkHref(inline.url);
+      if (inlineAttachmentId) {
+        const canOpen = ctx.groupExternalLinks === 'interactive'
+          && Boolean(ctx.onOpenInlineAttachment)
+          && Boolean(ctx.inlineAttachmentIds?.has(inlineAttachmentId));
+        const onPress = canOpen ? () => ctx.onOpenInlineAttachment?.(inlineAttachmentId) : undefined;
+        return (
+          <SpanText
+            key={spanKey(`attachment:${index}:${inlineAttachmentId}`)}
+            onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle)}
+          >
+            {inline.text}
+          </SpanText>
         );
       }
       const openExternalUrl = () => {
@@ -10661,6 +10792,55 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     paddingVertical: spacing.xs,
+  },
+  pluginModelRouteRow: {
+    alignSelf: 'stretch',
+  },
+  pluginModelRouteHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 44,
+    paddingHorizontal: spacing.xs,
+  },
+  pluginModelRouteIconSlot: {
+    alignItems: 'center',
+    height: lineHeight.caption,
+    justifyContent: 'center',
+    width: iconSize.sm,
+  },
+  pluginModelRouteSummary: {
+    color: colors.textTertiary,
+    flex: 1,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    minWidth: 0,
+  },
+  pluginModelRouteHighlight: {
+    color: colors.textSecondary,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetail: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+    marginHorizontal: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  pluginModelRouteDetailTitle: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetailBody: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   systemCard: {
     backgroundColor: colors.surface,

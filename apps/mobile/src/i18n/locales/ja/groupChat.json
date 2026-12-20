@@ -441,7 +441,12 @@
     "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
     "slowmodeLimited": "低速モードが有効です。クールダウン後に再送信してください。",
     "topicLocked": "このトピックはロックされているため返信できません。",
-    "topicLockForbidden": "トピックのロック・解除はグループオーナーまたは管理者のみ行えます。"
+    "topicLockForbidden": "トピックのロック・解除はグループオーナーまたは管理者のみ行えます。",
+    "botInviteForbidden": "このグループに仲間を追加する権限がありません。",
+    "externalInviteForbidden": "外部メンバーは新しいメンバーを招待できません。",
+    "orgPolicyLocked": "この設定は組織ポリシーによりロックされています。",
+    "publicAddressConflict": "組織メンバー限定に切り替える前に公開リンクを無効にしてください。",
+    "joinRequestAlreadyDecided": "この参加リクエストはすでに別の管理者によって処理されました。"
   },
   "followUp": {
     "next": "分担 · 次のステップ",
@@ -579,7 +584,8 @@
     "chatModeSwitchedToTopic": "ここからトピックモード",
     "chatModeSwitchedToStandard": "ここから通常チャット",
     "chatModeSwitchedToTopicBy": "{{name}} がトピックモードをオンにしました · 以降の投稿はトピックとして表示されます",
-    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました"
+    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました",
+    "openOriginalSession": "元の会話を見る"
   },
   "mask": {
     "toolAccess": "ツールの権限",
@@ -773,7 +779,37 @@
     "transferLeaveLabel": "新しい管理者",
     "transferLeaveConfirm": "譲渡して退出",
     "transferLeaveRowHint": "新しい管理者を選んで一度に退出",
-    "hideQuiet": "リストから非表示にするのみ"
+    "hideQuiet": "リストから非表示にするのみ",
+    "inviteBotsLocked": "グループオーナーと管理者のみ仲間を追加できます。",
+    "inviteBotsLockedExternal": "外部メンバーはこのグループに仲間を追加できません。",
+    "joinControlSection": "参加・招待の権限",
+    "joinRequestsTitle": "参加リクエスト",
+    "joinRequestsHint": "保留中のグループ参加リクエストを確認・承認します。",
+    "joinRequestsEmpty": "保留中の参加リクエストはありません。",
+    "joinRequestApprove": "承認",
+    "joinRequestReject": "拒否",
+    "joinRequestRejectAndBan": "拒否してブロック",
+    "joinScope": "参加可能な範囲",
+    "joinScopeAny": "誰でも参加可能",
+    "joinScopeOrgOnly": "組織メンバーのみ",
+    "orgPolicyLockedHint": "組織ポリシーによって管理されています。",
+    "joinScopeOrgOnlyConfirmTitle": "新規参加を組織メンバーのみに制限しますか？",
+    "joinScopeOrgOnlyExistingExternal": "現在 {{count}} 名の外部メンバーが参加しています。切り替えても既存メンバーは削除されず、新規の外部アカウントのみブロックされます。",
+    "joinScopeOrgOnlyDisablePublicAddress": "組織メンバー限定に切り替えると、公開グループリンクは無効になります。",
+    "joinVerification": "参加方法",
+    "joinVerificationOpen": "直接参加",
+    "joinVerificationExternalApproval": "外部メンバーのみ承認制",
+    "joinVerificationApprovalRequired": "全員承認制",
+    "joinVerificationClosed": "リンクからの参加を一時停止",
+    "joinVerificationOpenHint": "条件を満たすユーザーは有効なリンクから直接参加できます。",
+    "joinVerificationExternalApprovalHint": "組織メンバーは直接参加でき、外部アカウントは管理者の承認が必要です。",
+    "joinVerificationApprovalRequiredHint": "招待リンク・公開リンクからの参加にはすべて管理者の承認が必要です。",
+    "joinVerificationClosedHint": "再開されるまで招待リンク・公開リンクからの参加を停止します。",
+    "memberInvitePermission": "メンバーを招待できる人",
+    "botInvitePermission": "仲間を追加できる人",
+    "invitePermissionManagers": "オーナーと管理者",
+    "invitePermissionOrgMembers": "組織メンバー",
+    "invitePermissionAllMembers": "すべてのメンバー"
   },
   "invitation": {
     "join": "グループに参加",
@@ -801,7 +837,11 @@
       "forbidden": "招待した人に参加権限を確認してください。",
       "auth": "ログイン後、この招待を再読み込みしてください。",
       "network": "接続を確認して再試行してください。この招待は保持されます。",
-      "uncertain": "参加できたかまだ確認できていません。再試行すると同じ参加リクエストを確認します。"
+      "uncertain": "参加できたかまだ確認できていません。再試行すると同じ参加リクエストを確認します。",
+      "org_required": "このグループは組織メンバー限定です。該当する組織アカウントに切り替えて再試行してください。",
+      "banned": "このグループには参加できません。",
+      "join_disabled": "現在、招待リンクからの参加は一時停止されています。",
+      "approval_required": "このグループに参加するには、グループオーナーまたは管理者の承認が必要です。"
     },
     "joining": "参加中…",
     "close": "閉じる",
@@ -812,9 +852,21 @@
       "forbidden": "このアカウントでは参加できません",
       "auth": "ログインしてください",
       "network": "招待を読み込めません",
-      "uncertain": "参加結果を確認できていません"
+      "uncertain": "参加結果を確認できていません",
+      "org_required": "組織アカウントが必要",
+      "banned": "参加できません",
+      "join_disabled": "参加を一時停止中",
+      "approval_required": "承認が必要です"
     },
-    "externalFormatError": "元のメッセージから完全なリンクを開き直してください。"
+    "externalFormatError": "元のメッセージから完全なリンクを開き直してください。",
+    "requestJoin": "参加をリクエスト",
+    "withdrawRequest": "リクエストを取り下げる",
+    "submitting": "リクエストを送信中…",
+    "withdrawing": "リクエストを取り下げ中…",
+    "pendingHint": "グループオーナーまたは管理者の確認をお待ちください。",
+    "approvalRequiredHint": "参加するには、グループオーナーまたは管理者の承認が必要です。",
+    "noteLabel": "申請メモ（任意）",
+    "notePlaceholder": "管理者へのメッセージを入力（任意）"
   },
   "waitingForOwner": "所有者の確認待ち",
   "externalBadge": "外部",

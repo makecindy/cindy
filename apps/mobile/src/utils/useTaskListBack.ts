@@ -1,6 +1,7 @@
-import { useCallback, useContext } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigation, useRouter } from 'expo-router';
 import { Keyboard } from 'react-native';
+import { stackBackMatchesTaskListReturn } from '@/session/sessionDrawerNavigation';
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
 
@@ -26,6 +27,23 @@ export function useTaskListBack(): () => void {
       } as never);
       else router.dismissTo('/devices');
     };
-    if (transition) transition(go); else go();
+    if (transition?.(go) !== true) go();
   }, [navigation, router, transition]);
+}
+
+export function useTaskListNativeBackMatchesHome(enabled = true): boolean {
+  const navigation = useNavigation();
+  const readMatches = useCallback(
+    () => !enabled || stackBackMatchesTaskListReturn(navigation?.getState?.()),
+    [enabled, navigation],
+  );
+  const [matches, setMatches] = useState(readMatches);
+  useEffect(() => {
+    setMatches(readMatches());
+    if (!enabled || !navigation?.addListener) return;
+    return navigation.addListener('state', () => {
+      setMatches(readMatches());
+    });
+  }, [enabled, navigation, readMatches]);
+  return matches;
 }

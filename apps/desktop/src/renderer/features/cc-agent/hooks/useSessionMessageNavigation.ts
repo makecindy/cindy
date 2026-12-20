@@ -20,7 +20,11 @@ export function useSessionMessageNavigation(
   clearedAt: string | null | undefined,
   searchBoundary: number | undefined,
   isBotSearch: boolean,
+  options?: {
+    locateCloudMessage?: (clientId: string) => Promise<boolean>;
+  },
 ) {
+  const locateCloudMessage = options?.locateCloudMessage;
   const { t } = useTranslation();
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
     clientId: string;
@@ -112,11 +116,23 @@ export function useSessionMessageNavigation(
       const current = () => !cancelled && generation === searchGeneration.current;
       if (source === 'history-search') {
         void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
-          .then(result => {
+          .then(async (result) => {
             if (!current()) return;
-            if (!result) throw new Error('Search hit unavailable');
-            changeReadingLocation(result.location);
-            requestFocusMessage(clientId);
+            if (result) {
+              changeReadingLocation(result.location);
+              requestFocusMessage(clientId);
+              return;
+            }
+            if (clientId.startsWith('cloud-history:') && locateCloudMessage) {
+              const found = await locateCloudMessage(clientId);
+              if (!current()) return;
+              if (found) {
+                changeReadingLocation(null);
+                requestFocusMessage(clientId);
+                return;
+              }
+            }
+            throw new Error('Search hit unavailable');
           })
           .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
         return;
@@ -150,7 +166,7 @@ export function useSessionMessageNavigation(
       cancelled = true;
       unsubscribe();
     };
-  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
+  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation, locateCloudMessage]);
 
   const jumpToSearchHit = useCallback((jump: ConversationSearchJump, consume: () => void) => {
     if (!sessionId || jump.sessionId !== sessionId) return;
@@ -170,6 +186,20 @@ export function useSessionMessageNavigation(
       }
       consume();
     };
+    const tryCloudFallback = () => {
+      if (!jump.messageClientId.startsWith('cloud-history:') || !locateCloudMessage) {
+        finish();
+        return;
+      }
+      void locateCloudMessage(jump.messageClientId).then(
+        found => finish(found ? jump.messageClientId : undefined),
+        error => {
+          if (cancelled) return;
+          if (generation === searchGeneration.current) log.warn('Failed to load cloud search hit context:', error);
+          finish();
+        },
+      );
+    };
     if (canFocusWithoutJumpLoad(makerChatStore.getSnapshot(sessionId), jump.messageClientId)) {
       finish(jump.messageClientId);
       return;
@@ -178,15 +208,21 @@ export function useSessionMessageNavigation(
       ? makerChatStore.loadAroundMessageClientId
       : makerChatStore.loadAroundMessage;
     void loadAround(sessionId, jump.messageId, { radius: 60 }).then(
-      message => finish(message?.clientId),
+      message => {
+        if (message?.clientId) {
+          finish(message.clientId);
+          return;
+        }
+        tryCloudFallback();
+      },
       error => {
         if (cancelled) return;
         if (generation === searchGeneration.current) log.warn('Failed to load search hit context:', error);
-        finish();
+        tryCloudFallback();
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, changeReadingLocation, requestFocusMessage, t]);
+  }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   return {
     focusedMessageTarget,

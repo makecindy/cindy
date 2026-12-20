@@ -125,7 +125,7 @@ const DEV_REPORTING_ENV = 'XDT_TAPDB_DEV';
 
 let buildGateLogged = false;
 
-function isReportingBuild(): boolean {
+export function isReportingBuild(): boolean {
   if (app.isPackaged === true) return true;
   const devOptIn = process.env[DEV_REPORTING_ENV] === '1';
   if (!buildGateLogged) {
