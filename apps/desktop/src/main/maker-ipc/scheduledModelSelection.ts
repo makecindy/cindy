@@ -172,6 +172,11 @@ export function createScheduledModelScope(deps: {
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   clearNoop?: (sessionId: string, raw: string, baseline: ScheduledModelBaseline) => Promise<boolean>;
+  bindingMatchesBaseline?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+  ) => boolean;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
   createId: () => string;
@@ -257,6 +262,7 @@ export function createScheduledModelScope(deps: {
       if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
+        if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile) === false) return;
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
         assertOwner(owner);
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');

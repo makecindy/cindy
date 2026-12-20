@@ -14672,6 +14672,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return cleared;
     },
+    bindingMatchesBaseline: (sessionId, baseline, profile) => {
+      const binding = peekModelGroupSessionBinding(sessionId);
+      return !binding || targetMatchesPickedKey(binding.pickedKey, {
+        agentKind: profile.agentKind,
+        providerId: baseline.providerId,
+        model: baseline.model,
+        agentDeviceId: baseline.agentDeviceId ?? profile.agentDeviceId ?? null,
+        ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
+      });
+    },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,

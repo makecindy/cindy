@@ -358,7 +358,7 @@ export async function runModelGroupBeforeSend(
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
             && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
         const recoveredKey = savedScheduledBaseline
-          ? (baselineRouteMatchesRow ? liveKey : null)
+          ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : liveKey) : null)
           : (alignedMatchesLive ? aligned!.targetKey : null);
         const canonicalAccountless = modelGroupCandidateBaseKey(binding.pickedKey)
             === modelGroupCandidateBaseKey(liveKey)
@@ -423,6 +423,7 @@ export async function runModelGroupBeforeSend(
           ? ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget, ports.assertRouteCurrent)
           : ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget));
         if (!retargeted) return { switched: false };
+        ports.assertRouteCurrent?.();
         bindModelGroupSession(sessionId, binding.selection, alignment.targetKey, Date.now(), {
           completeAlignment: alignment,
           ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),

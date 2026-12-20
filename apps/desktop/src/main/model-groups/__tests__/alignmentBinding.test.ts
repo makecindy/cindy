@@ -430,6 +430,18 @@ describe('persisted alignment', () => {
       .resolves.toEqual({ switched: false });
     expect(racingRetarget).toHaveBeenCalledWith('guard-after', rawBaseline, expect.any(Object), guard);
     expect(readModelGroupSessionBinding('guard-after')?.pickedKey).toBe(fromKey);
+    prepare('guard-late');
+    stale = false;
+    const lateGuard = () => { if (stale) throw new Error('stale'); };
+    const lateRetarget = vi.fn(async (...args: [string, string, unknown, (() => void)?]) => {
+      args[3]?.();
+      stale = true;
+      return true;
+    });
+    await expect(runModelGroupBeforeSend(ports(lateGuard, lateRetarget), 'guard-late', { scheduled: true }))
+      .resolves.toEqual({ switched: false });
+    expect(readModelGroupSessionBinding('guard-late')?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding('guard-late')?.alignment).toEqual(alignment);
   });
 
   it('does not retarget a matching scheduled override when the route no longer allows the alignment target', async () => {
@@ -1266,6 +1278,34 @@ describe('persisted alignment', () => {
     expect(result).toEqual({ switched: false });
     expect(evaluateTurnRouting).not.toHaveBeenCalled();
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
+  });
+
+  it('recovers a retargeted accountless baseline with its canonical key', async () => {
+    const sessionId = 'recover-canonical-retarget';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
 
   it('keeps a canonical accountless binding when the baseline carries an implicit pin', async () => {

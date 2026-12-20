@@ -156,6 +156,19 @@ describe('one-run automation model preferences', () => {
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
 
+  it('keeps a noop baseline when the task binding still points elsewhere', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    const clearNoop = vi.fn(async () => true);
+    const bindingMatchesBaseline = vi.fn(() => false);
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop, bindingMatchesBaseline });
+    await scope.restoreBeforeSend('task');
+    expect(bindingMatchesBaseline).toHaveBeenCalledOnce();
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state().baseline).not.toBeNull();
+  });
+
   it('restores a genuinely different runtime through the original restoration path', async () => {
     const h = scopeFixture();
     const clearNoop = vi.fn(async () => true);
