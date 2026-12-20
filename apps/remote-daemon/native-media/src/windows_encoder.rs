@@ -248,6 +248,15 @@ struct Transform {
     header: Vec<u8>,
 }
 
+fn set_mean_bitrate(codec: &ICodecAPI, bitrate: u32) -> windows::core::Result<()> {
+    unsafe { codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate)) }
+}
+
+fn mean_bitrate(codec: &ICodecAPI) -> Option<u32> {
+    let value = unsafe { codec.GetValue(&CODECAPI_AVEncCommonMeanBitRate) }.ok()?;
+    u32::try_from(&value).ok()
+}
+
 impl Transform {
     fn open(
         platform: &Platform,
@@ -280,6 +289,7 @@ impl Transform {
                 .context("MF_NV12_TYPE")?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            let _ = set_mean_bitrate(&codec, config.bitrate);
             Ok(Self {
                 mft,
                 events,
@@ -303,13 +313,7 @@ impl Transform {
         {
             return;
         }
-        let changed = unsafe {
-            self.codec.SetValue(
-                &CODECAPI_AVEncCommonMeanBitRate,
-                &VARIANT::from(next.bitrate),
-            )
-        };
-        if changed.is_ok() {
+        if set_mean_bitrate(&self.codec, next.bitrate).is_ok() {
             self.config = next;
         }
     }
@@ -417,6 +421,9 @@ impl Transform {
         self.wait(true).context("MF_WAIT_OUTPUT")?;
         let bytes = self.output(platform).context("MF_OUTPUT")?;
         let first = self.timestamp == 0;
+        if first && mean_bitrate(&self.codec).is_some_and(|rate| rate != self.config.bitrate) {
+            let _ = set_mean_bitrate(&self.codec, self.config.bitrate);
+        }
         self.timestamp += duration;
         if self.header.is_empty() {
             unsafe {
@@ -594,7 +601,10 @@ mod tests {
         let mut decoder = Decoder::new().unwrap();
         let require_surface =
             std::env::var("CINDY_TEST_REQUIRE_WINDOWS_TEXTURE").as_deref() == Ok("1");
+        let require_bitrate =
+            std::env::var("CINDY_TEST_REQUIRE_WINDOWS_BITRATE").as_deref() == Ok("1");
         let require_hardware = require_surface
+            || require_bitrate
             || std::env::var("CINDY_TEST_REQUIRE_WINDOWS_H264").as_deref() == Ok("1");
         let (width, height) = if require_hardware {
             (2560, 1440)
@@ -639,6 +649,14 @@ mod tests {
                 !require_hardware || encoded.is_some(),
                 "hardware failed at frame {n}"
             );
+            if require_bitrate {
+                let active = hardware.active.as_ref().unwrap();
+                assert_eq!(
+                    mean_bitrate(&active.codec),
+                    Some(bitrate),
+                    "driver bitrate at frame {n} ({fps} fps)"
+                );
+            }
             let bytes = encoded.unwrap_or_else(|| {
                 software.reconfigure(bitrate, fps);
                 if keyframe {
