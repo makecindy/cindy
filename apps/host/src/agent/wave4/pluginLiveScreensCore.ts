@@ -97,7 +97,7 @@ export function createPluginLiveScreens(capture: (check: () => boolean) => Origi
             if (ended?.has(result.view)) {
               resolve(unavailable);
               idle(session);
-              return false;
+              return true;
             }
             session.active.add(result.view);
           }

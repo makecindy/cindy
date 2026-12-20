@@ -1431,3 +1431,27 @@ test('live screen replies preserve queued retirement under backpressure', async 
   assert.equal(queued.destroyed, false);
   await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true && value.key === frame.key);
 });
+
+test('live screen replies acknowledge an ended sibling without losing the other view', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const open = (id: string) => screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id }, () => true);
+  const first = open('one');
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const reply = async (body: object) => (await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ...body })).body.result;
+  assert.equal(await reply({ requestId: frame.requestId, result: { ok: true, view: 'one' } }), true);
+  assert.deepEqual(await first, { ok: true, view: 'one' });
+  const second = open('two');
+  const next = await main.waitPrompt('ghosts:live-screen-view', p => p.requestId !== frame.requestId);
+  assert.equal(next.key, frame.key);
+  assert.equal(await reply({ ended: 'two' }), true);
+  const late = { requestId: next.requestId, result: { ok: true, view: 'two' } };
+  assert.equal(await reply(late), true);
+  assert.equal((await second as { ok: boolean }).ok, false);
+  assert.equal(screens.busy(f.richId), true);
+  assert.equal(await reply(late), false);
+  assert.equal(await reply({ ended: 'one' }), true);
+  assert.equal(screens.busy(f.richId), false);
+});
