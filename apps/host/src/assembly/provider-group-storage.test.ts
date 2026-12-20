@@ -79,6 +79,35 @@ test('Host reports a write whose policy was replaced or revoked mid-flight and r
   assert.equal(groups.readProviderGroup('openai'), null);
 });
 
+test('without a writer policy Host keeps writing bindings and cleanups as before, without the writer lock', async () => {
+  const { groups, bindings } = createHostGroupStorage(() => null);
+  await bindings.writeProviderGroupBinding('plain-session', { providerId: 'openai', memberKey: 'local' });
+  assert.equal(bindings.readProviderGroupBinding('plain-session')?.memberKey, 'local');
+  await bindings.markProviderGroupReleased('plain-released', { providerId: 'openai' });
+  await bindings.pruneProviderGroupBindings('openai', null);
+  await groups.completeProviderGroupBindingCleanup('openai', 'no-such-token');
+  assert.equal(existsSync(lock()), false);
+});
+
+test('with a writer policy Host binding writes and the cleanups they finish run inside one exclusive writer', async () => {
+  const events: string[] = [];
+  const active = policy(events);
+  const { groups, bindings } = createHostGroupStorage(() => active);
+  await groups.writeProviderGroup('openai', local);
+  await groups.writeProviderGroup('openai', null);
+  assert.equal(Object.keys(groups.listProviderGroupBindingCleanups()).length, 1);
+  await bindings.writeProviderGroupBinding('locked-session', { providerId: 'openai', memberKey: 'local' });
+  assert.deepEqual(groups.listProviderGroupBindingCleanups(), {});
+  assert.equal(bindings.readProviderGroupBinding('locked-session')?.memberKey, 'local');
+  await bindings.pruneProviderGroupBindings('openai', null);
+  assert.equal(bindings.readProviderGroupBinding('locked-session'), null);
+  assert.equal(existsSync(lock()), false);
+  active.revoke();
+  await assert.rejects(bindings.writeProviderGroupBinding('revoked-session', { providerId: 'openai', memberKey: 'local' }), /Host writer revoked/);
+  await assert.rejects(groups.completeProviderGroupBindingCleanup('openai', 'token'), /Host writer revoked/);
+  assert.equal(bindings.readProviderGroupBinding('revoked-session'), null);
+});
+
 test('a Desktop process holding the writer keeps Host out until it releases', { timeout: 60000 }, async t => {
   const child = fork(fileURLToPath(new URL('../test-support/subscription-writer-holder.ts', import.meta.url)), [profile, ownerId], {
     execArgv: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
@@ -91,8 +120,11 @@ test('a Desktop process holding the writer keeps Host out until it releases', { 
   assert.equal((await once(child, 'message'))[0], 'held');
   const events: string[] = [];
   const active = policy(events);
-  const { groups } = createHostGroupStorage(() => active);
+  const { groups, bindings } = createHostGroupStorage(() => active);
   await assert.rejects(groups.writeProviderGroup('openai', local), /Subscription writer unavailable/);
+  await assert.rejects(bindings.writeProviderGroupBinding('held-session', { providerId: 'openai', memberKey: 'local' }), /Subscription writer unavailable/);
+  await assert.rejects(groups.completeProviderGroupReshareCleanup('device-a', 'token'), /Subscription writer unavailable/);
+  assert.equal(bindings.readProviderGroupBinding('held-session'), null);
   assert.deepEqual(events, []);
   const released = once(child, 'message');
   child.send('release');

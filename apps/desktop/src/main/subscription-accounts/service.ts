@@ -56,7 +56,7 @@ export async function executeSubscriptionAccountCommand(
   assertCanMerge?: () => void,
 ) {
   const execute = () => executeAccountCommand(command, assertCanMerge);
-  if (isPluginEngineProviderIdShape(command.providerId)) return execute();
+  if (isPluginEngineProviderIdShape(command.providerId)) return runDesktopProviderWork(execute);
   if (command.action === 'read' || command.action === 'preview') return runDesktopProviderWork(execute);
   return withDesktopSubscriptionWriter(execute);
 }

@@ -155,8 +155,8 @@ function updatePluginEngineCooling(edit: (current: ProviderGroupPersistedCooling
   const owner = activeOwnerScopeKey();
   pluginEngineWrites = pluginEngineWrites.then(async () => {
     if (owner !== activeOwnerScopeKey()) return;
-    await pluginEngineAccountStore.updateAtomic(current =>
-      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)));
+    await runDesktopProviderWork(() => pluginEngineAccountStore.updateAtomic(current =>
+      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key))));
   }).catch((error: unknown) => {
     log.warn('plugin engine accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });

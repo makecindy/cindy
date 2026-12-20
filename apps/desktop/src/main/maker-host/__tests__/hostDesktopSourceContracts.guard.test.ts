@@ -1553,10 +1553,38 @@ describe('Desktop provider writers', () => {
     assert.match(writer, /if \(side === 'desktop'\) assertDesktopProviderOpen\(\)/);
   });
 
+  it('cover placement, repair, plugin engine, usage sequence, account hold and fast policy files with the same barrier', () => {
+    for (const file of ['subscription-accounts/placement', 'plugin-engine-accounts/store']) {
+      assert.doesNotMatch(source(file), /await (file|store)\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => (file|store)\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(source('subscription-accounts/upgradeSplitRepair'), /runDesktopProviderWork\(\(\) => file\.updateAtomic\(/);
+    for (const name of ['usageSeqStore', 'localOpenAiAccountsCore']) assert.match(group(name), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(/);
+    assert.match(group('coolingStore'), /runDesktopProviderWork\(\(\) => pluginEngineAccountStore\.updateAtomic\(/);
+    const fast = group('fastPolicyStore');
+    assert.equal(fast.match(/createOverrideSettingsFile</g)?.length, fast.match(/barred\(createOverrideSettingsFile</g)?.length);
+    assert.match(source('subscription-accounts/service'), /isPluginEngineProviderIdShape\(command\.providerId\)\) return runDesktopProviderWork\(execute\)/);
+    assert.doesNotMatch(source('subscription-accounts/runtime'), /function currentRuntime\(\): OwnerRuntime \{\n\s*assertDesktopProviderOpen/);
+    const shared = new Set(['provider-group/storeCore.ts', 'provider-group/bindings.ts']);
+    const unguarded: string[] = [];
+    for (const root of ['provider-group', 'subscription-accounts', 'plugin-engine-accounts']) {
+      const dir = path.resolve(hostSrc, '../../desktop/src/main', root);
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.ts') || shared.has(`${root}/${name}`)) continue;
+        const text = read(path.join(dir, name));
+        if (/createOverrideSettingsFile[<(]/.test(text) && !/from '(\.\.\/provider-group)?\.?\/?writeBarrierCore\.js'/.test(text)) unguarded.push(`${root}/${name}`);
+      }
+    }
+    assert.deepEqual(unguarded, []);
+  });
+
   it('keep Host provider group writes behind one storage assembly', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
     assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
     assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
+    const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
+    for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));
+    for (const name of ['writeProviderGroupBinding', 'markProviderGroupReleased', 'pruneProviderGroupBindings']) assert.match(storage, new RegExp(`${name}: guarded\\(raw\\.${name}\\)`));
   });
 });

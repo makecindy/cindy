@@ -92,9 +92,15 @@ export function freezeDesktopProviders() {
         if (gate.failed || paused || gate !== freeze) blocked();
         verify();
         paused = true;
-        for (const part of participants.values()) {
-          const restart = part.pause?.();
-          if (restart) restarts.push(restart);
+        try {
+          for (const part of participants.values()) {
+            const restart = part.pause?.();
+            if (restart) restarts.push(restart);
+          }
+        } catch (error) {
+          for (const restart of restarts.splice(0).reverse()) restart();
+          paused = false;
+          throw error;
         }
         stopped = true;
         await wait(aborted.promise);
@@ -106,7 +112,7 @@ export function freezeDesktopProviders() {
     },
     assertDrained,
     resume() {
-      if (freeze !== gate || (paused && (!stopped || count || gate.failed))) blocked();
+      if (freeze !== gate || (paused && (!stopped || count))) blocked();
       freeze = undefined;
       for (const restart of restarts.reverse()) restart();
     },

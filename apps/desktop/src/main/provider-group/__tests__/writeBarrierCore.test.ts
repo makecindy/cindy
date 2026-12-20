@@ -162,6 +162,50 @@ describe('Desktop provider write barrier', () => {
     freeze.resume();
   });
 
+  it('restarts participants already paused when a later pause throws, and resume reopens the barrier', async () => {
+    await fresh();
+    const events: string[] = [];
+    barrier.requireProviderIdle('first', () => {}, () => {
+      events.push('pause first');
+      return () => events.push('restart first');
+    });
+    barrier.requireProviderIdle('second', () => {}, () => {
+      events.push('pause second');
+      return () => events.push('restart second');
+    });
+    barrier.requireProviderIdle('broken', () => {}, () => { throw new Error('pause failed'); });
+    const freeze = barrier.freezeDesktopProviders();
+    await expect(freeze.drain(new AbortController().signal, () => {})).rejects.toThrow('pause failed');
+    expect(events).toEqual(['pause first', 'pause second', 'restart second', 'restart first']);
+    expect(() => freeze.assertDrained()).toThrow(blocked);
+    events.length = 0;
+    freeze.resume();
+    expect(events).toEqual([]);
+    expect(barrier.desktopProvidersPaused()).toBe(false);
+    await expect(barrier.runDesktopProviderWork(async () => 'open')).resolves.toBe('open');
+  });
+
+  it('never completes a hand-over after a retirement fails mid-drain but still resumes Desktop writes', async () => {
+    await fresh();
+    const failing = Promise.withResolvers<void>();
+    const events: string[] = [];
+    barrier.requireProviderIdle('late', () => {}, () => {
+      barrier.trackProviderRetirement(failing.promise);
+      events.push('pause late');
+      return () => events.push('restart late');
+    });
+    const freeze = barrier.freezeDesktopProviders();
+    const draining = freeze.drain(new AbortController().signal, () => {});
+    for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+    failing.reject(new Error('retire failed'));
+    await expect(draining).rejects.toThrow(blocked);
+    expect(() => freeze.assertDrained()).toThrow(blocked);
+    freeze.resume();
+    expect(events).toEqual(['pause late', 'restart late']);
+    expect(barrier.desktopProvidersPaused()).toBe(false);
+    await expect(barrier.runDesktopProviderWork(async () => 'open')).resolves.toBe('open');
+  });
+
   it('does not let a stale freeze handle resume a newer freeze', async () => {
     await fresh();
     const first = barrier.freezeDesktopProviders();

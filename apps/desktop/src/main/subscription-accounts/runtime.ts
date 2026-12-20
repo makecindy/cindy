@@ -1,4 +1,4 @@
-import { assertDesktopProviderOpen, requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
+import { requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
@@ -399,7 +399,6 @@ function changed(provider: SubscriptionProvider, resetAccountId?: string, change
   }
 }
 function currentRuntime(): OwnerRuntime {
-  assertDesktopProviderOpen();
   const owner = activeOwnerScopeKey();
   if (runtime?.owner !== owner) {
     for (const login of runtime?.logins.values() ?? []) login.abort.abort();
