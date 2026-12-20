@@ -764,6 +764,7 @@ test('companion-entry handles roster pin action idempotently and enforces access
   assert.equal(second.pinned, true);
   assert.equal(pinWrites, 1);
 
+  assert.equal(entry.collection.actions, undefined);
   const listed = await entry.list(context, { client, collectionId: 'teammates' });
   assert.equal(listed.items[0]?.display.pinned, true);
   assert.equal(listed.items[0]?.display.pinnedAt, 1_725_000_010_000);
@@ -833,6 +834,7 @@ test('companion-entry serves the remote create form and creates one buddy per re
     }, assertAccess);
   };
 
+  assert.deepEqual(entry.collection.actions?.map(action => action.id), ['open-create']);
   const form = await entry.get(context, { ref, client });
   assert.equal(form.blocks[0].id, 'create');
   assert.equal(form.blocks[0].primitive, 'form');

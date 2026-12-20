@@ -383,7 +383,8 @@ export function createHostCompanionEntry(ports: {
   }
   return {
     collection: { id: TEAMMATES_REMOTE_COLLECTION_ID, resourceKind: BOT_REMOTE_RESOURCE_KIND,
-      title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' } },
+      title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' },
+      ...(ports.createCompanion ? { actions: [{ id: 'open-create', label: editorCopy.create }] } : {}) },
     async list(_context, request) {
       const query = request.query?.trim().toLocaleLowerCase() ?? '';
       const sources = await localSources({ allowStale: true });
