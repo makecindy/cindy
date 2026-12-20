@@ -16,8 +16,9 @@ import { migrationScope } from '../../../desktop/src/main/task-migration/journal
 import { acpProviderIdForHarness } from '@cindy/maker-core';
 import { TaskCopyPeerDiscardError } from '../device-link/taskCopyPeerAttachmentCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createArrivalQueue } from '../test-support/taskArrivalQueue.js';
 import { taskCopyHost } from '../test-support/taskCopyHost.js';
-import { captureLinkLogs, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
 
 let linkLogs = '';
 test.before(async () => {
@@ -32,7 +33,7 @@ function fakePeer() {
   const providerId = acpProviderIdForHarness('example:agent');
   const stored = new Map<string, Buffer>();
   const state = {
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, failAfterFinish: 0, providers: [providerId], plan: {},
+    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
@@ -50,7 +51,9 @@ function fakePeer() {
       assert.equal(channel, TASK_MIGRATION_CHANNEL);
       options.preSend();
       state.calls.push(request.action);
-      if (request.action === 'caps') return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, taskMove: true });
+      if (request.action === 'caps') {
+        return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
+      }
       if (request.action === 'preflight') return ok(state.plan);
       if (request.action === 'receive') {
         assert.equal(state.cancelled, false);
@@ -62,9 +65,10 @@ function fakePeer() {
       if (request.action === 'receipt' || request.action === 'cancel-receive') {
         if (request.action === 'cancel-receive' && !state.received) state.cancelled = true;
         const stage = state.received?.id === request.id ? 'active' : state.cancelled ? 'cancelled' : undefined;
+        const moved = stage === 'active' && !!JSON.parse(state.bytes!.manifest.toString()).move;
         return ok({ ...(stage && { stage }), handoff: {
           id: request.id, sourceDeviceId: 'self', sourceSessionId: request.sourceSessionId,
-          ...(stage === 'active' && { digest: state.digest || copyDigest(state.received!) }),
+          ...(stage === 'active' && { digest: state.digest || copyDigest(state.received!) }), ...(moved && { move: true }),
         } });
       }
       return assert.fail('unexpected ' + request.action);
@@ -140,6 +144,30 @@ async function copyFixture(t: TestContext) {
   return { ...await sourceHost(t, await taskCopyHost(t, peer.link)), ...peer };
 }
 
+async function runningTask(t: TestContext) {
+  const peer = fakePeer();
+  let queue!: ReturnType<typeof createArrivalQueue>;
+  const host = await taskCopyHost(t, peer.link, { queue: (raw, lease) => {
+    queue = createArrivalQueue(raw, [], { profile: lease.profile, current: () => lease });
+    t.after(() => queue.dispose());
+    return queue;
+  } });
+  host.maker.getSession = id => queue.maker.getSession(id);
+  const f = { ...await sourceHost(t, host), ...peer };
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1 };
+  await queue.send('task', 'work', { agentKind: 'acp', workingDir: f.project }, {});
+  const session = queue.maker.getSession('task') ?? assert.fail('no running turn');
+  assert.equal(queue.isTurnRunning('task'), true);
+  const call = f.open();
+  const offer = async (whenRunning: 'wait' | 'stop') => {
+    assert.deepEqual((await call(null, { action: 'move-info', sessionId: 'task' })).moveInfo, { running: true, bindings: [] });
+    return call(null, { ...f.start, move: { autoContinue: false, whenRunning } });
+  };
+  const status = () => call(null, { action: 'status', sessionId: 'task' });
+  const end = () => session.emit({ type: 'done' });
+  return { ...f, queue, session, call, offer, status, end };
+}
+
 async function liveCopy(context: TestContext, mode = 'copy') {
   const t = lifoCleanup(context);
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
@@ -162,7 +190,8 @@ async function liveCopy(context: TestContext, mode = 'copy') {
   });
   const [ready] = await Promise.race([once(child, 'message'), exit.then(code => assert.fail('peer exited ' + code))]);
   assert.notEqual(ready.pid, process.pid);
-  holder.link = await startCopyLink(step => t.after(step), f.profile, 'self', relay.url, f.state, () => relay.events);
+  const maintenance = copyMaintenance();
+  holder.link = await startCopyLink(step => t.after(step), f.profile, 'self', relay.url, f.state, () => relay.events, maintenance.drain);
   await until(() => relay.devices.has('peer') && relay.devices.has('self'), 'relay pairing');
   const ask = async (op: string, id?: string) => {
     const reply = once(child, 'message');
@@ -170,10 +199,10 @@ async function liveCopy(context: TestContext, mode = 'copy') {
     return (await reply)[0] as {
       rows: Array<{ id: string; workingDir: string; content: string; clients: string }>; stage: string | null; commitPending: boolean | null;
       move: Record<string, unknown> | null; prompt: string | null; sent: string[];
-      modes?: { permissionMode: string; planMode: number }; dispatched: { permissionMode?: string; planMode?: boolean };
+      modes?: { permissionMode: string; planMode: number }; dispatched: { permissionMode?: string; planMode?: boolean }; project?: string;
     };
   };
-  return { ...f, relay, ask };
+  return { ...f, relay, ask, maintenance };
 }
 
 test('Host copies a plain ACP task into a real peer Host over Device Link and settles it exactly once', { timeout: 120000 }, async t => {
@@ -220,6 +249,48 @@ test('Host recovers a lost receive reply from a real peer Host by receipt withou
   assert.equal(peer.rows.length, 1);
 });
 
+test('Host copies into an existing project on a real peer Host in a fresh folder and recovers a lost receive reply there once', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
+  const project = (await f.ask('project')).project ?? assert.fail('no project');
+  assert.deepEqual((await f.open()('peer', { action: 'caps' })).projects, [project]);
+  await assert.rejects(f.open()(null, { ...f.start, targetProject: project + '-gone' }), /MIGRATION_TARGET_UNKNOWN/);
+  assert.deepEqual([f.record(), f.relay.actions.filter(action => action !== 'caps')], [null, []]);
+  f.relay.onResult = action => {
+    if (action !== 'receive') return 'forward';
+    f.relay.onResult = undefined;
+    f.relay.devices.get('self')?.terminate();
+    return 'drop';
+  };
+  await assert.rejects(f.open()(null, { ...f.start, targetProject: project }));
+  assert.deepEqual([f.record()!.stage, f.record()!.targetProject], ['transferring', project]);
+  await until(() => f.relay.devices.has('self'), 'source reconnect');
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.equal(settled.stage, 'complete');
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+  const { rows } = await f.ask('inspect', settled.targetSessionId as string);
+  assert.equal(rows.length, 1);
+  assert.equal(path.dirname(rows[0].workingDir), project);
+  assert.match(path.basename(rows[0].workingDir), /^cindy-[0-9a-f]{8}-/);
+  assert.equal(await fs.readFile(path.join(rows[0].workingDir, 'note.md'), 'utf8'), 'example');
+  assert.equal(await fs.readFile(path.join(project, 'note.md'), 'utf8'), 'kept');
+});
+
+test('Host refuses to start a copy while either real Host prepares maintenance, before any record or upload', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
+  f.maintenance.begin();
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_HOST_NOT_READY/);
+  assert.deepEqual([f.record(), f.relay.actions], [null, []]);
+  f.maintenance.end();
+  await f.ask('maintain');
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_HOST_NOT_READY/);
+  assert.deepEqual([f.record(), f.relay.actions.includes('receive'), (await f.ask('inspect')).rows], [null, false, []]);
+  await f.ask('resume');
+  assert.equal((await f.open()(null, f.start)).stage, 'complete');
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
 for (const next of ['retry', 'cancel'] as const) {
   test('Host can ' + next + ' after a real peer Host definitely rolls back its import', { timeout: 120000 }, async t => {
     const f = await liveCopy(t);
@@ -249,7 +320,14 @@ test('Host refuses every unsupported copy before writing a record or uploading a
   const call = f.open();
   const refused = async (device: string | null, request: object, pattern = /MIGRATION_UNSUPPORTED/) =>
     assert.rejects(call(device, request), pattern);
+  await refused(null, { ...f.start, targetProject: f.project }, /MIGRATION_TARGET_UNKNOWN/);
+  f.remote.projects = [f.project];
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
   await refused(null, { ...f.start, targetProject: f.project });
+  assert.deepEqual([f.remote.received, f.remote.uploads, f.remote.calls.at(-1), f.record()], [undefined, 0, 'preflight', null]);
+  f.remote.projects = [];
+  f.remote.plan = {};
+  f.remote.calls.length = 0;
   await refused(null, { ...f.start, targetDeviceId: 'self' });
   await refused(null, { action: 'move-project', sessionId: 'task', workingDir: null });
   await refused('peer', { action: 'estimate', sessionId: 'task' });
@@ -509,9 +587,9 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   assert.deepEqual([f.remote.uploads, f.remote.calls.includes('receive'), f.record()], [0, false, null]);
   f.remote.calls.length = 0;
   f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1 };
-  await refused({ ...f.start, move: { autoContinue: true, whenRunning: 'wait' } });
-  await refused({ ...f.start, move: { autoContinue: false, whenRunning: 'stop' } });
-  await refused(move({ targetProject: f.project }));
+  await refused({ ...f.start, move: { autoContinue: true, whenRunning: 'wait' } }, /MIGRATION_ACCESS_REVOKED/);
+  await refused({ ...f.start, move: { autoContinue: false, whenRunning: 'stop' } }, /MIGRATION_ACCESS_REVOKED/);
+  await refused(move({ targetProject: f.project }), /MIGRATION_TARGET_UNKNOWN/);
   f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo,
     { running: false, bindings: [{ kind: 'schedule' }], blocked: 'MIGRATION_TASK_BOUND' });
@@ -538,4 +616,69 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   f.busy.delete('task');
   assert.deepEqual([f.remote.uploads, f.remote.calls.includes('preflight'), f.record()], [0, false, null]);
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo, { running: false, bindings: [] });
+});
+
+for (const whenRunning of ['wait', 'stop'] as const) {
+  test('Host moves a running ACP task once its turn ' + (whenRunning === 'wait' ? 'ends on its own' : 'is stopped') + ', uploading nothing before', async t => {
+    const f = await runningTask(t);
+    const waiting = await f.offer(whenRunning);
+    assert.deepEqual([waiting.stage, waiting.waitingForTurn, waiting.moving], ['preparing', true, true]);
+    if (whenRunning === 'wait') {
+      assert.equal(f.record()!.stage, 'preparing');
+      assert.deepEqual([f.remote.uploads, f.remote.calls, f.session.aborted], [0, ['caps', 'preflight'], 0]);
+      assert.deepEqual(await f.status(), { ...waiting, cancellable: true });
+      f.end();
+    }
+    await until(() => f.record()?.stage === 'complete', 'move after the turn');
+    assert.deepEqual([f.record()!.finalized, f.session.aborted, f.remote.calls.filter(action => action === 'receive').length],
+      [true, whenRunning === 'stop' ? 1 : 0, 1]);
+    assert.equal('peerWait' in f.record()!, false);
+  });
+}
+
+test('Host cancels a move waiting for a running turn without contacting the peer, and keeps it here when new input arrives', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  await f.status();
+  assert.deepEqual(await f.call(null, { action: 'cancel', sessionId: 'task' }),
+    { supported: true, deviceId: 'self', stage: 'cancelled', targetDeviceId: 'peer', targetSessionId: f.record()!.targetSessionId, moving: true });
+  f.end();
+  await until(() => !f.queue.isTurnRunning('task'), 'turn end');
+  assert.deepEqual([f.record()!.stage, f.remote.uploads, f.remote.calls], ['cancelled', 0, ['caps', 'preflight']]);
+  await f.queue.send('task', 'again', { agentKind: 'acp', workingDir: f.project }, {});
+  await f.offer('wait');
+  f.session.emit({ type: 'done' });
+  f.raw.prepare("INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES ('later', 'task', 'later', 'user', '\"more\"', 2)").run();
+  await until(() => f.record()?.stage === 'cancelled', 'kept here');
+  assert.deepEqual([f.record()!.error, f.remote.uploads, f.remote.calls.includes('receive')], ['MIGRATION_KEPT_HERE', 0, false]);
+});
+
+test('Host stops waiting when the profile is held and resumes the same waiting move by retry afterwards', async t => {
+  const f = await runningTask(t);
+  const waiting = await f.offer('wait');
+  f.hold();
+  f.state.held = false;
+  // real-wait: the wait loop rechecks authority on its one-second fallback poll; nothing else signals a hold to it
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  f.end();
+  await until(() => !f.queue.isTurnRunning('task'), 'turn end');
+  const call = f.open();
+  const status = await call(null, { action: 'status', sessionId: 'task' });
+  assert.deepEqual([status.stage, status.waitingForTurn, status.cancellable, f.remote.uploads], ['preparing', undefined, true, 0]);
+  await assert.rejects(f.call(null, { action: 'retry', sessionId: 'task' }), /MIGRATION_ACCESS_REVOKED/);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.deepEqual([settled.stage, settled.targetSessionId], ['complete', waiting.targetSessionId]);
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
+});
+
+test('Host refuses an existing-project copy to a peer that lists the project but does not declare project support', async t => {
+  const f = await copyFixture(t);
+  f.remote.projects = ['/peer/project'];
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1 };
+  await assert.rejects(f.open()(null, { ...f.start, targetProject: '/peer/project' }), /MIGRATION_UNSUPPORTED/);
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerProject: 1 };
+  const settled = await f.open()(null, { ...f.start, targetProject: '/peer/project' });
+  assert.equal(settled.stage, 'complete');
+  assert.equal(f.remote.received?.targetProject, '/peer/project');
+  assert.equal(f.remote.calls.filter(action => action === 'receive').length, 1);
 });
