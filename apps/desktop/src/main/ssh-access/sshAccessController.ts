@@ -69,6 +69,8 @@ export interface SshAccessControllerPorts {
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
   generateKeyPair(comment: string): Promise<OpenSshKeyPair>;
   tunnels: SshTunnelForwarders;
+  runForPeer?(id: string, task: () => Promise<void>): Promise<void>;
+  afterHostPublished?(): Promise<void>;
   onChanged?(): void;
   now?(): number;
   random?(): number;
@@ -247,12 +249,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       const dir = ports.keyDir();
       const self = ports.selfDeviceId();
       if (!dir || !self) throw new AccountChangedError();
-      let key = await loadDedicatedKey(dir);
+      let key = await loadDedicatedKey(dir, () => assertCurrent(captured));
       assertCurrent(captured);
       const madeFor = record?.keyDeviceId ?? null;
       const replaced = !!key || Object.values(record?.targets ?? {}).some((target) => target.enrolledFingerprint);
       if (!key || (madeFor !== null && madeFor !== self)) {
-        key = await createDedicatedKey(dir, (comment) => ports.generateKeyPair(comment), KEY_COMMENT);
+        key = await createDedicatedKey(dir, (comment) => ports.generateKeyPair(comment), KEY_COMMENT, () => assertCurrent(captured));
         ports.log.info(`ssh-access controller created its dedicated key ${key.fingerprint}`);
         if (replaced) repairAfterNewKey(forDevice);
       }
@@ -403,7 +405,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return;
     }
     try {
-      await updateCindyKnownHosts(ports.homeDir(), [{ hostKeyAlias, hostKeys: facts.hostKeys }]);
+      await updateCindyKnownHosts(ports.homeDir(), [{ hostKeyAlias, hostKeys: facts.hostKeys }], () => assertCurrent(captured));
     } catch (error) {
       if (!(error instanceof KnownHostsFileError)) throw error;
       ports.log.warn(`ssh-access controller could not update cindy_known_hosts: ${error.message}`);
@@ -490,6 +492,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return;
     }
     await patchTarget(captured, deviceId, () => ({ ...ready, alias, hostAdded: true, displayName: name ?? alias }));
+    assertCurrent(captured);
+    await ports.afterHostPublished?.();
   }
 
   async function reusableHost(known: ReadonlyMap<string, string | null>, hostKeyAlias: string, key: DedicatedKey): Promise<string | null> {
@@ -508,7 +512,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       .filter(([, target]) => target.status === 'ready' && target.hostAdded && !target.userDeleted && target.alias);
     const dir = ports.keyDir();
     if (!listed.length || !dir) return;
-    const key = await loadDedicatedKey(dir);
+    const key = await loadDedicatedKey(dir, () => assertCurrent(captured));
     assertCurrent(captured);
     if (!key) return;
     for (const [deviceId, target] of listed) {
@@ -596,7 +600,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
     const captured = capture();
     if (!captured) return;
-    const run = processTarget(deviceId, trigger, captured)
+    const process = () => processTarget(deviceId, trigger, captured);
+    const run = (ports.runForPeer ? ports.runForPeer(deviceId, process) : process())
       .catch((error: unknown) => {
         if (error instanceof AccountChangedError) return;
         ports.log.warn(`ssh-access controller (${deviceId.slice(0, 8)}) failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -618,7 +623,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       : target.userDeleted ? 'user-deleted'
         : controlOff.has(deviceId) ? 'control-off'
           : unavailable ? 'unavailable'
-            : target.status === 'ready' && target.hostAdded ? 'ready'
+            : target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) ? 'ready'
               : target.status === 'error' ? 'error' : 'pending';
     return {
       deviceId,

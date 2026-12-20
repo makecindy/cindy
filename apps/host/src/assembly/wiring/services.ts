@@ -213,6 +213,7 @@ type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
   captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 } & Partial<Pick<DeviceLink,
+  'sshController' | 'sshDeviceControlDisabled' | 'invokeRemoteWorker' | 'onRemoteLinkClosed' |
   'canAuthorize' | 'getRemoteLinkCloseEpoch' | 'invokeRemoteAgent' | 'listAccountDevices' | 'invokeGuardedProviderCatalog'>>;
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
@@ -308,6 +309,13 @@ export function createLiveRuntimePorts(source: {
   };
   return { retire, beginStartup, ports: {
     captureLocalSshAccess,
+    captureSshController() {
+      const captured = capture(source.device, () => {});
+      if (!captured) return null;
+      const { sshController, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed } = captured.instance;
+      if (!sshController || !sshDeviceControlDisabled || !invokeRemoteWorker || !onRemoteLinkClosed) return null;
+      return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
+    },
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);

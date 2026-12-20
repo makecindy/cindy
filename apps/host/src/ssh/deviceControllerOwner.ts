@@ -15,9 +15,13 @@ import { withSshDirectoryWriteLease } from './directory-write-lease.js';
 
 type Check = () => void;
 type Directory = Parameters<typeof withSshDirectoryWriteLease>[0];
-type Controller = Omit<SshAccessControllerPorts, 'ownerScope' | 'homeDir' | 'recordPath' | 'keyDir' | 'upsertHost' | 'renameHost'> & {
+type Controller = Omit<SshAccessControllerPorts, 'ownerScope' | 'homeDir' | 'recordPath' | 'keyDir' | 'upsertHost' | 'renameHost' | 'invoke' | 'afterHostPublished' | 'runForPeer'> & {
   upsertHost(...args: [...Parameters<SshAccessControllerPorts['upsertHost']>, Check]): ReturnType<SshAccessControllerPorts['upsertHost']>;
   renameHost(...args: [...Parameters<SshAccessControllerPorts['renameHost']>, Check]): ReturnType<SshAccessControllerPorts['renameHost']>;
+  capturePeer?(id: string): Check;
+  onPeerChange?(refresh: () => Promise<void>): () => void;
+  afterHostPublished?(check: Check): Promise<void>;
+  invoke(...args: [...Parameters<SshAccessControllerPorts['invoke']>, Check]): ReturnType<SshAccessControllerPorts['invoke']>;
   assertWritePorts(): void;
   drain(): Promise<void>;
 };
@@ -66,6 +70,8 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
   const epoch = slot + ':' + ownerScope;
   if (!instance?.tunnels || typeof instance.drain !== 'function' || !userId || !Number.isSafeInteger(generation) || generation < 1 ||
       owners.has(slot) || used.has(instance) || generation <= (generations.get(epoch) ?? 0)) unavailable();
+  const self = instance.selfDeviceId();
+  if (!self?.trim()) unavailable();
   const record = ownerScopedPath(profile.real, userId, 'ssh-device-access.json');
   const keys = ownerScopedPath(profile.real, userId, 'ssh-access');
   const inflight = new Set<Promise<unknown>>();
@@ -77,6 +83,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     const active = ports.binding() ?? unavailable();
     const owner = getActiveDataOwnerPushStamp();
     if (closing || owners.get(slot) !== instance || active.controllerInstance !== instance ||
+        instance.selfDeviceId() !== self ||
         active.generation !== generation || active.ownerScope !== ownerScope ||
         activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending() ||
         owner.dataOwnerId !== userId || owner.ownerGeneration !== ownerGeneration ||
@@ -104,7 +111,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
 
   const tunnels = instance.tunnels;
   const controller = createSshAccessController({
-    selfDeviceId: () => instance.selfDeviceId(),
+    selfDeviceId: () => { identity(); return self; },
     controlDisabled: id => instance.controlDisabled(id),
     hostAliases: () => instance.hostAliases(),
     hostIdentityFile: alias => instance.hostIdentityFile(alias),
@@ -119,15 +126,21 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     recordPath() { if (!starting) write(); return record; },
     keyDir() { if (!writers.getStore()) return null; write(); return keys; },
     homeDir() { write(); return home.real; },
-    peer(id) {
-      try {
-        const writer = write();
-        if (!writer.refreshing) writers.enterWith({ ...writer, refreshing: true });
-      } catch { return null; }
-      return instance.peer(id);
+    peer: id => instance.peer(id),
+    async runForPeer(id, task) {
+      const parent = write();
+      if (!instance.peer(id)?.desktop || id === self || instance.controlDisabled(id)) return;
+      const guard = instance.capturePeer?.(id);
+      const check = () => {
+        parent.check();
+        guard?.();
+        if (!instance.peer(id)?.desktop || instance.controlDisabled(id)) unavailable();
+      };
+      check();
+      await writers.run({ check, committed: false, refreshing: true }, task);
     },
     generateKeyPair: comment => guarded(() => instance.generateKeyPair(comment)),
-    invoke: (id, request) => guarded(() => instance.invoke(id, request)),
+    invoke: (id, request) => guarded(() => instance.invoke(id, request, write)),
     probeAddress: (host, port) => guarded(() => instance.probeAddress(host, port)),
     upsertHost: (spec, options) => guarded(() => instance.upsertHost(spec, options, write)),
     renameHost: (alias, spec) => guarded(() => instance.renameHost(alias, spec, write)),
@@ -136,6 +149,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
       port: id => tunnels.port(id),
       retain: keep => tunnels.retain(keep),
     },
+    afterHostPublished: () => guarded(() => instance.afterHostPublished?.(write) ?? Promise.resolve()),
     onChanged() {
       const writer = writers.getStore();
       if (!starting && writer && !writer.refreshing) writer.committed = true;
@@ -157,7 +171,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
       lease.assertCurrent();
       admission();
       if (!Number.isSafeInteger(hold) || hold < 0 || ports.holdGeneration() !== hold ||
-          physical(directory.homeDir).key !== home.key || instance.tunnels !== tunnels || !instance.selfDeviceId() ||
+          physical(directory.homeDir).key !== home.key || instance.tunnels !== tunnels ||
           [instance.peer, instance.controlDisabled, instance.invoke, instance.probeAddress, instance.hostAliases,
             instance.hostIdentityFile, instance.keyFileExists, instance.upsertHost, instance.renameHost,
             instance.generateKeyPair, tunnels?.ensure, tunnels?.port, tunnels?.retain, instance.drain]
@@ -179,7 +193,15 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     identity();
     if (getDeviceLinkInvokeContext() || !ctx.registerReplyCheck) unavailable();
     const doc = ports.captureDocument(ctx, getActiveDataOwnerPushStamp, { assertCurrent: identity }) ?? unavailable();
-    const delivery = () => { doc.assertCurrent(); identity(); };
+    let peerCurrent: Check | undefined;
+    let restoreId: string | undefined;
+    const delivery = () => {
+      doc.assertCurrent();
+      identity();
+      peerCurrent?.();
+      if (restoreId !== undefined &&
+          (restoreId === self || !instance.peer(restoreId)?.desktop || instance.controlDisabled(restoreId))) unavailable();
+    };
     ctx.registerReplyCheck(() => { try { delivery(); return true; } catch { return false; } });
     delivery();
     const result = await handleSshDeviceHostsRequest({
@@ -189,10 +211,9 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
         return controller.readState();
       },
       restoreHost: id => exclusive(delivery, async check => {
-        const rows = await controller.readState();
+        restoreId = id;
+        peerCurrent = instance.capturePeer?.(id);
         check();
-        if (rows.some(row => row.deviceId === id) &&
-            (!instance.peer(id)?.desktop || instance.controlDisabled(id))) unavailable();
         const restored = await controller.restoreHost(id, check, identity);
         await controller.idle();
         delivery();
@@ -210,8 +231,36 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     return task.promise.finally(() => inflight.delete(task.promise));
   }
 
+  let detach: (() => void) | undefined;
+  let refresh: Promise<void> | undefined;
+  let dirty = false;
+  function peerChanged(): Promise<void> {
+    if (closing) return Promise.resolve();
+    dirty = true;
+    if (starting) return Promise.resolve();
+    if (refresh) return refresh;
+    const work = Promise.resolve().then(async () => {
+      while (dirty && !closing) {
+        dirty = false;
+        await exclusive(identity, async () => {
+          controller.settingsChanged();
+          await controller.idle();
+        });
+      }
+    }).catch(() => {
+      if (!closing) instance.log.warn('Device SSH refresh refused');
+    }).finally(() => {
+      inflight.delete(work);
+      refresh = undefined;
+    });
+    refresh = work;
+    inflight.add(work);
+    return work;
+  }
+
   function close() {
     return closing ??= Promise.resolve().then(async () => {
+      detach?.();
       controller.deactivate();
       await Promise.allSettled([...inflight]);
       await controller.idle();
@@ -225,11 +274,14 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
   try {
     used.add(instance);
     generations.set(epoch, generation);
+    detach = instance.onPeerChange?.(peerChanged);
     const activate = async () => { controller.activate(); await controller.idle(); };
     if (directory.captureLaunchFence) await exclusive(identity, activate);
     else await activate();
     identity();
     starting = false;
+    if (dirty) await peerChanged();
+    identity();
     return Object.freeze({ request, close });
   } catch (error) {
     await close();

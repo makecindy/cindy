@@ -10,7 +10,7 @@ import { setImmediate as turn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -25,18 +25,16 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
+import { createDeviceControllerLifecycleCore } from './deviceControllerLifecycleCore.js';
 import { createDeviceControllerOwner, type DeviceControllerBinding, type DeviceControllerPorts } from './deviceControllerOwner.js';
 
-const channel = 'fixture:device-hosts';
-const entry: HostIpcEntry = {
-  channel, audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'read',
-  contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
-};
+const channel = 'ssh-device-hosts:request';
+const entry = findHostIpcEntry(channel)!;
 const read = { operation: 'read' };
 const restore = { operation: 'restore', deviceId: 'desktop' };
 const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43);
 
-async function fixture(t: TestContext, fenced = true) {
+async function fixture(t: TestContext, fenced = true, lazy = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'ssh-device-owner-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
@@ -120,11 +118,45 @@ async function fixture(t: TestContext, fenced = true) {
     admission: () => occupancy.admission, binding: () => state.missing ? null : binding,
     holdGeneration: () => state.cycle, captureDocument: confirmations.captureDocument,
   };
-  const api = await createDeviceControllerOwner(ports);
+  const listeners = new Set<() => void>();
+  const drains = new Set<() => Promise<void>>();
+  const lifetime = new AbortController();
+  const waiting = Promise.withResolvers<void>();
+  const link = {
+    signal: lifetime.signal,
+    self: () => instance.selfDeviceId(),
+    changed(fn: () => void) {
+      listeners.add(fn);
+      waiting.resolve();
+      return () => { listeners.delete(fn); };
+    },
+    onDrain(fn: () => Promise<void>) {
+      drains.add(fn);
+      return () => { drains.delete(fn); };
+    },
+  };
+  let starts = 0;
+  const handle = createDeviceControllerLifecycleCore(() => ({
+    ports, link, check() { assert.ok(!state.missing); },
+    create() { starts++; return { ...instance }; },
+  }));
+  const api = lazy ? {
+    async close() {
+      lifetime.abort();
+      await Promise.all([...drains].map(fn => fn()));
+    },
+    request(ctx: Parameters<typeof handle>[1], input: unknown) { return handle([input], ctx); },
+  } : await createDeviceControllerOwner(ports);
+  const life = {
+    waiting: waiting.promise,
+    starts: () => starts,
+    watchers: () => listeners.size,
+    signal() { for (const fn of listeners) fn(); },
+  };
   cleanup.push(api.close);
   const token = randomUUID(), instanceId = randomUUID();
   const route = createHostIpcRoute({
-    instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    instanceId, entries: [entry], assertWritable: () => { assert.ok(occupancy.admission); occupancy.admission.assertCurrent(); }, readOwnerStamp: getActiveDataOwnerPushStamp,
     bindings: { async [channel](args, ctx) {
       const result = await api.request(ctx, args[0]);
       state.beforeReply();
@@ -194,6 +226,8 @@ async function fixture(t: TestContext, fenced = true) {
     fence: () => { state.fence = false; },
     ports: () => { state.ready = false; },
     peer: () => { state.peer = false; },
+    self: () => { instance.selfDeviceId = () => 'different-device'; },
+    disabled: () => { instance.controlDisabled = () => true; },
     account: () => login('other'),
     epoch: () => login(),
     database: () => setCurrentDbClient(client, ownerId),
@@ -204,7 +238,7 @@ async function fixture(t: TestContext, fenced = true) {
   const next = (generation = 2) => createDeviceControllerOwner({ ...ports,
     binding: () => ({ ...binding, generation, controllerInstance: replacement }) });
   const replacement = { ...instance };
-  return { state, changes, one, two, api, ports, instance, initial, file, key, effects, next };
+  return { life, state, changes, one, two, api, ports, instance, initial, file, key, effects, next };
 }
 
 test('restore refreshes a real deleted host and a second restore cannot publish twice', async t => {
@@ -314,7 +348,7 @@ for (const port of ['generateKeyPair', 'probeAddress', 'upsertHost', 'invoke', '
   });
 }
 
-for (const reason of ['hold', 'cycle', 'fence', 'document', 'database'] as const) {
+for (const reason of ['hold', 'cycle', 'fence', 'document', 'database', 'self', 'peer', 'disabled'] as const) {
   test('record publication rechecks ' + reason, async t => {
     const f = await fixture(t);
     const original = fsp.writeFile;
@@ -355,15 +389,24 @@ test('host registration checks the fence again at publication', async t => {
 });
 
 for (const reason of ['hold', 'account', 'epoch', 'profile', 'lease', 'instance', 'generation', 'scope',
-  'database', 'document', 'controller'] as const) {
+  'database', 'document', 'controller', 'self', 'peer', 'disabled'] as const) {
   test('final HTTP receipt on ' + reason, async t => {
     const f = await fixture(t);
     f.state.beforeReply = f.changes[reason];
-    const committed = ['account', 'epoch', 'document', 'lease', 'database'].includes(reason);
+    const committed = ['account', 'epoch', 'document', 'lease', 'database', 'peer', 'disabled'].includes(reason);
     const reply = await f.one.call(committed ? restore : read);
     assert.equal(f.effects.writes.length, committed ? 1 : 0);
     assert.equal(reply.ok, reason === 'hold');
     assert.equal(reply.result?.length, reason === 'hold' ? 1 : undefined);
+    if (reason === 'document') {
+      f.state.beforeReply = () => {};
+      const committedBytes = fs.readFileSync(f.file);
+      assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+      assert.equal((await f.two.call(restore)).result?.[0].state, 'ready');
+      assert.deepEqual(fs.readFileSync(f.file), committedBytes);
+      assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+      assert.equal(f.effects.writes.length, 1);
+    }
   });
 }
 
@@ -378,4 +421,138 @@ test('hold during refresh blocks the next record publication', async t => {
   assert.equal((await f.one.call(restore)).ok, true);
   assert.equal(writes, 2);
   assert.equal((await readSshDeviceAccessRecord(f.file)).record?.keyDeviceId, null);
+});
+
+test('both original documents wait for local identity and share one controller', async t => {
+  const f = await fixture(t, true, true);
+  f.instance.selfDeviceId = () => null;
+  const request = f.one.call(restore);
+  await f.life.waiting;
+  assert.equal(f.life.starts(), 0);
+  assert.deepEqual(f.effects.requests, []);
+  f.instance.selfDeviceId = () => 'local';
+  f.life.signal();
+  const second = f.two.call(read);
+  const response = await request; assert.equal(response.ok, true, JSON.stringify(response));
+  assert.equal((await second).ok, true);
+  assert.equal(f.life.starts(), 1);
+  assert.equal(f.life.watchers(), 0);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  await f.api.close();
+  assert.equal(f.effects.drained, 1);
+  assert.equal(f.state.tunnel, null);
+});
+
+for (const reason of ['document', 'controller', 'cycle', 'missing', 'account'] as const) {
+  test('identity wait refuses retirement before startup: ' + reason, async t => {
+    const f = await fixture(t, true, true);
+    f.instance.selfDeviceId = () => null;
+    const request = f.one.call(restore);
+    await f.life.waiting;
+    f.changes[reason]();
+    f.instance.selfDeviceId = () => 'local';
+    f.life.signal();
+    assert.equal((await request).ok, false);
+    assert.equal(f.life.starts(), 0);
+    assert.equal(f.life.watchers(), 0);
+    assert.equal(fs.readFileSync(f.file, 'utf8'), f.initial);
+  });
+}
+
+for (const edge of ['private', 'known-hosts'] as const) {
+  test('publication rechecks peer while staging ' + edge, async t => {
+    const f = await fixture(t);
+    const original = fsp.writeFile;
+    let intercepted = 0;
+    t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof original>) => {
+      await original(...args);
+      if (edge === 'private' ? String(args[0]).startsWith(f.key + '.') : String(args[0]).includes('.cindy_known_hosts.cindy-')) {
+        intercepted++;
+        f.changes.disabled();
+      }
+    });
+    assert.equal((await f.one.call(restore)).ok, false);
+    assert.equal(intercepted, 1);
+    assert.equal(fs.existsSync(edge === 'private' ? f.key : join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+    assert.equal(f.effects.writes.length, 0);
+  });
+}
+
+async function savedTunnel(t: TestContext) {
+  const f = await fixture(t, true, true);
+  const target = { ...emptySshDeviceTarget(1), alias: 'cindy-studio', displayName: 'Studio',
+    status: 'ready', hostAdded: true, endpoint: {
+      hostname: '127.0.0.1', port: 42700, transport: 'tunnel', user: 'fixture', hostKeys: [publicKey],
+    } };
+  fs.writeFileSync(f.file, JSON.stringify({ version: 1, keyDeviceId: null, targets: { desktop: target } }));
+  let epoch = 0;
+  f.instance.capturePeer = () => {
+    const captured = epoch;
+    return () => assert.equal(epoch, captured, 'peer retired');
+  };
+  const changes = new Set<() => Promise<void>>();
+  Object.assign(f.instance, {
+    onPeerChange(fn: () => Promise<void>) {
+      changes.add(fn);
+      return () => changes.delete(fn);
+    },
+  });
+  return { ...f, revoke() { epoch++; }, subscribed: () => changes.size,
+    notify: () => Promise.all([...changes].map(fn => fn())) };
+}
+
+test('saved tunnel rejects a revoked generation between probe and direct publication', async t => {
+  const f = await savedTunnel(t);
+  f.state.probe = async () => { f.revoke(); return true; };
+  const response = await f.one.call(read);
+  assert.equal(f.effects.probes, 1);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal(fs.existsSync(join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+  assert.deepEqual(f.effects.writes, []);
+  assert.notEqual(response.result?.[0].state, 'ready');
+});
+
+test('saved tunnel waits for peer presence then restores once and unsubscribes on close', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  assert.equal(f.state.tunnel, null);
+  assert.deepEqual(f.effects.requests, []);
+  f.state.peer = true;
+  await Promise.all([f.notify(), f.notify()]);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  assert.equal(f.state.tunnel, 42700);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal(f.effects.writes.length, 1);
+  assert.equal(f.subscribed(), 1);
+  await f.api.close();
+  assert.equal(f.subscribed(), 0);
+  assert.equal(f.state.tunnel, null);
+  await f.notify();
+  assert.equal(f.effects.writes.length, 1);
+});
+
+test('saved tunnel drains notifications without writing during hold or after retirement', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.peer = true;
+  f.changes.hold();
+  await f.notify();
+  assert.deepEqual(f.effects.requests, []);
+  f.state.held = false;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<boolean>();
+  f.state.probe = () => { entered.resolve(); return release.promise; };
+  const refreshing = f.notify();
+  await entered.promise;
+  const closing = f.api.close();
+  await turn();
+  assert.equal(f.effects.drained, 0);
+  release.resolve(true);
+  await Promise.all([refreshing, closing]);
+  assert.equal(f.effects.drained, 1);
+  assert.equal(f.subscribed(), 0);
+  assert.equal(fs.existsSync(join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+  assert.deepEqual(f.effects.writes, []);
 });

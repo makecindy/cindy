@@ -41,7 +41,7 @@ function matchesInput(config: HostConfig, input: HostConfig) {
     config.identityFile === input.identityFile && config.authMethod === input.authMethod;
 }
 
-async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string) {
+export async function captureDeviceHostConfig(files: ReturnType<typeof sshDirectoryPaths>, id: string) {
   const revisions = new Map<string, string | null>();
   const includes: Guard[] = [];
   let publishedNewManagedFile = false;
@@ -118,7 +118,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
     target();
     location.assertDeliveryCurrent();
     const { revision } = preferences();
-    const initial = await snapshot(files, id);
+    const initial = await captureDeviceHostConfig(files, id);
     target();
     let publication: Guard | undefined = target;
     const deliver = () => {
@@ -175,7 +175,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
         throw error;
       }
       locked.assertCurrent();
-      const current = committedConfig ? await snapshot(files, id) : initial;
+      const current = committedConfig ? await captureDeviceHostConfig(files, id) : initial;
       const seen = current.host;
       if (!config ? !!seen : !seen || !matchesInput(seen, config) || (committedConfig && !seen.managedByCindy))
         throwIpcError('SSH_CONFIG_RELOAD_REQUIRED', 'The SSH alias changed while reloading');
