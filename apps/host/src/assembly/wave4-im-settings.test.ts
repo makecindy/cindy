@@ -293,6 +293,7 @@ test('personal controls share the Host transports and return only the desktop vi
   assert.equal(linked.status.kind, 'connected');
   assert.equal(linked.status.appId, f.discord.appId);
   assert.equal(linked.ownerUserId, f.discord.ownerUserId);
+  assert.equal(linked.lifecycleAnnouncement, false);
   assert.ok(!('connectionId' in linked));
   const releaseGuild = f.discord.holdNextGuildCreate();
   try {

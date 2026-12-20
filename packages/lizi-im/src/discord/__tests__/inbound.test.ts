@@ -755,7 +755,7 @@ describe('DiscordIM inbound pipeline', () => {
     expect(channel.send).toHaveBeenCalledWith('localized:linked');
   });
 
-  it('keeps lifecycle notices off after a manual link when the runtime forces them off', async () => {
+  it('keeps lifecycle notices off after a manual link when the runtime silences automatic notices', async () => {
     for (const preference of [undefined, 'true']) {
       const channel = makeChannel('dm-1');
       const gateway = makeGateway({ client: makeClient(channel) });
@@ -768,7 +768,8 @@ describe('DiscordIM inbound pipeline', () => {
       });
       const im = new DiscordIM(host, {
         ownerNoticeText: (phase) => `localized:${phase}`,
-        lifecycleAnnouncement: false,
+        lifecycleAnnouncementDefault: false,
+        automaticLifecycleNotices: false,
         gatewayFactory: (handlers) => {
           gateway.setHandlers(handlers);
           return gateway;
@@ -1301,6 +1302,125 @@ describe('DiscordIM inbound pipeline', () => {
     expect(channel.send).toHaveBeenNthCalledWith(1, 'localized:offlineNotice');
     expect(channel.send).toHaveBeenNthCalledWith(2, 'localized:online');
     expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
+  });
+
+  describe('lifecycle notices by start source', () => {
+    function setup(options: { preference?: string; automatic?: boolean; dirty?: boolean } = {}) {
+      const channel = makeChannel('dm-1');
+      const gateway = makeGateway({ client: makeClient(channel) });
+      gateway.connect.mockImplementation(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const host = makeHost({
+        initialSecrets: [
+          ['discord-bot-token', 'token'],
+          ['discord-owner-user-id', 'user-1'],
+          ...(options.dirty ? [['discord-bot-runtime-active', 'previous-run'] as [string, string]] : []),
+          ...(options.preference ? [['discord-bot-lifecycle-announcement', options.preference] as [string, string]] : []),
+        ],
+      });
+      const im = new DiscordIM(host, {
+        ownerNoticeText: (phase) => `localized:${phase}`,
+        ...(options.automatic === undefined ? {} : { automaticLifecycleNotices: options.automatic }),
+        gatewayFactory: (handlers) => {
+          gateway.setHandlers(handlers);
+          return gateway;
+        },
+      });
+      const sent = () => channel.send.mock.calls.map(([payload]) => payload);
+      return { host, im, sent };
+    }
+
+    it('keeps an explicit automatic start and stop silent and clears a dirty marker even with the preference on', async () => {
+      const { host, im, sent } = setup({ preference: 'true', dirty: true });
+
+      await im.init({ announce: false });
+      await flushMicrotasks();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      await im.dispose({ announce: false });
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe('true');
+    });
+
+    it('treats a start and stop with no source as automatic when the runtime says so', async () => {
+      const { host, im, sent } = setup({ preference: 'true', dirty: true, automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      await im.dispose();
+      await im.init(true);
+      await flushMicrotasks();
+      await im.dispose(true);
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('announces a manual reconnect and a manual stop after a silent automatic start when the preference is on', async () => {
+      const { host, im, sent } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      expect(sent()).toEqual([]);
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      await im.dispose({ announce: true });
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:offline']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('goes silent again for an automatic stop after a manual reconnect', async () => {
+      const { host, im, sent } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
+
+      await im.dispose();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('sends nothing on manual or automatic starts and stops when the preference is off', async () => {
+      const { host, im, sent } = setup({ preference: 'false', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.dispose({ announce: true });
+      await im.init({ announce: true });
+      await flushMicrotasks();
+      await im.dispose();
+
+      expect(sent()).toEqual([]);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('reads an unset preference as the runtime default and lets the user turn it on', async () => {
+      const host = makeHost();
+      const im = new DiscordIM(host, { lifecycleAnnouncementDefault: false });
+      im.registerIpc();
+
+      expect(im.getLifecycleAnnouncement()).toBe(false);
+      await expect(host.invoke('discordBot:get-status')).resolves.toMatchObject({ lifecycleAnnouncement: false });
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe('true');
+      await expect(host.invoke('discordBot:get-status')).resolves.toMatchObject({ lifecycleAnnouncement: true });
+      expect(new DiscordIM(makeHost()).getLifecycleAnnouncement()).toBe(true);
+    });
   });
 
   it('keeps dirty runtime marker until offlineNotice succeeds', async () => {

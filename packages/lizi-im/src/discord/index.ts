@@ -106,7 +106,8 @@ export interface DiscordIMOptions {
   requestAttachment?(url: string, signal: AbortSignal): Promise<{ response: Response; release(): Promise<void> }>;
   expiredCardNotice?: string | (() => string);
   ownerNoticeText?: Partial<Record<OwnerNoticePhase, string>> | ((phase: OwnerNoticePhase) => string);
-  lifecycleAnnouncement?: boolean;
+  lifecycleAnnouncementDefault?: boolean;
+  automaticLifecycleNotices?: boolean;
   channelAccess?: DiscordChannelAccessStore;
   ownerOnlyCardNotice?: string | (() => string);
   admitMember?: (lane: DiscordLane) => boolean;
@@ -130,6 +131,10 @@ export interface DiscordConfigState {
   saveErrorStatus?: IMStatus;
 }
 
+export interface DiscordLifecycleSource {
+  announce?: boolean;
+}
+
 export class DiscordIM extends BaseIM implements ChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly cardActionHandlers = new Set<CardActionHandler>();
@@ -150,6 +155,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   private runtimeOnlineAnnounced = false;
   private runtimeOnlineNotice: Promise<void> | null = null;
   private lifecycleAnnouncementEnabled = true;
+  private lifecycleNoticesAllowed = true;
   private lifecycleNoticeVersion = 0;
   private disposing = false;
   private readonly connectionRetry = new ConnectionRetry();
@@ -183,23 +189,24 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.gateway = opts.gatewayFactory?.(events) ?? createDiscordGateway(events, opts.gatewayOptions);
   }
 
-  init(): Promise<void> {
-    return this.initChecked();
+  init(source?: boolean | DiscordLifecycleSource): Promise<void> {
+    return this.initChecked(undefined, source);
   }
 
-  async initChecked(check?: () => void): Promise<void> {
+  async initChecked(check?: () => void, source?: boolean | DiscordLifecycleSource): Promise<void> {
     this.disposing = false;
     this.finalTextOutbox.start();
     this.suppressNextOnlineNotice = false;
     this.runtimeOnlineNotice = null;
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
+    this.lifecycleNoticesAllowed = this.announcesLifecycle(source);
     this.lifecycleAnnouncementEnabled = this.readLifecycleAnnouncement();
     const binding = this.readSavedBinding();
     const token = binding.token?.trim() ?? '';
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
     void this.finalTextOutbox.drain();
-    if (!this.lifecycleAnnouncementEnabled) {
+    if (!this.lifecycleNoticesActive) {
       this.clearRuntimeActiveMarker();
     }
     if (!token) {
@@ -207,15 +214,16 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       return;
     }
 
-    this.pendingOfflineNotice = this.lifecycleAnnouncementEnabled && Boolean(
+    this.pendingOfflineNotice = this.lifecycleNoticesActive && Boolean(
       this.ownerUserId && this.host.secrets.read(this.key(RUNTIME_ACTIVE_SECRET_KEY)),
     );
 
     await this.reconnectPreviousGateway(token, check);
   }
 
-  async dispose(): Promise<void> {
+  async dispose(source?: boolean | DiscordLifecycleSource): Promise<void> {
     this.disposing = true;
+    this.allowLifecycleNotices(this.announcesLifecycle(source));
     this.finalTextOutbox.stop();
     this.connectionRetry.reset();
     const noticeDeadline = Date.now() + RUNTIME_NOTICE_SHUTDOWN_BUDGET_MS;
@@ -449,13 +457,15 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return configResult();
   }
 
-  async reconnect(check?: () => void): Promise<DiscordConfigState> {
+  async reconnect(check?: () => void, source?: DiscordLifecycleSource): Promise<DiscordConfigState> {
     check?.();
     this.connectionRetry.reset();
     const version = ++this.configVersion;
     await this.destroyGateway();
     check?.();
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
+    this.allowLifecycleNotices(this.announcesLifecycle(source));
+    if (source?.announce === true) this.runtimeOnlineAnnounced = false;
     const binding = this.readSavedBinding();
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
     if (binding.token) await this.reconnectPreviousGateway(binding.token, check);
@@ -510,13 +520,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         return this.host.ipc.throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
       }
       const enabled = payload.enabled;
-      if (!this.writeLifecycleAnnouncement(enabled)) {
+      if (!this.setLifecycleAnnouncement(enabled)) {
         return {
           ok: false,
           lifecycleAnnouncement: this.readLifecycleAnnouncement(),
         };
       }
-      this.applyLifecycleAnnouncement(this.opts.lifecycleAnnouncement ?? enabled);
       return { ok: true, lifecycleAnnouncement: enabled };
     });
 
@@ -767,8 +776,36 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return this.host.secrets.write(key, previousValue) && this.host.secrets.read(key) === previousValue;
   }
 
+  getLifecycleAnnouncement(): boolean {
+    return this.readLifecycleAnnouncement();
+  }
+
+  setLifecycleAnnouncement(enabled: boolean): boolean {
+    if (!this.writeLifecycleAnnouncement(enabled)) return false;
+    this.applyLifecycleAnnouncement(enabled);
+    return true;
+  }
+
   private readLifecycleAnnouncement(): boolean {
-    return this.opts.lifecycleAnnouncement ?? this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY)) !== 'false';
+    const stored = this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY));
+    return stored == null ? this.opts.lifecycleAnnouncementDefault ?? true : stored !== 'false';
+  }
+
+  private announcesLifecycle(source?: boolean | DiscordLifecycleSource): boolean {
+    const announce = source && typeof source === 'object' ? source.announce : undefined;
+    return announce ?? this.opts.automaticLifecycleNotices ?? true;
+  }
+
+  private get lifecycleNoticesActive(): boolean {
+    return this.lifecycleAnnouncementEnabled && this.lifecycleNoticesAllowed;
+  }
+
+  private allowLifecycleNotices(allowed: boolean): void {
+    if (this.lifecycleNoticesAllowed === allowed) return;
+    this.lifecycleNoticesAllowed = allowed;
+    this.lifecycleNoticeVersion += 1;
+    this.pendingOfflineNotice = false;
+    if (!allowed) this.clearRuntimeActiveMarker();
   }
 
   private writeLifecycleAnnouncement(enabled: boolean): boolean {
@@ -870,7 +907,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   }
 
   private shouldQueueRuntimeOnlineNotice(): boolean {
-    if (!this.lifecycleAnnouncementEnabled) return false;
+    if (!this.lifecycleNoticesActive) return false;
     if (this.runtimeOnlineNotice) return false;
     return this.suppressNextOnlineNotice || this.pendingOfflineNotice || !this.runtimeOnlineAnnounced;
   }
@@ -1020,14 +1057,14 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     expectedLifecycleNoticeVersion: number,
   ): boolean {
     return Boolean(
-      this.lifecycleAnnouncementEnabled &&
+      this.lifecycleNoticesActive &&
       this.lifecycleNoticeVersion === expectedLifecycleNoticeVersion &&
       this.isOwnerNoticeCurrent(expectedConfigVersion, expectedOwnerUserId),
     );
   }
 
   private async announceRuntimeOffline(deadlineMs?: number): Promise<void> {
-    if (!this.lifecycleAnnouncementEnabled) {
+    if (!this.lifecycleNoticesActive) {
       this.pendingOfflineNotice = false;
       this.clearRuntimeActiveMarker();
       return;
@@ -1068,7 +1105,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   private markRuntimeActive(): void {
     try {
-      if (!this.lifecycleAnnouncementEnabled) return;
+      if (!this.lifecycleNoticesActive) return;
       if (!this.host.secrets.isAvailable()) return;
       const ok = this.host.secrets.write(this.key(RUNTIME_ACTIVE_SECRET_KEY), String(Date.now()));
       if (!ok) this.log.warn('discord runtime active marker write failed');

@@ -11,14 +11,15 @@ declare module './family-ports.js' {
 
 function personal(channel: string, result: unknown) {
   const state = result as { status: { kind: string; reason?: string; appId?: string; code?: string };
-    appId?: string; ownerUserId?: string; botUsername?: string; saveErrorStatus?: object; saveTimedOut?: boolean };
+    appId?: string; ownerUserId?: string; botUsername?: string; lifecycleAnnouncement?: boolean; saveErrorStatus?: object;
+    saveTimedOut?: boolean };
   if (!state?.status?.kind) throwIpcError('PRECONDITION_FAILED', 'IM status unavailable');
   if (channel === 'feishuBot:clear') return { ok: true };
   const telegram = channel.startsWith('telegramBot:');
   const status = { ...state.status, ...(!telegram && state.appId && { appId: state.appId }) };
   return {
     status, ownerUserId: state.ownerUserId ?? null,
-    ...(telegram ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: false }),
+    ...(telegram ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: state.lifecycleAnnouncement === true }),
     ...(state.saveErrorStatus && { saveErrorStatus: state.saveErrorStatus }),
     ...(state.saveTimedOut && { saveTimedOut: true }),
   };
@@ -33,7 +34,7 @@ type TelegramView = {
 type DiscordError = { kind: 'error'; reason: string };
 type DiscordView = {
   status: { kind: string; appId?: string } | (DiscordError & { appId?: string });
-  ownerUserId: string | null; lifecycleAnnouncement: false; saveErrorStatus?: DiscordError;
+  ownerUserId: string | null; lifecycleAnnouncement: boolean; saveErrorStatus?: DiscordError;
 };
 const telegramStatus = { kind: required, appId: required, code: required } satisfies
   ResultFields<TelegramStatus>;
