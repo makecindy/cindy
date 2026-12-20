@@ -8,6 +8,7 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import {
   clearDbSlimmingRequest,
+  dbSlimmingRequestPath,
   dbSlimmingResultPath,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
@@ -24,6 +25,7 @@ import {
   DB_SLIMMING_MAINTENANCE_BOT_ID,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
   MANAGED_MAINTENANCE_TOKEN_PREFIX,
+  createMaintenanceLeftoverLookup,
   dbSlimmingMaintenanceReceiptKind,
   resolveBoundReceiptKind,
   resolveMaintenanceReceiptKind,
@@ -311,4 +313,80 @@ test('a database receipt with a result marker, leftover working files or an unre
   const unreadable = tempProfile(t);
   fs.writeFileSync(dbSlimmingResultPath(unreadable), '{');
   assert.equal(absentFor(unreadable, randomUUID()), false);
+});
+
+test('a cold start finds a leftover database receipt live only while its own request and journal still match, and settled only once the journal has ended and the request is gone', (t) => {
+  const owner = { profileIdentity: 'profile-synthetic', ownerId: OWNER };
+  const find = (profileDir: string, receiptId: string, botId = DB_SLIMMING_MAINTENANCE_BOT_ID, ownerId = OWNER) =>
+    createMaintenanceLeftoverLookup(DEFAULT_MAINTENANCE_RECEIPT_KINDS, profileDir)({ receiptId, botId }, { ...owner, ownerId });
+  const live = (receiptId: string) => ({
+    state: 'active',
+    receipt: {
+      id: receiptId,
+      botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+      pid: REGISTRAR.pid,
+      processIdentity: { startedAtMs: REGISTRAR.startedAtMs, executablePath: REGISTRAR.executablePath },
+    },
+  });
+  const unknown = { state: 'unknown' };
+  const absent = { state: 'absent' };
+
+  for (const phase of ['scheduled', 'running', 'cancel-requested'] as const) {
+    const profileDir = tempProfile(t);
+    const receiptId = randomUUID();
+    const { record } = scheduleDb(profileDir, receiptId);
+    if (phase !== 'scheduled') advanceDbSlimmingReceipt(profileDir, record, phase);
+    assert.deepEqual(find(profileDir, receiptId), live(receiptId), phase);
+    assert.deepEqual(find(profileDir, receiptId, DB_SLIMMING_MAINTENANCE_BOT_ID, 'owner-b'), unknown, `${phase} for another owner`);
+  }
+
+  const profileDir = tempProfile(t);
+  const receiptId = randomUUID();
+  const { request, record } = scheduleDb(profileDir, receiptId);
+  writeDbSlimmingRequest(profileDir, { ...request, includeActiveTasks: true });
+  assert.deepEqual(find(profileDir, receiptId), unknown, 'request changed since scheduling');
+  writeDbSlimmingRequest(profileDir, dbRequest(randomUUID()));
+  assert.deepEqual(find(profileDir, receiptId), unknown, 'request now belongs to another receipt');
+  fs.writeFileSync(dbSlimmingRequestPath(profileDir), '{');
+  assert.deepEqual(find(profileDir, receiptId), unknown, 'unreadable request');
+  writeDbSlimmingRequest(profileDir, request);
+  const completed = advanceDbSlimmingReceipt(profileDir, advanceDbSlimmingReceipt(profileDir, record, 'running'), 'completed');
+  assert.equal(completed.phase, 'completed');
+  assert.deepEqual(find(profileDir, receiptId), unknown, 'ended journal while its request is still pending');
+  clearDbSlimmingRequest(profileDir);
+  assert.deepEqual(find(profileDir, receiptId), absent, 'ended journal with the request gone');
+  writeDbSlimmingRequest(profileDir, dbRequest(randomUUID()));
+  assert.deepEqual(find(profileDir, receiptId), absent, 'ended journal while a later request is pending');
+
+  const unmanaged = tempProfile(t);
+  const unmanagedId = randomUUID();
+  const unmanagedRequest = dbRequest(unmanagedId);
+  writeDbSlimmingRequest(unmanaged, unmanagedRequest);
+  journalFor(unmanaged, unmanagedRequest, 'desktop-registrar');
+  assert.deepEqual(find(unmanaged, unmanagedId), unknown, 'journal written outside managed maintenance');
+
+  const bare = tempProfile(t);
+  assert.deepEqual(find(bare, randomUUID()), absent, 'no journal, request or result');
+  const finished = randomUUID();
+  writeDbSlimmingResult(bare, {
+    id: finished,
+    ownerId: OWNER,
+    status: 'failed',
+    finishedAt: 3_000,
+    archiveAgeMonths: 3,
+    reason: 'backup-failed',
+    originalDatabaseRestored: true,
+  });
+  assert.deepEqual(find(bare, finished), unknown, 'no journal but a result for this receipt');
+
+  const shared = tempProfile(t);
+  const sharedId = randomUUID();
+  scheduleDb(shared, sharedId);
+  writeWorkspaceJournal(shared, DB_SLIMMING_MAINTENANCE_BOT_ID, sharedId);
+  assert.deepEqual(find(shared, sharedId), unknown, 'receipt also recorded by a teammate folder named like the database id');
+
+  const teammate = tempProfile(t);
+  const moveId = randomUUID();
+  writeWorkspaceJournal(teammate, 'bot-a', moveId);
+  assert.deepEqual(find(teammate, moveId, 'bot-a'), unknown, 'workspace receipts are read from their own journal, not here');
 });

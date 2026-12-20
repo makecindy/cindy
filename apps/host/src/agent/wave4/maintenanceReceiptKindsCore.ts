@@ -18,6 +18,7 @@ import {
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { readBoundedFileNoFollow } from '../../../../desktop/src/main/utils/readBoundedFile.js';
 import { withWorkspaceMaintenanceReceipt } from '../../../../desktop/src/main/workspace-migration/service.js';
+import type { ColdStartLeftoverLookup, LookupColdStartLeftover } from '../../maintenance-launch.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 
 export type ReceiptDiskState =
@@ -40,6 +41,7 @@ export interface MaintenanceReceiptKind {
   }): Promise<ReceiptDiskState> | ReceiptDiskState;
   isAbsentSync(input: ReceiptRecordQuery): boolean;
   holdsRecordSync(input: ReceiptRecordQuery): boolean;
+  lookupLeftover?(input: ReceiptRecordQuery): ColdStartLeftoverLookup;
 }
 
 export interface ReceiptRecordQuery {
@@ -354,6 +356,39 @@ function dbSlimmingReceiptAbsent(query: ReceiptRecordQuery): boolean {
   return readDbSlimmingRequestQuietly(query.profileDir) !== undefined;
 }
 
+const LEFTOVER_ABSENT: ColdStartLeftoverLookup = Object.freeze({ state: 'absent' });
+const LEFTOVER_UNKNOWN: ColdStartLeftoverLookup = Object.freeze({ state: 'unknown' });
+
+function lookupDbSlimmingLeftover(query: ReceiptRecordQuery): ColdStartLeftoverLookup {
+  const journal = readDbSlimmingReceipt(query.profileDir, query.receiptId);
+  if (journal.state === 'absent') return dbSlimmingReceiptAbsent(query) ? LEFTOVER_ABSENT : LEFTOVER_UNKNOWN;
+  if (journal.state !== 'present') return LEFTOVER_UNKNOWN;
+  const { record } = journal;
+  if (
+    record.ownerId !== query.ownerId ||
+    record.botId !== query.botId ||
+    !record.processToken.startsWith(MANAGED_MAINTENANCE_TOKEN_PREFIX)
+  ) {
+    return LEFTOVER_UNKNOWN;
+  }
+  const request = readDbSlimmingRequestQuietly(query.profileDir);
+  if (request === undefined) return LEFTOVER_UNKNOWN;
+  const requestIsThisReceipt = request?.id === query.receiptId;
+  if (isTerminalDbSlimmingReceiptPhase(record.phase)) return requestIsThisReceipt ? LEFTOVER_UNKNOWN : LEFTOVER_ABSENT;
+  if (
+    !request ||
+    !requestIsThisReceipt ||
+    request.ownerId !== query.ownerId ||
+    dbSlimmingRequestDigest(request) !== record.requestDigest
+  ) {
+    return LEFTOVER_UNKNOWN;
+  }
+  return {
+    state: 'active',
+    receipt: { id: record.id, botId: record.botId, pid: record.pid, processIdentity: { ...record.processIdentity } },
+  };
+}
+
 export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
   kind: 'db-slimming',
   claims: (botId) => botId === DB_SLIMMING_MAINTENANCE_BOT_ID,
@@ -375,6 +410,7 @@ export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
   },
   isAbsentSync: dbSlimmingReceiptAbsent,
   holdsRecordSync: dbSlimmingHoldsRecord,
+  lookupLeftover: lookupDbSlimmingLeftover,
 };
 
 function otherKindHoldsRecord(others: readonly MaintenanceReceiptKind[], query: ReceiptRecordQuery): boolean {
@@ -407,6 +443,10 @@ function bindExclusiveReceiptKind(
       return !otherKindHoldsRecord(others, input) && owner.isAbsentSync(input);
     },
     holdsRecordSync: (input) => owner.holdsRecordSync(input),
+    lookupLeftover(input) {
+      if (!owner.lookupLeftover || otherKindHoldsRecord(others, input)) return LEFTOVER_UNKNOWN;
+      return owner.lookupLeftover(input);
+    },
   };
 }
 
@@ -432,6 +472,17 @@ export function resolveBoundReceiptKind(
     return { unknown: 'Bound receipt kind changed since registration' };
   }
   return kind;
+}
+
+export function createMaintenanceLeftoverLookup(
+  kinds: readonly MaintenanceReceiptKind[],
+  profileDir: string,
+): LookupColdStartLeftover {
+  return (leftover, owner) => {
+    const kind = resolveMaintenanceReceiptKind(kinds, leftover.botId);
+    if (!kind?.lookupLeftover) return LEFTOVER_UNKNOWN;
+    return kind.lookupLeftover({ profileDir, ownerId: owner.ownerId, receiptId: leftover.receiptId, botId: leftover.botId });
+  };
 }
 
 export const DEFAULT_MAINTENANCE_RECEIPT_KINDS: readonly MaintenanceReceiptKind[] = [

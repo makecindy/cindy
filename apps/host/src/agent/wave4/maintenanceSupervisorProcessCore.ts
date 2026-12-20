@@ -31,6 +31,7 @@ import {
   readMaintenanceProfileIdentity,
 } from './hostMaintenanceBootstrapCore.js';
 import {
+  createMaintenanceLeftoverLookup,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
   MANAGED_MAINTENANCE_TOKEN_PREFIX,
   resolveBoundReceiptKind,
@@ -805,6 +806,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           prove: proveLeftoverExit,
           owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(profileDir), ownerId: launchOwnerId }),
           hostExecutables: [command],
+          lookupLeftover: createMaintenanceLeftoverLookup(receiptKinds, profileDir),
           retired(receipts) {
             options.onEvent?.({ type: 'leftover-receipts-retired', receipts });
           },

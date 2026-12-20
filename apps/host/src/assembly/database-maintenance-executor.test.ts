@@ -27,15 +27,18 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWriteAdmission, createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { readDbSlimmingReceipt } from '../agent/wave4/dbSlimmingReceiptJournalCore.js';
+import { createRebootRecoveryEvidence } from '../agent/wave4/maintenanceBootIdentityCore.js';
+import { readMaintenanceProfileIdentity } from '../agent/wave4/hostMaintenanceBootstrapCore.js';
 import {
   DB_SLIMMING_MAINTENANCE_BOT_ID,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
+  createMaintenanceLeftoverLookup,
   resolveMaintenanceReceiptKind,
 } from '../agent/wave4/maintenanceReceiptKindsCore.js';
 import { createMaintenanceDrain } from '../maintenance-drain.js';
 import { createMaintenanceEvidenceStore, type MaintenanceMachine } from '../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../maintenance-launch.js';
-import { prepareTreeObservation, publishObservedExit } from '../maintenance-observer.js';
+import { prepareTreeObservation, proveColdStartExit, publishObservedExit } from '../maintenance-observer.js';
 import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createD4ProfileOccupancy, startD4WindowIpcServer } from '../test-support/d4-window-fixture.js';
@@ -357,12 +360,13 @@ async function runSuccessor(
   children: ChildProcess[],
   observerId: string,
   boundFile: string,
+  machine: MaintenanceMachine = h.machine,
 ) {
   const resultFile = path.join(h.root, `successor-${randomUUID()}.json`);
   const instanceId = randomUUID();
   const child = fork(
     childScript,
-    ['successor-open', h.profile, OWNER, h.evidenceDir, h.machine.machineId, h.machine.bootId, observerId,
+    ['successor-open', h.profile, OWNER, h.evidenceDir, machine.machineId, machine.bootId, observerId,
       'database', boundFile, instanceId, resultFile],
     { execArgv: childExecArgv(), stdio: ['ignore', 'ignore', 'inherit', 'ipc'] },
   );
@@ -417,6 +421,94 @@ async function runVerifiedSuccessor(h: Awaited<ReturnType<typeof setup>>, childr
   assert.ok(successor.child);
   await waitExit(successor.child);
   return { registration, boundFile, bound, outcome: readOutcome(successorResult) };
+}
+
+type ColdStartBinding = {
+  receipt: BoundReceipt;
+  observation: Parameters<Parameters<typeof createMaintenanceSpawn>[0]['onBound']>[1];
+  retirement: Promise<boolean>;
+};
+
+async function runColdStart(
+  h: Awaited<ReturnType<typeof setup>>,
+  children: ChildProcess[],
+  machine: MaintenanceMachine,
+  ownerGeneration: number,
+) {
+  const boundFile = path.join(h.root, `cold-start-bound-${randomUUID()}.json`);
+  const bindings: ColdStartBinding[] = [];
+  const events: string[] = [];
+  let launched: Awaited<ReturnType<typeof runSuccessor>> | undefined;
+  const spawn = createMaintenanceSpawn({
+    store: h.store,
+    ownerRoot: ownerScopedPath(h.profile, OWNER),
+    machine,
+    prior: [],
+    hasExited: async () => true,
+    ownerGeneration: () => ownerGeneration,
+    waitForEndpointRevocation: async () => true,
+    onObservedHost() {},
+    onBound(receipt, observation, retirement) {
+      bindings.push({ receipt, observation, retirement });
+      fs.writeFileSync(boundFile, JSON.stringify(bindings.map(binding => binding.receipt)), 'utf8');
+    },
+    coldStart: {
+      prove: proveColdStartExit(machine, createRebootRecoveryEvidence(machine)),
+      owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(h.profile), ownerId: OWNER }),
+      hostExecutables: [],
+      lookupLeftover: createMaintenanceLeftoverLookup(DEFAULT_MAINTENANCE_RECEIPT_KINDS, h.profile),
+      retired(receipts) { events.push(...receipts.map(entry => `retired:${entry.exit}`)); },
+      recovered(receipts) { events.push(...receipts.map(entry => `recovered:${entry.exit}`)); },
+      held(receipts) { events.push(...receipts.map(entry => `held:${entry.exit}`)); },
+    },
+    async armAtCreatorGate(_cmd, _args, _opts, observing) {
+      launched = await runSuccessor(h, children, observing.observerId, boundFile, machine);
+      const childIdentity = await readDesktopProcessIdentity(launched.child.pid!);
+      assert.ok(childIdentity);
+      return {
+        child: launched.child,
+        tree: {
+          observerId: observing.observerId,
+          rootMember: 0,
+          host: { pid: launched.child.pid!, startedAtMs: childIdentity.startedAtMs, executablePath: childIdentity.executablePath, instanceId: launched.instanceId },
+        },
+      };
+    },
+  });
+  const successor = await spawn(process.execPath, [], {}, { profile: h.profile, timeoutMs: 30_000, inspect: async () => null });
+  assert.ok(successor.child);
+  await waitExit(successor.child);
+  assert.ok(launched);
+  return { events, bindings, instanceId: launched.instanceId, outcome: readOutcome(launched.resultFile) };
+}
+
+function ledgerHolds(h: Awaited<ReturnType<typeof setup>>, receiptId: string) {
+  const ledger = JSON.parse(fs.readFileSync(path.join(h.evidenceDir, 'maintenance-generations.json'), 'utf8')) as Record<string, { receiptId: string }>;
+  return Object.values(ledger).some(record => record.receiptId === receiptId);
+}
+
+async function scheduleRefusedRestart(h: Awaited<ReturnType<typeof setup>>) {
+  const { scanId } = await h.scan();
+  const refused = await h.scheduleOnce(scanId, { refuseReply: true });
+  await h.supervisor.commitSettled();
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.deepEqual(
+    { stops: h.stops, registered: h.supervisor.registeredReceiptIds(), request: readDbSlimmingRequest(h.profile)?.id, journal: journalPhase(h.profile, scanId) },
+    { stops: 0, registered: [scanId], request: scanId, journal: 'scheduled' },
+  );
+  await h.closeDatabase();
+  const registration = h.supervisor.registeredReceipt(scanId);
+  assert.ok(registration);
+  return { scanId, registration };
+}
+
+function killChildrenAfter(context: TestContext, children: ChildProcess[]) {
+  context.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      await waitExit(child);
+    }
+  });
 }
 
 test('the original window confirms, a refused reply never stops the Host, its retry restarts once, and only the verified successor runs the cleanup once', { timeout: 90_000 }, async (context) => {
@@ -723,5 +815,75 @@ test('remote activity that starts after the drained prepare and before the stop 
   assert.deepEqual(
     { messages: outcome.messages, backupMessages: countBackupMessages(path.join(chosen, backups[0]!)), request: readDbSlimmingRequest(h.profile), journal: journalPhase(h.profile, scanId), stops: h.stops },
     { messages: 1, backupMessages: 5, request: null, journal: 'completed', stops: 1 },
+  );
+});
+
+
+test('a cold start holds a database cleanup whose restart was refused until the old Host is proven gone, then hands it to the new Host to run exactly once, and retires the record only after that Host has exited', { timeout: 120_000 }, async (context) => {
+  const h = await setup(context);
+  const children: ChildProcess[] = [];
+  killChildrenAfter(context, children);
+  const { scanId, registration } = await scheduleRefusedRestart(h);
+  const nextGeneration = registration.target.ownerGeneration + 1;
+
+  const unproven = await runColdStart(h, children, h.machine, nextGeneration);
+  assert.equal(unproven.outcome.ok, true, unproven.outcome.message);
+  assert.deepEqual(
+    { events: unproven.events, bound: unproven.bindings.length, messages: unproven.outcome.messages, request: readDbSlimmingRequest(h.profile)?.id, journal: journalPhase(h.profile, scanId), ledger: ledgerHolds(h, scanId) },
+    { events: ['held:pending'], bound: 0, messages: 5, request: scanId, journal: 'scheduled', ledger: true },
+  );
+
+  h.observation.receive({ sequence: 1, type: 'exited', member: 0 });
+  h.observation.receive({ sequence: 2, type: 'sealed' });
+  await publishObservedExit(h.store, registration.target, h.machine, registration.stamp, h.observation, {
+    verifyEndpointRevoked: async () => true,
+  });
+  const recovered = await runColdStart(h, children, h.machine, nextGeneration);
+  assert.equal(recovered.outcome.ok, true, recovered.outcome.message);
+  assert.deepEqual(
+    {
+      events: recovered.events,
+      bound: recovered.bindings.map(({ receipt }) => [receipt.target.receipt.receiptId, receipt.target.host.instanceId, receipt.target.ownerGeneration]),
+      messages: recovered.outcome.messages,
+      request: readDbSlimmingRequest(h.profile),
+      journal: journalPhase(h.profile, scanId),
+    },
+    { events: ['recovered:observed'], bound: [[scanId, recovered.instanceId, nextGeneration]], messages: 1, request: null, journal: 'completed' },
+  );
+
+  const [handover] = recovered.bindings;
+  assert.ok(handover);
+  handover.observation.receive({ sequence: 1, type: 'exited', member: 0 });
+  handover.observation.receive({ sequence: 2, type: 'sealed' });
+  assert.equal(await handover.retirement, true);
+  const settled = await runColdStart(h, children, h.machine, nextGeneration + 1);
+  assert.equal(settled.outcome.ok, true, settled.outcome.message);
+  assert.deepEqual(
+    { events: settled.events, bound: settled.bindings.length, messages: settled.outcome.messages, journal: journalPhase(h.profile, scanId), ledger: ledgerHolds(h, scanId) },
+    { events: ['retired:observed'], bound: 0, messages: 1, journal: 'completed', ledger: false },
+  );
+});
+
+test('after a Host that scheduled a database cleanup dies unobserved, a cold start on the next boot proves it gone and runs the cleanup exactly once on the new Host', { timeout: 120_000 }, async (context) => {
+  const h = await setup(context);
+  const children: ChildProcess[] = [];
+  killChildrenAfter(context, children);
+  const { scanId, registration } = await scheduleRefusedRestart(h);
+  const rebooted: MaintenanceMachine = {
+    machineId: h.machine.machineId,
+    bootId: 'db-exec-next-boot',
+    bootStartedAtMs: registration.target.host.startedAtMs + 60_000,
+  };
+  const recovered = await runColdStart(h, children, rebooted, registration.target.ownerGeneration + 1);
+  assert.equal(recovered.outcome.ok, true, recovered.outcome.message);
+  assert.deepEqual(
+    {
+      events: recovered.events,
+      bound: recovered.bindings.map(({ receipt }) => receipt.target.receipt.receiptId),
+      messages: recovered.outcome.messages,
+      request: readDbSlimmingRequest(h.profile),
+      journal: journalPhase(h.profile, scanId),
+    },
+    { events: ['recovered:full-boot'], bound: [scanId], messages: 1, request: null, journal: 'completed' },
   );
 });
