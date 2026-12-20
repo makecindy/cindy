@@ -767,7 +767,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
   waitRemote: false,
   ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
-}));
+}), () => desktopModelGroupRuntime.invalidateRemoteCatalogs());
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

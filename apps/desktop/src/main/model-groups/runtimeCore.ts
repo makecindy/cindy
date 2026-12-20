@@ -105,7 +105,15 @@ export interface ModelGroupRuntimePorts {
 export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   const now = ports.now ?? Date.now;
 
-  let remoteCatalogs: { scope: string; at: number; provisional: boolean; value: Map<string, ProviderView[]>; pluginEngines: Map<string, PluginEngineView[]> } | null = null;
+  let remoteCatalogs: {
+    scope: string;
+    at: number;
+    provisional: boolean;
+    incomplete: boolean;
+    retryOnDisplay: boolean;
+    value: Map<string, ProviderView[]>;
+    pluginEngines: Map<string, PluginEngineView[]>;
+  } | null = null;
   let remoteReading: { scope: string; promise: Promise<void>; invalidated: boolean } | null = null;
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
   let refreshing: Promise<boolean> | null = null;
@@ -113,7 +121,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   let localRefreshSucceeded = false;
   let localCatalogInvalidated = false;
 
-  function publishCatalog(): void {
+  function publishCatalog(retryOnDisplay = false): void {
     const scope = ports.scope();
     if (lastLocal?.scope !== scope) return;
     const { views, pluginEngines } = lastLocal;
@@ -130,7 +138,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       available: (candidate, locationViews, agents) => (candidate.agentKind === 'acp'
         ? true
         : isPluginModelPickerRouteAvailable({ ...candidate, agentKind: candidate.agentKind, effort: '', fastMode: false }, locationViews as ProviderView[], agents)),
-    });
+    }, retryOnDisplay);
   }
 
   function refreshLocalPluginEngines(): void {
@@ -161,15 +169,17 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     ports.onCatalogInvalidated?.();
   }
 
-  function readRemoteCatalogs(waitForStartup = false, maxAgeMs = REMOTE_CATALOG_TTL_MS): Promise<void> {
+  function readRemoteCatalogs(waitForStartup = false, maxAgeMs?: number): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
     if (remoteReading?.scope === scope) return remoteReading.promise;
     if (remoteCatalogs?.scope === scope) {
-      const ttl = remoteCatalogs.provisional
-        ? (waitForStartup ? LOCAL_CATALOG_TTL_MS : REMOTE_CATALOG_TTL_MS)
-        : Math.max(REMOTE_CATALOG_TTL_MS, maxAgeMs);
-      if (now() - remoteCatalogs.at < ttl) return Promise.resolve();
+      const retry = maxAgeMs !== undefined && remoteCatalogs.retryOnDisplay;
+      let ttl = REMOTE_CATALOG_TTL_MS;
+      if (remoteCatalogs.provisional && waitForStartup) ttl = LOCAL_CATALOG_TTL_MS;
+      else if (!remoteCatalogs.provisional && !remoteCatalogs.incomplete) ttl = Math.max(ttl, maxAgeMs ?? 0);
+      if (!retry && now() - remoteCatalogs.at < ttl) return Promise.resolve();
+      remoteCatalogs.retryOnDisplay = false;
     }
     const timeout = <T>(work: Promise<T>): Promise<T | null> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -185,6 +195,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       const nextProviders = new Map<string, ProviderView[]>();
       const nextPlugins = new Map<string, PluginEngineView[]>();
       const present = new Set<string>();
+      let incomplete = status === 'degraded';
       await Promise.all(locations.map(async ({ agentDeviceId, providerIds, favoriteSource }) => {
         present.add(agentDeviceId);
         const isShare = isProviderShareAgentDeviceId(agentDeviceId);
@@ -197,6 +208,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           !isPluginShare && ports.remoteViews ? timeout(ports.remoteViews(agentDeviceId)) : Promise.resolve(null),
           !isProviderOnlyShare && ports.remotePluginEngines ? timeout(ports.remotePluginEngines(agentDeviceId)) : Promise.resolve(null),
         ]);
+        if ((!isPluginShare && ports.remoteViews && (!catalog || catalog.stale))
+          || (!isProviderOnlyShare && ports.remotePluginEngines && plugins === null)) incomplete = true;
         if (catalog && !catalog.stale) {
           nextProviders.set(agentDeviceId, catalog.views);
         } else if (!isPluginShare && prev?.value.has(agentDeviceId)) {
@@ -219,11 +232,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       }
       const provisional = locations.length === 0 && (!prev || prev.provisional);
       remoteCatalogs = {
-        scope, at: now(), provisional,
+        scope, at: now(), provisional, incomplete, retryOnDisplay: !prev && incomplete,
         value: orderedRemoteCatalog(nextProviders),
         pluginEngines: orderedRemoteCatalog(nextPlugins),
       };
-      publishCatalog();
+      publishCatalog(remoteCatalogs.retryOnDisplay);
     }).catch(() => {
     }).finally(() => {
       if (remoteReading?.promise !== promise) return;

@@ -1,14 +1,23 @@
 import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
-import { onModelGroupsStoredChanged, readModelGroupsConfig } from '../model-groups/store.js';
+import { onModelGroupRemoteCatalogChanged, onModelGroupsStoredChanged, readModelGroupsConfig } from '../model-groups/store.js';
 
 export interface MenubarRouteCatalogRefreshOptions {
   remoteMaxAgeMs?: number;
 }
 
 let refreshCatalog: ((options: MenubarRouteCatalogRefreshOptions) => Promise<void>) | null = null;
+let invalidateRemote: (() => void) | undefined;
 
-export function registerMenubarRouteCatalogRefresh(refresh: (options: MenubarRouteCatalogRefreshOptions) => Promise<void>): void {
+export function registerMenubarRouteCatalogRefresh(
+  refresh: (options: MenubarRouteCatalogRefreshOptions) => Promise<void>,
+  invalidate?: () => void,
+): void {
   refreshCatalog = refresh;
+  invalidateRemote = invalidate;
+}
+
+export function invalidateMenubarRemoteCatalog(): void {
+  invalidateRemote?.();
 }
 
 export async function readMenubarRouteConfig(options: MenubarRouteCatalogRefreshOptions = {}): Promise<ModelGroupsConfig> {
@@ -17,5 +26,10 @@ export async function readMenubarRouteConfig(options: MenubarRouteCatalogRefresh
 }
 
 export function onMenubarRouteConfigChanged(listener: () => void): () => void {
-  return onModelGroupsStoredChanged(listener);
+  const offStored = onModelGroupsStoredChanged(listener);
+  const offRemote = onModelGroupRemoteCatalogChanged(listener);
+  return () => {
+    offStored();
+    offRemote();
+  };
 }
