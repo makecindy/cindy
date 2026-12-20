@@ -223,3 +223,40 @@ test('closed and unknown captures keep the underlying settings verdict', () => {
   assert.throws(() => h.bound.assertCurrent(closed), /REVOCATION_UNKNOWN|TARGET_CLOSED/);
   assert.throws(() => h.bound.assertCurrent({ state: 'current', target: TARGET, stamp: 'not-json' }), /REVOCATION_UNKNOWN/);
 });
+
+test('repeated opens on the same connection signal remove retired abort listeners', () => {
+  const abort = new AbortController();
+  let added = 0;
+  let removed = 0;
+  const signal = {
+    get aborted() { return abort.signal.aborted; },
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean) {
+      if (type === 'abort') added += 1;
+      abort.signal.addEventListener(type, listener, options);
+    },
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions | boolean) {
+      if (type === 'abort') removed += 1;
+      abort.signal.removeEventListener(type, listener, options);
+    },
+  } as unknown as AbortSignal;
+  const observation = createSettingsObservation({
+    hostInstance: 'host-1',
+    ownerId: () => 'owner-1',
+    profileKey: () => 'profile-1',
+    holdGeneration: () => 1,
+    held: () => false,
+    fileVersion: () => 'v1',
+    fileDigest: () => DIGEST,
+    ownership: {
+      begin: () => ({ drained: Promise.resolve(), confirm() {}, release() {} }),
+      handback() {},
+    },
+  });
+  const connection = { key: 'conn-1', signal, current: () => true };
+  for (let i = 0; i < 12; i++) {
+    const { epoch } = observation.receive({ operation: 'open', observer: 'obs-1', seq: i, pid: process.pid }, connection) as { epoch: string };
+    observation.receive({ operation: 'close', epoch }, connection);
+  }
+  assert.equal(added, 12);
+  assert.equal(removed, 12);
+});

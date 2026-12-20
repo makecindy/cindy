@@ -38,6 +38,7 @@ type Observed = Readonly<{
   handover?: SettingsHandover;
   version?: string;
   counts: Readonly<Record<string, number>>;
+  onAbort?: () => void;
 }>;
 
 const MAX_ID = 256;
@@ -100,6 +101,7 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
     const observed = active;
     active = undefined;
     if (!observed) return;
+    if (observed.onAbort) observed.connection.signal.removeEventListener('abort', observed.onAbort);
     if (observed.handover) observed.handover.release(how);
     else if (how === 'normal' && observed.pid !== undefined) ports.ownership?.handback({ pid: observed.pid });
   }
@@ -156,11 +158,12 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       if (!owner || !profileKey || ports.held() || connection.signal.aborted || !connection.current() ||
           (ports.ownership && (pid === undefined || ports.pidAlive?.(pid) === false))) refuse();
       const epoch = randomUUID();
+      const onAbort = ports.ownership ? () => { if (active?.epoch === epoch) current(); } : undefined;
       active = Object.freeze({
         epoch, observer: message.observer, connection, owner, profileKey, hold: ports.holdGeneration(), seq: message.seq,
-        attested: false, counts: Object.freeze({}), ...(pid === undefined ? {} : { pid }),
+        attested: false, counts: Object.freeze({}), ...(pid === undefined ? {} : { pid }), ...(onAbort ? { onAbort } : {}),
       });
-      if (ports.ownership) connection.signal.addEventListener('abort', () => { if (active?.epoch === epoch) current(); }, { once: true });
+      if (onAbort) connection.signal.addEventListener('abort', onAbort, { once: true });
       return { epoch, seq: message.seq };
     }
     const observed = current();
