@@ -377,6 +377,33 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
     expect(result.perModel.some(item => item.unpriced === true)).toBe(false);
     expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
   });
+  it('keeps a gateway-priced residual unpriced when SDK cost is not the monetary source', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+      ],
+      pricing(quote('auto/deepseek-v4.1-flash', 2, 0)),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+  });
   it('marks a positive residual as unpriced after duplicate Auto snapshots are merged', () => {
     const result = resolveClaudeTurnCostSinks(
       [

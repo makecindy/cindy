@@ -957,9 +957,21 @@ export function resolveClaudeTurnCostSinks(
                       : hasSelectedModelInTurn
                         ? model === selectedModel
                         : models.size <= 1;
+            const pricingModel = autoModelAlias?.to === model ? autoModelAlias.from : undefined;
+            const sdkResolution = cumulative
+              ? resolveTurnCost({
+                  rawModel: model,
+                  tokens: target,
+                  sdkCostDelta: cumulative.costUsdDelta,
+                  pricingModel,
+                  pricing,
+                  context: isMainRequest ? context : subagentContext,
+                })
+              : undefined;
             const sdkCoversTarget = Boolean(
               cumulative &&
               cumulative.costUsdDelta > 0 &&
+              sdkResolution?.source === 'sdk' &&
               usageTokenDeltasAtLeast(usageDeltaTokens(cumulative), target),
             );
             pushBucket(
@@ -968,7 +980,7 @@ export function resolveClaudeTurnCostSinks(
               priceableSegments,
               cumulative?.costUsdDelta ?? 0,
               isMainRequest,
-              autoModelAlias?.to === model ? autoModelAlias.from : undefined,
+              pricingModel,
               !sdkCoversTarget,
             );
           }
