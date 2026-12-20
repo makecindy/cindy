@@ -192,6 +192,7 @@ export async function withSendToSessionLock<T>(
   task: () => Promise<T>,
   getStage?: () => string | undefined,
   signal?: AbortSignal,
+  onReleased?: () => void,
 ): Promise<T> {
   signal?.throwIfAborted();
   const held = heldLockKeys.getStore()?.get(sessionId);
@@ -214,7 +215,21 @@ export async function withSendToSessionLock<T>(
   } finally {
     record.active = false;
     release();
+    if (onReleased) {
+      await entry;
+      onReleased();
+    }
   }
+}
+
+export function withSendToSessionLockAndWake<T>(
+  sessionId: string,
+  task: () => Promise<T>,
+  onReleased: () => void,
+  getStage?: () => string | undefined,
+  signal?: AbortSignal,
+): Promise<T> {
+  return withSendToSessionLock(sessionId, task, getStage, signal, onReleased);
 }
 
 export async function handOffSendToSessionLock<T>(
