@@ -19,6 +19,7 @@ import {
 import { createDomesticWechatOperations, WechatIM } from '../WechatIMCore.js';
 import { createWechatMediaStaging } from '../mediaStagingCore.js';
 import { WechatTaskStore } from '../taskStore.js';
+import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir.js';
 import { blockingLiveTransport, deps, host } from './wechatFixtures.js';
 
 let root: string;
@@ -257,12 +258,13 @@ it.each(['hold', 'account', 'database', 'document'])('settles a published change
 it('writes a chosen working directory under the prior teammate lock', async () => {
   const f = fixture();
   const chosen = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-chosen-')));
+  const stored = normalizeWorkingDirForStorage(chosen);
   try {
     await expect(f.ops.setWorkingDirectory(chosen, f.request))
-      .resolves.toMatchObject({ workingDir: chosen, workingDirAvailable: true, companionBotId: 'old' });
+      .resolves.toMatchObject({ workingDir: stored, workingDirAvailable: true, companionBotId: 'old' });
     expect(f.locks).toEqual([['old']]);
     expect(f.changed).toHaveBeenCalledTimes(1);
-    expect(readWechatChannelSettings(root).workingDir).toBe(chosen);
+    expect(readWechatChannelSettings(root).workingDir).toBe(stored);
   } finally {
     f.sql.close();
     fs.rmSync(chosen, { recursive: true, force: true });

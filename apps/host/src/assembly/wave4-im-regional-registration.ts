@@ -9,13 +9,6 @@ import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc
 import type { readWechatChannelSettings } from '../../../desktop/src/main/im/wechat/channelSettings.js';
 import type { HostFamilyAssembly } from './context.js';
 
-const imStatusFields = {
-  kind: 'required',
-  appId: 'optional',
-  reason: 'optional',
-  code: 'optional',
-} as const;
-
 const wecomConfigFields = {
   result: {
     status: 'required',
@@ -23,7 +16,9 @@ const wecomConfigFields = {
     ownerUserId: 'required',
     lifecycleAnnouncement: 'required',
   } satisfies ResultFields<Omit<WecomConfigState, 'saveErrorStatus'>>,
-  'result.status': imStatusFields,
+  'result.status|0': { kind: 'required' },
+  'result.status|1': { kind: 'required', appId: 'required' },
+  'result.status|2': { kind: 'required', reason: 'required', code: 'optional' },
 } as const;
 
 const wecomSetConfigFields = {
@@ -34,8 +29,12 @@ const wecomSetConfigFields = {
     ownerUserId: 'required',
     lifecycleAnnouncement: 'required',
   } satisfies ResultFields<WecomConfigState>,
-  'result.status': imStatusFields,
-  'result.saveErrorStatus': imStatusFields,
+  'result.status|0': { kind: 'required' },
+  'result.status|1': { kind: 'required', appId: 'required' },
+  'result.status|2': { kind: 'required', reason: 'required', code: 'optional' },
+  'result.saveErrorStatus|0': { kind: 'required' },
+  'result.saveErrorStatus|1': { kind: 'required', appId: 'required' },
+  'result.saveErrorStatus|2': { kind: 'required', reason: 'required', code: 'optional' },
 } as const;
 
 const wecomRegistrationBeginFields = {

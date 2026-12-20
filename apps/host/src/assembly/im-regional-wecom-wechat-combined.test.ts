@@ -46,6 +46,7 @@ import type { BotImTransportInstance } from '../../../desktop/src/main/im/shared
 import { listBotImConnections } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { WechatTaskStore } from '../../../desktop/src/main/im/wechat/taskStore.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
@@ -1302,7 +1303,7 @@ test('combined 49-channel mount yields Desktop writers, hands over WeCom 9 + WeC
     throw new Error('local Desktop WeChat directory choice must yield in remote phase');
   }) as { canceled: boolean; state?: { workingDir: string | null; workingDirAvailable: boolean } };
   assert.equal(chosen.canceled, false);
-  assert.equal(chosen.state?.workingDir, chosenDir);
+  assert.equal(chosen.state?.workingDir, normalizeWorkingDirForStorage(chosenDir));
   assert.equal(chosen.state?.workingDirAvailable, true);
   const reset = await winA.invoke<{ workingDir: string | null }>('wechatBot:reset-working-directory');
   assert.equal(reset.workingDir, null);
@@ -2480,7 +2481,7 @@ test('real production factories: attached Desktop drains local writers before Ho
     throw new Error('local Desktop WeChat directory choice must yield in remote phase');
   }) as { canceled: boolean; state?: { workingDir: string | null } };
   assert.equal(chosen.canceled, false);
-  assert.equal(chosen.state?.workingDir, chosenDir);
+  assert.equal(chosen.state?.workingDir, normalizeWorkingDirForStorage(chosenDir));
 
   const wxCancel = await winA.invoke<{ ok: true }>('wechatBot:cancel-authorization', []);
   assert.deepEqual(wxCancel, { ok: true });
