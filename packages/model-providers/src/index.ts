@@ -330,7 +330,7 @@ export {
   applyModelMetadata,
 } from "./modelMetadataLayers.js";
 
-export { mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
+export { mergeDiscoveredModelMetadata, mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
 export type { DiscoveredModel } from "./modelMetadataLayers.js";
 
 export { runtimeUserModelMetadata } from "./modelMetadataLayers.js";

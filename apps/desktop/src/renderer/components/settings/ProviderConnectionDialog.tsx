@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -1697,6 +1697,11 @@ export function ProviderConnectionDialog({
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
         const currentById = new Map(current.map((m) => [m.id, m]));
         const fetchedIds = new Set(result.models.map((m) => m.id));
+        const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
+          baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
+        );
+        const sameCatalog = reuseSaved && openRouterCatalog &&
+          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1710,8 +1715,9 @@ export function ProviderConnectionDialog({
             return {
               id: m.id,
               name: cur?.name || m.name,
-              discoveredMetadata: mergeModelMetadata(cur?.discoveredMetadata,
-                m.discoveredMetadata ?? { contextWindow: m.contextWindow }),
+              discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
+                m.discoveredMetadata ?? { contextWindow: m.contextWindow },
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -1764,7 +1770,7 @@ export function ProviderConnectionDialog({
       modelFetchInFlightRef.current = false;
       setFetchingModels((prev) => ({ ...prev, [agent]: false }));
     }
-  }, [activeTab, authMode, rt, fetchingModels, initial, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
+  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
 
   const applyPicker = useCallback(() => {
     if (!picker) return;
