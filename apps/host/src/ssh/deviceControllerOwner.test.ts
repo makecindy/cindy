@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { loadDedicatedKey } from '../../../desktop/src/main/ssh-access/dedicatedKey.js';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
@@ -769,4 +770,37 @@ test('saved tunnel key repair survives a synchronous microtask capture failure',
   assert.equal(response.ok, true);
   await t.waitFor(() => assert.deepEqual(repaired, ['status', 'enroll']), { timeout: 10_000 });
   assert.equal((await f.two.call(read)).ok, true);
+});
+
+test('saved tunnel preserves the previous key pair on refusal and rotates on retry', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  fs.writeFileSync(f.file, JSON.stringify({ ...saved, keyDeviceId: 'previous-device' }));
+  fs.mkdirSync(dirname(f.key), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(f.key, 'previous fixture', { mode: 0o600 });
+  fs.writeFileSync(f.key + '.pub', publicKey);
+  const old = await loadDedicatedKey(dirname(f.key));
+  assert.ok(old);
+  const original = fsp.writeFile;
+  let refused = false;
+  t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    if (!refused && String(args[0]).startsWith(f.key + '.')) {
+      refused = true;
+      f.state.writable = false;
+    }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await f.one.call(read);
+  assert.equal(refused, true);
+  assert.equal((await loadDedicatedKey(dirname(f.key)))?.fingerprint === old.fingerprint, true);
+  assert.equal(fs.readFileSync(f.key, 'utf8') === 'previous fixture', true);
+  assert.deepEqual(f.effects.requests, []);
+  f.state.writable = true;
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+  assert.equal(f.effects.keys, 2);
+  assert.equal(fs.readFileSync(f.key, 'utf8') === 'invalid fixture', true);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
 });

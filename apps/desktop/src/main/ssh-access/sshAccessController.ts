@@ -626,7 +626,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const process = () => processTarget(deviceId, trigger, captured);
     const run = (ports.runForPeer ? ports.runForPeer(deviceId, process) : process())
       .catch((error: unknown) => {
-        if (error instanceof AccountChangedError) return;
+        if (error instanceof AccountChangedError) {
+          if (ports.enqueueRetry && active && generation === captured.generation) scheduleRetry(deviceId);
+          return;
+        }
         ports.log.warn(`ssh-access controller (${deviceId.slice(0, 8)}) failed: ${error instanceof Error ? error.message : String(error)}`);
         if (isCurrent(captured)) scheduleRetry(deviceId);
       })

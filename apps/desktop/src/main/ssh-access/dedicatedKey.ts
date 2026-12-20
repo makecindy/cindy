@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseSshEd25519PublicKey } from '@cindy/device-link';
@@ -45,14 +46,14 @@ export async function loadDedicatedKey(dir: string, check?: () => void): Promise
   return { privateKeyPath, publicKeyPath, publicKey: parsed.publicKey, fingerprint: sshKeyFingerprint(parsed.publicKey) };
 }
 
-async function replaceFile(file: string, content: string, mode: number, check?: () => void): Promise<void> {
+async function stageFile(file: string, content: string, mode: number, check?: () => void): Promise<string> {
   const temp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
   try {
     check?.();
     await fs.writeFile(temp, content, { flag: 'wx', mode });
     if (process.platform !== 'win32') await fs.chmod(temp, mode);
     check?.();
-    await fs.rename(temp, file);
+    return temp;
   } catch (error) {
     await fs.unlink(temp).catch(() => undefined);
     throw error;
@@ -72,8 +73,25 @@ export async function createDedicatedKey(
   const pair = await generate(comment);
   if (!parseSshEd25519PublicKey(pair.publicKey)) throw new Error('generated key is not a single ed25519 public key');
   check?.();
-  await fs.rm(publicKeyPath, { force: true });
-  await replaceFile(privateKeyPath, pair.privateKey, 0o600, check);
-  await replaceFile(publicKeyPath, `${pair.publicKey} ${comment}\n`, 0o644, check);
+  const secret = await stageFile(privateKeyPath, pair.privateKey, 0o600, check);
+  let stagedPublic: string | undefined;
+  try {
+    stagedPublic = await stageFile(publicKeyPath, `${pair.publicKey} ${comment}\n`, 0o644, check);
+    const existing = await regularFile(publicKeyPath);
+    const previous = stagedPublic + '.previous';
+    check?.();
+    if (existing) renameSync(publicKeyPath, previous);
+    try {
+      renameSync(secret, privateKeyPath);
+    } catch (error) {
+      if (existing) renameSync(previous, publicKeyPath);
+      throw error;
+    }
+    renameSync(stagedPublic, publicKeyPath);
+    if (existing) await fs.unlink(previous).catch(() => undefined);
+  } finally {
+    await fs.unlink(secret).catch(() => undefined);
+    if (stagedPublic) await fs.unlink(stagedPublic).catch(() => undefined);
+  }
   return { privateKeyPath, publicKeyPath, publicKey: pair.publicKey, fingerprint: sshKeyFingerprint(pair.publicKey) };
 }
