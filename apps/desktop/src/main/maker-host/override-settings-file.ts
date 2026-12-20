@@ -4,6 +4,7 @@ import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { createHmac, randomBytes } from 'node:crypto';
 
 const revisionKey = randomBytes(32);
+const strictStateReaders = new WeakMap<object, () => OverrideSettingsState<unknown>>();
 
 export type OverrideSettingsSnapshot<T> =
   | (OverrideSettingsState<T> & { status: 'ready'; revision: string })
@@ -638,7 +639,7 @@ export function createOverrideSettingsFile<T>(options: {
     );
   }
 
-  return {
+  const handle: OverrideSettingsFile<T> = {
     read: () => readState().value,
     readStrict: () => readState(true).value,
     readState,
@@ -656,6 +657,12 @@ export function createOverrideSettingsFile<T>(options: {
       return cached?.readStatus === 'unreadable';
     },
   };
+  strictStateReaders.set(handle, () => {
+    invalidateIfChanged();
+    if (cached && cached.readStatus !== 'unreadable') return toPublicState(cached);
+    return readState(true);
+  });
+  return handle;
 
   function invalidate(): void {
     cached = null;
@@ -748,6 +755,8 @@ export function portableOverrideSettings<T>(
   return {
     readCustomized() {
       const current = resolve();
+      const readFresh = strictStateReaders.get(current);
+      if (readFresh) return customizedOf(readFresh() as OverrideSettingsState<T>);
       current.invalidateIfChanged();
       return customizedOf(current.readState());
     },
