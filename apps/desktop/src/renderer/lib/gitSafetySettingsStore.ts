@@ -37,11 +37,10 @@ export function setGitSafetyMode(next: GitSafetyMode): void {
 
 export function mirrorGitSafetyMode(next: GitSafetyMode, { notifySameMode = false } = {}): void {
   try {
-    if (notifySameMode && localStorage.getItem(STORAGE_KEY) === next) {
-      // Explicit writes can change isCustomized without changing the mode.
-      localStorage.setItem(SYNC_KEY, crypto.randomUUID());
-    } else {
+    if (localStorage.getItem(STORAGE_KEY) !== next) {
       localStorage.setItem(STORAGE_KEY, next);
+    } else if (notifySameMode) {
+      localStorage.setItem(SYNC_KEY, crypto.randomUUID());
     }
   } catch {
   }

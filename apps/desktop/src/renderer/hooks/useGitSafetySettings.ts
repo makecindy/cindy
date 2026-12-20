@@ -156,7 +156,6 @@ export function useGitSafetySettings(): {
       if (!cancelled) {
         setModeState(next);
         setEnabledState(next !== 'off');
-        // Read isCustomized from main without sending a reply to the other window.
         if (source === 'storage') void refresh(() => cancelled, source).catch(() => undefined);
       }
     });
