@@ -105,7 +105,7 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };
@@ -386,8 +386,17 @@ export function createLiveRuntimePorts(source: {
         c.check(); assertRevision(); authorize(confirmed);
       };
       const receipt = authorize.receipt;
+      type Origin = NonNullable<typeof receipt>['taskOrigin'];
+      let origin: Origin;
+      let originResolved = false;
       const scoped = Object.assign(check, { receipt: receipt && {
-        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
+        get taskOrigin(): Origin {
+          if (originResolved) return origin;
+          originResolved = true;
+          const value = receipt.taskOrigin;
+          origin = value && { ...value, check };
+          return origin;
+        },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
@@ -797,6 +806,11 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    historyWrites: graph ? {
+      getMaker: () => { check(); return graph.maker; },
+      executor: () => { check(); return queue.historyExecutor(); },
+      contextRecovery: () => { check(); return graph.contextRecovery; },
+    } : undefined,
     taskArchive: {
       runtime() {
         const stopBusy = s.hostSessionStop?.busy;

@@ -121,7 +121,10 @@ export const wave4PluginInteraction = {
       'ghosts:mail-preview': (args, request) => interaction(request).mailPreview(args),
       'ghosts:record-view-activation': (args, request) => interaction(request).recordViewActivation(args[0]),
       'ghosts:start-task:route': (args, request) => interaction(request).startTaskRoute(args[0], args[1]),
-      'maker:answer-plugin-call:v1': (args, request) => interaction(request).answerPluginCall(args[0], args[1]),
+      'maker:answer-plugin-call:v1': async (args, request) => {
+        if (!request.nativeHostInstance) throwIpcError('PERMISSION_DENIED', 'Original native plugin request required');
+        return interaction(request).answerPluginCall(args[0], args[1]);
+      },
     };
     for (const channel of libraryChannels) {
       bindings[channel] = (args, request) => {

@@ -1,5 +1,6 @@
 import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
+import { wireAnalytics, type AnalyticsServices } from './analytics.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
@@ -10,6 +11,7 @@ import { wireImConnections, type ImConnectionsServices } from './im-connections.
 import { wireIm, type ImServices } from './im.js';
 import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
+import { wirePluginTaskRecovery, type PluginTaskRecoveryServices } from './plugin-task-recovery.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
@@ -67,6 +69,7 @@ type HostWiringServices =
   & SafeStorageServices
   & SessionHistoryOpsServices
   & SessionMutationsServices
+  & PluginTaskRecoveryServices
   & SessionRecordsServices
   & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
@@ -78,6 +81,7 @@ type HostWiringServices =
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
+  & AnalyticsServices
   & Wave4ImSettingsServices
   & Wave4MaintenanceServices
   & Wave4MarketServices
@@ -103,12 +107,14 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireCore(ports),
     ...wireAccountRestoredNotice(ports),
     ...wireAccountsCompanions(ports),
+    ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDatabaseMaintenance(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
     ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
+    ...wirePluginTaskRecovery(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
     ...wireSafeStorage(ports),

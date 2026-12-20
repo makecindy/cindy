@@ -90,6 +90,7 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
     await reportTokenUsage();
     const previous = JSON.parse(state.text!);
     const owner = Object.keys(previous)[0];
+    expect(owner).toBe('503d7ee5e34c981f7411780d7586dbf38362615deec0b959e1f49a577269eb17');
     delete previous[owner].account;
     previous[owner].baseline = {};
     state.text = JSON.stringify(previous);
