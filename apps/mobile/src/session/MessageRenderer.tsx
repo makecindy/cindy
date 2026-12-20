@@ -121,9 +121,11 @@ import {
   Ellipsis,
   ExternalLink,
   Ghost,
+  Info,
   ListTodo,
   MessageSquare,
   Monitor,
+  Plug,
   RefreshCw,
   Pencil,
   PencilLine,
@@ -436,7 +438,7 @@ import type {
   MobileMediaPlayerKind,
   MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
-import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
+import { formatAgentSwitchLocationLabel, formatMobilePluginModelRouteCard, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
 import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import {
@@ -7030,6 +7032,7 @@ function MobileSystemCard({
   }
   if (type === 'agent-switch') return <MobileAgentSwitchCard data={data} />;
   if (type === 'input-handoff') return <InputHandoffRecordRow data={data} />;
+  if (type === 'plugin-model-route') return <MobilePluginModelRouteRow data={data} />;
   if (type === 'auto-resume') {
     return (
       <MobileAutoResumeActionRow data={data} inFlight={autoResumeInFlight === true} />
@@ -7053,6 +7056,58 @@ function MobileSystemCard({
               <Text style={styles.systemCardValue}>{row.value}</Text>
             </View>
           ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function MobilePluginModelRouteRow({
+  data,
+}: {
+  data?: Record<string, unknown>;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  const [expanded, setExpanded] = useRecyclingState(false);
+  const view = formatMobilePluginModelRouteCard(data);
+  if (!view) return null;
+  const Icon = view.kind === 'kept' ? Info : view.kind === 'model-group' ? Sparkles : Plug;
+  const accessibilityLabel = view.reason ? `${view.fullTitle} · ${view.reason}` : view.fullTitle;
+  return (
+    <View style={styles.pluginModelRouteRow} testID="message.systemCard.plugin-model-route">
+      <Pressable
+        accessibilityLabel={accessibilityLabel}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
+        onPress={() => setExpanded((value) => !value)}
+        style={({ pressed }) => [styles.pluginModelRouteHeader, pressed && styles.pressed]}
+      >
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={styles.pluginModelRouteIconSlot}
+        >
+          <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        </View>
+        <Text style={styles.pluginModelRouteSummary} numberOfLines={1} ellipsizeMode="tail">
+          {view.summaryPrefix}
+          <Text style={styles.pluginModelRouteHighlight}>{view.summaryHighlight}</Text>
+        </Text>
+        {expanded ? (
+          <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        ) : (
+          <ChevronRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        )}
+      </Pressable>
+      {expanded ? (
+        <View style={styles.pluginModelRouteDetail}>
+          <Text selectable style={styles.pluginModelRouteDetailTitle}>{view.fullTitle}</Text>
+          {view.reason ? (
+            <Text selectable style={styles.pluginModelRouteDetailBody}>{view.reason}</Text>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -10737,6 +10792,55 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     paddingVertical: spacing.xs,
+  },
+  pluginModelRouteRow: {
+    alignSelf: 'stretch',
+  },
+  pluginModelRouteHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 44,
+    paddingHorizontal: spacing.xs,
+  },
+  pluginModelRouteIconSlot: {
+    alignItems: 'center',
+    height: lineHeight.caption,
+    justifyContent: 'center',
+    width: iconSize.sm,
+  },
+  pluginModelRouteSummary: {
+    color: colors.textTertiary,
+    flex: 1,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    minWidth: 0,
+  },
+  pluginModelRouteHighlight: {
+    color: colors.textSecondary,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetail: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+    marginHorizontal: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  pluginModelRouteDetailTitle: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetailBody: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   systemCard: {
     backgroundColor: colors.surface,
