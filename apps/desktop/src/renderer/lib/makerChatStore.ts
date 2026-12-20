@@ -2425,6 +2425,7 @@ export interface SessionChatState {
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
   lastAgentMeta: import('@/lib/ccAgent.types').AgentMeta | null;
+  lastHostTurn?: CCAgentStreamEvent['hostTurn'];
 }
 
 export type SessionChatLightState = Pick<
@@ -2630,6 +2631,7 @@ function createInitialState(): SessionChatState {
     pendingTaskWakeGen: 0,
     turnStoppedByUser: false,
     lastAgentMeta: null,
+    lastHostTurn: undefined,
   };
 }
 
@@ -2719,6 +2721,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingTaskWakeGen: 0,
   turnStoppedByUser: false,
   lastAgentMeta: null,
+  lastHostTurn: undefined,
 }) as SessionChatState;
 
 export type SessionLiveTelemetry = Pick<
@@ -5740,6 +5743,26 @@ function isTerminalErrorData(data: unknown): boolean {
   return true;
 }
 
+function isOlderHostTurn(
+  previous: CCAgentStreamEvent['hostTurn'],
+  current: CCAgentStreamEvent['hostTurn'],
+): boolean {
+  return Boolean(
+    previous && current && previous.runtime === current.runtime && current.seq < previous.seq,
+  );
+}
+
+function recordHostTurn(
+  state: SessionChatState,
+  hostTurn: CCAgentStreamEvent['hostTurn'],
+): SessionChatState {
+  if (!hostTurn || isOlderHostTurn(state.lastHostTurn, hostTurn)) return state;
+  if (state.lastHostTurn?.runtime === hostTurn.runtime && state.lastHostTurn.seq === hostTurn.seq) {
+    return state;
+  }
+  return { ...state, lastHostTurn: hostTurn };
+}
+
 function normalizeAgentTaskUpdate(
   data: unknown,
   source?: string,
@@ -5990,6 +6013,8 @@ export function handleStreamEvent(
   event: CCAgentStreamEvent,
 ): SessionChatState {
   if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
+  if (isOlderHostTurn(inputState.lastHostTurn, event.hostTurn)) return inputState;
+  const stateAtIngress = recordHostTurn(inputState, event.hostTurn);
   const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
   let eventVersion: AgentInputProjection['hostProjectionVersion'] | undefined;
   const previousVersion = inputState.hostProjectionVersion;
@@ -6002,6 +6027,8 @@ export function handleStreamEvent(
   let counts: ReturnType<typeof modelRetryCounts> = null;
   let legacyRateLimit: ReturnType<typeof parseTerminalRateLimitRetryProgress> = null;
   let rateLimitRetry: unknown = false;
+  let usageLimitRetry = false;
+  let usageLimitRecovery: UsageLimitRecoveryHint | null = null;
   let overloadRetry: unknown = false;
   let nativeRetryCard:
     | ReturnType<typeof parseReconnectAttemptMessage>
@@ -6018,22 +6045,29 @@ export function handleStreamEvent(
       && !actionableReconnect ? legacyReconnect : null;
     const status = typeof errorData.errorStatus === 'number' ? errorData.errorStatus : undefined;
     counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+    usageLimitRecovery = extractUsageLimitRecoveryHint(errorData);
+    usageLimitRetry = Boolean(nativeRetry && usageLimitRecovery !== null);
     legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
-    rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+    rateLimitRetry = nativeRetry && (
+      legacyRateLimit ||
+      (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts)
+    );
     overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
     const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
     nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   }
+  const shouldSurfaceRateLimitRetry =
+    Boolean(event.hostTurn) && (Boolean(rateLimitRetry) || usageLimitRetry) && usageLimitRecovery !== null;
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
-    isCodexReconnectVisibleThinkingProgress(inputState.messages, event);
+    isCodexReconnectVisibleThinkingProgress(stateAtIngress.messages, event);
   const shouldClearCodexReconnectPendingCard =
-    event.type === 'error' ? !nativeRetryCard : hasCodexReconnectVisibleProgress;
+    event.type === 'error' ? !nativeRetryCard || shouldSurfaceRateLimitRetry : hasCodexReconnectVisibleProgress;
   const stateBeforeReconnectCleanup =
-    !hasCodexReconnectRecoveryOutput || inputState.recoverableError == null
-      ? inputState
-      : { ...inputState, recoverableError: null };
+    !hasCodexReconnectRecoveryOutput || stateAtIngress.recoverableError == null
+      ? stateAtIngress
+      : { ...stateAtIngress, recoverableError: null };
   const messagesAfterReconnectCleanup = shouldClearCodexReconnectPendingCard
     ? removeCodexReconnectPendingCard(stateBeforeReconnectCleanup.messages)
     : stateBeforeReconnectCleanup.messages;
@@ -6664,8 +6698,12 @@ export function handleStreamEvent(
       if (!isTerminalError) {
         const hostRecovering = state.messages.some(item => item.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
         const settled = state.turnStoppedByUser || state.error !== null || state.errorRetryText !== null;
-        if ((errorData?.willRetry === true || nativeRetryCard) && (hostRecovering || settled)) return state;
-        if (nativeRetryCard) {
+        if (
+          (errorData?.willRetry === true || nativeRetryCard) &&
+          (hostRecovering || settled) &&
+          !shouldSurfaceRateLimitRetry
+        ) return state;
+        if (nativeRetryCard && !shouldSurfaceRateLimitRetry) {
           return {
             ...state,
             messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
@@ -6688,12 +6726,12 @@ export function handleStreamEvent(
         }
         const omission = event.source === 'claude-code' && errorData?.isTerminal === false
           ? omittedImageNotice(errMsg, state.messages) : null;
-        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+        const marker = (rateLimitRetry || usageLimitRetry) && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
-          usageLimitRecovery: null,
+          usageLimitRecovery,
           errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
@@ -7542,6 +7580,7 @@ type MakerEventPayload = {
     turnContinuationId?: number;
     turnScope?: 'turn' | 'background';
     turnOrigin?: CCAgentStreamEvent['turnOrigin'];
+    hostTurn?: CCAgentStreamEvent['hostTurn'];
   };
   persistId?: string;
   resolvedContent?: string;
@@ -7802,6 +7841,7 @@ function dispatchStreamEventPayload(
       : {}),
     ...(event.turnScope !== undefined ? { turnScope: event.turnScope } : {}),
     ...(event.turnOrigin !== undefined ? { turnOrigin: event.turnOrigin } : {}),
+    ...(event.hostTurn !== undefined ? { hostTurn: event.hostTurn } : {}),
     persistId,
     resolvedContent,
   } as CCAgentStreamEvent;
@@ -8382,6 +8422,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         setState(sessionId, (s) => applyBackgroundStatus(s, data));
         return;
       }
+      if (isOlderHostTurn(getOrCreateState(sessionId).lastHostTurn, event.hostTurn)) return;
       const update = {
         sessionId,
         ...data,
@@ -8395,7 +8436,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       setState(
         sessionId,
         (s) => {
-          const next = handleStatusUpdate(s, update);
+          if (isOlderHostTurn(s.lastHostTurn, event.hostTurn)) return s;
+          const next = recordHostTurn(handleStatusUpdate(s, update), event.hostTurn);
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
           return event.turnOrigin
             ? { ...next, lastStopWasIm: event.turnOrigin.surface === 'im' }

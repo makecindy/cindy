@@ -1,0 +1,115 @@
+import type { CindyMediaToolRequest } from 'cindy-tools';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import {
+  callCindyMedia,
+  configureMediaInvocationRuntime,
+} from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { resolveGatewayConnectionWith } from '../../../desktop/src/main/model-access/gatewayConnectionCore.js';
+import {
+  configureMediaModelServerAccess,
+  fetchMediaInvocationGuide,
+  getMediaGuide,
+  listAvailableMediaModels,
+  listExecutableMediaModels,
+  MediaGuideCompatibilityError,
+  MediaModelCatalogError,
+} from '../../../desktop/src/main/model-access/mediaModelsCore.js';
+import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
+import { prepareGatewayMediaBillingWith } from '../../../desktop/src/main/usage/gatewayMediaBillingCore.js';
+import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
+import { hostBlobStore, hostMediaIngest } from '../media-store.js';
+import { hostOutbound } from '../outbound.mjs';
+import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
+
+export interface HostMediaInvocationPorts {
+  gateway(): { endpoint: string; credential: string; reportRejected(usedKey: string): void } | null;
+  account(): { authenticated: boolean; realm: string | null; userId: string | null };
+  serverApi<T>(path: string, options: ApiFetchOptions): Promise<T>;
+  modelAccessApiBaseUrl(): string;
+  billingCurrency(): Promise<MoneyCurrency | null>;
+  assertProfileWritable(): void;
+  holdGeneration(): number;
+}
+
+function captureWriter(holdGeneration: () => number): () => void {
+  const captured = getCurrentDbClientSnapshot();
+  if (!captured) throw new MediaDownloadError('CONNECTION_UNAVAILABLE', '当前账号的本地数据尚未就绪');
+  const hold = holdGeneration();
+  return () => {
+    if (holdGeneration() !== hold) {
+      throw new MediaDownloadError('PROFILE_HELD', '媒体调用期间本机资料曾交给桌面端处理，本次结果不再写入');
+    }
+    const current = getCurrentDbClientSnapshot();
+    if (current?.client !== captured.client || current.clientEpoch !== captured.clientEpoch || current.userId !== captured.userId) {
+      throw new MediaDownloadError('ACCOUNT_CHANGED', '媒体调用期间本机账号数据已切换');
+    }
+  };
+}
+
+function unsupported(message: string): never {
+  throw Object.assign(new Error(message), { code: 'UNSUPPORTED_CAPABILITY' });
+}
+
+export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPorts): HostImageMediaGate {
+  configureMediaModelServerAccess({
+    serverApiFetch: (path, options) => ports.serverApi(path, options),
+    ServerApiError,
+    modelAccessApiBaseUrl: () => ports.modelAccessApiBaseUrl(),
+  });
+  configureMediaInvocationRuntime({
+    auth: {
+      getAuthState() {
+        const session = getActiveAppSession();
+        const account = ports.account();
+        return {
+          mode: isAppSessionBoundaryPending() ? 'signed-out' : session.mode,
+          user: account.authenticated && account.userId ? { id: account.userId } : null,
+          dataOwnerId: session.dataOwnerId,
+          ownerGeneration: session.generation,
+        };
+      },
+      getActiveAuthRealm: () => ports.account().realm ?? '',
+    },
+    resolveGatewayConnection: providerId => {
+      const gateway = providerId === 'xd' ? ports.gateway() : null;
+      return resolveGatewayConnectionWith({
+        canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+        baseUrl: () => gateway?.endpoint ?? '',
+        apiKey: () => gateway?.credential ?? '',
+        reportRejectedKey: apiKey => gateway?.reportRejected(apiKey),
+      }, providerId);
+    },
+    ServerApiError,
+    outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
+    mediaModels: {
+      fetchMediaInvocationGuide,
+      getMediaGuide,
+      listAvailableMediaModels,
+      listExecutableMediaModels,
+      MediaGuideCompatibilityError,
+      MediaModelCatalogError,
+    },
+    blobStore: hostBlobStore,
+    imageCache: { resolveSafe: () => unsupported('Host image generation does not read cached local images') },
+    videoCache: null,
+    ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
+    downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
+    videoTaskContent: null,
+    prepareGatewayMediaBilling: input => prepareGatewayMediaBillingWith({
+      getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
+      enqueueDurableWrite: async (_label, write) => {
+        ports.assertProfileWritable();
+        return write();
+      },
+      rebroadcastTodaySpend: () => {},
+      sessionTurn: null,
+    }, input),
+  });
+  return createHostImageMediaGate({
+    invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),
+    captureWriter: () => captureWriter(() => ports.holdGeneration()),
+  });
+}

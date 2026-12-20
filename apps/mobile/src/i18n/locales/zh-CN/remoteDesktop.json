@@ -19,6 +19,8 @@
   "privacyScreen": "连接时打开隐私屏",
   "privacyScreenHint": "远程控制时遮住这台电脑的屏幕。有人在电脑前点按或按键时，会先询问是否断开连接。",
   "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
+  "windowsPrivacyScreenHint": "连接前先遮住被控电脑的所有屏幕。在被控电脑上连按两次 Esc 可断开连接。",
+  "windowsPrivacyActive": "隐私屏已打开。在被控电脑上连按两次 Esc 可断开连接。",
   "privacyStarting": "正在开启隐私屏",
   "privacyStartFailed": "未能确认隐私屏已开启，连接已停止。",
   "privacyStartTimeout": "等待隐私屏确认超时，连接已停止。",

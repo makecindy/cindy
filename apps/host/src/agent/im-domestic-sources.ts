@@ -18,7 +18,11 @@ import { assertHostTaskOwner, type HostTaskWriteAdmissionDeps } from './provisio
 
 type Platform = 'dingtalk' | 'wecom';
 type Channel = Extract<DomesticImChannel, `dingtalkBot:${string}` | `wecomBot:${string}`>;
-type Controllers = { dingtalk: ReturnType<typeof createDingTalkIM>; wecom: ReturnType<typeof createWecomIM> };
+type Controllers = {
+  dingtalk: ReturnType<typeof createDingTalkIM>;
+  wecom: ReturnType<typeof createWecomIM>;
+  lifecycle?(platform: Platform, action: 'stop' | 'start' | 'clear', check: () => void): Promise<void>;
+};
 
 export interface DomesticImSources extends HostTaskWriteAdmissionDeps {
   profileDir: string;
@@ -302,6 +306,27 @@ export function createDomesticImSources(ports: DomesticImSources) {
     slot.signal.throwIfAborted();
     slot.assertCurrent();
   }
+  if (regional) controllers.lifecycle = async (platform, action, check) => {
+    const slot = slots[platform];
+    const caller = { ...slot, assertCurrent: check };
+    const request: Request = { grants: [caller], hold: ports.profileHoldGeneration() };
+    writable(request);
+    const task = requests.run(request, async () => {
+      request.startup = captureDomesticImOwnership(authority, 'host', platform, slot.bot);
+      const im = controllers[platform];
+      writable(request);
+      if (action === 'stop') await im.dispose(true);
+      else if (action === 'start') await im.init(true);
+      else await im.clearCredentials();
+      writable(request);
+    });
+    tasks.add(task);
+    try { await task; }
+    finally {
+      request.grants.shift();
+      tasks.delete(task);
+    }
+  };
   const detach = ports.attach(controllers);
   let detached = false, closing: Promise<void> | undefined;
   return {

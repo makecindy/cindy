@@ -14,7 +14,8 @@ process.once('exit', () => rmSync(isolation, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
-    '-c', 'core.hooksPath=' + hooks, '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8',
+    '-c', 'core.hooksPath=' + hooks, '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false',
+    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8',
     env: { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '1' } }).trimEnd();
 }
 

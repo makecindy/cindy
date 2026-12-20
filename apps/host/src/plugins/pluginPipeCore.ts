@@ -77,7 +77,7 @@ export interface HostPluginPipePorts {
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   handleNotify(id: string, payload: unknown): unknown;
   handleBadge(id: string, payload: unknown): unknown;
@@ -353,6 +353,9 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);
       }
+      if (type === 'confirm-request' && ports.pluginWindowPrompts) {
+        return await ports.pluginWindowPrompts.handleConfirmRequest(id, payload, isLive);
+      }
       if (type === 'model-picker-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleModelPickerRequest(id, payload, isLive);
       }
@@ -405,6 +408,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       const active = id === undefined ? [...inFlightAll] : [...(inFlightByPlugin.get(id) ?? [])];
       if (active.length > 0) {
         if (!await waitStep(Promise.allSettled(active))) return false;
+        continue;
+      }
+      const pendingTasks = ports.queries?.flushTaskWrites?.(id);
+      if (pendingTasks) {
+        if (!await waitStep(pendingTasks)) return false;
         continue;
       }
       const pendingCardWrites = ports.flushCardWrites?.(id);

@@ -72,7 +72,9 @@ function viewer(
     cancelVideoFrameCallback: (id: number) => videoFrames.delete(id),
     play: async () => {},
   };
-  const image = { style: { display: "block" }, removeAttribute() {} };
+  const image = { style: { display: "block" }, removeAttribute: vi.fn(), onload: null as null | (() => void) };
+  const clearBackground = vi.fn();
+  const fastVideo = { width: 0 };
   const retained = vi.fn();
   const release = vi.fn();
   const context = vm.createContext({
@@ -104,6 +106,8 @@ function viewer(
     },
     cancelAnimationFrame: (id: number) => paints.delete(id),
     retainFrame: retained,
+    clearBackground,
+    fastVideo,
     release,
     render() {},
     receiveCursor() {},
@@ -118,10 +122,12 @@ function viewer(
   api = vm.runInContext(
     `
     let pc=null,dc=null,generation=0,epoch='lease';
+    function stopViewer(preserveFrame) {epoch=null;closeRtc(preserveFrame);}
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
       hidden:(value)=>{statsHidden=value;updateFirstFrameDeadline();},
+      protect:()=>{protectedSession=true;epoch='lease';},
       stop:()=>{epoch=null;closeRtc();}})
   `,
     context,
@@ -148,6 +154,8 @@ function viewer(
       batch.forEach((cb) => cb());
     },
     retained,
+    clearBackground,
+    fastVideo,
     release,
     answer: async (sdp = "answer") => api.answer({ ...latest("offer"), sdp }),
     change: (state: string, peer = peers.at(-1)) => {
@@ -246,6 +254,62 @@ it("sends an early offer, then flushes candidates gathered after the answer", as
   await h.reply({ candidates: [candidate], next: 1 });
   expect(h.peers[0].addIceCandidate).toHaveBeenCalledWith(candidate);
   h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["channel", "disconnected", "failed", "closed"])(
+  "removes protected video, cached images and pending callbacks on %s without retrying",
+  async (reason) => {
+    const h = viewer();
+    h.api.protect();
+    await h.api.start();
+    await h.answer();
+    const peer = h.peers[0];
+    peer.ontrack({ track: { kind: "video" }, streams: [{}] });
+    h.video.onplaying!();
+    h.frame();
+    h.paint();
+    h.paint();
+    h.change("connected");
+    expect(h.video.style.display).toBe("block");
+    expect(h.video.srcObject).not.toBeNull();
+    h.image.onload = vi.fn();
+    h.fastVideo.width = 1920;
+    h.image.removeAttribute.mockClear();
+    h.clearBackground.mockClear();
+    if (reason === "channel") peer.channel.onclose();
+    else h.change(reason);
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(h.video.srcObject).toBeNull();
+    expect(h.video.style.display).toBe("none");
+    expect(h.image.onload).toBeNull();
+    expect(h.image.removeAttribute).toHaveBeenCalledWith("src");
+    expect(h.clearBackground).toHaveBeenCalledOnce();
+    expect(h.fastVideo.width).toBe(0);
+    expect(h.retained).not.toHaveBeenCalled();
+    expect(h.latest("channelClosed")).toMatchObject({ attemptId: "1" });
+    peer.channel.onclose();
+    h.change("connected", peer);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.messages.filter((m) => m.type === "channelClosed")).toHaveLength(1);
+    expect(h.latest("fallback")).toBeUndefined();
+    expect(h.peers).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("cancels the first frame deadline when a protected channel disconnects before video", async () => {
+  const h = viewer();
+  h.api.protect();
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4900);
+  h.change("disconnected");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.latest("channelClosed")).toMatchObject({ attemptId: "1" });
+  expect(h.latest("fallback")).toBeUndefined();
+  expect(h.peers).toHaveLength(1);
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -542,6 +606,19 @@ it("shortens only the direct attempt after its answer and restores the usual tim
   await vi.advanceTimersByTimeAsync(1);
   expect(h.peers[1].close).not.toHaveBeenCalled();
   h.api.stop();
+});
+
+it("keeps the full answer budget but releases a stalled automatic direct attempt when relay is ready", async () => {
+  const h = viewer();
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(net.connectMs);
+  await h.api.answer({ ...h.latest("offer"), sdp: "answer", directFallbackReady: true });
+  await vi.advanceTimersByTimeAsync(net.autoDirectConnectMs - 1);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.peers[0].close).toHaveBeenCalledTimes(1);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("separates answer wait from connection checks and drops the previous attempt answer", async () => {

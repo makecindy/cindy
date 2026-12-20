@@ -50,6 +50,7 @@ export interface SessionRequestOptions {
   unordered?: boolean;
   onSettled?(result: SessionResult): void;
   onResultStarted?(): void;
+  onResultProgress?(complete: boolean): void;
 }
 export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
@@ -60,7 +61,9 @@ interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
   sentAt: number;
   progressAt?: number;
+  progressNotifiedAt?: number;
   onResultStarted?(): void;
+  onResultProgress?(complete: boolean): void;
   complete?: boolean;
 }
 
@@ -93,7 +96,10 @@ export class SessionPeer {
       onError: (error) => this.dispose(error.message),
       ...(openBody ? { openBody } : {}),
       onProgress: (id, received, total) => this.progress(id, received >= total),
-      onInlineResult: id => this.resultStarted(id),
+      onInlineResult: (id, complete) => {
+        this.resultStarted(id);
+        this.reportResultProgress(id, complete);
+      },
     });
     options.wire.onData((lane, bytes) => { this.receivedAt = performance.now(); this.lanes.receive(lane, bytes); });
     options.wire.onBody?.((key, bytes) => { this.receivedAt = performance.now(); this.lanes.receiveBody(key, bytes); });
@@ -138,7 +144,8 @@ export class SessionPeer {
     return new Promise<SessionResult>((done) => {
       const now = performance.now();
       const resolve = (result: SessionResult) => { options.onSettled?.(result); done(result); };
-      const entry: Pending = { resolve, timer: null, written: false, sentAt: now, onResultStarted: options.onResultStarted };
+      const entry: Pending = { resolve, timer: null, written: false, sentAt: now, onResultStarted: options.onResultStarted,
+        onResultProgress: options.onResultProgress };
       const timeoutMs = options.timeoutMs;
       if (timeoutMs !== undefined) {
         entry.timer = setTimeout(() => this.expire(id, entry, `no result within ${timeoutMs}ms`), timeoutMs);
@@ -190,12 +197,25 @@ export class SessionPeer {
     });
   }
 
+  private reportResultProgress(id: string, complete: boolean, entry = this.pending.get(id)): void {
+    if (!entry?.onResultProgress) return;
+    const now = performance.now();
+    if (!complete && entry.progressNotifiedAt !== undefined && now - entry.progressNotifiedAt < 500) return;
+    entry.progressNotifiedAt = now;
+    const notify = entry.onResultProgress;
+    if (complete) entry.onResultProgress = undefined;
+    queueMicrotask(() => {
+      if (this.pending.get(id) === entry) notify(complete);
+    });
+  }
+
   private progress(id: string, complete: boolean): void {
     const entry = this.pending.get(id);
     if (!entry) return;
     const first = entry.progressAt === undefined;
     entry.progressAt = performance.now();
     entry.complete ||= complete;
+    this.reportResultProgress(id, complete, entry);
     if (!first) return;
     this.resultStarted(id, entry);
     if (!entry.timer) return;

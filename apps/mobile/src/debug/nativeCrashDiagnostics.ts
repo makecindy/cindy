@@ -1,4 +1,5 @@
 import { JS_ERROR_FRAME_KEYS, JS_ERROR_KINDS, JS_ERROR_NAMES } from "./diagnosticEvents";
+import { safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
 import { mobileDebugLog } from "./mobileDebugLog";
 import { redactMobileDebugText } from "./mobileDebugRecord";
 
@@ -32,7 +33,12 @@ export interface NativeCrashRecord {
   pid: number;
   reason: NativeCrashReason;
   status: number;
-  foreground: boolean;
+  foreground?: boolean;
+  scene?: string;
+  origin?: string;
+  work?: string;
+  anr?: string;
+  summaryMs?: number;
   pssBucket?: NativeMemoryBucket;
   exceptionClass?: string;
   threadName?: string;
@@ -60,6 +66,7 @@ export interface StoredCrashDiagnosticsSnapshot {
 }
 
 export interface NativeCrashDiagnosticsModule {
+  updateCrashScene?: (state: string, action: string, origin: string, work: string) => Promise<void>;
   readCrashRecords?: () => Promise<string>;
   acknowledgeAutoReported?: (ids: string[]) => Promise<boolean>;
   clearStoredCrashes?: () => Promise<boolean>;
@@ -73,6 +80,7 @@ export interface LaunchCrashStorageAdapter {
 }
 
 const MAX_STORED_RECORDS = 5;
+const MAX_NATIVE_RECORDS = 24;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DETAIL_TRACE_CHARS = 8192;
 const LAUNCH_JS_CRASH_FILE = "launch-js-crashes.json";
@@ -112,6 +120,23 @@ function getNativeModule(): NativeCrashDiagnosticsModule | null {
     return requireOptionalNativeModule<NativeCrashDiagnosticsModule>("CindyCrashDiagnostics") ?? null;
   } catch {
     return null;
+  }
+}
+
+let resetScene: (() => void) | undefined;
+
+export function setCrashSceneReset(reset: (() => void) | undefined): void {
+  resetScene = reset;
+}
+
+export function supportsCrashScene(): boolean {
+  return typeof getNativeModule()?.updateCrashScene === "function";
+}
+
+export function updateCrashScene(state: string, action: string, origin = "", work = ""): void {
+  try {
+    void getNativeModule()?.updateCrashScene?.(state, action, origin, work).catch(() => undefined);
+  } catch {
   }
 }
 
@@ -211,7 +236,8 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
     const status = typeof row.status === "number" && Number.isFinite(row.status) && row.status >= 0 && row.status <= 65535
       ? Math.round(row.status)
       : 0;
-    const foreground = row.foreground === true;
+    const foreground = typeof row.foreground === "boolean" ? row.foreground : undefined;
+    const scene = safeCrashScene(row.scene);
     const pssBucket = NATIVE_MEMORY_BUCKETS.find((value) => value === row.pssBucket);
     const exceptionClass = typeof row.exceptionClass === "string" && SAFE_CLASS_RE.test(row.exceptionClass)
       ? row.exceptionClass
@@ -236,13 +262,15 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
       reason,
       status,
       foreground,
+      ...(scene ? { scene } : {}),
+      ...safeProcessEvidence(row),
       ...(pssBucket ? { pssBucket } : {}),
       ...(exceptionClass ? { exceptionClass } : {}),
       ...(threadName ? { threadName } : {}),
       ...(detailTrace ? { detailTrace } : {}),
       autoReported: row.autoReported === true,
     });
-    if (records.length >= MAX_STORED_RECORDS) break;
+    if (records.length >= MAX_NATIVE_RECORDS) break;
   }
   return records;
 }
@@ -391,6 +419,7 @@ export async function acknowledgeStoredCrashDiagnostics(
 }
 
 export async function clearStoredCrashDiagnostics(): Promise<void> {
+  resetScene?.();
   const native = getNativeModule();
   if (native?.clearStoredCrashes) {
     try {

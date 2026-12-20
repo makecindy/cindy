@@ -21,6 +21,7 @@ export interface TaskRecoveryPorts {
   task(pluginId: string, taskId: string): Promise<TaskView>;
   installation(pluginId: string): string | null;
   live(taskId: string): Pick<Session, 'permissionModeState' | 'setPermissionMode' | 'setPermissionModeIfUnchanged' | 'stablePlanModeState'> | undefined;
+  hasColdOrigin?(): boolean;
   configuration(pluginId: string): { revision: string; mode: string } | null;
   permissionAllowed(mode: Permission, ceiling: string): boolean;
   assertIdle(pluginId: string, taskId: string, mode: WriteMode): Promise<void>;
@@ -59,8 +60,9 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     check();
     const key = JSON.stringify([plugin, taskId]);
     const originalLive = assertDelivery ? ports.live(taskId) : undefined;
-    if (assertDelivery && (!originalLive || original.status !== 'active' || original.planModeEnabled ||
-        originalLive.stablePlanModeState?.enabled !== false)) return { granted: false, available: false };
+    if (assertDelivery && (original.status !== 'active' || original.planModeEnabled ||
+        (originalLive ? originalLive.stablePlanModeState?.enabled !== false : !ports.hasColdOrigin?.())))
+      return { granted: false, available: false };
     if (!initial && !ports.gate.recoverable(key, identity)) return { granted: false, available: false };
     const observation = ports.observation(original);
     const recovery = initial ? undefined : ports.gate.windowRecovery(key, identity, observation, retry);

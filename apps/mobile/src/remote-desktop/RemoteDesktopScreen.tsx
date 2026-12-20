@@ -119,6 +119,7 @@ import {
   desktopStunServers,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
+  selectDesktopAnswerIce,
   type DesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
@@ -244,6 +245,8 @@ const LABELS: Record<string, string> = {
   ArrowUp: "↑",
   ArrowDown: "↓",
 };
+
+const closingViewers = new Map<string, Promise<void>>();
 
 export default function RemoteDesktopScreen() {
   const {
@@ -956,19 +959,33 @@ export function RemoteDesktopSession({
     owner: string;
     peer: string;
     config: ReturnType<typeof resolveDesktopVideoIceConfig>;
+    resolved?: DesktopVideoIceConfig;
   } | null>(null);
   const prefetchIce = (lease: string, source: "connect" | "display") => {
     if (connectionRouteRef.current === "direct") return;
     const previous = icePrefetch.current;
     if (previous?.owner === lease && previous.peer === deviceId && Date.now() - previous.at < 30_000)
       return;
-    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config: loadIceConfig(source) };
+    const config = loadIceConfig(source);
+    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config };
+    void config.then((resolved) => {
+      if (icePrefetch.current?.config === config) icePrefetch.current.resolved = resolved;
+    }, () => {});
   };
   const viewerMedia = useMemo(
     () =>
       new RemoteDesktopViewerMedia({
         request,
-        send: (message) => send(videoRoute.receiverMessage(message)),
+        send: (raw) => {
+          const message = videoRoute.receiverMessage(raw);
+          const ready = icePrefetch.current;
+          if ("type" in message && message.type === "answer" &&
+            connectionRouteRef.current === "auto" && videoRoute.current === "direct" &&
+            ready?.resolved && ready.peer === deviceId && ready.owner === active.current?.lease &&
+            Date.now() - ready.at < 30_000 && selectDesktopAnswerIce(ready.resolved).hasTurn) {
+            send({ ...message, directFallbackReady: true });
+          } else send(message);
+        },
         preferUdpRelay: () => videoRoute.preferUdpRelay,
         loadIce: (attemptId) => {
           const prefetched = icePrefetch.current;
@@ -1261,9 +1278,17 @@ export function RemoteDesktopSession({
   stopRef.current = stop;
   useEffect(
     () => () => {
-      void stopRef.current(false, true);
+      const previous = closingViewers.get(deviceId);
+      const stopViewer = stopRef.current(false, true);
+      const closing = previous
+        ? Promise.all([previous, stopViewer]).then(() => {})
+        : stopViewer;
+      closingViewers.set(deviceId, closing);
+      void closing.finally(() => {
+        if (closingViewers.get(deviceId) === closing) closingViewers.delete(deviceId);
+      });
     },
-    [],
+    [deviceId],
   );
   const fail = useCallback(
     (cause: unknown) => {
@@ -1535,7 +1560,9 @@ export function RemoteDesktopSession({
       setStatus(recovery.current.at ? "reconnecting" : "connecting");
       try {
         await linkRef.current.openLink(deviceId);
-        if (current !== generation.current) return;
+        const closing = closingViewers.get(deviceId);
+        if (closing) await closing;
+        if (current !== generation.current || !focusedRef.current || !alive.current) return;
         mark("link-ready");
         const resuming = displayId ? false : recovery.current.resuming;
         const targetDisplayId = recovery.current.pendingDisplayId;
@@ -1670,6 +1697,7 @@ export function RemoteDesktopSession({
           type: "init",
           trickleIce: result.trickleIce === true,
           epoch: next.lease,
+          ...(privacyRequired.current && next.privacyActive === true && { privacyActive: true }),
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
@@ -1856,6 +1884,7 @@ export function RemoteDesktopSession({
   };
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
+      if (enabled && !safety.privacyAvailable) return;
       protectedWindowsDevice.current = enabled ? deviceId : null;
       if (!enabled) privacyConfirmedDevice.current = null;
       recovery.current.enabled = false;
@@ -2094,6 +2123,7 @@ export function RemoteDesktopSession({
             meter.frameAt = Date.now();
             send({
               type: "frame",
+              epoch: current.lease,
               jpeg: result.jpeg,
               ...(displayRevision ? { displayRevision } : {}),
               ...(isRemoteDesktopCursor(result.cursor) || result.cursor === null
@@ -2414,6 +2444,10 @@ export function RemoteDesktopSession({
                 },
           );
         }
+        break;
+      case "channelClosed":
+        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+          fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
         if (typeof message.id === "string" && message.sent !== true)
@@ -4822,7 +4856,6 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
-                            privacyStartUnavailable: windowsDesktop && caps?.privacyScreenOnStart !== true,
                             onPrivacy: changePrivacy,
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,

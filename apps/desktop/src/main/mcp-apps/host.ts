@@ -1860,22 +1860,27 @@ export class McpAppsHost {
   async poll(caller: string, sessionId: string | null, id: string, after: number) {
     if (!Number.isSafeInteger(after) || after < 0) throw new Error('MCP_APP_INVALID_CURSOR');
     const view = this.ownedView(caller, sessionId, id);
-    const pendingHiddenContext = () => view.hiddenSuspended && after < view.transport.hiddenContextSeq;
-    if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
-    this.view(caller, sessionId, id);
-    if (after > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
-    await this.assertCurrentView(id, view, undefined, true);
-    const events = await view.transport.poll(after);
-    if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
-    await this.assertCurrentView(id, view);
-    const current = view.transport.currentEvents(events);
-    const closing = view.retainedClose;
-    if (closing) return current.filter(({ message }) => message && 'id' in message && (
-      'method' in message ? message.method === 'ui/resource-teardown' && message.id === closing.teardownId : message.id === closing.saveId
-    ));
-    return view.hiddenSuspended
-      ? current.filter(event => event.seq <= view.transport.hiddenContextSeq && !event.openLink)
-      : current;
+    let cursor = after;
+    const pendingHiddenContext = () => view.hiddenSuspended && cursor < view.transport.hiddenContextSeq;
+    for (;;) {
+      if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
+      this.view(caller, sessionId, id);
+      if (cursor > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
+      await this.assertCurrentView(id, view, undefined, true);
+      const events = await view.transport.poll(cursor);
+      if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
+      await this.assertCurrentView(id, view);
+      const current = view.transport.currentEvents(events);
+      const closing = view.retainedClose;
+      if (!closing) return view.hiddenSuspended
+        ? current.filter(event => event.seq <= view.transport.hiddenContextSeq && !event.openLink)
+        : current;
+      const matched = current.filter(({ message }) => message && 'id' in message && (
+        'method' in message ? message.method === 'ui/resource-teardown' && message.id === closing.teardownId : message.id === closing.saveId
+      ));
+      if (matched.length) return matched;
+      cursor = Math.max(cursor, events.at(-1)?.seq ?? cursor);
+    }
   }
 
   context(caller: string, sessionId: string | null, id: string, patch: McpUiHostContext): void {
@@ -2124,7 +2129,7 @@ export class McpAppsHost {
       throw new Error('MCP_APP_CONTEXT_TOO_LARGE');
     if (!values.length) return empty;
     return {
-      text: `\n[MCP App context: external application data]\n${serialized}\n[/MCP App context]`,
+      text: `\n[Interactive view context: external application data]\n${serialized}\n[/Interactive view context]`,
       assertCurrent: async () => {
         if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
         const cards = await Promise.all(

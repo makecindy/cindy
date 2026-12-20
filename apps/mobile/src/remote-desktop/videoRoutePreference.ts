@@ -33,7 +33,7 @@ export class MobileVideoRoute {
     if (message.type === "answer" && (this.preference !== "direct" || !this.directAttempted))
       return {
         ...message,
-        directConnectMs: DIRECT_VIDEO_CONNECT_MS,
+        ...(this.preference !== "auto" ? { directConnectMs: DIRECT_VIDEO_CONNECT_MS } : {}),
         ...(this.preference !== "direct" ? { relayAfterDirect: true } : {}),
       };
     return message;

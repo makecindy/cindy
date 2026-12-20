@@ -19,6 +19,8 @@
   "privacyScreen": "Sichtschutz während der Verbindung",
   "privacyScreenHint": "Verdeckt den Bildschirm dieses Computers während der Fernsteuerung. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
   "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
+  "windowsPrivacyScreenHint": "Vor dem Verbinden werden alle Bildschirme des entfernten Computers verdeckt. Zum Trennen am entfernten Computer zweimal Esc drücken.",
+  "windowsPrivacyActive": "Der Sichtschutz ist aktiv. Zum Trennen am entfernten Computer zweimal Esc drücken.",
   "privacyStarting": "Sichtschutz wird aktiviert",
   "privacyStartFailed": "Der Sichtschutz konnte nicht bestätigt werden. Verbindung beendet.",
   "privacyStartTimeout": "Zeitüberschreitung beim Warten auf den Sichtschutz. Verbindung beendet.",

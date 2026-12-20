@@ -25,6 +25,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var stopped = false
   private var relayAfterDirect = false
   private var retryRelay = false
+  private let privacyActive: Bool
+  private var wasConnected = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -63,7 +65,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var configuredTurnCount = 0
   private var lastPairKinds: String?
 
-  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], diagnostics: Bool = false) {
+  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], privacyActive: Bool = false, diagnostics: Bool = false) {
+    self.privacyActive = privacyActive
     self.epoch = epoch
     self.audio = audio
     self.trickle = trickle
@@ -157,8 +160,10 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       if message["relayAfterDirect"] as? Bool == true { relayAfterDirect = true }
       retryRelay = retryRelay && message["retryRelay"] as? Bool == true
       let connectLimit = seconds("connectMs", 15_000)
-      let directMs = message["directConnectMs"] as? Double
-      let connectDeadline = directMs.map { min(connectLimit, max(1, $0 / 1000)) } ?? connectLimit
+      let directLimit = (message["directConnectMs"] as? Double).map { max(1, $0 / 1000) }
+      let connectDeadline = message["directFallbackReady"] as? Bool == true
+        ? min(connectLimit, seconds("autoDirectConnectMs", 6_000))
+        : min(connectLimit, directLimit ?? connectLimit)
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
         DispatchQueue.main.async {
           guard let self, !self.stopped else { return }
@@ -506,6 +511,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.stopped, self.peer === peerConnection else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if self.privacyActive && (self.wasConnected || self.frameReady) &&
+          (newState == .disconnected || newState == .failed || newState == .closed) {
+        self.post("channelClosed")
+        return
+      }
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
         self.updateFirstFrameDeadline(active: false)
@@ -514,6 +524,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
+        self.wasConnected = true
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
@@ -582,7 +593,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       pendingViewChallenge = nil
     }
   }
-  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    guard dataChannel.readyState == .closed else { return }
+    DispatchQueue.main.async { [weak self, weak dataChannel] in
+      guard let self, let dataChannel, self.privacyActive, !self.stopped,
+            self.channel === dataChannel else { return }
+      self.post("channelClosed")
+    }
+  }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}

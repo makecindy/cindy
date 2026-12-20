@@ -303,6 +303,10 @@ async function createFixture(
       inputQueue: { refreshCompanionResources() {} } as never,
       hostLog: createLogger('bot-profiles-test'),
       captureWave4: owners.capture,
+      captureMaintenance: () => null,
+      captureOfficialIm: () => null,
+      sessionControlAdmission: undefined,
+      telegram: null,
     }),
   });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;

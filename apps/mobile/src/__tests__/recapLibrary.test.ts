@@ -42,7 +42,7 @@ const owner = digest('a');
 const active = { status: 'online', connectionEpoch: 1, availabilityVersion: 1 } as const;
 const offline = { ...active, status: 'stopped' } as const;
 const list = async () => ({
-  devices: ['private-computer', 'guest'].map((deviceId) => ({
+  devices: ['private-computer', 'guest', 'share:provider'].map((deviceId) => ({
     deviceId,
     platform: 'darwin',
     online: true,
@@ -87,6 +87,20 @@ describe('phone recap cache', () => {
     expect((await refreshLibrary(digest('b'), 2, 1, offline, reader)).snapshots).toEqual([]);
     clearRecapCache();
     expect((await refreshLibrary(owner, 1, 1, offline, reader)).snapshots).toEqual([]);
+  });
+  it('can still read connections on an authorized computer when only usage synchronization fails', async () => {
+    const roster = await list();
+    const device = roster.devices[0];
+    const result = await refreshLibrary(owner, 1, 1, active, {
+      list: async () => ({ devices: [
+        ...roster.devices,
+        { ...device, deviceId: 'offline', online: false },
+        { ...device, deviceId: 'disabled', remoteControlEnabled: false },
+        { ...device, deviceId: 'phone', platform: 'ios' },
+      ] }),
+      request: async () => ({ oversize: true }),
+    });
+    expect(result).toEqual({ partial: true, snapshots: [], online: ['private-computer'] });
   });
   it.each(['route', 'generation'] as const)('rejects late responses after a %s change', async (key) => {
     await expect(

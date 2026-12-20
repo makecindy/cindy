@@ -2,14 +2,13 @@ import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHub
 import { answerLocalAgentConfirmation } from './settingsCore.js';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
 import type { LocalAgentConfirmation } from '../../shared/localAgent.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { WindowConfirmationBridge } from '../windowConfirmationBridge.js';
+import { createLocalAgentDecisions } from './decisionCore.js';
 
 type Copy = Omit<LocalAgentConfirmation, 'requestId'>;
-const bridge = new WindowConfirmationBridge<Copy>();
+const decisions = createLocalAgentDecisions<WebContents, Copy>();
 let getWindow: () => BrowserWindow | null = () => null;
-const requests = new Map<string, (sender: WebContents, answer: boolean) => boolean>();
 const tracked = new WeakSet<WebContents>();
 
 export function registerLocalAgentConfirmationIpc(window: () => BrowserWindow | null): void {
@@ -17,13 +16,15 @@ export function registerLocalAgentConfirmationIpc(window: () => BrowserWindow | 
   ipcMain.handle('local-agent:confirmation:answer', (event, requestId: unknown, confirmed: unknown) => {
     assertTrustedAppRendererEvent(event);
     return answerLocalAgentConfirmation(requestId, confirmed, isAppSessionBoundaryPending,
-      (id, answer) => requests.get(id)?.(event.sender, answer) === true);
+      (id, answer) => decisions.answer(event.sender, event.senderFrame, id, answer));
   });
 }
 
-export function cancelLocalAgentConfirmations(): void { bridge.cancelAll(); }
+export function cancelLocalAgentConfirmations(): void { decisions.cancelAll(); }
 
-export async function confirmLocalAgent(copy: Copy, signal?: AbortSignal): Promise<boolean> {
+export async function confirmLocalAgent(
+  copy: Copy, signal?: AbortSignal, register?: (current: () => boolean) => void,
+): Promise<boolean> {
   const parent = getWindow();
   if (!parent || !isTrustedAppRendererWindow(parent) || !parent.isVisible() ||
     signal?.aborted || isAppSessionBoundaryPending()) return false;
@@ -32,7 +33,7 @@ export async function confirmLocalAgent(copy: Copy, signal?: AbortSignal): Promi
   const owner = activeOwnerScopeKey();
   if (!tracked.has(contents)) {
     tracked.add(contents);
-    const cancel = () => bridge.cancelRequester(contents.id);
+    const cancel = () => decisions.retire(contents);
     parent.on('close', cancel);
     onceWebContentsEvent(contents, 'destroyed', cancel);
     onWebContentsEvent(contents, 'render-process-gone', cancel);
@@ -40,34 +41,22 @@ export async function confirmLocalAgent(copy: Copy, signal?: AbortSignal): Promi
       if (mainFrame) cancel();
     });
   }
-  const current = () => !signal?.aborted && !isAppSessionBoundaryPending() &&
-    activeOwnerScopeKey() === owner && getWindow() === parent && isTrustedAppRendererWindow(parent) &&
-    parent.webContents === contents && contents.mainFrame === frame;
-  let requestId: string | undefined;
+  const original = () => isTrustedAppRendererWindow(parent) && parent.webContents === contents &&
+    contents.mainFrame === frame;
+  const current = () => getWindow() === parent && original() && !isAppSessionBoundaryPending() &&
+    activeOwnerScopeKey() === owner;
+  const boundary = new AbortController();
+  const unsubscribe = onAppSessionInvalidated(() => boundary.abort());
   try {
-    const approved = await bridge.request({
-      id: contents.id,
-      send: request => {
-        if (!current()) return false;
-        requestId = request.requestId;
-        requests.set(requestId, (sender, answer) => {
-          if (sender !== contents) return false;
-          const valid = current();
-          return bridge.resolve(sender.id, request.requestId, valid && answer) && valid;
-        });
-        contents.send('local-agent:confirmation', request);
-        return true;
-      },
+    return await decisions.request({
+      contents, frame, current,
+      send: request => contents.send('local-agent:confirmation', request),
       dismiss: requestId => {
-        requests.delete(requestId);
-        if (isTrustedAppRendererWindow(parent) && parent.webContents === contents && contents.mainFrame === frame)
+        if (original())
           contents.send('local-agent:confirmation:dismissed', requestId);
       },
-    }, copy, { signal });
-    return approved && current();
-  } catch {
-    return false;
+    }, copy, signal ? AbortSignal.any([boundary.signal, signal]) : boundary.signal, register);
   } finally {
-    if (requestId) requests.delete(requestId);
+    unsubscribe();
   }
 }

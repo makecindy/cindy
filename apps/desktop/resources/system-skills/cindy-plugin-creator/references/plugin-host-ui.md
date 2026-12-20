@@ -3,7 +3,7 @@
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
 原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
-复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
+复杂页面继续使用官方 `@modelcontextprotocol/ext-apps` SDK 的 `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
 
 ### 打开任务和设置链接

@@ -18,6 +18,7 @@ export function wireWave4Ssh(ports: Wave4SshServices) {
         admission: () => ports.admission,
         holdGeneration: () => ports.taskWriteAdmission.profileHoldGeneration(),
         pool: () => ports.hostSsh?.pool ?? null,
+        restart: () => ports.hostSsh?.management?.restartCodex ?? null,
       });
       return read(...args);
     },
