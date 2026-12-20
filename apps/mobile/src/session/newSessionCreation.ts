@@ -12,6 +12,7 @@ import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import type { MobileMakerTransport, MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure, type OrcaWorkerFormValue } from '@/session/orcaTeam';
+import { syncCreationOrcaEnable } from './orcaEnableOptions';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   extractMobileSessionReferences,
@@ -849,8 +850,17 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
       }
       await mobileDurableOutbox.update(record, {
         ...(input.draftHandoff ? { draftHandoff: input.draftHandoff } : {}),
-        creation: { ...record.creation, draft: nextDraft, notice },
-        uploads: [...record.uploads, ...copies.uploads],
+        creation: {
+          ...record.creation,
+          draft: nextDraft,
+          orcaEnable: syncCreationOrcaEnable({
+            collabDraft: record.creation.collabDraft,
+            firstMessage: nextDraft.firstMessage,
+            existingOrcaEnable: record.creation.orcaEnable,
+            collabApplied: record.creation.collabApplied,
+          }),
+          notice,
+        },        uploads: [...record.uploads, ...copies.uploads],
         item: { ...record.item,
           text: [record.item.text, input.text].filter(Boolean).join('\n\n'),
           attachmentSlots: [...record.item.attachmentSlots, ...added],

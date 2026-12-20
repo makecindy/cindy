@@ -21,6 +21,7 @@ import { accountVaultKey } from '@cindy/auth-client';
 import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity, retryCreationPatch } from '../session/cancelledCreationDraft';
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
+import { outboxNeedsReconciliation } from '../session/mobileOutboxSessionAdapter';
 import {
   canDiscardUncreatedSession,
   captureOutboxTimelineAnchor,
@@ -3303,7 +3304,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     const delivery = createDurableOutboxDelivery({
       store,
       isCurrent: () => true,
-      canRun: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
       createSessionAndEnqueue,
       createMissingSession,
       session,
@@ -3572,7 +3573,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     const delivery = createDurableOutboxDelivery({
       store,
       isCurrent: () => true,
-      canRun: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
       createSessionAndEnqueue,
       session: async () => null,
       projection: getProjection,
@@ -3608,5 +3609,274 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(attempt).toBe(3);
     expect(store.getSnapshot()[0]?.sendAtMs).toEqual(expect.any(Number));
     expect(getProjection).not.toHaveBeenCalled();
+  });
+
+  it('reconciles unconfirmed Orca collaboration via afterHostSessionReady after atomic retry hits an existing session', async () => {
+    const store = createDurableOutbox(disk());
+    await store.activate('alice');
+    const record: DurableOutboxRecord = {
+      ...message('m-atomic-orca', 'sess-atomic-orca'),
+      creation: {
+        needsHostCreation: true,
+        deviceName: 'Mac',
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello atomic orca',
+        },
+        collabDraft: {
+          role: 'reviewer',
+          agent: 'codex',
+          model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+          permissionMode: 'auto',
+          initialTask: 'Check changes',
+        },
+      },
+    };
+    await store.add(record);
+
+    const createSessionAndEnqueue = vi.fn(async () => ({
+      kind: 'accepted' as const,
+      orcaApplied: false,
+      projection: { ...projection('m-atomic-orca', 'accepted'), inputDeliveryVersion: 1 as const, accepted: true },
+    }));
+    let postAttempts = 0;
+    const afterHostSessionReady = vi.fn(async (current: DurableOutboxRecord, updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>) => {
+      postAttempts += 1;
+      if (postAttempts === 1) {
+        throw new Error('Request timeout');
+      }
+      await updateRecord({
+        creation: {
+          ...current.creation!,
+          collabApplied: true,
+        },
+      });
+    });
+    const getProjection = vi.fn(async () => ({
+      ...projection('m-atomic-orca', 'unknown'),
+      inputDeliveryVersion: 1 as const,
+    }));
+    const enqueue = vi.fn(async () => projection('m-atomic-orca', 'accepted'));
+
+    const delivery = createDurableOutboxDelivery({
+      store,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      createSessionAndEnqueue,
+      afterHostSessionReady,
+      session: async () => ({ id: 'sess-atomic-orca', status: 'active' }),
+      projection: getProjection,
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+
+    await delivery.run();
+    expect(createSessionAndEnqueue).toHaveBeenCalledOnce();
+    expect(afterHostSessionReady).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    expect(store.getSnapshot()[0]?.creation?.hostCreated).toBe(true);
+    expect(store.getSnapshot()[0]?.creation?.collabApplied).toBeUndefined();
+    expect(outboxNeedsReconciliation(store.getSnapshot()[0]!, false)).toBe(true);
+
+    delivery.wake();
+    await delivery.run();
+    await vi.waitFor(() => expect(store.getSnapshot()[0]?.creation?.collabApplied).toBe(true));
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    expect(outboxNeedsReconciliation(store.getSnapshot()[0]!, false)).toBe(false);
+    expect(createSessionAndEnqueue).toHaveBeenCalledOnce();
+    expect(afterHostSessionReady).toHaveBeenCalledTimes(2);
+    expect(enqueue).not.toHaveBeenCalled();
+
+    const archivedStore = createDurableOutbox(disk());
+    await archivedStore.activate('alice');
+    await archivedStore.add({
+      ...record,
+      state: 'host-owned',
+      retrySafe: true,
+      enqueueStarted: true,
+      creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+    });
+    const archivedAfterReady = vi.fn(async () => undefined);
+    const archivedDelivery = createDurableOutboxDelivery({
+      store: archivedStore,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      afterHostSessionReady: archivedAfterReady,
+      session: async () => ({ id: 'sess-atomic-orca', status: 'archived' }),
+      projection: getProjection,
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+    await archivedDelivery.run();
+    expect(archivedAfterReady).not.toHaveBeenCalled();
+    expect(archivedStore.getSnapshot()[0]?.creation?.collabApplied).toBe(true);
+    expect(outboxNeedsReconciliation(archivedStore.getSnapshot()[0]!, false)).toBe(false);
+
+    const removedStore = createDurableOutbox(disk());
+    await removedStore.activate('alice');
+    await removedStore.add({
+      ...record,
+      state: 'host-owned',
+      retrySafe: true,
+      enqueueStarted: true,
+      creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+    });
+    const removedAfterReady = vi.fn(async () => undefined);
+    const removedDelivery = createDurableOutboxDelivery({
+      store: removedStore,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      afterHostSessionReady: removedAfterReady,
+      session: async () => ({ id: 'sess-atomic-orca', status: 'active' }),
+      projection: async () => ({ ...projection('m-atomic-orca', 'removed'), inputDeliveryVersion: 1 as const }),
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+    await removedDelivery.run();
+    expect(removedAfterReady).not.toHaveBeenCalled();
+    expect(removedStore.getSnapshot()).toEqual([]);
+
+    const inconclusiveStore = createDurableOutbox(disk());
+    await inconclusiveStore.activate('alice');
+    await inconclusiveStore.add({
+      ...record,
+      state: 'host-owned',
+      retrySafe: true,
+      enqueueStarted: true,
+      creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+    });
+    const inconclusiveAfterReady = vi.fn(async () => undefined);
+    const inconclusiveDelivery = createDurableOutboxDelivery({
+      store: inconclusiveStore,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      afterHostSessionReady: inconclusiveAfterReady,
+      session: async () => null,
+      projection: getProjection,
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => true,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+    await inconclusiveDelivery.run();
+    expect(inconclusiveAfterReady).not.toHaveBeenCalled();
+    expect(inconclusiveStore.getSnapshot()).toHaveLength(1);
+    expect(inconclusiveStore.getSnapshot()[0]?.creation?.collabApplied).toBeUndefined();
+
+    const atomicRemovedStore = createDurableOutbox(disk());
+    await atomicRemovedStore.activate('alice');
+    await atomicRemovedStore.add(record);
+    const atomicRemovedAfterReady = vi.fn(async () => undefined);
+    const atomicRemovedDelivery = createDurableOutboxDelivery({
+      store: atomicRemovedStore,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      createSessionAndEnqueue: vi.fn(async () => ({
+        kind: 'accepted' as const,
+        orcaApplied: false,
+        projection: { ...projection('m-atomic-orca', 'removed'), inputDeliveryVersion: 1 as const, accepted: true },
+      })),
+      afterHostSessionReady: atomicRemovedAfterReady,
+      session: async () => ({ id: 'sess-atomic-orca', status: 'active' }),
+      projection: getProjection,
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+    await atomicRemovedDelivery.run();
+    expect(atomicRemovedAfterReady).not.toHaveBeenCalled();
+    expect(atomicRemovedStore.getSnapshot()).toEqual([]);
+
+    const missingRowStore = createDurableOutbox(disk());
+    await missingRowStore.activate('alice');
+    await missingRowStore.add({
+      ...record,
+      state: 'host-owned',
+      retrySafe: true,
+      enqueueStarted: true,
+      creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+    });
+    const missingRowAfterReady = vi.fn(async () => undefined);
+    const missingRowError = new DeviceLinkError('NOT_FOUND', '[NOT_FOUND] Session 不存在');
+    const missingRowDelivery = createDurableOutboxDelivery({
+      store: missingRowStore,
+      isCurrent: () => true,
+      canRun: (r) => outboxNeedsReconciliation(r, false),
+      afterHostSessionReady: missingRowAfterReady,
+      session: async () => { throw missingRowError; },
+      projection: async () => { throw missingRowError; },
+      prepare: async (r) => ({ clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage),
+      upload: async () => { throw new Error('unexpected upload'); },
+      enqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => true,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+    await missingRowDelivery.run();
+    expect(missingRowAfterReady).not.toHaveBeenCalled();
+    expect(missingRowStore.getSnapshot()[0]?.creation?.collabApplied).toBe(true);
+    expect(outboxNeedsReconciliation(missingRowStore.getSnapshot()[0]!, false)).toBe(false);
   });
 });

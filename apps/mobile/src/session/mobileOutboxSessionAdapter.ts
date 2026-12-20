@@ -3,7 +3,7 @@ import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
 import type { localNetworkStore } from '@/device-link/localNetworkStatus';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
-import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
+import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, needsPostHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { sessionFromCreateResult } from './newSession';
 import type { remoteSessionStore } from './remoteSessionStore';
 import { outboxItemAttachments } from './sessionOutbox';
@@ -43,7 +43,7 @@ export function canConnectOutboxPeer(link: {
 }
 
 export function outboxNeedsReconciliation(record: DurableOutboxRecord, isHistoryActive: boolean): boolean {
-  return !isDurableOutboxHandedOff(record) || !!record.cancelRequested || isHistoryActive;
+  return !isDurableOutboxHandedOff(record) || !!record.cancelRequested || isHistoryActive || needsPostHostCreation(record);
 }
 
 const OUTBOX_SESSION_HANDOFF_TTL_MS = 15_000;

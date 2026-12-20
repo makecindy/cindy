@@ -1,5 +1,4 @@
-import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
-import { buildOrcaEnableOptions, type OrcaWorkerFormValue } from './orcaTeam';
+import { syncCreationOrcaEnable, type OrcaWorkerFormValue } from './orcaEnableOptions';
 import type { NewSessionDraft } from './newSession';
 import { creationEditorAttachment } from './newSessionAttachmentUploads';
 import { i18n } from '@/i18n';
@@ -34,15 +33,13 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
     removed = { ...current, uploads: current.uploads.filter(upload => !uploads.includes(upload)) };
     const collabDraft = edit.collabDraft === undefined ? creation.collabDraft : edit.collabDraft;
     if (!firstMessage.trim() && !slots.length && !collabDraft) return null;
-    let orcaEnable = creation.orcaEnable;
-    if (orcaEnable && !creation.collabApplied) {
-      const delegateTask = buildDraftWorkerInitialTask(collabDraft?.initialTask, firstMessage);
-      if (edit.collabDraft !== undefined) {
-        orcaEnable = collabDraft ? buildOrcaEnableOptions(collabDraft, delegateTask) : undefined;
-      } else if (collabDraft && edit.firstMessage !== undefined) {
-        orcaEnable = { ...orcaEnable, delegateTask };
-      }
-    }
+    const orcaEnable = syncCreationOrcaEnable({
+      collabDraft,
+      firstMessage,
+      existingOrcaEnable: creation.orcaEnable,
+      collabApplied: creation.collabApplied,
+      rebuild: edit.collabDraft !== undefined,
+    });
     return {
       ...current,
       creation: {
