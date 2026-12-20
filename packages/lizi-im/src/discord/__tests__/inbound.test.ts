@@ -1329,7 +1329,12 @@ describe('DiscordIM inbound pipeline', () => {
         },
       });
       const sent = () => channel.send.mock.calls.map(([payload]) => payload);
-      return { host, im, sent };
+      const resume = async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+        await flushMicrotasks();
+      };
+      return { host, im, sent, channel, gateway, resume };
     }
 
     it('keeps an explicit automatic start and stop silent and clears a dirty marker even with the preference on', async () => {
@@ -1369,7 +1374,7 @@ describe('DiscordIM inbound pipeline', () => {
       await im.reconnect(undefined, { announce: true });
       await flushMicrotasks();
       expect(sent()).toEqual(['localized:online']);
-      expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
 
       await im.reconnect(undefined, { announce: true });
       await flushMicrotasks();
@@ -1386,12 +1391,63 @@ describe('DiscordIM inbound pipeline', () => {
       await im.init();
       await im.reconnect(undefined, { announce: true });
       await flushMicrotasks();
-      expect(host.readSecret('discord-bot-runtime-active')).toBeTruthy();
 
       await im.dispose();
 
       expect(sent()).toEqual(['localized:online']);
       expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('lets a manual reconnect announce only its own connection, not a later gateway resume', async () => {
+      const { im, sent, resume } = setup({ preference: 'false', automatic: false });
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      expect(sent()).toEqual([]);
+
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      expect(im.setLifecycleAnnouncement(false)).toBe(true);
+      expect(im.setLifecycleAnnouncement(true)).toBe(true);
+      await resume();
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+    });
+
+    it('does not retry a failed manual online notice on a later gateway resume', async () => {
+      const { host, im, sent, channel, resume } = setup({ preference: 'true', automatic: false });
+      channel.send.mockRejectedValueOnce(new Error('online notice failed'));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
+      await resume();
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('drops a manual permission when the manual reconnect fails before it connects', async () => {
+      const { im, sent, gateway, resume } = setup({ preference: 'true', automatic: false });
+
+      await im.init();
+      await flushMicrotasks();
+      gateway.connect.mockImplementationOnce(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'error', reason: 'gateway closed' });
+      });
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await resume();
+
+      expect(sent()).toEqual([]);
     });
 
     it('sends nothing on manual or automatic starts and stops when the preference is off', async () => {

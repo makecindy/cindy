@@ -12,7 +12,7 @@ import { until } from './test-support/hook-shared-prefs-fixture.ts';
 const { t: translate } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 const notice = phase => translate(`settings.discordBot.ownerNotice.${phase}`);
 
-async function fixture(t) {
+async function fixture(t, { switchOn = false } = {}) {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-lifecycle-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const ownerRoot = path.join(profileDir, 'owner');
@@ -36,6 +36,7 @@ async function fixture(t) {
   const connected = () => until(() => host.readStatus().status.kind === 'connected');
   const sent = () => platform.dmTexts();
   await host.start();
+  if (switchOn) assert.equal((await control({ action: 'set-lifecycle-announcement', enabled: true })).lifecycleAnnouncement, true);
   assert.equal((await control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId })).configured, true);
   await connected();
   assert.deepEqual(sent(), [notice('linked')]);
@@ -88,4 +89,13 @@ test('turning the switch off after a manual reconnect silences the next manual r
   await f.control({ action: 'remove' });
   assert.deepEqual(f.sent(), [notice('linked'), notice('online'), notice('disconnected')]);
   await assert.rejects(f.control({ action: 'set-lifecycle-announcement', enabled: 'yes' }), { code: 'INVALID_PARAMS' });
+});
+
+test('with the switch on before connecting, the first manual reconnect still says it is back online', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { switchOn: true });
+  await f.control({ action: 'reconnect' });
+  await until(() => f.sent().length === 2);
+  await f.restartAutomatically();
+  await f.control({ action: 'remove' });
+  assert.deepEqual(f.sent(), [notice('linked'), notice('online'), notice('disconnected')]);
 });
