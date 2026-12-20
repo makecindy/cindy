@@ -241,6 +241,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
   const retries = new Set<() => void>();
   let dirty = false;
   let wake: NodeJS.Timeout | undefined;
+  let refusalDelay = 250;
   function peerChanged(): Promise<void> {
     dirty = true;
     return flush();
@@ -252,26 +253,29 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     const work = Promise.resolve().then(async () => {
       while ((dirty || retries.size) && !closing) {
         await exclusive(identity, async () => {
-          const pending = [...retries];
-          retries.clear();
-          const changed = dirty;
-          dirty = false;
-          for (const retry of pending) retry();
-          if (changed) controller.settingsChanged();
+          for (const retry of [...retries]) {
+            retry();
+            retries.delete(retry);
+          }
+          if (dirty) {
+            dirty = false;
+            try { controller.settingsChanged(); }
+            catch (error) { dirty = true; throw error; }
+          }
         });
+        refusalDelay = 250;
       }
     }).catch(error => {
-      if (closing) return;
-      if (error instanceof SshDirectoryWriteUnavailableError && error.reason === 'busy') {
-        wake = setTimeout(() => {
-          wake = undefined;
-          void flush();
-        }, 100).unref();
-        return;
+      if (closing || (!dirty && !retries.size)) return;
+      const busy = error instanceof SshDirectoryWriteUnavailableError && error.reason === 'busy';
+      wake = setTimeout(() => {
+        wake = undefined;
+        void flush();
+      }, busy ? 100 : refusalDelay).unref();
+      if (!busy) {
+        refusalDelay = Math.min(30_000, refusalDelay * 2);
+        instance.log.warn('Device SSH refresh refused');
       }
-      dirty = false;
-      retries.clear();
-      instance.log.warn('Device SSH refresh refused');
     }).finally(() => {
       inflight.delete(work);
       refresh = undefined;

@@ -597,3 +597,53 @@ test('saved tunnel delayed retry acquires a new writer after the original lease 
   }, { timeout: 10_000 });
   assert.deepEqual(f.effects.requests, ['status', 'enroll']);
 });
+
+test('saved tunnel retains a fired retry across temporary write refusal', async t => {
+  const f = await savedTunnel(t);
+  const invoke = f.instance.invoke;
+  let attempts = 0;
+  f.instance.invoke = async (...args) => {
+    if (++attempts === 1) throw new Error('temporary transport failure');
+    return invoke(...args);
+  };
+  const refused = Promise.withResolvers<void>();
+  f.instance.log.warn = () => refused.resolve();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.writable = false;
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await refused.promise;
+  assert.equal(attempts, 1);
+  assert.equal(f.effects.writes.length, 0);
+  f.state.writable = true;
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+test('saved tunnel keeps peer presence arriving during a refused flush', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  const capture = f.ports.directory.captureWriteAdmission;
+  let interrupted = false;
+  f.ports.directory.captureWriteAdmission = () => {
+    if (!interrupted) {
+      interrupted = true;
+      f.state.peer = true;
+      void f.notify();
+      throw new Error('temporary refusal');
+    }
+    return capture();
+  };
+  await f.notify();
+  assert.equal(interrupted, true);
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
