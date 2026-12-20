@@ -1,3 +1,4 @@
+import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
 import { writeProjectDocument } from './projectDocumentCore.js';
 import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
@@ -37,11 +38,16 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
         awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard, signal,
       });
       guard();
+      if (!result.ok && result.error.message === WORKTREE_RESERVATION_CONFLICT_MESSAGE) {
+        throw new ReservationConflictError();
+      }
       if (!result.ok || result.meta.path !== meta.path || result.meta.pendingCommit) {
         throw new Error(result.ok ? 'Unexpected checkout location' : result.error.message);
       }
     } catch (error) {
-      await restoreReservation(meta, guard).catch(() => undefined);
+      await restoreReservation(meta, guard).catch(() => {
+        if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
+      });
       throw error;
     }
     signal.throwIfAborted();

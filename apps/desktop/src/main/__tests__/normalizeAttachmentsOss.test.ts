@@ -101,7 +101,7 @@ describe('peer attachment materialization', () => {
       persistedContent: JSON.stringify({ images: [{ url: ref }] }),
     });
     const result = materialized.item as { files: Array<{ url: string }>; persistedContent: string };
-    expect(copyPeerAttachment).toHaveBeenCalledWith(metadata, expect.any(String));
+    expect(copyPeerAttachment).toHaveBeenCalledWith(expect.objectContaining(metadata), expect.any(String), undefined);
     expect(copyPeerAttachment).toHaveBeenCalledTimes(1);
     expect(result.files[0].url).toBe(BLOB_URL);
     expect(JSON.parse(result.persistedContent).images[0].url).toBe(BLOB_URL);

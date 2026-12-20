@@ -466,11 +466,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} chose {{model}} for this session",
+      "routed": "{{plugin}} chose {{model}}",
       "kept": {
-        "no-opinion": "{{plugin}} kept your choice for this session: {{model}}",
-        "failed": "{{plugin}} didn’t answer in time, so this session uses {{model}}",
-        "unavailable-route": "{{plugin}} chose a model you can’t use, so this session uses {{model}}"
+        "no-opinion": "{{plugin}} kept {{model}}",
+        "failed": "{{plugin}} didn’t reply in time; using {{model}}",
+        "unavailable-route": "{{plugin}} chose an unavailable model; using {{model}}"
       }
     },
     "contextRebuild": {

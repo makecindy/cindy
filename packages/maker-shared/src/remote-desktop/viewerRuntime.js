@@ -422,6 +422,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(document, "visibilitychange", () => {
     if (document.hidden) resumeKeyboard = false;
     resetStats();
+    updateFirstFrameDeadline();
   });
   const post = (message, session = epoch) => postMessage({ ...message, epoch: session });
   const clamp = (v) => Math.max(0, Math.min(1, v));
@@ -2393,6 +2394,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     retries = 0,
     exchangeId = 0;
   let configPending = false;
+  let relayAfterDirect = false;
   let videoPresented = false,
     videoFrameCallback = null,
     videoPaintCallback = null;
@@ -2410,6 +2412,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (g !== generation) return;
         videoPaintCallback = null;
         videoPresented = true;
+        updateFirstFrameDeadline();
+        armStableTimer(g);
         video.style.zIndex = "2";
         if (typeof startBackgroundLoop === "function") startBackgroundLoop();
         post({ type: "streaming", attemptId });
@@ -2437,6 +2441,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let retryTimer = null,
     deadlineTimer = null,
+    firstFrameTimer = null,
     disconnectTimer = null,
     stableTimer = null,
     iceTimer = null,
@@ -2473,10 +2478,36 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       pollIce();
     }
   }
+  function waitingForFirstFrame() {
+    return !config.desktop && !videoPresented && !statsHidden &&
+      !document.hidden && pc?.connectionState === "connected";
+  }
+  function updateFirstFrameDeadline() {
+    if (!waitingForFirstFrame()) {
+      clearTimeout(firstFrameTimer);
+      firstFrameTimer = null;
+      return;
+    }
+    if (firstFrameTimer !== null) return;
+    const g = generation;
+    firstFrameTimer = setTimeout(() => {
+      if (g !== generation) return;
+      firstFrameTimer = null;
+      if (waitingForFirstFrame()) failRtc("first-frame-timeout");
+    }, 5000);
+  }
+  function armStableTimer(g) {
+    if (stableTimer || pc?.connectionState !== "connected" ||
+        (!config.desktop && !videoPresented)) return;
+    stableTimer = setTimeout(() => {
+      if (g === generation) retries = 0;
+    }, net.stableMs);
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
       deadlineTimer,
+      firstFrameTimer,
       disconnectTimer,
       stableTimer,
       iceTimer,
@@ -2485,6 +2516,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       clearTimeout(timer);
     retryTimer =
       deadlineTimer =
+      firstFrameTimer =
       disconnectTimer =
       stableTimer =
       iceTimer =
@@ -2543,12 +2575,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function failRtc(reason, canRetry = true) {
     const failedAttempt = attemptId;
+    const switchingToRelay = relayAfterDirect &&
+      ["connect-timeout", "transport", "disconnected", "candidates"].includes(reason);
+    relayAfterDirect = false;
     release();
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
     const capturePending = reason === "capture-pending";
+    if (switchingToRelay) retries = 0;
     const maxRetries =
-      reason === "connect-timeout" && !lastAttemptHadTurn
+      reason === "connect-timeout" && !useRelayRetries
         ? Math.min(1, net.retryMs.length)
         : net.retryMs.length;
     if (canRetry && epoch && (capturePending || retries < maxRetries)) {
@@ -2677,6 +2713,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function receiveAnswer(message) {
     if (!pc || message.attemptId !== attemptId) return;
+    if (!config.desktop && message.relayAfterDirect === true) relayAfterDirect = true;
+    if (useRelayRetries === null) useRelayRetries = message.retryRelay === true;
     const rtc = pc,
       g = generation;
     try {
@@ -2692,12 +2730,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       if (g !== generation) return;
       clearTimeout(deadlineTimer);
+      const connectMs = message.directFallbackReady === true
+        ? Math.min(net.connectMs, net.autoDirectConnectMs ?? 6000)
+        : !config.desktop && Number.isFinite(message.directConnectMs)
+          ? Math.min(net.connectMs, Math.max(1000, message.directConnectMs))
+          : net.connectMs;
       deadlineTimer = setTimeout(() => {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
-      }, message.directFallbackReady === true
-        ? Math.min(net.connectMs, net.autoDirectConnectMs ?? 6000)
-        : net.connectMs);
+      }, connectMs);
       if (hostFirst) {
         if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate))) {
           hostFirst.remoteHost = /^a=candidate:.* typ host(?: |$)/im.test(message.sdp);
@@ -2717,6 +2758,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function connect() {
     closeRtc();
+    relayAfterDirect = false;
     const g = generation;
     attemptId = String(g);
     if (!window.RTCPeerConnection) {
@@ -2728,7 +2770,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       () => {
         if (g === generation && configPending) {
           configPending = false;
-          void startRtc(g, iceServers);
+          void startRtc(g, iceServers, undefined, true);
         }
       },
       (net.iceConfigMs ?? 8000) + (net.iceConfigBridgeMs ?? 500),
@@ -2737,6 +2779,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function receiveIceConfig(message) {
     if (!epoch || !configPending || message.attemptId !== attemptId) return;
+    relayAfterDirect = !config.desktop && message.relayAfterDirect === true;
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
@@ -2759,7 +2802,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
-  let lastAttemptHadTurn = true;
+  let useRelayRetries = true;
   function serversIncludeTurn(servers) {
     if (!Array.isArray(servers)) return false;
     return servers.some((entry) => {
@@ -2771,8 +2814,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
     });
   }
-  async function startRtc(g, servers, transportPolicy) {
-    lastAttemptHadTurn = serversIncludeTurn(servers);
+  async function startRtc(g, servers, transportPolicy, configTimedOut = false) {
+    useRelayRetries = serversIncludeTurn(servers) || (!config.desktop && configTimedOut ? null : false);
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,
@@ -2949,6 +2992,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           endProtectedChannel();
           return;
         }
+        updateFirstFrameDeadline();
         if (["failed", "closed"].includes(rtc.connectionState)) {
           failRtc("transport");
           return;
@@ -2972,10 +3016,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(disconnectTimer);
           disconnectTimer = null;
           clearTimeout(deadlineTimer);
-          if (!stableTimer)
-            stableTimer = setTimeout(() => {
-              if (g === generation) retries = 0;
-            }, net.stableMs);
+          armStableTimer(g);
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
@@ -3134,6 +3175,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (statsHidden !== (message.hidden === true)) {
           statsHidden = message.hidden === true;
           resetStats();
+          updateFirstFrameDeadline();
         }
         break;
       case "keyboard":

@@ -7,13 +7,14 @@ import {
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteResource,
 } from '@cindy/device-link';
-import { normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
+import { createTaskShortcutCooldown, normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { extractIpcError } from '@/utils/ipcError';
 import { GHOST_CARD_ACTION_ID_RE } from '../../shared/ghost';
 import { retainRemoteCardSession } from './ghostCardStore';
 
@@ -78,11 +79,13 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
     let disposed = false;
     let reading = false;
     let dirty = false;
+    let cooldown = createTaskShortcutCooldown(REMOTE_RESOURCE_GET_CHANNEL);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const isCurrent = () => !disposed && isDataOwnerGenerationCurrent(owner) && isWindowShown();
     const read = async () => {
       timer = undefined;
-      if (!isCurrent()) return;
+      if (!isCurrent() || cooldown.active()) return;
+      const link = cooldown;
       reading = true;
       dirty = false;
       try {
@@ -91,18 +94,19 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
           ref: { collectionId: 'plugin-results', kind: 'card', id: sessionId },
           query: 'task-shortcuts',
         }]);
-        if (!isCurrent() || dirty) return;
+        if (!isCurrent() || link !== cooldown || dirty) return;
         const items = shortcuts(result, deviceId, sessionId);
         setSnapshot(items.length ? { scope, items, isCurrent, refresh } : undefined);
-      } catch {
-        if (isCurrent() && !dirty) setSnapshot(undefined);
+      } catch (error) {
+        if (disposed || !isDataOwnerGenerationCurrent(owner) || link !== cooldown) return;
+        if (link.recordMiss(extractIpcError(error)) || (isWindowShown() && !dirty)) setSnapshot(undefined);
       } finally {
         reading = false;
         if (dirty) refresh();
       }
     };
     const refresh = () => {
-      if (!isCurrent()) return;
+      if (!isCurrent() || cooldown.active()) return;
       if (reading) dirty = true;
       else if (!timer) timer = setTimeout(read, 150);
     };
@@ -121,7 +125,9 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
       })) refresh();
     });
     const offReopened = api.onPeerLinkReopened?.(event => {
-      if (event.deviceId === deviceId) refresh();
+      if (event.deviceId !== deviceId) return;
+      cooldown = createTaskShortcutCooldown(REMOTE_RESOURCE_GET_CHANNEL);
+      refresh();
     });
     const offShown = subscribeWindowShown(shown => { if (shown) refresh(); });
     void read();
