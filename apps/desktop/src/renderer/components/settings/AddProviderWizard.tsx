@@ -73,6 +73,7 @@ import {
 } from '../../../shared/speechProviderSetup';
 
 import {
+  isOpenRouterApiBaseUrl,
   isOpenRouterModelsUrl,
   isOpenHubsModelsUrl,
   isLoopbackProviderUrl,
@@ -1163,7 +1164,7 @@ export function AddProviderWizard({
             return {
               agent,
               modelsUrl: source.modelsUrl,
-              completeInventory: openHubsInventory || (/^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(source.baseUrl)
+              completeInventory: openHubsInventory || (r.complete !== false && isOpenRouterApiBaseUrl(source.baseUrl)
                 && (!source.modelsUrl || isOpenRouterModelsUrl(source.modelsUrl))),
               route: source.route,
               ok: !!(r.ok && r.models),

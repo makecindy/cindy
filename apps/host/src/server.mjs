@@ -1145,15 +1145,18 @@ export function createHostServer(input) {
                 };
               }
               if ((deps.regionalHandover || life) && !isCaptureTraffic) {
+                const canDeliverRegional = (channel, targetDoc, targetStamp) => {
+                  try { life.assertCurrent(); } catch { return false; }
+                  const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(channel))
+                    || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(channel);
+                  return allowedChannel
+                    && targetDoc === document && stream.current(targetStamp) && isWebAuthorized(request, deps)
+                    && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
+                };
+                deliver.canDeliverRegional = canDeliverRegional;
                 deliver.regional = frame => {
-                  const current = () => {
-                    try { life.assertCurrent(); } catch { return false; }
-                    const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(frame.channel))
-                      || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(frame.channel);
-                    return allowedChannel && frame.type === 'plugin_push'
-                      && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
-                      && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
-                  };
+                  const current = () => frame.type === 'plugin_push'
+                    && canDeliverRegional(frame.channel, frame.document, frame.ownerStamp);
                   if (!current()) return false;
                   const key = Symbol();
                   const pending = { current, sent: false, frame: { type: frame.type, channel: frame.channel, ownerStamp: owner,
