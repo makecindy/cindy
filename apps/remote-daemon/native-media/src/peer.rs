@@ -61,6 +61,136 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &
     }
 }
 
+const H264_BASELINE_FMTP: &str =
+    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
+#[cfg(any(target_os = "windows", test))]
+const H264_HIGH_FMTP: &str =
+    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032";
+#[cfg(any(target_os = "windows", test))]
+const H264_CONSTRAINED_HIGH_FMTP: &str =
+    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c32";
+
+#[cfg(any(target_os = "windows", test))]
+fn preferred_h264_high_fmtp(description: &RTCSessionDescription) -> Option<&'static str> {
+    let sdp = description.unmarshal().ok()?;
+    let video = sdp
+        .media_descriptions
+        .iter()
+        .find(|m| m.media_name.media == "video" && m.media_name.port.value > 0)?;
+    if video.attributes.iter().any(|a| a.key == "inactive") {
+        return None;
+    }
+    let mut h264_pts = HashSet::new();
+    for attr in video.attributes.iter().filter(|a| a.key == "rtpmap") {
+        let mut fields = attr.value.as_deref()?.split_whitespace();
+        let pt = fields.next()?;
+        let codec = fields.next()?;
+        if codec.eq_ignore_ascii_case("H264/90000")
+            && video.media_name.formats.iter().any(|fmt| fmt == pt)
+        {
+            h264_pts.insert(pt.to_owned());
+        }
+    }
+    let mut constrained_high = false;
+    for attr in video.attributes.iter().filter(|a| a.key == "fmtp") {
+        let Some(value) = attr.value.as_deref() else {
+            continue;
+        };
+        let mut parts = value.splitn(2, char::is_whitespace);
+        let Some(pt) = parts.next() else {
+            continue;
+        };
+        if !h264_pts.contains(pt) {
+            continue;
+        }
+        let params = parts.next().unwrap_or("");
+        let mut packetization_one = false;
+        let mut profile_level_id: Option<&str> = None;
+        for item in params.split(';') {
+            let Some((key, val)) = item.trim().split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let val = val.trim();
+            if key.eq_ignore_ascii_case("packetization-mode") {
+                packetization_one = val == "1";
+            } else if key.eq_ignore_ascii_case("profile-level-id") {
+                profile_level_id = Some(val);
+            }
+        }
+        let Some(plid) = profile_level_id.filter(|id| packetization_one && id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit())) else {
+            continue;
+        };
+        if plid[..4].eq_ignore_ascii_case("6400") {
+            return Some(H264_HIGH_FMTP);
+        }
+        if plid[..4].eq_ignore_ascii_case("640c") {
+            constrained_high = true;
+        }
+    }
+    constrained_high.then_some(H264_CONSTRAINED_HIGH_FMTP)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn register_constrained_high_h264(media_engine: &mut MediaEngine) -> Result<()> {
+    use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters;
+    use webrtc::rtp_transceiver::RTCPFeedback;
+
+    media_engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                capability: RTCRtpCodecCapability {
+                    mime_type: MIME_TYPE_H264.to_owned(),
+                    clock_rate: 90_000,
+                    channels: 0,
+                    sdp_fmtp_line: H264_CONSTRAINED_HIGH_FMTP.to_owned(),
+                    rtcp_feedback: vec![
+                        RTCPFeedback {
+                            typ: "goog-remb".to_owned(),
+                            parameter: String::new(),
+                        },
+                        RTCPFeedback {
+                            typ: "ccm".to_owned(),
+                            parameter: "fir".to_owned(),
+                        },
+                        RTCPFeedback {
+                            typ: "nack".to_owned(),
+                            parameter: String::new(),
+                        },
+                        RTCPFeedback {
+                            typ: "nack".to_owned(),
+                            parameter: "pli".to_owned(),
+                        },
+                    ],
+                },
+                payload_type: 122,
+                ..Default::default()
+            },
+            RTPCodecType::Video,
+        )
+        .context("register constrained high H.264 codec")
+}
+
+const RTCP_KEYFRAME_MIN_INTERVAL: Duration = Duration::from_millis(600);
+
+#[derive(Default)]
+struct RtcpKeyframeGate {
+    last_allowed: Option<std::time::Instant>,
+}
+
+impl RtcpKeyframeGate {
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last_allowed
+            .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
+        {
+            return false;
+        }
+        self.last_allowed = Some(now);
+        true
+    }
+}
+
 async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: &AtomicBool) {
     encoder.lock().await.request_keyframe();
     capture_keyframe.store(true, Ordering::SeqCst);
@@ -229,6 +359,13 @@ impl WindowsFrameDelivery {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn preserve_unencoded_keyframe(requested: bool, has_frame: bool, keyframe: &AtomicBool) {
+    if requested && !has_frame {
+        keyframe.store(true, Ordering::SeqCst);
+    }
+}
+
 enum FrameOutcome {
     Sent,
     Skipped,
@@ -309,6 +446,83 @@ impl VideoWrites {
     }
 }
 
+#[cfg(target_os = "windows")]
+struct WindowsTimerPeriod {
+    end_period: unsafe extern "system" fn(u32) -> u32,
+    _library: libloading::os::windows::Library,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsTimerPeriod {
+    fn disable_timer_resolution_throttling() {
+        use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+
+        #[repr(C)]
+        struct ProcessPowerThrottlingState {
+            version: u32,
+            control_mask: u32,
+            state_mask: u32,
+        }
+
+        type GetCurrentProcessFn = unsafe extern "system" fn() -> *mut std::ffi::c_void;
+        type SetProcessInformationFn =
+            unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const std::ffi::c_void, u32) -> i32;
+
+        unsafe {
+            let Ok(kernel32) = Library::load_with_flags("kernel32.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)
+            else {
+                return;
+            };
+            let (Ok(get_current_process), Ok(set_process_information)) = (
+                kernel32.get::<GetCurrentProcessFn>(b"GetCurrentProcess"),
+                kernel32.get::<SetProcessInformationFn>(b"SetProcessInformation"),
+            ) else {
+                return;
+            };
+            let state = ProcessPowerThrottlingState {
+                version: 1,
+                control_mask: 0x4,
+                state_mask: 0,
+            };
+            let _ = set_process_information(
+                get_current_process(),
+                4,
+                (&state as *const ProcessPowerThrottlingState).cast(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            );
+        }
+    }
+
+    fn enable() -> Option<Self> {
+        use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+
+        type TimePeriodFn = unsafe extern "system" fn(u32) -> u32;
+
+        Self::disable_timer_resolution_throttling();
+        unsafe {
+            let library = Library::load_with_flags("winmm.dll", LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+            let begin_period = *library.get::<TimePeriodFn>(b"timeBeginPeriod").ok()?;
+            let end_period = *library.get::<TimePeriodFn>(b"timeEndPeriod").ok()?;
+            if begin_period(1) != 0 {
+                return None;
+            }
+            Some(Self {
+                end_period,
+                _library: library,
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsTimerPeriod {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = (self.end_period)(1);
+        }
+    }
+}
+
 struct ActiveSession {
     stream_id: Uuid,
     writes: Arc<VideoWrites>,
@@ -333,6 +547,8 @@ struct ActiveSession {
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     #[cfg(target_os = "windows")]
     stop_capture: Arc<tokio::sync::Notify>,
+    #[cfg(target_os = "windows")]
+    _timer_period: Option<WindowsTimerPeriod>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -584,6 +800,17 @@ impl MediaHost {
         media_engine
             .register_default_codecs()
             .context("register default codecs")?;
+        #[cfg(target_os = "windows")]
+        let high_h264_fmtp = matches!(video_source, Some(VideoSourceConfig::WindowsDisplay { .. }))
+            .then(crate::windows_nvenc::is_available)
+            .filter(|&ready| ready)
+            .and_then(|_| preferred_h264_high_fmtp(&offer));
+        #[cfg(not(target_os = "windows"))]
+        let high_h264_fmtp: Option<&'static str> = None;
+        #[cfg(target_os = "windows")]
+        if high_h264_fmtp == Some(H264_CONSTRAINED_HIGH_FMTP) {
+            register_constrained_high_h264(&mut media_engine)?;
+        }
 
         let native_capture = matches!(
             video_source,
@@ -649,9 +876,7 @@ impl MediaHost {
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_H264.to_owned(),
                 clock_rate: 90_000,
-                sdp_fmtp_line:
-                    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
-                        .to_owned(),
+                sdp_fmtp_line: high_h264_fmtp.unwrap_or(H264_BASELINE_FMTP).to_owned(),
                 ..Default::default()
             },
             "cindy-desktop-video".to_owned(),
@@ -666,6 +891,8 @@ impl MediaHost {
         let stopped = Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "windows")]
         let stop_capture = Arc::new(tokio::sync::Notify::new());
+        #[cfg(target_os = "windows")]
+        let timer_period = WindowsTimerPeriod::enable();
         let viewer_hidden = Arc::new(AtomicBool::new(false));
         let bg_flag = Arc::new(AtomicBool::new(background));
         let keyframe_needed = Arc::new(AtomicBool::new(true));
@@ -715,6 +942,7 @@ impl MediaHost {
             let events_tx = self.events_tx.clone();
             let lease_ref = lease.clone();
             tasks.lock().await.push(tokio::spawn(async move {
+                let mut keyframe_gate = RtcpKeyframeGate::default();
                 while !stopped_ref.load(Ordering::SeqCst) {
                     match rtp_sender.read_rtcp().await {
                         Ok((packets, _)) => {
@@ -741,7 +969,10 @@ impl MediaHost {
                                     needs_idr = true;
                                 }
                             }
-                            if needs_idr {
+                            if needs_idr
+                                && !feedback_hidden.load(Ordering::Relaxed)
+                                && keyframe_gate.allow(std::time::Instant::now())
+                            {
                                 request_video_keyframe(&encoder_ref, &keyframe_ref).await;
                                 send_h264_child_cmd(&h264_stdin_ref, b"k").await;
                                 let _ = events_tx.send(HostEvent::KeyframeNeeded {
@@ -1408,13 +1639,16 @@ impl MediaHost {
                         let target_fps = fps.clamp(5, 60);
                         let capture_settings = settings.clone();
                         let stop_capture = Arc::clone(&stop_capture);
+                        let allow_high_profile = high_h264_fmtp.is_some();
                         tasks
                             .lock()
                             .await
                             .push(tokio::task::spawn_blocking(move || {
                                 let runtime = tokio::runtime::Handle::current();
                                 let mut hardware =
-                                    crate::windows_encoder::HardwareEncoder::default();
+                                    crate::windows_encoder::HardwareEncoder::with_high_profile(
+                                        allow_high_profile,
+                                    );
                                 let mut last_software_source = None;
                                 let mut capturer =
                                     match crate::windows_capture::WindowsScreenCapturer::new(
@@ -1520,7 +1754,7 @@ impl MediaHost {
                                                                 return Some(bytes);
                                                             }
                                                             if capturer.reduce_unsupported_4k() {
-                                                                hardware = crate::windows_encoder::HardwareEncoder::default();
+                                                                hardware = crate::windows_encoder::HardwareEncoder::with_high_profile(allow_high_profile);
                                                                 kf_ref.store(true, Ordering::SeqCst);
                                                                 return Some(Vec::new());
                                                             }
@@ -1548,12 +1782,12 @@ impl MediaHost {
                                                     writes.record(&outcome, direct_uhd);
                                                     (clock, outcome)
                                                 });
+                                            } else {
+                                                preserve_unencoded_keyframe(force_kf, false, &kf_ref);
                                             }
                                         }
                                         Err(_) => {
-                                            if force_kf {
-                                                kf_ref.store(true, Ordering::SeqCst);
-                                            }
+                                            preserve_unencoded_keyframe(force_kf, false, &kf_ref);
                                             consecutive_errors =
                                                 consecutive_errors.saturating_add(1);
                                             if consecutive_errors >= 10 {
@@ -1619,6 +1853,8 @@ impl MediaHost {
             tasks,
             #[cfg(target_os = "windows")]
             stop_capture,
+            #[cfg(target_os = "windows")]
+            _timer_period: timer_period,
             stopped,
         });
 
@@ -1795,12 +2031,19 @@ impl MediaHost {
         if session.lease != lease {
             return false;
         }
-        session.background.store(background, Ordering::SeqCst);
+        let was_background = session.background.swap(background, Ordering::SeqCst);
         let settings = session.settings.lock().await.clone();
         session.encoder.lock().await.reconfigure(
             settings.target_bitrate_bps(background),
             settings.effective_fps(background),
         );
+        if was_background && !background {
+            request_video_keyframe(&session.encoder, &session.keyframe_needed).await;
+            send_h264_child_cmd(&session.h264_stdin, b"k").await;
+            let _ = self.events_tx.send(HostEvent::KeyframeNeeded {
+                lease: lease.to_string(),
+            });
+        }
         true
     }
 
@@ -2169,6 +2412,19 @@ mod tests {
         assert_eq!(delivery.record(8, Sent, true, &keyframe), None);
         assert!(keyframe.load(Ordering::SeqCst));
         assert_eq!(delivery.skip_id(false), Some(8));
+    }
+
+    #[test]
+    fn windows_empty_capture_preserves_pending_keyframe_request() {
+        let keyframe = AtomicBool::new(true);
+        let force_kf = keyframe.swap(false, Ordering::SeqCst);
+        preserve_unencoded_keyframe(force_kf, false, &keyframe);
+        assert!(keyframe.load(Ordering::SeqCst));
+        let force_kf = keyframe.swap(false, Ordering::SeqCst);
+        preserve_unencoded_keyframe(force_kf, true, &keyframe);
+        assert!(!keyframe.load(Ordering::SeqCst));
+        preserve_unencoded_keyframe(false, false, &keyframe);
+        assert!(!keyframe.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -2558,5 +2814,133 @@ mod tests {
             Some(HostEvent::Stopped { lease, reason }) if lease == "lease-test" && reason == "failed"
         ));
         let _ = viewer_pc.close().await;
+    }
+
+    #[test]
+    fn rtcp_keyframe_gate_throttles_bursts_to_min_interval() {
+        let mut gate = RtcpKeyframeGate::default();
+        let start = std::time::Instant::now();
+        assert!(gate.allow(start));
+        assert!(!gate.allow(start + Duration::from_millis(100)));
+        assert!(!gate.allow(start + Duration::from_millis(599)));
+        assert!(gate.allow(start + Duration::from_millis(600)));
+        assert!(!gate.allow(start + Duration::from_millis(900)));
+        assert!(gate.allow(start + Duration::from_millis(1200)));
+    }
+
+    #[test]
+    fn preferred_h264_high_fmtp_matches_offered_high_and_falls_back_to_baseline() {
+        let make_offer = |body: &str| {
+            RTCSessionDescription::offer(format!(
+                "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n{body}"
+            ))
+            .unwrap()
+        };
+        let chromium = make_offer(
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 98 100\r\n\
+             a=rtpmap:96 H264/90000\r\n\
+             a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f\r\n\
+             a=rtpmap:98 H264/90000\r\n\
+             a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f\r\n\
+             a=rtpmap:100 H264/90000\r\n\
+             a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+        );
+        assert_eq!(preferred_h264_high_fmtp(&chromium), Some(H264_HIGH_FMTP));
+
+        let ios = make_offer(
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 98\r\n\
+             a=rtpmap:96 H264/90000\r\n\
+             a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640C1F\r\n\
+             a=rtpmap:98 H264/90000\r\n\
+             a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+        );
+        assert_eq!(
+            preferred_h264_high_fmtp(&ios),
+            Some(H264_CONSTRAINED_HIGH_FMTP)
+        );
+
+        let baseline_only = make_offer(
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+             a=rtpmap:96 H264/90000\r\n\
+             a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+        );
+        assert_eq!(preferred_h264_high_fmtp(&baseline_only), None);
+
+        let mode_zero_high = make_offer(
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+             a=rtpmap:96 H264/90000\r\n\
+             a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=64001f\r\n",
+        );
+        assert_eq!(preferred_h264_high_fmtp(&mode_zero_high), None);
+    }
+
+    #[tokio::test]
+    async fn constrained_high_h264_negotiates_with_twcc_and_pli() {
+        let mut viewer_me = MediaEngine::default();
+        viewer_me.register_default_codecs().unwrap();
+        register_constrained_high_h264(&mut viewer_me).unwrap();
+        let viewer_reg = register_default_interceptors(Registry::new(), &mut viewer_me).unwrap();
+        let viewer_pc = APIBuilder::new()
+            .with_media_engine(viewer_me)
+            .with_interceptor_registry(viewer_reg)
+            .build()
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap();
+        viewer_pc
+            .add_transceiver_from_kind(RTPCodecType::Video, None)
+            .await
+            .unwrap();
+        let offer = viewer_pc.create_offer(None).await.unwrap();
+        viewer_pc.set_local_description(offer.clone()).await.unwrap();
+
+        let mut host_me = MediaEngine::default();
+        host_me.register_default_codecs().unwrap();
+        register_constrained_high_h264(&mut host_me).unwrap();
+        let host_reg = register_default_interceptors(Registry::new(), &mut host_me).unwrap();
+        let host_pc = APIBuilder::new()
+            .with_media_engine(host_me)
+            .with_interceptor_registry(host_reg)
+            .build()
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap();
+        let track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_H264.to_owned(),
+                clock_rate: 90_000,
+                sdp_fmtp_line: H264_CONSTRAINED_HIGH_FMTP.to_owned(),
+                ..Default::default()
+            },
+            "video".to_owned(),
+            "stream".to_owned(),
+        ));
+        host_pc
+            .add_track(track as Arc<dyn TrackLocal + Send + Sync>)
+            .await
+            .unwrap();
+        host_pc.set_remote_description(offer).await.unwrap();
+        let answer = host_pc.create_answer(None).await.unwrap();
+        assert!(answer.sdp.contains("profile-level-id=640c32"));
+        assert!(answer.sdp.contains("transport-cc"));
+        assert!(answer.sdp.contains("nack pli"));
+        let _ = host_pc.close().await;
+        let _ = viewer_pc.close().await;
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_high_resolution_timer_keeps_short_sleeps_under_frame_budget() {
+        let guard = WindowsTimerPeriod::enable().expect("winmm timeBeginPeriod(1)");
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let elapsed = start.elapsed();
+        drop(guard);
+        assert!(
+            elapsed < Duration::from_millis(80),
+            "10x 2ms sleep took {elapsed:?} instead of ~20-30ms"
+        );
     }
 }

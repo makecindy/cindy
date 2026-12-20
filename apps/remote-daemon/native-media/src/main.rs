@@ -15,6 +15,8 @@ mod windows_capture;
 mod windows_gpu;
 #[cfg(target_os = "windows")]
 mod windows_encoder;
+#[cfg(any(target_os = "windows", test))]
+mod windows_nvenc;
 
 use std::io::Write;
 

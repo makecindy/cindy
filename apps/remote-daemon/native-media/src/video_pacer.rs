@@ -22,6 +22,9 @@ const FAST_WINDOW_US: u64 = 2_000;
 const FAST_WINDOW_BYTES: u64 = 10_000;
 const FAST_RATE: u32 = (FAST_WINDOW_BYTES * 8_000_000 / FAST_WINDOW_US) as u32;
 const KEYFRAME_BURST_BYTES: usize = 256_000;
+const LIMITED_MIN_BURST_BYTES: usize = 4_800;
+const LIMITED_MAX_BURST_BYTES: usize = 24_000;
+const LIMITED_BURST_WINDOW: Duration = Duration::from_millis(6);
 const PACING_BATCH: Duration = Duration::from_millis(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,7 +271,10 @@ impl Budget {
         } else if frame_burst {
             Duration::from_micros(33_334).clamp(nanos(4800), nanos(48_000))
         } else {
-            nanos(4800)
+            LIMITED_BURST_WINDOW.clamp(
+                nanos(LIMITED_MIN_BURST_BYTES),
+                nanos(LIMITED_MAX_BURST_BYTES),
+            )
         };
         self.charge(now, nanos(bytes), burst)
     }
@@ -340,9 +346,9 @@ impl Schedule {
         if rate.is_none() {
             self.keyframes = Budget::default();
         }
-        if let (Some(rate), Burst::Fast) = (rate, burst) {
+        let wait = if let (Some(rate), Burst::Fast) = (rate, burst) {
             let fast = rate.max(FAST_RATE);
-            let wait = if idr {
+            if idr {
                 self.keyframes.charge(
                     now,
                     transmission_time(bytes, fast),
@@ -350,15 +356,18 @@ impl Schedule {
                 )
             } else {
                 self.budget.reserve(now, bytes, Some(fast), true)
-            };
-            return if wait.is_zero() {
-                wait
-            } else {
-                wait.max(PACING_BATCH)
-            };
+            }
+        } else {
+            self.budget
+                .reserve(now, bytes, rate, burst != Burst::Limited)
+        };
+        if !wait.is_zero()
+            && (burst == Burst::Fast || rate.is_some_and(|bps| bps >= 3_000_000))
+        {
+            wait.max(PACING_BATCH)
+        } else {
+            wait
         }
-        self.budget
-            .reserve(now, bytes, rate, burst != Burst::Limited)
     }
 
     fn is_keyframe(&self, packet: &Packet, repair: bool, fec: Option<Payloads>) -> bool {
@@ -672,6 +681,46 @@ mod tests {
                 Duration::from_micros(5500)
             );
         }
+    }
+
+    #[test]
+    fn high_rate_limited_and_normal_pacing_batch_wakeups_without_losing_credit() {
+        for overshoot_us in [0u64, 1500u64] {
+            let start = Instant::now();
+            let mut now = start;
+            let mut s = Schedule::default();
+            let mut wakeups = 0usize;
+            for _ in 0..168 {
+                let wait = s.reserve(now, 1250, Some(18_000_000), Burst::Limited, false);
+                if !wait.is_zero() {
+                    assert!(wait >= PACING_BATCH);
+                    wakeups += 1;
+                    now += wait + Duration::from_micros(overshoot_us);
+                }
+            }
+            assert!(wakeups <= 32);
+            let elapsed = now.duration_since(start);
+            assert!(elapsed >= Duration::from_millis(84));
+            assert!(elapsed <= Duration::from_millis(96));
+        }
+
+        let now = Instant::now();
+        let mut capped = Budget::default();
+        assert_eq!(
+            capped.reserve(now, LIMITED_MAX_BURST_BYTES, Some(60_000_000), false),
+            Duration::ZERO
+        );
+        assert!(capped.reserve(now, 1250, Some(60_000_000), false) > Duration::ZERO);
+
+        let mut normal = Schedule::default();
+        assert_eq!(
+            normal.reserve(now, 48_000, Some(18_000_000), Burst::Normal, false),
+            Duration::ZERO
+        );
+        assert_eq!(
+            normal.reserve(now, 1250, Some(18_000_000), Burst::Normal, false),
+            PACING_BATCH
+        );
     }
 
     #[test]
