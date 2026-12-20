@@ -511,7 +511,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   function releaseAppsInBackground(ids?: Iterable<string>) {
     const targets = [...(ids ?? appCallers)];
     if (!targets.length) return;
-    const work = releaseApps(targets).catch(() => { log.warn('MCP App controller cleanup failed'); });
+    const work = releaseApps(targets).catch(() => { log.warn('Interactive view controller cleanup failed'); });
     pending.add(work); void work.finally(() => pending.delete(work));
   }
   let closed = false;

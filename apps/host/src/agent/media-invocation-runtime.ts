@@ -25,8 +25,7 @@ import { hostOutbound } from '../outbound.mjs';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
-  gateway(): { endpoint: string; credential: string } | null;
-  reportRejectedKey(apiKey: string): void;
+  gateway(): { endpoint: string; credential: string; reportRejected(usedKey: string): void } | null;
   account(): { authenticated: boolean; realm: string | null; userId: string | null };
   serverApi<T>(path: string, options: ApiFetchOptions): Promise<T>;
   modelAccessApiBaseUrl(): string;
@@ -74,12 +73,15 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
       },
       getActiveAuthRealm: () => ports.account().realm ?? '',
     },
-    resolveGatewayConnection: providerId => resolveGatewayConnectionWith({
-      canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
-      baseUrl: () => ports.gateway()?.endpoint ?? '',
-      apiKey: () => ports.gateway()?.credential ?? '',
-      reportRejectedKey: apiKey => ports.reportRejectedKey(apiKey),
-    }, providerId),
+    resolveGatewayConnection: providerId => {
+      const gateway = providerId === 'xd' ? ports.gateway() : null;
+      return resolveGatewayConnectionWith({
+        canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+        baseUrl: () => gateway?.endpoint ?? '',
+        apiKey: () => gateway?.credential ?? '',
+        reportRejectedKey: apiKey => gateway?.reportRejected(apiKey),
+      }, providerId);
+    },
     ServerApiError,
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     mediaModels: {
