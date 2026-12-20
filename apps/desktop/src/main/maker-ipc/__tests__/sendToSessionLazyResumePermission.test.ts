@@ -413,6 +413,8 @@ function botTaskDispatchHarness(
     handoffSourceResolvers,
   };
   Object.assign(stubs, overrides);
+  stubs.withSendToSessionLockAndWake = (id: string, run: () => Promise<unknown>, onReleased: () => void) =>
+    stubs.withSendToSessionLock(id, run).finally(onReleased);
   if (typeof stubs.inputCoordinator?.wakeSession !== 'function') {
     stubs.inputCoordinator = { ...stubs.inputCoordinator, wakeSession: noop };
   }
