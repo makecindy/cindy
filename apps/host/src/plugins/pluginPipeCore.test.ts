@@ -35,6 +35,7 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { issueHostPickedDirectory, type HostPluginPickPlatform } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspacePlatform } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { getDirDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { getGhostPickedDirectory, isGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
@@ -164,7 +165,8 @@ async function createRuntimeFixture(
     windowOpens?: boolean;
     media?: boolean;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
-    pickPlatform?: HostPluginPickPlatform;
+    pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
+    workspace?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -229,6 +231,7 @@ async function createRuntimeFixture(
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.pickPlatform ? { pick: true } : {}),
+    ...(opts.workspace ? { workspace: true } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, {
@@ -252,6 +255,7 @@ async function createRuntimeFixture(
   }
 
   let desktopHeld = false;
+  const workspaceCreated: string[] = [];
   const pushes: Array<{ channel: string; payload: unknown }> = [];
   const clock = { now: 100_000 };
   const broker = opts.windowOpens ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
@@ -266,7 +270,11 @@ async function createRuntimeFixture(
     ? withPluginWindowOpens(createHostPluginWindowPrompts({
       confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
     }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now,
-      ...(opts.pickPlatform ? { platform: () => opts.pickPlatform } : {}) })
+      ...(opts.pickPlatform ? { platform: () => opts.pickPlatform } : {}),
+      ...(opts.workspace ? { admission, drafts: {
+        emitSessionCreated: (sessionId: string) => { workspaceCreated.push(sessionId); },
+        notifyPluginSessionCreated: ({ sessionId }: { sessionId: string }) => { workspaceCreated.push(sessionId); },
+      } } : {}) })
     : undefined;
   const oneshotGraph = opts.oneshot
     ? { maker: { fixture: 'maker' } as never, autoReview: { oneShot: { requestUtilityText: opts.oneshot } } }
@@ -328,6 +336,7 @@ async function createRuntimeFixture(
     providerId,
     pushes,
     windowPushes,
+    workspaceCreated,
     openWindow,
     clock,
     setHeld(next: boolean) { desktopHeld = next; },
@@ -2148,6 +2157,64 @@ test('a plugin pick-request on the Host opens one folder dialog in the original 
   await assert.rejects(issueHostPickedDirectory(f.profile, f.id, f.profile, () => {}), /HOST_STORAGE_PROTECTED/);
   const ref = await issueHostPickedDirectory(f.profile, f.id, target, () => {});
   assert.equal(getGhostPickedDirectory(f.id, ref)?.path, target);
+});
+
+test('a plugin workspace-request on the Host asks the original main window and stops at cancel, hold, a missing bridge or disable', async t => {
+  const browser = installSandboxSubstitute(t);
+  const requests: Array<Parameters<HostPluginWorkspacePlatform['requestPluginPickDialog']>[0]> = [];
+  const signals: AbortSignal[] = [];
+  const desktop = { workspace: true, hang: false };
+  const platform: HostPluginPickPlatform & HostPluginWorkspacePlatform = {
+    canPickPluginDirectory: () => true,
+    canOpenPluginWorkspace: () => desktop.workspace,
+    async requestPluginPickDialog(request, signal) {
+      requests.push(request);
+      signals.push(signal);
+      if (desktop.hang) return new Promise<never>(() => {});
+      return { cancelled: true, directory: null, assertCurrent() { signal.throwIfAborted(); } };
+    },
+    async focusPluginTask() { throw new Error('focus is not expected'); },
+  };
+  const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: platform, workspace: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const ask = (extra: Record<string, unknown> = {}) => {
+    f.clock.now += 10_000;
+    return page.send('send', { type: 'workspace-request', kind: 'ensure-session', mode: 'pick', ...extra })
+      .then(value => value as { ok?: boolean; errorCode?: string; message?: string },
+        error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; message?: string });
+  };
+  const unavailable = { ok: false, errorCode: 'HOST_NOT_READY', message: 'The original Cindy window is unavailable' };
+
+  assert.deepEqual(await ask(), unavailable, 'without an original main window nothing is asked');
+  f.openWindow('doc-main', 'main');
+  assert.deepEqual(await ask({ title: 'Repo' }), { ok: false, errorCode: 'CANCELLED', message: '用户取消了选择' });
+  assert.deepEqual(requests, [{ documentId: 'doc-main', ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+    ghostName: 'Pipe Plugin', purpose: 'Repo', fileAccess: false, lane: 'workspace' }]);
+  assert.deepEqual(await ask({ mode: 'dir' }), { ok: false, errorCode: 'INVALID_REQUEST',
+    message: 'mode:"dir" 必须携带 1–1024 字符的 dir 绝对路径' });
+
+  f.setHeld(true);
+  assert.notEqual((await ask()).ok, true, 'a held profile never asks the user');
+  f.setHeld(false);
+  desktop.workspace = false;
+  assert.deepEqual(await ask(), unavailable, 'a Desktop without the workspace bridge is never asked');
+  desktop.workspace = true;
+  assert.equal(requests.length, 1, 'every refused request stopped before the Desktop');
+
+  desktop.hang = true;
+  const abandoned = ask();
+  while (signals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const timer = Promise.withResolvers<'timeout'>();
+  // real-wait: bound the disable so a hang fails the test instead of the run
+  const handle = setTimeout(() => timer.resolve('timeout'), 10_000);
+  const disabled = await Promise.race([f.runtime.setEnabled(f.id, false).then(() => 'done' as const), timer.promise]);
+  clearTimeout(handle);
+  assert.equal(disabled, 'done', 'disabling the plugin finishes while the native dialog is still open');
+  assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
+  assert.notEqual((await abandoned).ok, true);
+  assert.deepEqual(f.workspaceCreated, []);
 });
 
 test('a hold during the pick dialog records nothing, and disabling the plugin never waits for a dialog the Desktop leaves open', async t => {
