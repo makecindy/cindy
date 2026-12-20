@@ -132,6 +132,8 @@ try {
     ['chat-attachment:cleanup', [['example.cmd.bin']]],
     ['chat-attachment:stage', [{ ...attachmentTransfer, purpose: 'chat-attachment:stage', sessionId: '',
       name: 'example.cmd', ext: '.cmd', mimeType: 'application/octet-stream' }]],
+    ['cindy-media:storage-cleanup', [{ scope: 'remote-media', draftUrls: [], zeroRefHashes: [], evictCacheHashes: [],
+      deadDirNames: [], cleanTmpFiles: false }]],
     ['desktop:remote-outbox:remove', [{ sessionId: 'e2e-session', clientId: 'e2e-input', kind: 'message' }]],
     ['desktop:remote-outbox:remove-session', ['e2e-session']],
     ['desktop:remote-outbox:upsert', [{ kind: 'message', sessionId: 'e2e-session', clientId: 'e2e-input' }]],
