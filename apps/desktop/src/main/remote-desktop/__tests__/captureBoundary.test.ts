@@ -78,6 +78,7 @@ const h = vi.hoisted(() => ({
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
   privacyFailed: vi.fn(async (_terminate: boolean) => {}),
+  stopPrivacyByUser: vi.fn(async () => {}),
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
@@ -268,6 +269,10 @@ vi.mock('../captureWindow', () => ({
     }
   },
 }));
+vi.mock('node:os', async (original) => {
+  const os = await original<typeof import('node:os')>();
+  return { ...os, release: () => process.platform === 'win32' ? '10.0.26300' : os.release() };
+});
 vi.mock('../controller', () => ({
   RemoteDesktopController: class {
     constructor(deps: any) {
@@ -278,6 +283,7 @@ vi.mock('../controller', () => ({
     }
     request = h.controllerRequest;
     privacyFailed = h.privacyFailed;
+    stopPrivacyByUser = h.stopPrivacyByUser;
     displayId = '1';
     changingDisplay = false;
     displayGeometryMatches = h.geometryMatches;
@@ -433,6 +439,9 @@ import {
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
+import { ControlledOverlay } from '../controlledOverlay';
+import { isLocalPrivacyScreenActive } from '../privacyScreenPresence';
+import { WindowsSessionPrivacy } from '../../../../../remote-daemon/src/platform/windowsPrivacy.js';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -1371,10 +1380,76 @@ it('negotiates cursor-free capture on darwin only when requested', async () => {
   expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
 });
 
-it('keeps protected startup disabled on the Windows host until the release gate opens', async () => {
+it('requires an explicit Windows opt-in and a successful native probe for protected startup', async () => {
+  const env = { ...process.env, CINDY_WINDOWS_PRIVACY_SCREEN: '' };
+  vi.stubGlobal('process', { ...process, platform: 'win32', env });
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true, remoteControlEnabled: true, revokedControllers: [],
+    keepAwake: false, disabledControlDeviceIds: [], lastKnownDeviceNames: {},
+  });
+  const probe = vi.spyOn(WindowsSessionPrivacy.prototype, 'available')
+    .mockResolvedValueOnce(false).mockResolvedValue(true);
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(false);
+  expect(probe).not.toHaveBeenCalled();
+  env.CINDY_WINDOWS_PRIVACY_SCREEN = '1';
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(false);
+  expect((await h.deps.capabilities()).privacyScreenOnStart).toBe(true);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it.each(['loss', 'local', 'display'] as const)(
+  'uses the confirmed native cover for protected Windows sessions and stops on %s', async (reason) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: { CINDY_WINDOWS_PRIVACY_SCREEN: '1' } });
+    h.privacyFailed.mockClear();
+    h.stopPrivacyByUser.mockClear();
+    const fallback = vi.spyOn(PrivacyScreen.prototype, 'set');
+    const stop = vi.spyOn(WindowsSessionPrivacy.prototype, 'stop').mockResolvedValue(undefined);
+    let confirm!: () => void;
+    let end!: (local: boolean) => void;
+    vi.spyOn(WindowsSessionPrivacy.prototype, 'set').mockImplementation(async (_, current, done) => {
+      expect(current()).toBe(true);
+      end = done;
+      await new Promise<void>(resolve => { confirm = resolve; });
+    });
+    try {
+      const start = h.deps.privacyScreen(true, () => true, 'protected-start');
+      expect(isLocalPrivacyScreenActive()).toBe(false);
+      confirm();
+      await start;
+      expect(isLocalPrivacyScreenActive()).toBe(true);
+      expect(fallback).not.toHaveBeenCalled();
+      if (reason === 'display') h.screenHandlers.get('display-added')({}, { id: 2 });
+      else end(reason === 'local');
+      if (reason === 'local') expect(h.stopPrivacyByUser).toHaveBeenCalledOnce();
+      else expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      h.deps.stopPrivacyScreen();
+    }
+    end(false);
+    expect(h.privacyFailed).toHaveBeenCalledTimes(reason === 'local' ? 0 : 1);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+  },
+);
+
+it('keeps the standby control notice off a confirmed native privacy cover only', () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
-  const caps = await h.deps.capabilities();
-  expect(caps.privacyScreenOnStart).toBe(false);
+  const update = vi.spyOn(ControlledOverlay.prototype, 'update').mockImplementation(() => {});
+  const active = { peer: 'phone', displayId: '1', controlling: true };
+  h.daemonBridge.mockReturnValue({ isConnected: true, currentRemoteDesktop: active });
+  try {
+    syncControlledOverlay();
+    expect(update).toHaveBeenLastCalledWith({ ...active, noticeOnly: true });
+    h.daemonBridge.mockReturnValue({ isConnected: true, currentRemoteDesktop: { ...active, privacyActive: true } });
+    syncControlledOverlay();
+    expect(update).toHaveBeenLastCalledWith(null);
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+  } finally {
+    h.daemonBridge.mockReset();
+    syncControlledOverlay();
+  }
+  expect(isLocalPrivacyScreenActive()).toBe(false);
 });
 
 it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {

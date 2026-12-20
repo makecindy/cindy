@@ -2,9 +2,11 @@ import type { AgentKind, NativeSubscriptionAuth, ProviderView } from '@cindy/mod
 import { effectiveSourceIdForModel, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from '@cindy/model-providers';
 import type { AccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
+import { readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 
 export interface SessionUsageRoute {
+  sessionId: string;
   agentKind: AgentKind;
   providerId: string | null;
   modelId: string | null;
@@ -30,6 +32,17 @@ function defaultSubscriptionFamily(providerId: string | null): NativeSubscriptio
     .find(([, id]) => id === providerId)?.[0] as NativeSubscriptionAuth | undefined) ?? null;
 }
 
+function localClaudeBinding(sessionId: string) {
+  try {
+    const binding = readSessionSubscriptionAccountBinding(sessionId);
+    return binding && !binding.deviceHosted && !binding.abort.signal.aborted
+      && binding.account.contextProviderId === NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.claude
+      ? binding : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveSessionUsageReset(
   route: SessionUsageRoute,
   signals: InterruptedTurnErrorSignals,
@@ -37,7 +50,10 @@ export async function resolveSessionUsageReset(
 ): Promise<number | null> {
   if (signals.providerGroupUsageLimit) return signals.providerGroupUsageLimit.resetAtMs;
   const scope = deps.scopeKey();
-  let { providerId } = route;
+  const binding = route.providerId === null && route.agentKind === 'claude-code' && !route.agentDeviceId && !route.remoteHostId
+    ? localClaudeBinding(route.sessionId) : undefined;
+  const isCurrent = () => scope === deps.scopeKey() && (!binding || localClaudeBinding(route.sessionId) === binding);
+  let providerId = route.providerId ?? binding?.account.contextProviderId ?? null;
   let family: NativeSubscriptionAuth | null;
   if (route.agentDeviceId && !route.remoteHostId) {
     family = defaultSubscriptionFamily(providerId);
@@ -62,10 +78,10 @@ export async function resolveSessionUsageReset(
       }
     }
   } else {
-    if (providerId && !route.remoteHostId && deps.readLocalPlanLimit) {
+    if (route.providerId && !route.remoteHostId && deps.readLocalPlanLimit) {
       try {
-        const plan = await deps.readLocalPlanLimit(route.agentKind, providerId, route.modelId);
-        if (scope !== deps.scopeKey()) return null;
+        const plan = await deps.readLocalPlanLimit(route.agentKind, route.providerId, route.modelId);
+        if (!isCurrent()) return null;
         if (plan !== undefined) return plan?.limited ? plan.resetAtMs : null;
       } catch (error) {
         deps.unavailable(error);
@@ -78,32 +94,27 @@ export async function resolveSessionUsageReset(
   const fromError = readTurnUsageResetAt(signals, deps.now(), {
     localTimeZoneTrusted: !route.remoteHostId && !route.agentDeviceId,
   });
-  let boundReset: number | null;
-  if (fromError !== null && signals.usageResetAt !== undefined) {
-    boundReset = fromError;
-  } else {
-    boundReset = fromError;
+  let boundReset = fromError;
+  if (fromError === null || signals.usageResetAt === undefined) {
     try {
       const limit = route.remoteHostId ? null : route.agentDeviceId
         ? providerId ? await deps.readRemoteLimit({ ...route, providerId, agentDeviceId: route.agentDeviceId }, family) : null
         : await deps.readLocalLimit({ ...route, providerId }, family);
-      if (scope !== deps.scopeKey()) return null;
       if (limit?.limited && limit.resetAtMs !== null) boundReset = limit.resetAtMs;
     } catch (error) {
       deps.unavailable(error);
     }
+    if (!isCurrent()) return null;
   }
-  if (scope !== deps.scopeKey()) return null;
   if (deps.readPoolReset && !route.remoteHostId) {
     try {
       const poolReset = await deps.readPoolReset({ ...route, providerId }, family);
-      if (scope !== deps.scopeKey()) return null;
       if (typeof poolReset === 'number' && Number.isFinite(poolReset) && poolReset > deps.now()) {
-        return boundReset === null ? poolReset : Math.min(boundReset, poolReset);
+        boundReset = boundReset === null ? poolReset : Math.min(boundReset, poolReset);
       }
     } catch (error) {
       deps.unavailable(error);
     }
   }
-  return scope === deps.scopeKey() ? boundReset : null;
+  return isCurrent() ? boundReset : null;
 }

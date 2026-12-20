@@ -407,6 +407,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!await waitStep(Promise.allSettled(active))) return false;
         continue;
       }
+      const pendingTasks = ports.queries?.flushTaskWrites?.(id);
+      if (pendingTasks) {
+        if (!await waitStep(pendingTasks)) return false;
+        continue;
+      }
       const pendingCardWrites = ports.flushCardWrites?.(id);
       if (pendingCardWrites) {
         if (!await waitStep(pendingCardWrites)) return false;

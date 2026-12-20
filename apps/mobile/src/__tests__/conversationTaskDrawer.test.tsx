@@ -178,7 +178,14 @@ it('does not intercept narrow phones and navigates directly from a docked sideba
   act(() => drawer.queueDrawerNavigation(next)); expect(next).toHaveBeenCalledTimes(1);
 });
 
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({}) }));
+vi.mock('expo-router', () => ({
+  Stack: { Screen: () => null },
+  useLocalSearchParams: () => ({}),
+  useNavigation: () => ({
+    getState: () => ({ index: 1, routes: [{ name: 'index' }, { name: 'companions/groups/[groupId]' }] }),
+  }),
+  useRouter: () => ({}),
+}));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ children }: any) => children,

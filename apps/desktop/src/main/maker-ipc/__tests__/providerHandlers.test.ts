@@ -47,6 +47,7 @@ import {
 } from '../../provider-import/providerImport.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
+import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
@@ -1225,6 +1226,73 @@ describe('provider:models-rediscover handler', () => {
     expect(deps.refreshBuiltinModels).toHaveBeenCalledWith(providerId);
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
+  });
+
+  describe('subscription model rediscovery', () => {
+    function setup() {
+      let generation = 1;
+      const harness = new IpcHarness();
+      const codexAccountState = vi.fn((id: string) => ({ authenticated: id === 'extra-codex' }));
+      const refreshAgentLocalModels = vi.fn(async () => true);
+      const deps = makeDeps({
+        rediscoverModels: createSubscriptionModelRediscovery({
+          resolvePoolProvider: (id) => id === 'claude-pool' ? { kind: 'anthropic' }
+            : id === 'codex-pool' ? { kind: 'openai' } : null,
+          isCodexAccountProvider: (id) => id.endsWith('-codex') || id === 'codex-pool',
+          codexAccountState,
+          getScopeKey: () => generation,
+          refreshAgentLocalModels,
+        }),
+      });
+      registerProviderHandlers(harness, deps);
+      return {
+        rediscover: (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, id),
+        switchOwner: () => { generation++; },
+        refreshAgentLocalModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
+      };
+    }
+
+    it('queries the selected standalone Codex account even without a built-in login', async () => {
+      const h = setup();
+      await expect(h.rediscover('extra-codex')).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+        providerId: 'extra-codex', credentialMode: 'oauth-bearer', assertCurrent: expect.any(Function),
+      }));
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a disconnected account without querying another account', async () => {
+      const h = setup();
+      await expect(h.rediscover('offline-codex')).resolves.toMatchObject({
+        ok: false, failure: { kind: 'unauthorized' },
+      });
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unapplied snapshot or a change of owner during discovery', async () => {
+      const h = setup();
+      h.refreshAgentLocalModels.mockResolvedValueOnce(false);
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+      h.refreshAgentLocalModels.mockImplementationOnce(async () => { h.switchOwner(); return true; });
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+    });
+
+    it.each([['claude-pool', 'claude-code'], ['codex-pool', 'codex']])('preserves the pool route for %s', async (providerId, agent) => {
+      const h = setup();
+      await expect(h.rediscover(providerId)).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith(agent, {
+        providerId, credentialMode: 'oauth-bearer',
+      });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+    });
+
+    it('does not send unrelated custom providers to Codex', async () => {
+      const h = setup();
+      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: true });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+    });
   });
 
   it('回传失败归因供 renderer 渲染分类文案,但剥掉 detail', async () => {

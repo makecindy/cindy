@@ -383,6 +383,7 @@ it('hides view-only controls and enables desktop actions only after control is c
     controlling: true,
     caps: {
       ...state.caps!,
+      autoControl: true,
       privacyScreen: true,
       hostMute: true,
       clipboardSync: true,
@@ -420,19 +421,35 @@ it('hides view-only controls and enables desktop actions only after control is c
   panel = openPanel('安全');
   expect(screen.queryByRole('dialog', { name: '剪贴板' })).toBeNull();
   expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
-  expect(
-    (
-      panel.getByRole('switch', {
-        name: i18n.t('remoteDesktop.privacyScreen'),
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(false);
+  const privacySwitch = () => panel.getByRole('switch', {
+    name: i18n.t('remoteDesktop.privacyScreen'),
+  }) as HTMLButtonElement;
+  expect(privacySwitch().disabled).toBe(true);
   expect(panel.queryByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeNull();
   const privacyRow = panel.getByRole('switch', { name: i18n.t('remoteDesktop.privacyScreen') })
     .closest('.remote-viewer-preference')!;
   expect(privacyRow.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
   await act(async () => lifecycle.update?.({
+    ...supported, preferences: { ...supported.preferences, privacyScreen: true },
+  }));
+  expect(privacySwitch().disabled).toBe(false);
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, autoControl: false, privacyScreenOnStart: true },
+  }));
+  expect(privacySwitch().disabled).toBe(true);
+  await act(async () => lifecycle.update?.({
     ...supported, caps: { ...supported.caps, privacyScreenOnStart: true },
+  }));
+  expect(privacySwitch().disabled).toBe(false);
+  expect(panel.getByText(i18n.t('remoteDesktop.windowsPrivacyScreenHint'))).toBeDefined();
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, privacyScreenOnStart: true },
+    safety: { ...supported.safety, privacyActive: true },
+  }));
+  expect(panel.getByText(i18n.t('remoteDesktop.windowsPrivacyActive'))).toBeDefined();
+  expect(screen.getByText(i18n.t('remoteDesktop.windowsPrivacyActive'), { selector: '[role="status"]' })).toBeDefined();
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, platform: 'darwin' },
   }));
   expect(panel.getByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeDefined();
   expect(lifecycle.releaseInput).toHaveBeenCalled();
