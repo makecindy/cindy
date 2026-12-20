@@ -3281,7 +3281,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             return;
           }
 
-          // 一次「重试」:核对确认缺失后直接补发,不再停在 failed 等第二次点击。
           for (let pass = 0; pass < 4; ++pass) await f.run();
           assert.deepEqual(f.enqueued, [f.first, f.next]);
           assert.equal(count(f.first), 1);
@@ -3342,7 +3341,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             assert.deepEqual(f.enqueued, []);
             assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
           } else {
-            // 确认对方没收到后,同一次「重试」直接补发,且只补发一次。
             assert.notEqual(retained?.state, 'failed');
             assert.deepEqual(f.enqueued, [f.first]);
           }
