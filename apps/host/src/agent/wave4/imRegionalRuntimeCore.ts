@@ -119,7 +119,8 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       evidence: {
         preflight,
         assertRecovery(last) {
-          if (!previous || last?.phase !== 'active' || previous.operationId !== last.operationId ||
+          const released = last?.phase === 'active' || (previousConnectionLost && last?.phase === 'abort' && last.holder === 'host');
+          if (!previous || !released || previous.operationId !== last?.operationId ||
               previous.epoch !== last.epoch || last.target !== instance) deny();
         },
         assertActive(row) {
@@ -388,7 +389,11 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       session?.preserveReply();
     }
     await drain();
-    host.releaseRetired();
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
     if (!session && !stopping) {
       hostReleased = true;
       if (!holdPaused && !closing && !closed) {

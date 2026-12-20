@@ -407,11 +407,12 @@ for (const edge of RECOVERY_EDGES) {
     } else if (edge === 'unconfirmed-retire') {
       winA.close();
       await assert.rejects(() => winA.invoke('wecomBot:get-status'), /PERMISSION_DENIED/);
-      await assert.rejects(() => winB.invoke('wecomBot:get-status'), /PRECONDITION_FAILED/);
+      await winB.invoke('wecomBot:get-status');
       assert.equal(gate.phase(), 'remote');
-      assert.equal(coordinator.activeEpoch(), null);
-      assert.equal(coordinator.isRemoteActive(), false);
-      assert.equal(enableHandoffCalls, 1);
+      assert.equal(coordinator.isRemoteActive(), true);
+      assert.equal(coordinator.activeEpoch(), 4);
+      assert.equal(enableHandoffCalls, 2);
+      assert.deepEqual(observed, ['query/-/', 'take/take/2', 'query/-/', 'take/take/4', 'active/active/4']);
     } else if (edge === 'retire') {
       winA.close();
       await winB.invoke('wecomBot:get-status');

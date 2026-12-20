@@ -603,24 +603,7 @@ describe('regionalClientProduction', () => {
     expect(drainedFix.observed.filter(e => e.op === 'active')).toHaveLength(1);
   });
 
-  it('refuses authority loss (retired window, SSE disconnect, owner/profile change, unknown remote receipt) and preserves positive retire takeover', async () => {
-    const retiredFix = createStatefulHandoverFixture();
-    retiredFix.setDropRule('take', 1);
-    await expect(retiredFix.invoke(retiredFix.winA)).rejects.toThrow(/D8_RECEIPT_DROPPED/);
-    retiredFix.winA.abort.abort();
-    await expect(retiredFix.invoke(retiredFix.winA)).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(retiredFix.invoke(retiredFix.winB)).rejects.toThrow(/PRECONDITION_FAILED/);
-    expect(retiredFix.gate.phase()).toBe('remote');
-    expect(retiredFix.getEnableHandoffCalls()).toBe(1);
-
-    const discFix = createStatefulHandoverFixture();
-    discFix.setDropRule('active', 1);
-    await expect(discFix.invoke(discFix.winA)).rejects.toThrow(/D8_RECEIPT_DROPPED/);
-    discFix.reconnectStream('stream-rec-2');
-    await expect(discFix.invoke(discFix.winA)).rejects.toThrow(/PRECONDITION_FAILED/);
-    expect(discFix.gate.phase()).toBe('remote');
-    expect(discFix.getEnableHandoffCalls()).toBe(1);
-
+  it('refuses authority loss (owner/profile change, unknown remote receipt) and preserves positive retire takeover', async () => {
     const unknownFix = createStatefulHandoverFixture();
     unknownFix.setDropRule('take', 1);
     await expect(unknownFix.invoke(unknownFix.winA)).rejects.toThrow(/D8_RECEIPT_DROPPED/);

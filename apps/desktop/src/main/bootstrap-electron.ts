@@ -2246,7 +2246,9 @@ function installHostClientMode(): boolean {
       return document ? { sender: win.webContents, document } : null;
     },
     isHostServing: () => regionalClient.isHostServing(),
+    hostSignal: () => regionalClient.hostSignal(),
     ensureServed: ({ sender, document }) => regionalClient.ensureServed(sender, document),
+    serveWithoutDriver: () => regionalClient.serveLocally(),
     schedule: (run, delayMs) => {
       const timer = setTimeout(run, delayMs);
       timer.unref?.();

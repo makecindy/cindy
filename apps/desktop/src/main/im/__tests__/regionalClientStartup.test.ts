@@ -238,7 +238,7 @@ describe('attached Desktop regional IM startup', () => {
     expect(f.state.neitherAfterServed).toBe(0);
   });
 
-  it('keeps one side connected when the Host refuses before draining, and never overlaps when the Host refuses a take after the Desktop drained', async () => {
+  it('keeps one side connected when the Host refuses before draining, and serves locally without overlap when the Host refuses a take after the Desktop drained', async () => {
     const f = setup();
     f.setReady(true);
     f.state.hostReady = false;
@@ -250,8 +250,9 @@ describe('attached Desktop regional IM startup', () => {
     f.state.refuseTakes = 1;
     await f.fireNextTimer();
     expect(f.state.overlaps).toBe(0);
-    expect(f.state.desktopLive).toBe(0);
+    expect(f.state.desktopLive).toBe(3);
     expect(f.state.hostLive).toBe(0);
+    expect(f.gate.phase()).toBe('local');
     expect(f.coordinator.isRemoteActive()).toBe(false);
 
     await f.fireNextTimer();

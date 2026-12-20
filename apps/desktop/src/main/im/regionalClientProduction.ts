@@ -59,6 +59,7 @@ interface PendingHandover {
   readonly fromEpoch: number;
   readonly targetEpoch: number;
   readonly identity: RegionalIdentity;
+  readonly link: RegionalLink;
 }
 
 interface RecoverableHandoverState {
@@ -85,6 +86,21 @@ function requireReceipt(receipt: RegionalReceipt | null, phase: string): Regiona
   return receipt;
 }
 
+function requireTake(receipt: RegionalReceipt | null): RegionalReceipt {
+  const taken = requireReceipt(receipt, 'take');
+  if (taken.phase === 'abort') unavailable('Regional IM handover aborted');
+  return taken;
+}
+
+function linkAlive(link: RegionalLink): boolean {
+  try {
+    link.control.assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isHandoverRequiredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes('IM_REGIONAL_HANDOVER_REQUIRED') || message.includes('Regional IM not active');
@@ -99,6 +115,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
   let boundScope: BoundHandoverScope | null = null;
   let handoverFlight: Promise<void> | null = null;
   let recoveryFlight: Promise<void> | null = null;
+  let hostDocument: { readonly link: RegionalLink; readonly signal: AbortSignal } | null = null;
 
   const proxy = createRegionalClientProxy({
     captureDocument: ports.captureDocument,
@@ -221,6 +238,57 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     };
   }
 
+  function localControl(ctx: ReturnType<typeof snapshotContext>) {
+    const guard = createLifetimeGuard(ctx.ownerStamp, ctx.realm, ctx.profile, ctx.stream.instance);
+    return {
+      peerInstance: ctx.stream.instance,
+      connectionId: `desktop-main-${randomUUID()}`,
+      assertCurrent: guard.assertCurrent,
+      assertConnectionCurrent: guard.assertCurrent,
+      assertDeliveryCurrent: guard.assertDeliveryCurrent,
+    };
+  }
+
+  function bindLocal(ctx: ReturnType<typeof snapshotContext>): void {
+    ports.enableHandoff({
+      identity: ctx.identity,
+      lifetime: createLifetimeGuard(ctx.ownerStamp, ctx.realm, ctx.profile, ctx.stream.instance),
+      control: localControl(ctx),
+      proxy,
+    });
+    boundScope = { ownerKey: ctx.ownerKey, profile: ctx.profile, instanceId: ctx.stream.instance };
+  }
+
+  async function settleStalled(ctx: ReturnType<typeof snapshotContext>): Promise<void> {
+    let phase = ports.gate.phase();
+    if (phase === 'booting' || phase === 'local') unavailable(`Regional IM local reclaim busy (${phase})`);
+    if (phase === 'draining' || phase === 'quarantined') {
+      if (pendingHandover && linkAlive(pendingHandover.link)) unavailable(`Regional IM handover busy (${phase})`);
+      await ports.gate.abandonHandover();
+      phase = ports.gate.phase();
+      if (phase !== 'idle' && phase !== 'remote') unavailable(`Regional IM handover busy (${phase})`);
+    }
+    const sameScope = boundScope !== null && boundScope.ownerKey === ctx.ownerKey && boundScope.profile === ctx.profile;
+    if (!ports.gate.enabled() || !sameScope) bindLocal(ctx);
+    const last = ports.gate.ledgerTail();
+    let released = !last || last.phase === 'abort'
+      || (last.holder === 'desktop' && (last.phase === 'take' || last.phase === 'active'));
+    if (!released && last?.holder === 'desktop' && last.phase === 'drained') {
+      released = ports.gate.abortDrained(last.operationId, last.epoch)?.phase === 'abort';
+    }
+    if (!released) unavailable('Regional IM Host release pending');
+    pendingHandover = null;
+    activeHandover = null;
+    recoverableHandover = null;
+    bindLocal(ctx);
+  }
+
+  async function recoverLocally(ctx: ReturnType<typeof snapshotContext>): Promise<void> {
+    await settleStalled(ctx);
+    const reclaimOp = `reclaim-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    await ports.gate.reclaim(reclaimOp, ports.gate.inspectBootEpoch());
+  }
+
   function assertPendingReceipt(
     pending: PendingHandover,
     receipt: RegionalReceipt,
@@ -242,12 +310,18 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     link: RegionalLink,
     ctx: ReturnType<typeof snapshotContext>,
     phase: ReturnType<RegionalClientGate['phase']>,
+    depth: number,
   ): Promise<void> {
     const sameAudience = pending.ownerKey === ctx.ownerKey
       && pending.profile === ctx.profile
       && pending.instanceId === ctx.stream.instance
       && pending.streamId === ctx.stream.id
       && pending.connectionId === link.control.connectionId;
+    if (!sameAudience && depth === 0 && !linkAlive(pending.link)) {
+      await recoverLocally(ctx);
+      await runHandoverStep(link, ctx, depth + 1);
+      return;
+    }
     if (!sameAudience) {
       if (phase === 'quarantined') unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       unavailable('Regional IM handover pending on another session or window');
@@ -260,7 +334,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     if (phase === 'quarantined') {
       if (pending.kind !== 'handover') unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       const drained = await link.handover(pending.identity, ports.gate, pending.opId, pending.fromEpoch);
-      const taken = requireReceipt(await link.request(pending.identity, 'take', pending.opId, drained.epoch), 'take');
+      const taken = requireTake(await link.request(pending.identity, 'take', pending.opId, drained.epoch));
       const activated = requireReceipt(await link.request(pending.identity, 'active', pending.opId, taken.epoch), 'active');
       commitActive(link, ctx, pending.identity, pending.opId, activated.epoch);
       return;
@@ -275,6 +349,11 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       assertPendingReceipt(pending, known, ctx);
       if (known.phase === 'abort') {
         pendingHandover = null;
+        if (phase === 'remote' && depth === 0) {
+          await recoverLocally(ctx);
+          await runHandoverStep(link, ctx, depth + 1);
+          return;
+        }
         unavailable('Regional IM handover aborted');
       }
       if (known.phase === 'active') {
@@ -298,7 +377,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
         if (pending.kind !== 'handover' || phase !== 'remote') {
           unavailable('Regional IM drained receipt state mismatch');
         }
-        const taken = requireReceipt(await link.request(pending.identity, 'take', pending.opId, known.epoch), 'take');
+        const taken = requireTake(await link.request(pending.identity, 'take', pending.opId, known.epoch));
         const activated = requireReceipt(await link.request(pending.identity, 'active', pending.opId, taken.epoch), 'active');
         ports.gate.updateControl(link.control);
         commitActive(link, ctx, pending.identity, pending.opId, activated.epoch);
@@ -311,7 +390,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
         const drained = phase === 'remote'
           ? requireReceipt(await link.request(pending.identity, 'drained', pending.opId, known.epoch), 'drained')
           : await link.handover(pending.identity, ports.gate, pending.opId, pending.fromEpoch);
-        const taken = requireReceipt(await link.request(pending.identity, 'take', pending.opId, drained.epoch), 'take');
+        const taken = requireTake(await link.request(pending.identity, 'take', pending.opId, drained.epoch));
         const activated = requireReceipt(await link.request(pending.identity, 'active', pending.opId, taken.epoch), 'active');
         ports.gate.updateControl(link.control);
         commitActive(link, ctx, pending.identity, pending.opId, activated.epoch);
@@ -321,7 +400,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     }
 
     if (pending.kind === 'resume' && phase === 'remote') {
-      const taken = requireReceipt(await link.request(pending.identity, 'take', pending.opId, pending.targetEpoch), 'take');
+      const taken = requireTake(await link.request(pending.identity, 'take', pending.opId, pending.targetEpoch));
       const activated = requireReceipt(await link.request(pending.identity, 'active', pending.opId, taken.epoch), 'active');
       ports.gate.updateControl(link.control);
       commitActive(link, ctx, pending.identity, pending.opId, activated.epoch);
@@ -330,7 +409,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
 
     if (pending.kind === 'handover' && phase === 'local') {
       const drained = await link.handover(pending.identity, ports.gate, pending.opId, pending.fromEpoch);
-      const taken = requireReceipt(await link.request(pending.identity, 'take', pending.opId, drained.epoch), 'take');
+      const taken = requireTake(await link.request(pending.identity, 'take', pending.opId, drained.epoch));
       const activated = requireReceipt(await link.request(pending.identity, 'active', pending.opId, taken.epoch), 'active');
       commitActive(link, ctx, pending.identity, pending.opId, activated.epoch);
       return;
@@ -342,12 +421,13 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
   async function runHandoverStep(
     link: RegionalLink,
     ctx: ReturnType<typeof snapshotContext>,
+    depth = 0,
   ): Promise<void> {
     if (isActiveFor(ctx)) return;
 
     const phase = ports.gate.phase();
     if (pendingHandover) {
-      await reconcilePendingHandover(pendingHandover, link, ctx, phase);
+      await reconcilePendingHandover(pendingHandover, link, ctx, phase, depth);
       return;
     }
 
@@ -391,9 +471,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
           fromEpoch: currentEpoch,
           targetEpoch: currentEpoch + 1,
           identity: ctx.identity,
+          link,
         };
         const drained = await link.handover(ctx.identity, ports.gate, moveOp, currentEpoch);
-        const taken = requireReceipt(await link.request(ctx.identity, 'take', moveOp, drained.epoch), 'take');
+        const taken = requireTake(await link.request(ctx.identity, 'take', moveOp, drained.epoch));
         const activated = requireReceipt(await link.request(ctx.identity, 'active', moveOp, taken.epoch), 'active');
         commitActive(link, ctx, ctx.identity, moveOp, activated.epoch);
         return;
@@ -421,8 +502,9 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
         fromEpoch: recoverableHandover.epoch,
         targetEpoch: nextEpoch,
         identity: ctx.identity,
+        link,
       };
-      const taken = requireReceipt(await link.request(ctx.identity, 'take', resumeOp, nextEpoch), 'take');
+      const taken = requireTake(await link.request(ctx.identity, 'take', resumeOp, nextEpoch));
       const activated = requireReceipt(await link.request(ctx.identity, 'active', resumeOp, taken.epoch), 'active');
       ports.gate.updateControl(link.control);
       commitActive(link, ctx, ctx.identity, resumeOp, activated.epoch);
@@ -436,7 +518,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       && boundScope.profile === ctx.profile
       && boundScope.instanceId === ctx.stream.instance
     ) {
-      unavailable('Regional IM remote handover state unknown');
+      if (depth > 0) unavailable('Regional IM remote handover state unknown');
+      await recoverLocally(ctx);
+      await runHandoverStep(link, ctx, depth + 1);
+      return;
     }
 
     const probeOp = `preflight-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -472,9 +557,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       fromEpoch: bootReceipt.epoch,
       targetEpoch: bootReceipt.epoch + 1,
       identity: ctx.identity,
+      link,
     };
     const drained = await link.handover(ctx.identity, ports.gate, moveOp, bootReceipt.epoch);
-    const taken = requireReceipt(await link.request(ctx.identity, 'take', moveOp, drained.epoch), 'take');
+    const taken = requireTake(await link.request(ctx.identity, 'take', moveOp, drained.epoch));
     const activated = requireReceipt(await link.request(ctx.identity, 'active', moveOp, taken.epoch), 'active');
     commitActive(link, ctx, ctx.identity, moveOp, activated.epoch);
   }
@@ -512,6 +598,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     } finally {
       if (handoverFlight === job) handoverFlight = null;
     }
+    if (activeHandover?.controlLink === link) hostDocument = { link, signal: document.signal };
     if (document.signal.aborted || sender.isDestroyed()) {
       throw createIpcError('PERMISSION_DENIED', 'Regional IM window unavailable');
     }
@@ -551,9 +638,10 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
         fromEpoch: current.epoch,
         targetEpoch: nextEpoch,
         identity: current.identity,
+        link: current.controlLink,
       };
       activeHandover = null;
-      const taken = requireReceipt(await current.controlLink.request(current.identity, 'take', resumeOp, nextEpoch), 'take');
+      const taken = requireTake(await current.controlLink.request(current.identity, 'take', resumeOp, nextEpoch));
       const activated = requireReceipt(await current.controlLink.request(current.identity, 'active', resumeOp, taken.epoch), 'active');
       commitActive(current.controlLink, ctx, current.identity, resumeOp, activated.epoch);
     })();
@@ -607,29 +695,30 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     return invokePreparedHost(channel, args, document);
   }
 
-  async function serveLocally(sender: RegionalDocument): Promise<boolean> {
-    if (handoverFlight) await handoverFlight.catch(() => undefined);
-    if (recoveryFlight) await recoveryFlight.catch(() => undefined);
+  async function serveLocally(): Promise<boolean> {
+    while (handoverFlight || recoveryFlight) {
+      await handoverFlight?.catch(() => undefined);
+      await recoveryFlight?.catch(() => undefined);
+    }
+    if (isHostServing()) return false;
     const phase = ports.gate.phase();
     if (phase === 'local') {
       await ports.startLocal?.();
       return true;
     }
-    if (phase !== 'idle' || pendingHandover || activeHandover) return false;
+    if (phase === 'booting') return false;
     const ctx = snapshotContext();
-    const link = await ports.openWindow(sender);
-    link.control.assertCurrent();
-    if (ports.gate.phase() !== 'idle' || pendingHandover || activeHandover || handoverFlight) return false;
-    ports.enableHandoff({
-      identity: ctx.identity,
-      lifetime: createLifetimeGuard(ctx.ownerStamp, ctx.realm, ctx.profile, ctx.stream.instance),
-      control: link.control,
-      proxy,
-    });
-    boundScope = { ownerKey: ctx.ownerKey, profile: ctx.profile, instanceId: ctx.stream.instance };
-    const bootOp = `local-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    await ports.gate.reclaim(bootOp, ports.gate.inspectBootEpoch());
-    return true;
+    const job = (async () => {
+      if (isHostServing()) return;
+      await recoverLocally(ctx);
+    })();
+    handoverFlight = job;
+    try {
+      await job;
+    } finally {
+      if (handoverFlight === job) handoverFlight = null;
+    }
+    return ports.gate.phase() === 'local';
   }
 
   async function ensureServed(sender: RegionalDocument, document: RegionalClientDocumentRef): Promise<void> {
@@ -637,7 +726,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       await ensureHandoverForWindow(sender, document);
     } catch (error) {
       try {
-        await serveLocally(sender);
+        await serveLocally();
       } catch {}
       throw error;
     }
@@ -762,6 +851,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     proxy,
     ensureHandoverForWindow,
     ensureServed,
+    serveLocally,
     invokeWindowCall,
     handbackToDesktop,
     isRemoteActive,
@@ -770,6 +860,7 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     onConnectionDisconnected,
     onOwnerChanged,
     activeEpoch: () => activeHandover?.epoch ?? null,
+    hostSignal: () => (hostDocument && activeHandover?.controlLink === hostDocument.link ? hostDocument.signal : null),
   };
 }
 

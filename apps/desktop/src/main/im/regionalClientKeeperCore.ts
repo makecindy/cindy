@@ -10,7 +10,9 @@ export interface RegionalClientKeeperPorts {
   ready(): boolean;
   driver(): RegionalClientDriver | null;
   isHostServing(): boolean;
+  hostSignal?(): AbortSignal | null;
   ensureServed(driver: RegionalClientDriver): Promise<void>;
+  serveWithoutDriver?(): Promise<boolean>;
   schedule(run: () => void, delayMs: number): () => void;
   warn(message: string): void;
   readonly minDelayMs?: number;
@@ -25,18 +27,21 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
   let flight: Promise<void> | null = null;
   let again = false;
   let cancelRetry: (() => void) | null = null;
-  let watched: { signal: AbortSignal; off: () => void } | null = null;
+  const watched = new Map<AbortSignal, () => void>();
 
-  function watch(driver: RegionalClientDriver): void {
-    if (watched?.signal === driver.document.signal) return;
-    watched?.off();
-    const { signal } = driver.document;
+  function watch(signal: AbortSignal | null | undefined): void {
+    if (!signal || signal.aborted || watched.has(signal)) return;
     const onGone = () => {
-      if (watched?.signal === signal) watched = null;
+      watched.delete(signal);
       kick();
     };
     signal.addEventListener('abort', onGone, { once: true });
-    watched = { signal, off: () => signal.removeEventListener('abort', onGone) };
+    watched.set(signal, () => signal.removeEventListener('abort', onGone));
+  }
+
+  function unwatchAll(): void {
+    for (const off of watched.values()) off();
+    watched.clear();
   }
 
   function retryLater(): void {
@@ -50,17 +55,36 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
   }
 
   async function attempt(): Promise<void> {
-    if (stopped || ports.isHostServing()) return;
-    const driver = ports.ready() ? ports.driver() : null;
-    if (!driver || driver.document.signal.aborted || driver.sender.isDestroyed()) {
+    if (stopped) return;
+    const ready = ports.ready();
+    const candidate = ready ? ports.driver() : null;
+    const driver = candidate && !candidate.document.signal.aborted && !candidate.sender.isDestroyed() ? candidate : null;
+    if (driver) watch(driver.document.signal);
+    if (ports.isHostServing()) {
+      watch(ports.hostSignal?.());
+      delay = minDelay;
+      return;
+    }
+    if (!driver) {
+      if (ready && ports.serveWithoutDriver) {
+        try {
+          if (await ports.serveWithoutDriver()) {
+            delay = minDelay;
+            return;
+          }
+        } catch (error) {
+          ports.warn(`regional IM local service pending: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
       retryLater();
       return;
     }
-    watch(driver);
     try {
       await ports.ensureServed(driver);
-      if (ports.isHostServing()) delay = minDelay;
-      else retryLater();
+      if (ports.isHostServing()) {
+        watch(ports.hostSignal?.());
+        delay = minDelay;
+      } else retryLater();
     } catch (error) {
       ports.warn(`regional IM handover pending: ${error instanceof Error ? error.message : String(error)}`);
       retryLater();
@@ -96,8 +120,7 @@ export function createRegionalClientKeeper(ports: RegionalClientKeeperPorts) {
       stopped = true;
       cancelRetry?.();
       cancelRetry = null;
-      watched?.off();
-      watched = null;
+      unwatchAll();
     },
   };
 }
