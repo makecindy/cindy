@@ -438,6 +438,7 @@ export function managementKindsOfRow(row: UnionModelRow, userProvider: boolean):
     const model = row.byAgent[agent];
     if (!model) continue;
     const category = classifyModel(model);
+    if (model.mode === 'image_generation' && model.supportsChatOutput) kinds.add('image');
     kinds.add(
       isAgentSelectableModel(model, { userProvider })
         ? 'chat'
