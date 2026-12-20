@@ -36,6 +36,7 @@ import { homedir, tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { loadCatalogWithSource } from '@cindy/model-providers';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
@@ -66,6 +67,7 @@ import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
 import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
@@ -1273,6 +1275,19 @@ export function batchThreeSources(s: BatchSource, source: {
       onTransfers(transfers) {
         setPluginTransferRoutes(s, transfers);
       },
+    },
+    contributionHandoff: {
+      windowKey: hostWindowKey,
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers, 'contribution');
+      },
+    },
+    contributionAccount: {
+      boundaryPending: isAppSessionBoundaryPending,
+      session: id => s.agentGraph?.maker.getSession(id),
+      accountScoped: id => s.inputQueue.isActiveInputAccountScoped(id) === true,
+      database: getCurrentDbClientSnapshot,
+      helperSurface: resolveHelperSurface,
     },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),

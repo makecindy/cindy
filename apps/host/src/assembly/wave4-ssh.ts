@@ -3,7 +3,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { SSH_DIRECTORY_LEASE_CHANNELS, type SshDirectoryLeaseChannel } from '../agent/wave4/sshDirectoryLeaseCore.js';
 import { SSH_KEY_ACTION_CHANNELS, type SshKeyActionChannel } from '../agent/wave4/sshKeyActionGrantCore.js';
-import { sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
+import { sshCodexSync, sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { sshHostSnapshotFields } from './models-ssh-mount.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -58,6 +58,11 @@ export const wave4SshAssembly = {
     [sshReads.read]: { result: { content: 'required' } },
     [sshReads.display]: { result: { command: 'required', platform: 'required' } },
     [sshReads.status]: { result: { localExists: 'required', remoteExists: 'required', remoteMtime: 'required' } },
+    [sshCodexSync]: {
+      result: { ok: 'required', daemonRestart: 'required' },
+      'result.daemonRestart|0': { ok: 'required', deferred: 'optional' },
+      'result.daemonRestart|1': { ok: 'required', reason: 'required' },
+    },
     [draftGit]: { result: { kind: 'required', branch: 'required', shortSha: 'required' } },
     [dismiss]: { result: { ok: 'required' } },
     [generate]: { result: { name: 'required' } },
@@ -109,6 +114,7 @@ export const wave4SshAssembly = {
       [sshReads.read]: read(sshReads.read),
       [sshReads.display]: read(sshReads.display),
       [sshReads.status]: read(sshReads.status),
+      [sshCodexSync]: read(sshCodexSync),
     };
   },
 } satisfies HostFamilyAssembly;
