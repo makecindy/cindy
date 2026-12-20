@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "自此始用話題之式",
     "chatModeSwitchedToStandard": "自此復歸常談",
     "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
-    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談"
+    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談",
+    "openOriginalSession": "覽原敘"
   },
   "mask": {
     "toolAccess": "工具之權柄",

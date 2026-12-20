@@ -35,11 +35,11 @@ export default {
     assert.equal(await toggle.getAttribute('aria-checked'), 'true');
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
-    assert.match(await alert.innerText(), /\/Applications\/Cindy Personal\.app/);
+    assert.equal((await alert.getByTestId('permission-listed-app').innerText()).trim(), 'Cindy Personal');
     await page.getByText(shortcutLabel).waitFor();
     assert.equal(await preview.count(), 0);
     await ui.capture('permission-denied');
-    await alert.getByRole('button', { name: await ui.t('regionScreenshot.permission.openSettings') }).click();
+    await alert.getByRole('button', { name: new RegExp(await ui.t('regionScreenshot.permission.openSettings')) }).click();
     await page.waitForFunction(() => document.documentElement.dataset.openedPermission === 'accessibility');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     assert.ok(await alert.isVisible());

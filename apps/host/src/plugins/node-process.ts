@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import {
   adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment,
@@ -7,14 +8,17 @@ import {
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.js';
 import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/nodeRuntimePipe.js';
 import {
-  GhostNodeRuntimeBroker, type GhostNodeRuntimeBrokerDeps, type ResolvePluginChildExtraEnv,
+  GhostNodeRuntimeBroker,
+  resolvePluginChildCwd,
+  type GhostNodeRuntimeBrokerDeps,
+  type ResolvePluginChildExtraEnv,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 import { toolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.js';
 
 export function createNodePluginProcessFactory(workerEntry: string, assertNewWork?: () => void) {
   return (
     entryPath: string,
-    _cwd: string,
+    cwd: string,
     ghostId: string,
     childArgs?: string[],
     inheritEnv = false,
@@ -28,7 +32,7 @@ export function createNodePluginProcessFactory(workerEntry: string, assertNewWor
       mergeMissingEnv(env, resolveExtraEnv?.(env));
       applyHarnessModelEnv(env, overrideEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
-        cwd: resolvePluginProcessCwd(), env,
+        cwd: resolvePluginChildCwd(cwd, path.dirname(entryPath)), env,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       const events = new EventEmitter();

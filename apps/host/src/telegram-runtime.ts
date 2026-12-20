@@ -117,7 +117,7 @@ function checkedMethods<T extends object>(target: T & { [K in keyof T]: (...args
   }])) as T;
 }
 
-type ActiveOfficialConnection = OfficialConnection & Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'inboxScope'>;
+type ActiveOfficialConnection = OfficialConnection & { syncSharedPrefs?(assertRequest?: () => void): Promise<void> | void } & Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'inboxScope'>;
 
 export function createOfficialConnectionProjection(connection: ActiveOfficialConnection | null, profileDir: string,
   assertOwner: () => void, holdGeneration: () => number) {
@@ -143,10 +143,18 @@ export function createOfficialConnectionProjection(connection: ActiveOfficialCon
     manager.revokeTeam = (team, assertRequest, ...rest) => revoke(team, () => { check(); assertRequest?.(); }, ...rest);
     const settings = { store, manager, assertCurrent: check };
     return {
+      assertHookIdentity() {
+        if (epoch !== active) throwIpcError('PRECONDITION_FAILED', 'Official IM writer retired');
+      },
+      async syncSharedPrefs(assertRequest?: () => void) {
+        const guard = () => { check(); assertRequest?.(); };
+        guard();
+        await runtime.syncSharedPrefs?.(guard);
+      },
       officialSettings() { check(); return settings; },
       projectsChanged(change: Parameters<OfficialConnection['projectsChanged']>[0]) { check(); runtime.projectsChanged(change); },
       manager(): OfficialBindingManager { check(); return manager; },
-    } satisfies OfficialConnection & { manager(): OfficialBindingManager };
+    } satisfies OfficialConnection & { manager(): OfficialBindingManager; assertHookIdentity(): void; syncSharedPrefs(assertRequest?: () => void): Promise<void> };
   }
   let cached: { lease: DomainAdmissionLease; hold: number; projection: ReturnType<typeof capture> } | undefined;
   return {
@@ -385,6 +393,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   const officialProjection = createOfficialConnectionProjection(official, ports.profileDir, assertCurrent, () => input.profileHoldGeneration());
   let closed = false;
   let officialPause: Promise<void> | null = null;
+  let closing: Promise<void> | null = null;
   let closingGeneration: number | null = null;
   let feishu: ReturnType<typeof createHostFeishu> | null = null;
   let discord: ReturnType<typeof createHostDiscord> | null = null;
@@ -652,21 +661,27 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       },
       stopIngress,
       async pause() {
+        if (closing) return closing;
         stopIngress();
-        await Promise.all([telegram.pause(), feishu?.pause(), discord?.pause(), officialPause]);
-        closingGeneration = null;
+        const pendingOfficialPause = officialPause;
+        const generation = closingGeneration;
+        await Promise.all([telegram.pause(), feishu?.pause(), discord?.pause(), pendingOfficialPause]);
+        if (closingGeneration === generation) closingGeneration = null;
       },
-      async close() {
+      close() {
         closed = true;
         stopIngress();
         bindingChanges.close();
-        await officialPause;
-        try { official?.close(); }
-        finally { await Promise.all([telegram.close(), feishu?.close(), discord?.close()]); }
+        return (closing ??= (async () => {
+          const pendingOfficialPause = officialPause;
+          await pendingOfficialPause;
+          try { await official?.close(); }
+          finally { await Promise.all([telegram.close(), feishu?.close(), discord?.close()]); }
+        })());
       },
     };
   } catch (error) {
-    try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
+    try { await official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind(); unbindCardInput();
     throw error;
   }

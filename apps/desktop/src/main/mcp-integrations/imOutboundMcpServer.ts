@@ -1,5 +1,6 @@
+import { MEDIA_MIME, mediaDisplayName } from '@cindy/im/media';
 import { DISCORD_CREATE_MESSAGE_MAX_BYTES, MAX_DINGTALK_FILE_BYTES, WECOM_MAX_MEDIA_BYTES } from '@cindy/im/outboundLimits';
-import { ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
+import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -140,7 +141,8 @@ export function officialAttachmentLimit(
 export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false, attachmentMaxBytes?: number): ImOutboundChannelFormatting {
   const formatting = IM_CHANNEL_FORMATTING[channel];
   if (channel === 'telegram' || channel === 'feishu' || channel === 'discord') {
-    return { ...formatting, max_file_mb: Math.ceil(officialAttachmentLimit(channel, supportsUpload, attachmentMaxBytes) / 1024 ** 2) };
+    const limit = officialAttachmentLimit(channel, supportsUpload, attachmentMaxBytes);
+    return { ...formatting, max_file_mb: limit === TELEGRAM_LOCAL_LIMIT ? limit / 1_000_000 : Math.ceil(limit / 1024 ** 2) };
   }
   if (channel === 'wechat' || (!supportsUpload && channel === 'wecom')) {
     return { ...formatting, max_file_mb: 20 };
@@ -637,11 +639,7 @@ export interface ImOutboundMcpDeps {
 }
 
 const EXT_TO_MIME: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
+  ...MEDIA_MIME,
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
@@ -652,12 +650,6 @@ const EXT_TO_MIME: Record<string, string> = {
   '.htm': 'text/html',
   '.xml': 'application/xml',
   '.zip': 'application/zip',
-  '.mp4': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.wav': 'audio/wav',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel',
@@ -673,7 +665,7 @@ export function inferMimeType(fileName: string): string {
 
 function sanitizeDisplayName(raw: string): string {
   const base = path.posix.basename(raw.replace(/\\/g, '/')).replace(/[\r\n\0]/g, '').trim();
-  return base.length > 0 ? base.slice(0, 200) : 'attachment';
+  return base || 'attachment';
 }
 
 function jsonResult(data: unknown, isError = false) {
@@ -770,7 +762,7 @@ const IM_SEND_FILE_SCHEMA = z.object({
   caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
   thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
   reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-  as_document: z.boolean().optional().describe('Send images (Telegram, Feishu) or MP4 videos (Telegram) as document attachments.'),
+  as_document: z.boolean().optional().describe('Send media as document attachments on Telegram or Feishu.'),
   silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
   idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
 });
@@ -967,7 +959,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         assertCurrent();
 
         const maxBytes = deps.adapter.maxFileBytes?.(target) ?? maxFileBytesFor(target);
-        const displayLimit = maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : maxBytes === null ? null : (maxBytes / (1024 * 1024)) + ' MiB';
+        const displayLimit = maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : maxBytes === null ? null : (maxBytes / (1024 * 1024)) + ' MiB';
         const maxBytesBig = BigInt(maxBytes ?? Number.MAX_SAFE_INTEGER);
         const sizeError = target.channel === 'discord'
           ? 'Send a non-empty file below the destination limit. The whole Discord request must fit within 25 MiB.'
@@ -985,8 +977,9 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         const handle = await fs
           .open(realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
           .catch(rejectFileError);
-        const fileName = sanitizeDisplayName(display_name ?? path.basename(realFile));
-        const mimeType = inferMimeType(fileName);
+        const sourceName = path.basename(realFile);
+        const fileName = mediaDisplayName(sourceName, sanitizeDisplayName(display_name ?? sourceName));
+        const mimeType = inferMimeType(sourceName);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
 
         const send = (bytes: Buffer, fileStream?: OutboundFileStream) => deps.adapter.sendFile(
@@ -1024,7 +1017,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
               sizeError,
             );
           }
-          const canStream = (target.channel === 'slack' && target.transport === 'official') ||
+          const canStream = ((target.channel === 'slack' || target.channel === 'telegram') && target.transport === 'official') ||
             (target.channel === 'wechat' && target.transport === 'personal');
           if (canStream && opened.size > BigInt(INLINE_FILE_BYTES)) {
             const stream = await outboundFileStream(handle, Number(opened.size), assertCurrent);

@@ -194,8 +194,12 @@ export function runDbSlimmingScanInWorker(
         finish(failure);
       } else if (message.type === 'scan-result' && sent) {
         const row = message.row;
+        const validCount = (count: unknown): boolean => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
+        const validOptionalCount = (count: unknown): boolean => count === undefined || validCount(count);
         if (!row || ![row.activeTaskCount, row.deletedTaskCount, row.archivedTaskCount,
-          row.messageCount, row.estimatedMessageBytes].every(count => Number.isSafeInteger(count) && count >= 0)) {
+          row.messageCount, row.estimatedMessageBytes].every(validCount)
+          || !validOptionalCount(row.auxReclaimableCount)
+          || !validOptionalCount(row.auxReclaimableBytes)) {
           finish(new Error('invalid database scan result'));
           return;
         }

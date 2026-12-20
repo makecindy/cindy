@@ -8,6 +8,7 @@ import {
   HOOK_PROVIDERS,
   HOOK_PROTOCOL_VERSION,
   MAX_ATTACHMENT_UPLOADS,
+  TELEGRAM_LOCAL_LIMIT,
   MAX_INTERACTION_BUTTONS,
   PROVIDER_BEHAVIOR_PROVIDERS,
   QUERY_KINDS,
@@ -215,6 +216,15 @@ function validateAttachments(v: unknown, label: string): string | null {
     if (!isNonEmptyString(a.mimeType)) {
       return `${label}.attachments[${i}].mimeType must be a non-empty string`;
     }
+    if (a.telegramDownload !== undefined) {
+      const ref = a.telegramDownload;
+      if (label !== 'task.dispatch' || a.dataBase64 !== '' || a.telegramUploadId !== undefined ||
+          a.attachmentUploadId !== undefined || !isPlainObject(ref) || typeof ref.id !== 'string' ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(ref.id) ||
+          typeof ref.size !== 'number' || !Number.isSafeInteger(ref.size) || ref.size < 1 ||
+          ref.size > TELEGRAM_LOCAL_LIMIT) return 'invalid Telegram attachment download';
+      continue;
+    }
     if (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined) {
       const id = a.telegramUploadId ?? a.attachmentUploadId;
       if ((a.telegramUploadId !== undefined && a.attachmentUploadId !== undefined)
@@ -310,6 +320,8 @@ function validateDispatch(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.prompt)) return 'task.dispatch.prompt must be a non-empty string';
   const optErr = validateDispatchOptions(p.options);
   if (optErr) return optErr;
+  if (Array.isArray(p.attachments) && p.attachments.some(a => isPlainObject(a) && a.telegramDownload !== undefined) &&
+      (!isPlainObject(p.source) || p.source.im !== 'telegram')) return 'invalid Telegram attachment provider';
   const attErr = validateAttachments(p.attachments, 'task.dispatch');
   if (attErr) return attErr;
   return validateSource(p.source);

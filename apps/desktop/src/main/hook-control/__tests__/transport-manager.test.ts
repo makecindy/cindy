@@ -37,6 +37,8 @@ import {
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
+  TELEGRAM_UPLOAD_FEATURE,
+  TELEGRAM_LOCAL_UPLOAD,
   makeXMediaResult,
   makeBindState,
   makeBindUpdate,
@@ -231,6 +233,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',
@@ -1816,6 +1819,50 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
 };
 
 describe('Telegram provider capability, binding and prefs', () => {
+  it('releases the pending Telegram chunk on cancellation and isolates late replies from retries', async () => {
+    const dispatcher = stubDispatcher();
+    const transports: HookTransportOpts[] = [];
+    const sendBinary = vi.fn((_frame: Buffer) => true);
+    const manager = makeManager(memoryStore({ url: 'wss://hook.test', enabled: false, telegramEnabled: true }), {
+      dispatcher,
+      createTransport: opts => {
+        transports.push(opts);
+        return { send: () => true, sendBinary, dispose: vi.fn() };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const transport = transports[0]!;
+    transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
+    transport.onStatus('connected', null);
+    const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
+    const cancel = new AbortController();
+    const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
+    const reply = (index: number) => {
+      const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
+      transport.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true);
+    };
+    vi.useFakeTimers();
+    try {
+      const first = send(cancel.signal).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      cancel.abort();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+      const retry = send(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      reply(0);
+      expect(vi.getTimerCount()).toBe(1);
+      reply(1);
+      await expect(retry).resolves.toEqual(expect.any(String));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendBinary).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('冷启动与账号重激活都从缓存恢复 Telegram actions', async () => {
     const store = memoryStore({
       url: 'wss://unused.example',
