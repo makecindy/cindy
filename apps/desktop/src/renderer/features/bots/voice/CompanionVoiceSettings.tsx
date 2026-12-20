@@ -87,6 +87,10 @@ export function CompanionVoiceSettings(props: Props) {
   const realtimeLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const callOpen = useVoiceCallSummary().open;
   const previewBlocked = blocked || callOpen;
+  const wakeWordSettings =
+    target.kind === 'local' ? (
+      <CompanionWakeWordSettings botId={props.botId} disabled={blocked} />
+    ) : null;
   const supportsGlobalOverrides = Boolean(
     target.kind === 'local' &&
       window.electronAPI?.voiceConversation?.globalPreference &&
@@ -105,7 +109,7 @@ export function CompanionVoiceSettings(props: Props) {
           beforeLeaveRef={props.beforeLeaveRef}
           onOpenGlobalVoiceSettings={props.onOpenGlobalVoiceSettings}
         />
-        <CompanionWakeWordSettings botId={props.botId} disabled={blocked} />
+        {wakeWordSettings}
       </div>
     );
   }
@@ -121,7 +125,7 @@ export function CompanionVoiceSettings(props: Props) {
           {speechControls}
         </RealtimeVoiceSettings>
       ) : speechControls(false, false)}
-      <CompanionWakeWordSettings botId={props.botId} disabled={blocked} />
+      {wakeWordSettings}
       <footer className="border-t border-[var(--border-default)] pt-3 text-12 text-[var(--text-tertiary)]">
         {t('bots.voiceMode.preferenceHint')}
       </footer>

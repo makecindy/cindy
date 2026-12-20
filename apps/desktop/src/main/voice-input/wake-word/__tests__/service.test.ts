@@ -7,6 +7,14 @@ const m = vi.hoisted(() => ({
   engineStops: [] as string[],
   sent: [] as Array<{ channel: string; payload: unknown }>,
   unresolved: [] as string[],
+  ensure: null as
+    | null
+    | ((
+        botId: string,
+      ) => Promise<{ ok: true; sessionId: string } | { ok: false; errorCode: string }>),
+  sendResults: [] as boolean[],
+  detected: null as ((label: string) => void) | null,
+  focus: vi.fn(),
 }));
 
 vi.mock('../../../logger.js', () => ({
@@ -30,21 +38,26 @@ vi.mock('../../../localDb/schema.js', () => ({
   },
 }));
 vi.mock('../../../deepLink.js', () => ({
-  focusMainWindow: vi.fn(),
+  focusMainWindow: (...args: unknown[]) => m.focus(...args),
   getDeepLinkMainWindow: () => null,
   sendMainWindowMessage: (channel: string, payload: unknown) => {
-    m.sent.push({ channel, payload });
-    return true;
+    const delivered = m.sendResults.length > 0 ? m.sendResults.shift()! : true;
+    if (delivered) m.sent.push({ channel, payload });
+    return delivered;
   },
 }));
 vi.mock('../../../maker-ipc/botCanonicalSessionEnsure.js', () => ({
-  ensureBotCanonicalSession: vi.fn(async () => ({ ok: true, sessionId: 'session-1' })),
+  ensureBotCanonicalSession: (botId: string) =>
+    m.ensure ? m.ensure(botId) : Promise.resolve({ ok: true, sessionId: 'session-1' }),
 }));
 vi.mock('../../../voice-conversation/lease.js', () => ({
   hasVoiceConversationLease: () => false,
 }));
 vi.mock('../engine.js', () => ({
   WakeWordEngine: class {
+    constructor(onDetected: (keyword: string) => void) {
+      m.detected = onDetected;
+    }
     start(_spec: unknown, keywordsPath: string, threshold: number) {
       m.engineStarts.push({ keywordsPath, threshold });
       return Promise.resolve();
@@ -116,6 +129,10 @@ describe('WakeWordService', () => {
     m.engineStops.length = 0;
     m.sent.length = 0;
     m.unresolved.length = 0;
+    m.ensure = null;
+    m.sendResults.length = 0;
+    m.detected = null;
+    m.focus.mockClear();
     setHostClientMode(false);
   });
 
@@ -235,5 +252,76 @@ describe('WakeWordService', () => {
       error: 'unsupported',
     });
     expect(m.engineStarts).toHaveLength(0);
+  });
+
+  it('drops a canonical-session detection after capture is paused and resumed', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () =>
+      botRows.map((row) => ({ ...row, canonicalSessionId: null })),
+    );
+    let resolveEnsure: ((value: { ok: true; sessionId: string }) => void) | undefined;
+    const ensure = vi.fn(
+      () =>
+        new Promise<{ ok: true; sessionId: string }>((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+    m.ensure = ensure;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+
+    m.detected?.('wake_bot-1');
+    expect(ensure).toHaveBeenCalledOnce();
+    service.setPaused('screen-lock', true);
+    service.setPaused('screen-lock', false);
+    resolveEnsure?.({ ok: true, sessionId: 'session-new' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(m.focus).not.toHaveBeenCalled();
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+  });
+
+  it('drops a canonical-session detection when listening is disabled before it resolves', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () =>
+      botRows.map((row) => ({ ...row, canonicalSessionId: null })),
+    );
+    let resolveEnsure: ((value: { ok: true; sessionId: string }) => void) | undefined;
+    m.ensure = () =>
+      new Promise<{ ok: true; sessionId: string }>((resolve) => {
+        resolveEnsure = resolve;
+      });
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+
+    m.detected?.('wake_bot-1');
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: false });
+    await vi.advanceTimersByTimeAsync(250);
+    resolveEnsure?.({ ok: true, sessionId: 'session-new' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(m.focus).not.toHaveBeenCalled();
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+  });
+
+  it('cancels the delayed detection retry when capture pauses before the main window is ready', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+    m.sendResults.push(false);
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.focus).toHaveBeenCalledOnce();
+    expect(m.sendResults).toHaveLength(0);
+
+    service.setPaused('screen-lock', true);
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
   });
 });

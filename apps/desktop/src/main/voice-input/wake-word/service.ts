@@ -90,6 +90,7 @@ export class WakeWordService {
   private lexicon: WakeWordLexicon | null = null;
   private lexiconDir = '';
   private generation = 0;
+  private captureEpoch = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private listeningListener: ((listening: boolean) => void) | null = null;
   private resumeAccountAfterRefresh = false;
@@ -125,7 +126,7 @@ export class WakeWordService {
   }
 
   feed(value: unknown): void {
-    if (!this.status.enabled || !this.status.listening || this.paused.size > 0) return;
+    if (!this.isCaptureActive()) return;
     const pcm = toArrayBuffer(value);
     if (!pcm || pcm.byteLength === 0 || pcm.byteLength > MAX_AUDIO_BYTES) return;
     this.engine.feed(pcm);
@@ -154,6 +155,7 @@ export class WakeWordService {
 
   shutdown(): void {
     this.generation += 1;
+    this.invalidateDetections();
     this.engine.stop('quit');
   }
 
@@ -170,6 +172,7 @@ export class WakeWordService {
 
   private async refresh(): Promise<void> {
     const generation = ++this.generation;
+    this.invalidateDetections();
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
@@ -317,7 +320,8 @@ export class WakeWordService {
 
   private async handleDetection(label: string): Promise<void> {
     const target = this.targets.get(label);
-    if (!target || this.status.error || this.paused.size > 0 || hasVoiceConversationLease()) return;
+    if (!target || !this.isCaptureActive() || hasVoiceConversationLease()) return;
+    const epoch = this.captureEpoch;
     const now = Date.now();
     const previous = this.lastDetectionAt.get(target.bot.id) ?? 0;
     if (now - previous < DETECTION_COOLDOWN_MS) return;
@@ -334,6 +338,7 @@ export class WakeWordService {
       }
       sessionId = ensured.sessionId;
     }
+    if (!this.isDetectionCurrent(label, target, epoch)) return;
     const detection: WakeWordDetection = {
       bot: target.bot,
       sessionId,
@@ -343,6 +348,7 @@ export class WakeWordService {
     focusMainWindow();
     if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
       await delay(250);
+      if (!this.isDetectionCurrent(label, target, epoch)) return;
       if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
         log.warn('wake word detected but the main window is not ready', { botId: target.bot.id });
         return;
@@ -356,8 +362,30 @@ export class WakeWordService {
     });
   }
 
+  private canCapture(): boolean {
+    return this.status.enabled && this.status.error === null && this.paused.size === 0;
+  }
+
+  private isCaptureActive(): boolean {
+    return this.status.listening && this.canCapture();
+  }
+
+  private isDetectionCurrent(label: string, target: WakeWordTarget, epoch: number): boolean {
+    return (
+      epoch === this.captureEpoch &&
+      this.isCaptureActive() &&
+      this.targets.get(label) === target &&
+      !hasVoiceConversationLease()
+    );
+  }
+
+  private invalidateDetections(): void {
+    this.captureEpoch += 1;
+  }
+
   private syncCapture(): void {
-    const listening = this.status.enabled && this.status.error === null && this.paused.size === 0;
+    const listening = this.canCapture();
+    if (!listening) this.invalidateDetections();
     if (this.status.listening === listening && !listening) {
       this.sendCapture(false);
       return;
@@ -382,6 +410,7 @@ export class WakeWordService {
     detail?: string,
     patch?: Partial<WakeWordStatus>,
   ): void {
+    this.invalidateDetections();
     this.engine.stop(error ?? 'error');
     this.updateStatus({
       ...patch,

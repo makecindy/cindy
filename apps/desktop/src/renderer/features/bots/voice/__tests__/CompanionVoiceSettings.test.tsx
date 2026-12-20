@@ -94,6 +94,8 @@ vi.mock('../PcmSpeechPlayer', () => ({
 
 import { CompanionVoiceSettings } from '../CompanionVoiceSettings';
 import { resolveVoiceConfiguration } from '../voiceConfiguration';
+import { BotSettingsTargetContext } from '../../botSettingsTarget';
+import { localBotSettingsTarget } from '../../localBotSettingsTarget';
 const sessionState = vi.hoisted(() => ({ value: {} }));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { subscribeLight: () => () => {}, getLightSnapshot: () => sessionState.value },
@@ -143,10 +145,23 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-const renderSettings = (botId = 'bot') =>
+const renderSettings = (botId = 'bot', target = localBotSettingsTarget) =>
   render(
-    <CompanionVoiceSettings botId={botId} sessionId="canonical" onOpenProviders={openProviders} />,
+    <BotSettingsTargetContext.Provider value={target}>
+      <CompanionVoiceSettings botId={botId} sessionId="canonical" onOpenProviders={openProviders} />
+    </BotSettingsTargetContext.Provider>,
   );
+
+it('renders the wake word editor only for local buddies', async () => {
+  const view = renderSettings('bot', { ...localBotSettingsTarget, kind: 'remote' });
+  expect(screen.queryByText('bots.wakeWord.label')).toBeNull();
+  await act(async () => {});
+  expect(screen.queryByText('bots.wakeWord.label')).toBeNull();
+  view.unmount();
+  renderSettings();
+  expect(screen.getByText('bots.wakeWord.label')).toBeTruthy();
+  await act(async () => {});
+});
 
 it('saves realtime choices on selection, retries failed choices and rejects stale edits', async () => {
   const api = window.electronAPI.voiceConversation;
