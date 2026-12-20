@@ -14685,14 +14685,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     reconcileBinding: (sessionId, baseline, profile) => {
       const binding = peekModelGroupSessionBinding(sessionId);
       if (!binding || binding.alignment || !baseline.providerId) return;
-      const kind = profile.agentKind === 'claude-code' ? 'cc' : profile.agentKind;
-      if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return;
-      const key = modelGroupCandidateKey({
-        agentKind: kind,
+      const target = {
+        agentKind: baseline.agentKind,
         providerId: baseline.providerId,
         model: baseline.model,
         agentDeviceId: baseline.agentDeviceId !== undefined
-          ? baseline.agentDeviceId : (profile.agentDeviceId ?? undefined),
+          ? baseline.agentDeviceId : (profile.agentDeviceId ?? null),
+        ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
+      };
+      if (targetMatchesPickedKey(binding.pickedKey, target)) return;
+      const key = modelGroupCandidateKey({
+        agentKind: makerToDbEngineKind(baseline.agentKind),
+        providerId: baseline.providerId,
+        model: baseline.model,
+        agentDeviceId: target.agentDeviceId ?? undefined,
+        accountId: baseline.accountId ?? undefined,
       });
       if (binding.pickedKey === key) return;
       bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {

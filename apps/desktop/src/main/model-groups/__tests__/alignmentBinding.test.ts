@@ -1318,7 +1318,7 @@ describe('persisted alignment', () => {
     expect(clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId)).toBe(1);
     const rawBaseline = JSON.stringify({
       scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
-      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+      agentDeviceId: null, effort: null, fastMode: false,
     });
     const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
     const result = await runModelGroupBeforeSend({

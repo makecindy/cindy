@@ -359,7 +359,6 @@ export async function runModelGroupBeforeSend(
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
             && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
         const baselineAccountKey = savedScheduledBaseline?.accountId && baselineKey
-          && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
           ? modelGroupCandidateKey({
               agentKind: asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
               providerId: savedScheduledBaseline.providerId ?? '',
