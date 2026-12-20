@@ -5,7 +5,7 @@ import { createRemoteAttachmentCore } from './remoteAttachmentCore.js';
 
 export { type RemoteAttachment, isRemoteAttachmentRef, parseRemoteAttachmentRef } from './remoteAttachmentCore.js';
 const materializeRemoteAttachmentCore = createRemoteAttachmentCore({
-  copyPeerAttachment: (ref, destination) => copyPeerAttachment(ref, destination),
+  copyPeerAttachment: (ref, destination, peerDeviceId) => copyPeerAttachment(ref, destination, peerDeviceId),
   downloadToFile: (...args) => downloadToFile(...args),
 });
 

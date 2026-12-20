@@ -884,6 +884,7 @@ async function materializeDirectSendOssAttachments(
   sessionId: string,
   message: unknown,
   sendOpts: unknown,
+  peerDeviceId?: string,
 ): Promise<{
   message: unknown;
   sendOpts: unknown;
@@ -942,6 +943,7 @@ async function materializeDirectSendOssAttachments(
       ...(typeof persistedContent === 'string' ? { persistedContent } : {}),
     },
     acceptedAttachmentReplay(sendOpts),
+    { peerDeviceId },
   );
   const projected = materialized.item as { files?: unknown; persistedContent?: unknown };
   const materializedFiles = Array.isArray(projected.files) ? projected.files : projectedFiles;

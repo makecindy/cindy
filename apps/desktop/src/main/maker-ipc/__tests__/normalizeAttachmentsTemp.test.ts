@@ -111,6 +111,10 @@ describe('inline attachment temporary files', () => {
     await normalizer.materializeQueuedOssAttachmentsDeferred('queued-peer', {
       files: [{ path: peerRef, mimeType: 'text/plain', category: 'file' }],
     }, { peerDeviceId: 'phone-1' });
+    await normalizer.materializeDirectSendOssAttachments('direct-peer', {
+      type: 'user',
+      content: [{ type: 'file', path: peerRef, mimeType: 'text/plain' }],
+    }, {}, 'phone-1');
 
     expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(1,
       expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
@@ -119,6 +123,12 @@ describe('inline attachment temporary files', () => {
       'phone-1',
     );
     expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
+      expect.any(String),
+      expect.anything(),
+      'phone-1',
+    );
+    expect(materializeRemoteAttachment).toHaveBeenNthCalledWith(3,
       expect.objectContaining({ ticket: '11111111-1111-4111-8111-111111111111' }),
       expect.any(String),
       expect.anything(),

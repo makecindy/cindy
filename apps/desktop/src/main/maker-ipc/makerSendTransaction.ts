@@ -446,6 +446,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     message: unknown,
     sendOpts: unknown,
+    peerDeviceId?: string,
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
@@ -1851,11 +1852,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
+      const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
           outgoingMessage,
           outgoingSendOpts,
+          peerDeviceId,
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
@@ -1899,7 +1902,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
-        const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
         normalized = replay
           ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
           : peerDeviceId
