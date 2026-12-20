@@ -1,15 +1,20 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 
 import { feishuEvents } from '../events.js';
 import { setHost } from '../moduleScope.js';
 import * as ownerGuard from '../ownerGuard.js';
+import { loadFeishuSdk } from '../sdk.js';
 import * as storage from '../storage.js';
 import * as wsClient from '../wsClient.js';
 import type { IMHost } from '../../types.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 const TEST_CREDENTIALS = {
   appId: 'cli_a1b2c3d4e5f60708',
