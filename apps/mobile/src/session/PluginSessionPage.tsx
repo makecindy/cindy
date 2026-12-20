@@ -36,9 +36,10 @@ import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
 
-export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdvance }: {
+export function PluginSessionPage({ session, deviceId, paneMargins, prepareSessionRemovalAdvance }: {
   session: RemoteSession;
   deviceId: string;
+  paneMargins?: { marginLeft: number; marginRight: number };
   prepareSessionRemovalAdvance?: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
@@ -154,7 +155,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const nativeHeader = usesNativeStackHeader();
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
-  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+  return <View style={[styles.page, { backgroundColor: colors.surface }, paneMargins]}>
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
         accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>

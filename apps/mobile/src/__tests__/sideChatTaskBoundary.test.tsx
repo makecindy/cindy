@@ -15,6 +15,7 @@ import { NewSessionLayout } from '../session/NewSessionLayout';
 import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
+import type { RemoteSession } from '../session/types';
 import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
@@ -31,6 +32,10 @@ const state = vi.hoisted(() => ({
   blockGate: false,
   focused: true,
   persistent: true,
+  platform: 'ios',
+  windowWidth: 1000,
+  paneTrailingInset: 0,
+  pluginPage: null as RemoteSession | null,
   back: vi.fn(),
   canGoBack: true,
   replace: vi.fn(),
@@ -62,19 +67,25 @@ vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   return {
     Keyboard: { dismiss: state.dismissKeyboard },
-    View: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
+    View: ({ children, style }: { children: React.ReactNode; style?: unknown }) => {
+      const flattened = Object.assign({}, ...[style].flat().filter(Boolean));
+      return createElement('div', { style: { marginLeft: flattened.marginLeft, marginRight: flattened.marginRight } }, children);
+    },
     StyleSheet: { create: (styles: unknown) => styles },
-    Platform: { OS: 'ios' }, Alert: { alert: vi.fn() },
+    Platform: { get OS() { return state.platform; } }, Alert: { alert: vi.fn() },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
   };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
   isAuthenticated: true, user: { id: 'share-owner' }, getAccessToken: async () => 'token',
 }) }));
 vi.mock('expo-router', () => ({
+  Stack: { Toolbar: Object.assign(() => null, { Button: () => null }) },
+  useFocusEffect: () => {},
   useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.route,
   usePathname: () => `/sessions/${state.route.sessionId}`,
-  useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
+  useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused, addListener: () => () => {} }),
   useRouter: () => ({
     back: state.back, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
   }),
@@ -83,6 +94,8 @@ vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focus
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
+    subscribe: () => () => {},
+    getSessionLiveActivity: () => undefined,
     getSessions: () => state.sessions,
     getSessionDeviceId: (sessionId: string) =>
       state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
@@ -98,11 +111,36 @@ vi.mock('../session/remoteSessionStore', () => ({
   useRemoteSessionLinkTarget: (id: string) => state.sessions.find(item => item.id === id) ?? null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
-vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
+  status: 'online', connectionEpoch: 1, getPresenceAvailability: () => true,
+  subscribe: async () => {}, unsubscribe: async () => {},
+}) }));
+vi.mock('@/device-link/useSharedTaskAccess', () => ({ useSharedTaskAccess: () => {} }));
+vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => ({}) }));
+vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
+  usesNativeStackHeader: () => state.platform === 'ios',
+  SimpleStackHeader: ({ onBack, title }: { onBack(): void; title: string }) => <header>
+    <button type="button" onClick={onBack}>Back</button>{title}</header>,
+}));
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null }));
+vi.mock('../session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: () => null }));
+vi.mock('../session/McpAppCard', () => ({
+  McpAppCard: ({ sessionId }: { sessionId: string }) => <section aria-label={sessionId} />,
+}));
+vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
+vi.mock('../session/SessionOptionsExpoSheet', () => ({ SessionOptionsPresenter: () => null }));
+vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
+vi.mock('../session/useSessionListActions', () => ({ useSessionListActions: () => ({
+  actionSheetSession: null, renameSessionTarget: null,
+}) }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
-  CindyMakeSessionGate: ({ sessionId, deviceId, children }: { sessionId: string; deviceId?: string; children: React.ReactNode }) => {
+  CindyMakeSessionGate: ({ sessionId, deviceId, children, renderPage }: {
+    sessionId: string; deviceId?: string; children: React.ReactNode;
+    renderPage?: (page: RemoteSession, sourceDevice: string) => React.ReactNode;
+  }) => {
     state.gateCalls.push({ sessionId, deviceId });
-    return state.blockGate ? null : children;
+    if (state.blockGate) return null;
+    return state.pluginPage && renderPage && deviceId ? renderPage(state.pluginPage, deviceId) : children;
   },
   CompanionHomeEntryResolver: (props: {
     deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
@@ -117,14 +155,18 @@ vi.mock('../session/RecentMessageHistories', () => ({
 vi.mock('../session/NativeResidentHistory', () => ({ NativeTaskDrawerHost: null, NativeHistoryHost: null, NativeHistorySlot: null }));
 vi.mock('react-native-reanimated', () => ({ cancelAnimation: vi.fn() }));
 vi.mock('../session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference: () => ({ width: null }), useSessionPaneLayout: () => ({
-  persistent: state.persistent, sidebarWidth: state.persistent ? 320 : 0, detail: { x: state.persistent ? 320 : 0, y: 0, width: state.persistent ? 680 : 1000, height: 800 },
+  persistent: state.persistent, sidebarWidth: state.persistent ? 320 : 0, detail: {
+    x: state.persistent ? 320 : 0, y: 0,
+    width: state.windowWidth - (state.persistent ? 320 + state.paneTrailingInset : 0), height: 800,
+  },
 }) }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
-  useAdaptiveWindowDimensions: () => ({ width: 1000, height: 800, fontScale: 1 }),
-  useAdaptiveWindow: () => ({ barEdge: 'left', width: 1000, height: 800, insets: { top: 0, left: 0, right: 0, bottom: 0 }, regions: [], regularWidth: true, reservedRegionsSupported: false }),
+  useAdaptiveWindowDimensions: () => ({ width: state.windowWidth, height: 800, fontScale: 1 }),
+  useAdaptiveWindow: () => ({ barEdge: 'left', width: state.windowWidth, height: 800, insets: { top: 0, left: 0, right: 0, bottom: 0 }, regions: [], regularWidth: true, reservedRegionsSupported: false }),
   PaneViewportProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white' } }) }));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white' } }),
+  iconSize: { action: 18 }, iconStroke: { regular: 2 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' } }));
 vi.mock('../session/SessionListDrawer', () => ({ SessionListDrawer: (props: ComponentProps<typeof SessionListDrawer>) => {
@@ -147,6 +189,10 @@ describe('side chat task lifecycle', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     state.focused = true;
     state.persistent = true;
+    state.platform = 'ios';
+    state.windowWidth = 1000;
+    state.paneTrailingInset = 0;
+    state.pluginPage = null;
     state.back.mockClear();
     state.canGoBack = true;
     state.replace.mockClear();
@@ -194,6 +240,48 @@ describe('side chat task lifecycle', () => {
     expect(state.back).toHaveBeenCalledTimes(1);
     act(() => state.outboxListeners.forEach(listener => listener()));
     expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  function mountPluginPage() {
+    state.route = { deviceId: 'host', sessionId: 'workspace-page' };
+    state.source = 'plugin-page';
+    state.pluginPage = { id: 'workspace-page', title: 'Workspace page', source: 'plugin-page' } as RemoteSession;
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="Ordinary conversation" />}</SessionTaskLayout>));
+    return host.querySelector<HTMLElement>('section[aria-label="workspace-page"]')!;
+  }
+
+  it('keeps an Android landscape plugin task out of the task sidebar without reopening it across reflow', () => {
+    state.platform = 'android';
+    state.windowWidth = 1000;
+    state.paneTrailingInset = 20;
+    const frame = mountPluginPage();
+    const margins = () => [frame.parentElement!.style.marginLeft, frame.parentElement!.style.marginRight];
+    expect(host.querySelector('textarea[aria-label="Sidebar search"]')).not.toBeNull();
+    expect(margins()).toEqual(['320px', '20px']);
+    expect(host.querySelector('textarea[aria-label="Ordinary conversation"]')).toBeNull();
+    state.windowWidth = 500;
+    state.persistent = false;
+    expect(mountPluginPage()).toBe(frame);
+    expect(host.querySelector('textarea[aria-label="Sidebar search"]')).toBeNull();
+    expect(margins()).toEqual(['', '']);
+    state.windowWidth = 1000;
+    state.persistent = true;
+    expect(mountPluginPage()).toBe(frame);
+    expect(margins()).toEqual(['320px', '20px']);
+    expect(state.back).not.toHaveBeenCalled();
+    act(() => frame.parentElement!.querySelector('button')!.click());
+    expect(state.back).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { platform: 'android', width: 390, persistent: false },
+    { platform: 'ios', width: 1000, persistent: true },
+  ])('does not add plugin margins on $platform at $width dp', ({ platform, width, persistent }) => {
+    state.platform = platform;
+    state.windowWidth = width;
+    state.persistent = persistent;
+    const frame = mountPluginPage();
+    expect([frame.parentElement!.style.marginLeft, frame.parentElement!.style.marginRight]).toEqual(['', '']);
   });
 
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
