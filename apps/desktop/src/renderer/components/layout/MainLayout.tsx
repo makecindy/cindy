@@ -110,6 +110,7 @@ import {
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
+import { clearBrowserTabNavigation } from '@/features/right-sidebar/lib/browserTabNavigation';
 import {
   findGlobalTab,
   rememberPluginWindowPlacement,
@@ -1493,7 +1494,10 @@ function MainLayoutContent() {
         ...target,
       })
       .then(() => {
-        if (tab.kind === 'web-browser') browserWebviewPool.release(tabId);
+        if (tab.kind === 'web-browser') {
+          clearBrowserTabNavigation(tabId);
+          browserWebviewPool.release(tabId);
+        }
         if (tab.kind === 'terminal') markPtyDetached(tabId);
       })
       .catch((err) => {

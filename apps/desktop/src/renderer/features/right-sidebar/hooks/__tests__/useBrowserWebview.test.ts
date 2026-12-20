@@ -432,6 +432,32 @@ describe('useBrowserWebview', () => {
     expect(result!.isLoading).toBe(false);
   });
 
+  it('keeps an uncommitted target when a preview requests a reload and reloads after commit', async () => {
+    const target = 'https://example.com/slow-preview';
+    let finishLoad!: () => void;
+    mockWebview.loadURL.mockReturnValueOnce(new Promise<void>((resolve) => { finishLoad = resolve; }));
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+    act(() => result!.navigate(target));
+
+    act(() => {
+      expect(result!.reuseNavigation('https://example.com/other-preview', true)).toBe(false);
+      expect(result!.reuseNavigation(target, true)).toBe(true);
+    });
+    expect(mockWebview.getURL()).toBe('https://www.taptap.cn/');
+    expect(mockWebview.loadURL).toHaveBeenCalledExactlyOnceWith(target);
+    expect(mockWebview.reload).not.toHaveBeenCalled();
+    expect(result!.url).toBe(target);
+
+    await act(async () => {
+      mockWebview.dispatch('did-navigate', { url: target });
+      finishLoad();
+    });
+    act(() => { expect(result!.reuseNavigation(target, true)).toBe(true); });
+    expect(mockWebview.reload).toHaveBeenCalledOnce();
+    expect(result!.url).toBe(target);
+  });
+
   it('rolls back optimistic loading when reload throws', () => {
     mockWebview.reload.mockImplementationOnce(() => {
       throw new Error('detached');

@@ -217,11 +217,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     const pending = consumeBrowserTabNavigation(tabId);
     if (pending) {
       lastNavigatedWrapperRef.current = wrapper;
-      const currentUrl = browserUrlRef.current;
-      if (crashRef.current || !currentUrl || !isSameNavigationUrl(currentUrl, pending.url)) {
+      if (crashRef.current || !webviewBrowser.reuseNavigation(pending.url, pending.reloadIfSame)) {
         handleNavigateRef.current(pending.url);
-      } else if (pending.reloadIfSame) {
-        reloadRef.current();
       }
       return;
     }
@@ -232,7 +229,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
       return;
     navigateRef.current(nextUrl);
-  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal]);
+  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal, webviewBrowser.reuseNavigation]);
 
   function focusBrowserAddress() {
     chromeRef.current?.focusAddressButton();

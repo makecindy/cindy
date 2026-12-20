@@ -1068,6 +1068,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
 }
 
 export function invalidateSessionCaches(): void {
+  clearAllBrowserTabNavigations();
   const sessionIds = [...cache.keys()];
   cacheGeneration += 1;
   cache.clear();
@@ -1084,10 +1085,8 @@ export function subscribe(listener: Listener): () => void {
 }
 
 export function _resetStore(): void {
-  cacheGeneration += 1;
-  cache.clear();
-  inflight.clear();
-  singletonInflight.clear();
+  listeners.clear();
+  invalidateSessionCaches();
   memoryOnlySessions.clear();
   pendingHandoffBuckets.clear();
   closeInterceptors.clear();
@@ -1097,7 +1096,5 @@ export function _resetStore(): void {
   for (const timer of refreshTimers.values()) clearTimeout(timer);
   refreshTimers.clear();
   tabsChangeSubscribed = false;
-  clearAllBrowserTabNavigations();
   resetStateWriteQueue();
-  listeners.clear();
 }

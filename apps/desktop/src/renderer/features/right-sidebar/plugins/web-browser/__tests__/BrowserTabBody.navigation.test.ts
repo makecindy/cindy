@@ -133,6 +133,11 @@ function makeBrowserState(
     resourceAlert: null,
     navigate: browserNavigate,
     reload: vi.fn(),
+    reuseNavigation: (url, reloadIfSame) => {
+      if (url !== browserState.url) return false;
+      if (reloadIfSame) browserState.reload();
+      return true;
+    },
     goBack: vi.fn(),
     goForward: vi.fn(),
     stop: vi.fn(),
