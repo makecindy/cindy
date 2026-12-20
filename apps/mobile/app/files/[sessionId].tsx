@@ -70,7 +70,7 @@ import {
   queueComposerAnnotationSubmission,
   queueComposerAttachment,
 } from '@/session/composerAttachmentInbox';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { queueFileBrowserPath, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
 import {
@@ -496,17 +496,14 @@ function RemoteFileBrowserContent() {
         return;
       }
     }
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, item.kind);
     router.navigate({
       pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+      params: queueFileBrowserPath(
+        { accountGeneration: auth.accountGeneration, sessionId, deviceId },
+        { relPath: item.relPath, type: item.kind },
+      ),
     });
-  }, [absolutePathOf, deviceId, router, sessionId]);
+  }, [absolutePathOf, auth.accountGeneration, deviceId, router, sessionId]);
 
   const exportRunRef = useRef<{ cancelled: boolean; abort: AbortController } | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -647,17 +644,14 @@ function RemoteFileBrowserContent() {
 
   const sendCurrentDirToSession = useCallback(() => {
     setTitleMenuOpen(false);
-    const merged = mergePathIntoComposerDraft(sessionId, relPath, 'dir');
     router.navigate({
       pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+      params: queueFileBrowserPath(
+        { accountGeneration: auth.accountGeneration, sessionId, deviceId },
+        { relPath, type: 'dir' },
+      ),
     });
-  }, [deviceId, relPath, router, sessionId]);
+  }, [auth.accountGeneration, deviceId, relPath, router, sessionId]);
 
   const setViewModePersist = useCallback((view: FileBrowserViewMode) => {
     setViewMode(view);

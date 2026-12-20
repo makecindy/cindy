@@ -1044,7 +1044,7 @@ import {
   chatFileChipMenuTitle,
   type ChatFileChipMenuActionKey,
 } from '@/session/chatFileChipMenuModel';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { mergePathIntoComposerDraft, shareMimeForFileName, takeFileBrowserPath } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowserGrid';
 import * as Clipboard from 'expo-clipboard';
@@ -5044,6 +5044,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageHistoryRead,
     load,
   });
+
+  useFocusEffect(useCallback(() => {
+    if (!canUseComposer || !composerDraftHydrated || !routeFocusComposerRequestKey || queueEditing || messageEditing) return;
+    const next = takeFileBrowserPath(
+      routeFocusComposerRequestKey,
+      { accountGeneration: auth.accountGeneration, sessionId, deviceId },
+      composerDocumentRef.current,
+    );
+    if (!next) return;
+    applyRichComposerChange(next);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(next);
+  }, [applyRichComposerChange, auth.accountGeneration, canUseComposer, composerDraftHydrated, deviceId,
+    messageEditing, queueEditing, routeFocusComposerRequestKey, sessionId]));
 
   useFocusEffect(
     useCallback(() => {
