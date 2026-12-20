@@ -2022,7 +2022,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   } satisfies VoiceConversationApi,
   wakeWord: {
     getStatus: () => ipcRenderer.invoke(WAKE_WORD_CHANNELS.getStatus),
-    sendAudio: (pcm: ArrayBuffer) => ipcRenderer.send(WAKE_WORD_CHANNELS.audio, pcm),
+    sendAudio: (pcm: ArrayBuffer, epoch: number) =>
+      ipcRenderer.send(WAKE_WORD_CHANNELS.audio, { pcm, epoch }),
     reportCaptureError: (message: string) => ipcRenderer.send(WAKE_WORD_CHANNELS.captureError, message),
     reportTiming: (timing) => ipcRenderer.send(WAKE_WORD_CHANNELS.timing, timing),
     onStatus: (callback) => {

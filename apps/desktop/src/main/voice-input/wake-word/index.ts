@@ -33,9 +33,9 @@ export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings })
     return service.getStatus();
   });
 
-  ipcMain.on(WAKE_WORD_CHANNELS.audio, (event, pcm: unknown) => {
+  ipcMain.on(WAKE_WORD_CHANNELS.audio, (event, payload: unknown) => {
     if (!isWakeWordMainWindowSender(event.sender)) return;
-    service.feed(pcm);
+    service.feed(payload);
   });
 
   ipcMain.on(WAKE_WORD_CHANNELS.timing, (event, timing: WakeWordTiming) => {

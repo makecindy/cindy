@@ -11,11 +11,12 @@ import { sendVoiceCallCommand, useVoiceCallSlot, useVoiceCallStatus } from '../v
 
 const wake = vi.hoisted(() => ({
   detected: null as ((detection: WakeWordDetection) => void) | null,
-  capture: null as ((command: { enabled: boolean }) => void) | null,
+  capture: null as ((command: { enabled: boolean; epoch: number }) => void) | null,
   engines: [] as Array<{
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped: boolean;
     resolveStart: (() => void) | null;
+    emitPcm: (pcm: ArrayBuffer) => void;
   }>,
   deferStart: false,
   settingsChanged: null as
@@ -23,6 +24,7 @@ const wake = vi.hoisted(() => ({
   microphoneDeviceId: null as string | null,
   reportCaptureError: vi.fn(),
   reportTiming: vi.fn(),
+  sendAudio: vi.fn(),
 }));
 
 vi.mock('../voiceCallStore', () => ({
@@ -56,11 +58,17 @@ vi.mock('@/voice-input/WebMicAudioEngine', () => ({
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped = false;
     resolveStart: (() => void) | null = null;
+    private pcmListener: ((chunk: { pcm16k: ArrayBuffer }) => void) | null = null;
     constructor(options: { deviceId?: string; onInterrupted?: () => void }) {
       this.options = options;
       wake.engines.push(this);
     }
-    onPcm16k() {}
+    onPcm16k(listener: (chunk: { pcm16k: ArrayBuffer }) => void) {
+      this.pcmListener = listener;
+    }
+    emitPcm(pcm: ArrayBuffer) {
+      this.pcmListener?.({ pcm16k: pcm });
+    }
     start() {
       if (!wake.deferStart) return Promise.resolve();
       return new Promise<void>((resolve) => {
@@ -108,6 +116,7 @@ beforeEach(() => {
   wake.deferStart = false;
   wake.reportCaptureError.mockClear();
   wake.reportTiming.mockClear();
+  wake.sendAudio.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
   vi.mocked(useVoiceCallSlot).mockReturnValue(null);
   vi.mocked(useVoiceCallStatus).mockReturnValue(null);
@@ -122,7 +131,7 @@ beforeEach(() => {
         error: null,
       }),
       onStatus: () => () => undefined,
-      onCapture: (callback: (command: { enabled: boolean }) => void) => {
+      onCapture: (callback: (command: { enabled: boolean; epoch: number }) => void) => {
         wake.capture = callback;
         return () => {
           wake.capture = null;
@@ -134,7 +143,7 @@ beforeEach(() => {
           wake.detected = null;
         };
       },
-      sendAudio: vi.fn(),
+      sendAudio: wake.sendAudio,
       reportCaptureError: wake.reportCaptureError,
       reportTiming: wake.reportTiming,
     },
@@ -227,7 +236,7 @@ describe('WakeWordRuntime', () => {
   it('reports an interruption and restarts capture on the next enable command', async () => {
     renderRuntime();
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(1);
 
@@ -238,7 +247,7 @@ describe('WakeWordRuntime', () => {
     expect(wake.reportCaptureError).toHaveBeenCalledWith('interrupted');
 
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(2);
   });
@@ -246,7 +255,7 @@ describe('WakeWordRuntime', () => {
   it('restarts capture on the newly selected microphone', async () => {
     renderRuntime();
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(1);
     expect(wake.engines[0].options.deviceId).toBeUndefined();
@@ -274,23 +283,49 @@ describe('WakeWordRuntime', () => {
     expect(wake.engines).toHaveLength(0);
 
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(1);
     expect(wake.engines[0].options.deviceId).toBe('mic-2');
+  });
+
+  it('tags audio with the latest capture epoch and stops sending while disabled', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 7 });
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    const first = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(first);
+    expect(wake.sendAudio).toHaveBeenCalledWith(first, 7);
+
+    await act(async () => {
+      wake.capture?.({ enabled: false, epoch: 8 });
+    });
+    const stale = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(stale);
+    expect(wake.sendAudio).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 9 });
+    });
+    const fresh = new ArrayBuffer(4);
+    wake.engines[1].emitPcm(fresh);
+    expect(wake.sendAudio).toHaveBeenLastCalledWith(fresh, 9);
   });
 
   it('stops an in-flight microphone start when capture is disabled', async () => {
     wake.deferStart = true;
     renderRuntime();
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(1);
     expect(wake.engines[0].stopped).toBe(false);
 
     await act(async () => {
-      wake.capture?.({ enabled: false });
+      wake.capture?.({ enabled: false, epoch: 2 });
     });
     expect(wake.engines[0].stopped).toBe(true);
 
@@ -302,7 +337,7 @@ describe('WakeWordRuntime', () => {
     expect(wake.reportCaptureError).not.toHaveBeenCalled();
 
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(2);
     await act(async () => {
@@ -310,7 +345,7 @@ describe('WakeWordRuntime', () => {
       await Promise.resolve();
     });
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(2);
   });
@@ -319,7 +354,7 @@ describe('WakeWordRuntime', () => {
     wake.deferStart = true;
     renderRuntime();
     await act(async () => {
-      wake.capture?.({ enabled: true });
+      wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(1);
 
@@ -429,7 +464,7 @@ describe('WakeWordRuntime', () => {
       rerenderRuntime(view);
     });
     await act(async () => {
-      wake.capture?.({ enabled: false });
+      wake.capture?.({ enabled: false, epoch: 2 });
     });
     await act(async () => {
       resolveConfiguration?.({

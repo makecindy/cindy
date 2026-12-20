@@ -4,6 +4,7 @@ const m = vi.hoisted(() => ({
   dbClient: null as unknown,
   isNotReady: (error: unknown) => /not ready/i.test(String(error)),
   engineStarts: [] as Array<{ keywordsPath: string; threshold: number }>,
+  fedPcm: [] as ArrayBuffer[],
   keywordSources: [] as Array<Array<{ botId: string; phrase: string }>>,
   engineStops: [] as string[],
   engineResets: 0,
@@ -82,7 +83,9 @@ vi.mock('../engine.js', () => ({
     reset() {
       m.engineResets += 1;
     }
-    feed() {}
+    feed(pcm: ArrayBuffer) {
+      m.fedPcm.push(pcm);
+    }
   },
 }));
 vi.mock('../model.js', () => ({
@@ -145,6 +148,7 @@ describe('WakeWordService', () => {
     vi.useFakeTimers();
     m.dbClient = null;
     m.engineStarts.length = 0;
+    m.fedPcm.length = 0;
     m.keywordSources.length = 0;
     m.engineStops.length = 0;
     m.engineResets = 0;
@@ -563,7 +567,44 @@ describe('WakeWordService', () => {
 
     expect(m.sent).toContainEqual({
       channel: WAKE_WORD_CHANNELS.capture,
-      payload: { enabled: true },
+      payload: { enabled: true, epoch: expect.any(Number) },
     });
+  });
+
+  it('drops rendered PCM whose capture epoch is stale', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const capture = m.sent.find(
+      (entry) => entry.channel === WAKE_WORD_CHANNELS.capture,
+    )?.payload as { enabled: boolean; epoch: number };
+    const stalePcm = new ArrayBuffer(4);
+
+    service.setPaused('dictation', true);
+    service.setPaused('dictation', false);
+    const currentCapture = m.sent
+      .filter((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)
+      .at(-1)?.payload as { enabled: boolean; epoch: number };
+
+    service.feed({ pcm: stalePcm, epoch: capture.epoch });
+    expect(m.fedPcm).toHaveLength(0);
+    service.feed({ pcm: stalePcm, epoch: currentCapture.epoch });
+    expect(m.fedPcm).toHaveLength(1);
+  });
+
+  it('clears pending account resumes when account invalidates again', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+
+    service.setPaused('account', true);
+    service.applySettings(settings, { resumeAccount: true });
+    service.setPaused('account', true);
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(service.getStatus().listening).toBe(false);
   });
 });

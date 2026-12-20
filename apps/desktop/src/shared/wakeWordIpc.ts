@@ -34,7 +34,7 @@ export type WakeWordDetection = {
   detectedAt: number;
 };
 
-export type WakeWordCaptureCommand = { enabled: boolean };
+export type WakeWordCaptureCommand = { enabled: boolean; epoch: number };
 
 export type WakeWordTiming = {
   botId: string;
@@ -48,7 +48,7 @@ export type WakeWordTiming = {
 
 export interface WakeWordApi {
   getStatus(): Promise<WakeWordStatus>;
-  sendAudio(pcm: ArrayBuffer): void;
+  sendAudio(pcm: ArrayBuffer, epoch: number): void;
   reportCaptureError(message: string): void;
   reportTiming(timing: WakeWordTiming): void;
   onStatus(callback: (status: WakeWordStatus) => void): () => void;

@@ -123,15 +123,17 @@ export class WakeWordService {
 
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
-    if (!changed || this.stopped) return;
     if (paused && reason === 'account') this.resumeAccountAfterRefresh = false;
+    if (!changed || this.stopped) return;
     if (paused) this.paused.add(reason);
     this.syncCapture();
   }
 
   feed(value: unknown): void {
     if (!this.isCaptureActive()) return;
-    const pcm = toArrayBuffer(value);
+    const { pcm: rawPcm, epoch } = parseAudioPayload(value);
+    if (epoch !== this.captureEpoch) return;
+    const pcm = toArrayBuffer(rawPcm);
     if (!pcm || pcm.byteLength === 0 || pcm.byteLength > MAX_AUDIO_BYTES) return;
     this.engine.feed(pcm);
   }
@@ -409,7 +411,7 @@ export class WakeWordService {
   }
 
   private sendCapture(enabled: boolean): void {
-    if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled })) return;
+    if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled, epoch: this.captureEpoch })) return;
     this.awaitMainWindowReady();
   }
 
@@ -494,6 +496,20 @@ function toArrayBuffer(value: unknown): ArrayBuffer | null {
     return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
   }
   return null;
+}
+
+function parseAudioPayload(value: unknown): { pcm: unknown; epoch: number | null } {
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    return { pcm: value, epoch: null };
+  }
+  if (value && typeof value === 'object' && 'pcm' in value) {
+    const record = value as { pcm?: unknown; epoch?: unknown };
+    return {
+      pcm: record.pcm,
+      epoch: typeof record.epoch === 'number' ? record.epoch : null,
+    };
+  }
+  return { pcm: null, epoch: null };
 }
 
 function delay(ms: number): Promise<void> {

@@ -49,6 +49,7 @@ export function WakeWordRuntime() {
   useEffect(() => {
     let disposed = false;
     let token = 0;
+    let captureEpoch = 0;
     let starting = false;
     let startingDevice: string | undefined;
     let pendingEngine: WebMicAudioEngine | null = null;
@@ -96,7 +97,9 @@ export function WakeWordRuntime() {
         onStateChange: () => undefined,
       });
       pendingEngine = engine;
-      engine.onPcm16k((chunk) => api.sendAudio(chunk.pcm16k));
+      engine.onPcm16k((chunk) => {
+        if (desiredRef.current) api.sendAudio(chunk.pcm16k, captureEpoch);
+      });
       try {
         await engine.start();
         if (disposed || !desiredRef.current || myToken !== token || pendingEngine !== engine) {
@@ -132,6 +135,7 @@ export function WakeWordRuntime() {
       void start(settingsDevice);
     };
     const unsubscribe = api.onCapture((command) => {
+      captureEpoch = command.epoch;
       desiredRef.current = command.enabled;
       if (!command.enabled) {
         attemptRef.current += 1;
