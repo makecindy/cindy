@@ -390,7 +390,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       }
       if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
         if (!canWrite()) throw new Error(rejectionMessage());
-        return await ports.cindyRequests.handle(id, payload, canWrite);
+        return await ports.cindyRequests.handle(id, payload, canWrite, signal);
       }
       if ((type === 'change-checks-request' || type === 'change-check-result') && ports.changeChecks) {
         if (!isLive()) throw new Error(rejectionMessage());

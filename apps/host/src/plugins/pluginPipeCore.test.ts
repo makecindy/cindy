@@ -13,6 +13,7 @@ import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
   LOCAL_DATA_OWNER_ID,
+  ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
@@ -25,6 +26,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
+import { encodeCatalogModelPin } from '../../../desktop/src/shared/catalogModelPin.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -35,6 +37,8 @@ import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-wi
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
+import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -156,6 +160,7 @@ async function createRuntimeFixture(
     changeChecks?: boolean | 'on-demand';
     windowOpens?: boolean;
     media?: boolean;
+    oneshot?: HostPluginOneshotAgent['requestUtilityText'];
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -214,7 +219,9 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media ? { cindy: { media: ['deposit'] } } : {}),
+    ...(opts.media || opts.oneshot
+      ? { cindy: { ...(opts.media ? { media: ['deposit'] } : {}), ...(opts.oneshot ? { text: ['oneshot'] } : {}) } }
+      : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
@@ -255,6 +262,9 @@ async function createRuntimeFixture(
       confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
     }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now })
     : undefined;
+  const oneshotGraph = opts.oneshot
+    ? { maker: { fixture: 'maker' } as never, autoReview: { oneShot: { requestUtilityText: opts.oneshot } } }
+    : null;
   const runtime = await createHostPluginRuntime({
     profileDir: profile,
     ownerId,
@@ -275,6 +285,12 @@ async function createRuntimeFixture(
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
+    ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
+      graph: () => oneshotGraph,
+      modelAccess: () => null,
+      modelGroups: () => ({ localRouteCandidatesInPickOrder: () => [] }),
+      auxiliaryModels: () => ({ hasOneshotProviderCredential: () => true }),
+    }) } : {}),
   });
   cleanup.after(() => runtime.close());
   const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
@@ -1734,7 +1750,7 @@ test('plugin media deposits land once in this account library and release only t
   const twice = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
   assert.deepEqual([twice.ok, twice.released], [true, false]);
 
-  for (const kind of ['oneshot_text', 'generate_image', 'embed_text', 'query_job', 'media_request']) {
+  for (const kind of ['oneshot_text', 'gen_image', 'embed_text', 'query_job', 'media_request']) {
     await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
       `${kind} stays with Desktop until the Host can serve it`);
   }
@@ -1852,4 +1868,199 @@ test('a release is refused when the request can no longer write just before the 
   const released = await requests.handle('plugin', { kind: 'release_media', hash }, () => true) as Record<string, unknown>;
   assert.deepEqual([released.ok, released.released], [true, true]);
   sqlite.close();
+});
+
+async function waitFor(condition: () => boolean, label: string, ms = 5_000) {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+}
+
+function settleWithin<T>(value: Promise<T> | T, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`the fake model reply did not settle within ${ms}ms`)), ms);
+  });
+  return Promise.race([Promise.resolve(value), bound]).finally(() => clearTimeout(timer));
+}
+
+function fakeModelChain() {
+  const calls: Array<{ prompt: string; options: Parameters<HostPluginOneshotAgent['requestUtilityText']>[2]; dispatched: boolean }> = [];
+  type Options = Parameters<HostPluginOneshotAgent['requestUtilityText']>[2];
+  let reply: (options: Options) => Promise<string> | string = () => 'answer';
+  let beforeCall: (() => void) | null = null;
+  const requestUtilityText: HostPluginOneshotAgent['requestUtilityText'] = async (_maker, prompt, options) => {
+    const call = { prompt, options, dispatched: false };
+    calls.push(call);
+    beforeCall?.();
+    call.dispatched = await options.beforeDispatch!({ providerId: 'xd', agentKind: 'codex', model: 'fast-model' });
+    if (!call.dispatched) return { ok: false, reason: 'all_candidates_failed', attempts: [] };
+    return { ok: true, text: await settleWithin(reply(options), 10_000), providerId: 'xd', model: 'fast-model', transport: 'litellm-chat-completions' };
+  };
+  return {
+    calls, requestUtilityText,
+    replyWith(next: typeof reply) { reply = next; },
+    onCall(next: typeof beforeCall) { beforeCall = next; },
+  };
+}
+
+test('plugin oneshot text runs once on the Host with the saved plugin model and the Desktop limits', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const chain = fakeModelChain();
+  const f = await createRuntimeFixture(t, { oneshot: chain.requestUtilityText });
+  await fs.writeFile(ownerScopedUserDataPath('ghost-errand-prefs.json'), JSON.stringify({
+    errand: { [f.id]: { agentKind: 'codex', providerId: 'xd', model: 'fast-model' } }, sessions: {},
+  }));
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const ask = (extra: Record<string, unknown> = {}, type = 'cindy-request') =>
+    page.send('send', { type, kind: 'oneshot_text', prompt: 'summarise', ...extra }) as Promise<Record<string, unknown>>;
+
+  assert.deepEqual(await ask(), { ok: true, text: 'answer', model: 'xd/fast-model' });
+  assert.equal(chain.calls.length, 1, 'one request reaches the model chain once');
+  const { options } = chain.calls[0]!;
+  assert.deepEqual([options.source, options.providerId, options.agentKind, options.model, options.disableReasoning],
+    ['plugin-text', 'xd', 'codex', 'fast-model', true], 'the plugin task model and the plugin-text usage source are used');
+  assert.equal(options.sessionId, undefined);
+
+  chain.replyWith(() => '```json\n{"tags":["a"]}\n```');
+  assert.deepEqual(await ask({ expectJson: true }, 'model-request'), { ok: true, text: '{"tags":["a"]}', model: 'xd/fast-model' });
+  assert.match(chain.calls[1]!.prompt, /只输出 JSON 本体/);
+
+  const cancelled = await ask({ callId: 'no-such-call' });
+  assert.equal(cancelled.errorCode, 'CANCELLED', 'a callId without a pending tool call is not run');
+  assert.equal(chain.calls.length, 2);
+
+  await fs.writeFile(ownerScopedUserDataPath('ghost-cindy-prefs.json'), JSON.stringify({ inflightLimits: { [f.id]: 1 } }));
+  let release!: () => void;
+  chain.replyWith(() => new Promise<string>(resolve => { release = () => resolve('slow'); }));
+  const first = ask();
+  await waitFor(() => chain.calls.length >= 3, 'the first slow request to reach the model');
+  const second = await ask();
+  assert.equal(second.errorCode, 'RATE_LIMITED', 'the per-plugin concurrency limit from Desktop preferences applies');
+  release();
+  assert.deepEqual(await first, { ok: true, text: 'slow', model: 'xd/fast-model' });
+  assert.equal(chain.calls.length, 3);
+
+  for (const kind of ['gen_image', 'edit_video', 'decisions', 'embed_text', 'query_job', 'media_request', 'search_web']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} is not served by the oneshot package`);
+  }
+});
+
+test('plugin oneshot text applies an unmigrated legacy model pin like Desktop without rewriting either preference file', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const chain = fakeModelChain();
+  const f = await createRuntimeFixture(t, { oneshot: chain.requestUtilityText });
+  const legacyFile = ownerScopedUserDataPath('ghost-cindy-prefs.json');
+  const errandFile = ownerScopedUserDataPath('ghost-errand-prefs.json');
+  const pin = encodeCatalogModelPin({ providerId: 'xd', agentKind: 'codex', model: 'legacy-model' });
+  const legacy = JSON.stringify({ inflightLimits: {}, overrides: { [f.id]: { 'text.oneshot': pin } } });
+  await fs.writeFile(legacyFile, legacy);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const answer = await page.send('send', { type: 'cindy-request', kind: 'oneshot_text', prompt: 'p' }) as Record<string, unknown>;
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.deepEqual([chain.calls[0]!.options.providerId, chain.calls[0]!.options.agentKind, chain.calls[0]!.options.model],
+    ['xd', 'codex', 'legacy-model'], 'the legacy pin picks the model, as Desktop does after migrating it');
+  assert.equal(await fs.readFile(legacyFile, 'utf8'), legacy, 'the Host does not migrate or clear the legacy pin');
+  await assert.rejects(fs.access(errandFile), 'the Host does not write the plugin task preferences');
+});
+
+test('plugin oneshot text never reaches a model or returns its answer across a Desktop hold, maintenance or an account switch', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const chain = fakeModelChain();
+  const maintenance = { closed: false, assertAccepting() {} };
+  const f = await createRuntimeFixture(t, { oneshot: chain.requestUtilityText, maintenance });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const ask = () => page.send('send', { type: 'cindy-request', kind: 'oneshot_text', prompt: 'p' }) as Promise<Record<string, unknown>>;
+
+  f.setHeld(true);
+  await assert.rejects(ask(), /HOST_PROFILE_IN_USE_BY_DESKTOP|PLUGIN_PAGE_UNAVAILABLE/);
+  f.setHeld(false);
+  assert.equal(chain.calls.length, 0, 'nothing is sent while Desktop holds the profile');
+
+  chain.onCall(() => f.setHeld(true));
+  const atDispatch = await ask();
+  chain.onCall(null);
+  f.setHeld(false);
+  assert.equal(atDispatch.ok, false);
+  assert.equal(chain.calls.at(-1)?.dispatched, false, 'Desktop taking the profile right before dispatch stops the model call');
+
+  chain.replyWith(() => { f.setHeld(true); return 'late answer'; });
+  const late = await ask();
+  f.setHeld(false);
+  assert.equal(late.ok, false, 'an answer that arrives after Desktop took the profile is dropped');
+  assert.ok(!JSON.stringify(late).includes('late answer'));
+
+  chain.replyWith(() => { maintenance.closed = true; return 'maintenance answer'; });
+  const closing = await ask();
+  maintenance.closed = false;
+  assert.equal(closing.ok, false, 'an answer that arrives after maintenance closed the plugin pipe is dropped');
+  assert.ok(!JSON.stringify(closing).includes('maintenance answer'));
+
+  const other = new Database(':memory:');
+  const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
+  chain.replyWith(() => { setCurrentDbClient(otherClient, 'someone-else'); return 'other account answer'; });
+  const switched = await ask();
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  other.close();
+  assert.equal(switched.ok, false, 'an answer that arrives after the account changed is dropped');
+  assert.ok(!JSON.stringify(switched).includes('other account answer'));
+
+  const reopened = new Database(':memory:');
+  const reopenedClient = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+  chain.replyWith(() => { setCurrentDbClient(reopenedClient, f.ownerId); return 'reopened account answer'; });
+  const relogged = await ask();
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  reopened.close();
+  assert.equal(relogged.ok, false, 'an answer that arrives after the same user signed in again is dropped');
+  assert.ok(!JSON.stringify(relogged).includes('reopened account answer'));
+  assert.match(JSON.stringify(relogged), /ACCOUNT_CHANGED/, 'a new sign-in of the same user counts as an account switch');
+
+  chain.replyWith(() => 'back');
+  assert.deepEqual(await ask(), { ok: true, text: 'back', model: 'xd/fast-model' }, 'requests resume after the hand-back');
+  assert.equal(chain.calls.filter(call => call.dispatched).length, 5, 'each request dispatched at most once');
+  assertSlowFsObserved(t);
+});
+
+test('a Desktop handover aborts an in-flight plugin oneshot so the pause cleanup drains in time', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const chain = fakeModelChain();
+  const f = await createRuntimeFixture(t, { oneshot: chain.requestUtilityText });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const aborted = Promise.withResolvers<void>();
+  chain.replyWith(options => new Promise<string>((_resolve, reject) => {
+    options.signal!.addEventListener('abort', () => {
+      aborted.resolve();
+      reject(new DOMException('aborted', 'AbortError'));
+    }, { once: true });
+  }));
+  const inFlight = page.send('send', { type: 'cindy-request', kind: 'oneshot_text', prompt: 'long' })
+    .then(value => value as Record<string, unknown>, (error: unknown): Record<string, unknown> => ({ rejected: String(error) }));
+  await waitFor(() => chain.calls.some(call => call.dispatched), 'the model call to start');
+  assert.equal(f.runtime.isPluginBusy(f.id), true);
+
+  const pausedAt = Date.now();
+  f.setHeld(true);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  assert.equal(chain.calls[0]!.options.signal?.aborted, true,
+    'the pause aborts the model call synchronously, so no usage is recorded after Desktop takes the profile');
+  await aborted.promise;
+  const settled = await inFlight;
+  assert.notEqual(settled.ok, true, 'the answer is never delivered once Desktop took over');
+  f.setHeld(false);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true, 'the pause cleanup drained the pipe without PLUGIN_PIPE_DRAIN_TIMEOUT');
+  assert.ok(Date.now() - pausedAt < 3_000, 'the model call did not hold the handover for its full timeout');
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+  assert.equal(chain.calls.filter(call => call.dispatched).length, 1);
+  assertSlowFsObserved(t);
 });
