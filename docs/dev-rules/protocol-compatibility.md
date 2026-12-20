@@ -272,6 +272,10 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `maker:remote-ssh:generate-key` 与 `maker:remote-ssh:add-key-to-agent` 在客户端模式下由 Desktop 原窗口执行，Host 只签发操作标识。Desktop 依次发送 `offer`、`begin`、`settle`：`begin` 在原生写入前核对当前账号、写者租约和 hold 代次，`settle` 结清这次操作。渲染端的调用和返回保持不变，也不能传入步骤参数。同一个标识只能开始一次、结清一次。回执丢失时 Desktop 报告结果未知，不会重做。旧 Desktop 维持原状：客户端模式下这两项不可用，独立模式照旧在本地执行。Host 不提供这两条通道时，新 Desktop 直接拒绝，不改由本地写入。口令、选定的文件和 SSH agent 都留在 Desktop，不发给 Host。
 
+### 本机 SSH 主机增删改
+
+`maker:remote-ssh:add`、`maker:remote-ssh:update` 与 `maker:remote-ssh:remove` 在客户端模式下由 Host 写入 `~/.ssh/config`、Cindy 受管配置和主机偏好，入参与返回沿用 Desktop 原通道。Desktop 与 Host 写 `~/.ssh` 时都持有同一把 `~/.cindy/.locks/ssh-directory-writer.lock`：Desktop 增删改主机、钉选和改名设备主机都在锁内完成；Host 拿不到锁时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，不做部分写入，同一 profile 上有存活的独立 Desktop 时拒绝写入。只有带发布版本和提交的打包版 Host 开放这三条通道：打包版 Host 只接受同一发布的 Desktop 附着，附着的 Desktop 一定按这把锁写入，并登记在 `host-client-singleton` 下。开发版或未打包的 Host 返回 `UNSUPPORTED_CAPABILITY`，与此前客户端模式下的不可用一致。未附着的旧 Desktop 或使用其他 profile 根的 Desktop 不持这把锁，仍可能与 Host 并发写 `~/.ssh`。
+
 ## 远程插件预览的同源跳转
 
 `preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。
