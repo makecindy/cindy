@@ -3,6 +3,7 @@ import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -16,7 +17,14 @@ import { acpProviderIdForHarness } from '@cindy/maker-core';
 import { TaskCopyPeerDiscardError } from '../device-link/taskCopyPeerAttachmentCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { taskCopyHost } from '../test-support/taskCopyHost.js';
-import { startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+import { captureLinkLogs, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+
+let linkLogs = '';
+test.before(async () => {
+  linkLogs = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-copy-link-log-'));
+  captureLinkLogs(linkLogs);
+});
+test.after(() => fs.rm(linkLogs, { recursive: true, force: true }));
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 
@@ -153,8 +161,7 @@ async function liveCopy(context: TestContext) {
   });
   const [ready] = await Promise.race([once(child, 'message'), exit.then(code => assert.fail('peer exited ' + code))]);
   assert.notEqual(ready.pid, process.pid);
-  t.after(() => holder.link?.stop());
-  holder.link = await startCopyLink(f.profile, 'self', relay.url, f.state);
+  holder.link = await startCopyLink(step => t.after(step), f.profile, 'self', relay.url, f.state, () => relay.events);
   await until(() => relay.devices.has('peer') && relay.devices.has('self'), 'relay pairing');
   const ask = async (op: string, id?: string) => {
     const reply = once(child, 'message');

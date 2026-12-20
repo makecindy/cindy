@@ -1,8 +1,9 @@
+import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { taskCopyHost } from './taskCopyHost.js';
-import { startCopyLink } from './taskCopyLive.js';
+import { captureLinkLogs, startCopyLink } from './taskCopyLive.js';
 
 const [url] = process.argv.slice(2);
 if (!process.send || !url) throw new Error('relay url missing');
@@ -10,7 +11,8 @@ const steps: Array<() => unknown> = [];
 const context = { after: (step: () => unknown) => { steps.push(step); }, mock } as unknown as TestContext;
 let link: Awaited<ReturnType<typeof startCopyLink>> | undefined;
 const f = await taskCopyHost(context, {}, { deviceId: 'peer', remote: 'self', taskLink: () => link });
-link = await startCopyLink(f.profile, 'peer', url, f.state);
+captureLinkLogs(path.join(f.profile, 'logs'));
+link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state);
 let rollback = false;
 const tx = f.client.tx.bind(f.client);
 f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
@@ -35,7 +37,6 @@ process.on('message', (message: { op: string; id?: string }) => {
   process.send!({ op: message.op });
 });
 process.once('disconnect', async () => {
-  await link?.stop();
   while (steps.length) await steps.pop()!();
   process.exit(0);
 });
