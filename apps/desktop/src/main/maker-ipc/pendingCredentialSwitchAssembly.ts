@@ -109,6 +109,12 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
     onApplied: (sessionId) => {
       inputCoordinator.wakeSession(sessionId, 'pending-credential-switch-applied');
     },
+    onQueueReleased: (sessionId, reason) => {
+      inputCoordinator.wakeSession(
+        sessionId,
+        reason === 'refreshed' ? 'pending-credential-switch-refreshed' : 'pending-credential-switch-released',
+      );
+    },
     resolveRoute: resolveLenientSessionRoute,
     persistRoute: async (sessionId, route) => {
       const target = pendingCredentialSwitchHolder?.get(sessionId);

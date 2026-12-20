@@ -3960,6 +3960,7 @@ export class AgentInputCoordinator {
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
       expectedTailRecoveryId?: string;
       tailRecoveryVisible?: () => boolean;
+      preservePlanMode?: boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
@@ -4134,7 +4135,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
+          createOpts: automatic || opts?.preservePlanMode === true || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -8175,10 +8176,12 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (state && state.recovery && reason === 'pending-credential-switch-applied'
       && state.autoResumePending === null
+      && state.toolLoop === null
+      && state.errorReason !== 'tool_use_loop_detected'
       && !isProviderGroupSwitchHoldLive(state)
       && !isUsageLimitWaitLive(state)
       && !isNetworkRecoveryWaitLive(state)) {
-      void this.retryLastError(sessionId).catch((err) => {
+      void this.performRetryLastError(sessionId, { preservePlanMode: true }).catch((err) => {
         log.warn('wake retry after applied switch failed', {
           sessionId,
           reason,

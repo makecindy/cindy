@@ -7843,6 +7843,62 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
   });
 
+  it('does not retry a held failed head when a credential switch is only released or refreshed', async () => {
+    const h = createHarness();
+    const sid = 'wake-released-or-refreshed-no-retry';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'boom'));
+    h.coordinator.enqueue(sid, makeItem('q-head', 'stay failed'));
+    await flush();
+    expect(latestProjection(h.projections).recovery).toEqual({ kind: 'queue-head', clientId: 'q-head' });
+
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-released');
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-refreshed');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).recovery).toEqual({ kind: 'queue-head', clientId: 'q-head' });
+  });
+
+  it('preserves planMode when an applied credential switch retries a failed planning turn with progress', async () => {
+    const h = createHarness();
+    const sid = 'wake-applied-switch-preserves-plan-mode';
+    h.setHasAssistantProgressAfter(async () => true);
+    const planItem = makeItem('q-plan', 'draft the plan');
+    planItem.createOpts = { ...planItem.createOpts, planMode: true };
+    h.coordinator.enqueue(sid, planItem);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'usage_limit_reached');
+    await flush();
+
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode: true });
+  });
+
+  it('does not replay a terminal tool-loop stop when an applied credential switch wakes the session', async () => {
+    const h = createHarness();
+    const sid = 'wake-applied-switch-skips-tool-loop';
+    h.coordinator.enqueue(sid, makeItem('q-loop', 'looping task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Tool loop detected', {
+      reason: 'tool_use_loop_detected',
+      toolLoop: { toolName: 'bash', repeatCount: 5 },
+    });
+    await flush();
+
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).errorReason).toBe('tool_use_loop_detected');
+  });
+
   it('automatic fallback wake does not pre-empt the pending auto-resume', async () => {
     const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
     const h = createHarness();
