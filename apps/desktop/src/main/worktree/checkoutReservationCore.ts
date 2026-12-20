@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
@@ -93,6 +94,31 @@ export async function checkReservation(meta: WorktreeMeta): Promise<void> {
   }
 }
 
+const markerSidecar = '._.git';
+
+async function isAppleDoubleMarkerSidecar(directory: string): Promise<boolean> {
+  const sidecar = path.join(directory, markerSidecar);
+  if (!(await fs.lstat(sidecar, { bigint: true })).isFile()) return false;
+  const handle = await fs.open(sidecar, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) return false;
+    const header = Buffer.alloc(50);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length || header.readUInt32BE(0) !== 0x00051607 ||
+        header.readUInt32BE(4) !== 0x00020000 || header.readUInt16BE(24) !== 2) return false;
+    const finderInfoOffset = header.readUInt32BE(30);
+    const finderInfoLength = header.readUInt32BE(34);
+    const resourceForkOffset = header.readUInt32BE(42);
+    const resourceForkLength = header.readUInt32BE(46);
+    return header.readUInt32BE(26) === 9 && finderInfoOffset === header.length && finderInfoLength >= 32 &&
+      header.readUInt32BE(38) === 2 && resourceForkOffset >= finderInfoOffset + finderInfoLength &&
+      BigInt(resourceForkOffset + resourceForkLength) <= stat.size;
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
   const reserved = await fs.lstat(meta.path, { bigint: true });
   const checkDirectory = async () => {
@@ -106,7 +132,14 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
   await checkDirectory();
   const entries = await fs.readdir(meta.path);
   if (!entries.includes('.git')) throw new Error('The project snapshot reservation changed');
-  if (entries.length !== 1) throw new ReservationConflictError();
+  if (entries.length !== 1) {
+    if (process.platform !== 'darwin' || entries.length !== 2 ||
+        !entries.includes(markerSidecar) || !(await isAppleDoubleMarkerSidecar(meta.path))) {
+      throw new ReservationConflictError();
+    }
+    await checkReservation(meta);
+    await checkDirectory();
+  }
   guard();
   const file = path.join(meta.path, '.git');
   await fs.unlink(file);
@@ -129,11 +162,12 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
       }
     }
   } catch (error) {
-    await checkDirectory()
-      .then(() => fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 }))
-      .catch(() => {
-        if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
-      });
+    await checkDirectory().then(async () => {
+      if (process.platform === 'darwin' && (await fs.readdir(meta.path)).includes(markerSidecar)) return;
+      await fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 });
+    }).catch(() => {
+      if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
+    });
     throw error;
   }
 }

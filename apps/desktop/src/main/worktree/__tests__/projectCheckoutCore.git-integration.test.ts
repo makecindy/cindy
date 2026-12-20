@@ -159,7 +159,7 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
 }, 30_000);
 
-it.each(['.DS_Store', 'keep.txt', 'during-unlink', 'during-rmdir'])(
+it.each(['.DS_Store', '._.git', 'keep.txt', 'during-unlink', 'during-rmdir'])(
   'reports a safe checkout conflict for %s and retries at the pinned commit',
   async entry => {
     const { id, repo, meta, head, snapshot } = await reserve();
@@ -204,6 +204,24 @@ it.each(['.DS_Store', 'keep.txt', 'during-unlink', 'during-rmdir'])(
     expect(getForRead(id)?.pendingCommit).toBeUndefined();
   }, 30_000,
 );
+
+it.skipIf(process.platform !== 'darwin')('withholds recovery guidance when a sidecar prevents restoring the marker', async () => {
+  const { meta, snapshot } = await reserve();
+  const file = path.join(meta.path, '.git');
+  const sidecar = path.join(meta.path, '._.git');
+  const unlink = fs.unlink.bind(fs);
+  const remove = vi.spyOn(fs, 'unlink').mockImplementation(async target => {
+    await unlink(target);
+    if (target === file) await fs.writeFile(sidecar, 'keep', { flag: 'wx' });
+  });
+  try {
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('reservation changed');
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(sidecar, 'utf8')).toBe('keep');
+  } finally {
+    remove.mockRestore();
+  }
+}, 30_000);
 
 it('withholds recovery guidance when the marker changes as the extra file is discovered', async () => {
   const { meta, snapshot } = await reserve();
