@@ -94,6 +94,21 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
+  const installSessionReadHint = session => {
+    const hint = resolveAgentSessionReadHint({
+      agentKind: session.agentKind,
+      remoteHostId: session.remoteHostId,
+      supportsRemote: false,
+      supportsTaskDigest: false,
+      hasHelperMcp: session.agentKind === 'acp'
+        ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+        : undefined,
+    });
+    session.sessionReadHint = hint && {
+      ...hint,
+      get selfDeviceId() { return deps.getLocalDeviceId?.() ?? undefined; },
+    };
+  };
   const assertHostTaskExecutionSupported = (facts, stored = facts) => {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
@@ -1164,17 +1179,7 @@ export function createTurnExecutor(deps) {
         }
         turn?.check();
         rememberLiveSessionSettings(session, opts);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
         setSessionProvider(opts.id, opts.providerId ?? null);
         wireNotes.reset(opts.id);
         if (turn) bindTurnSession(opts.id, session);
@@ -1704,17 +1709,7 @@ export function createTurnExecutor(deps) {
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
       }
       deps.assertCurrent(); await assertCurrent();
       observer?.beforeListen(session);

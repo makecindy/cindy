@@ -1,3 +1,6 @@
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import { admitImportedPluginWriter } from './m7/pluginTaskRetirementCore.js';
+import { pluginImportStamp } from './m7/linuxPluginRetirementCore.js';
 import Database from 'better-sqlite3';
 import { retiredWriterPath, retirementFileKey, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, watch } from 'node:fs';
@@ -139,6 +142,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
       try { db.exec('BEGIN EXCLUSIVE'); sourceWriter = db; }
       catch (error) { db.close(); throw error; }
     });
+    let importedProfile: { key: string; text: string } | undefined;
     const cutover: ProfileCutover = {
       target: paths.target, importSource: paths.source, assertCurrent,
       async verifyRetirement(profile) {
@@ -147,7 +151,14 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
         assertCurrent();
         return { profile, inventory: 'complete', writerPids: [], telegram: 'closed', discord: 'closed', feishu: 'closed' };
       },
-      prepareProfile: target => importLinuxProfileOnce(paths.source, target, assertCurrent),
+      async prepareProfile(target) {
+        const imported = await importLinuxProfileOnce(paths.source, target, assertCurrent);
+        return { ...imported, finish() {
+          imported.finish(manifest => {
+            if (receipt.plugin && target === paths.target) importedProfile = manifest;
+          });
+        } };
+      },
       sealRetirement() {
         assertCurrent();
         if (!sealedAt) {
@@ -160,12 +171,18 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
             if ((error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
           }
           sealedAt = String(fstatSync(pin, { bigint: true }).ctimeNs);
-          publishLinuxRecord(closedRecord, { receipt: receipt.id, ctime: sealedAt });
+          const pluginImport = importedProfile ? pluginImportStamp(paths, receipt, sealedAt, importedProfile) : undefined;
+          publishLinuxRecord(closedRecord, { receipt: receipt.id, ctime: sealedAt, pluginImport });
         }
         assertCurrent();
+        importedProfile = undefined;
         admitted = true;
       },
     };
-    return { bindSharedTaskRetirement, cutover, signal: controller.signal, clientBarrier: { signal: controller.signal, assertCurrent, async release() {} }, release };
+    function bindPluginTaskRetirement(lease: AdmissionLease) {
+      if (!admitted || !sealedAt) return;
+      admitImportedPluginWriter(lease, paths, receipt, sealedAt, assertCurrent);
+    }
+    return { bindSharedTaskRetirement, bindPluginTaskRetirement, cutover, signal: controller.signal, clientBarrier: { signal: controller.signal, assertCurrent, async release() {} }, release };
   } catch (error) { release(); throw error; }
 }

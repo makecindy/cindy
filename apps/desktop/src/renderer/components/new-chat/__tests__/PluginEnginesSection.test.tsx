@@ -138,6 +138,7 @@ import {
 } from '@/state/modelFavorites';
 import { agentDeviceFavoriteSource, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerShareFavoriteSource } from '@cindy/device-link';
 import { engineIconKindOf } from '@/components/sidebar/VendorIcon';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEVICE_PLUGIN_ENGINES_REFRESH_MS,
@@ -1269,6 +1270,61 @@ describe('BYOK host-routed plugin engine trigger', () => {
     await act(async () => { fireEvent.click(within(favorite()).getByRole('button', { name: 'Remove favorite' })); });
     expect(screen.queryByRole('option', { name: /Bound Sonnet/ })).toBeNull();
     expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('opens the revoked bound plugin favorite guide by mouse and keyboard and allows removal', async () => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const description = 'Contact your organization to restore model access.';
+    const revokedProvider: ProviderView = {
+      ...pluginOnlyProvider,
+      byokPluginModels: pluginOnlyProvider.byokPluginModels!.map(model => ({
+        ...model,
+        availability: 'requires_payment',
+        upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+        upstreamGuide: { description },
+      })),
+    };
+    const picker = (provider: ProviderView) => (
+      <ConfirmDialogProvider>
+        <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+          remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[provider]}
+          pluginEngines={{ engines: [boundDroid], active: null, onSelect }} />
+      </ConfirmDialogProvider>
+    );
+    const view = render(picker(pluginOnlyProvider));
+    showAllModels();
+    const optionName = { name: /Bound Sonnet/ };
+    const option = screen.getByRole('option', optionName);
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(droid.key, byok.id), modelId: sonnetId,
+    })]);
+    showFavorites();
+    view.rerender(picker(revokedProvider));
+    const row = screen.getByRole('option', optionName);
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(within(row).getByText('newChat.modelSelector.upstreamApplication.customHint')).toBeTruthy();
+    expect(within(row).getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(['Remove favorite']);
+    for (const openGuide of [() => fireEvent.click(row), () => fireEvent.keyDown(row, { key: 'Enter' })]) {
+      await act(async () => { openGuide(); });
+      const dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.customTitle')).toBeTruthy();
+      expect(within(dialog).getByText(description)).toBeTruthy();
+      const buttons = within(dialog).getAllByRole('button');
+      expect(buttons.map(button => button.textContent)).toEqual(['newChat.modelSelector.upstreamApplication.dismiss']);
+      await act(async () => { fireEvent.click(buttons[0]); });
+    }
+    await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+    expect(screen.queryByRole('option', optionName)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    showAllModels();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":all"]')!);
+    expect(screen.queryByRole('option', optionName)).toBeNull();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it.each([

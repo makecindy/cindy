@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
+import RecapInvitation from '../RecapInvitation';
 import { recapSeason, recapThemes } from '../recapThemes';
 
 const state = vi.hoisted(() => ({
@@ -118,6 +119,23 @@ it('picks the prior year in early January and respects the local season boundari
   expect(recapSeason(new Date(2027, 0, 8))).toBeNull();
   expect(recapSeason(new Date(2027, 11, 31))).toBe(2027);
 });
+
+it('reopens a one-day recap at the start after closing its final chapter', async () => {
+  state.detailed = true;
+  render(<RecapInvitation owner="one-day" year={2027} remember={vi.fn()} hide={vi.fn()} />);
+  const open = () => fireEvent.click(screen.getByText('usageHistory.recap.invite2027'));
+  open();
+  await waitForPreview();
+  const last = screen.getByLabelText('3 · usageHistory.recap.oneDay');
+  fireEvent.click(last);
+  expect(last.getAttribute('aria-current')).toBe('step');
+  fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  open();
+  await waitForPreview();
+  expect(screen.getByLabelText('1 · usageHistory.recap.oneDay').getAttribute('aria-current')).toBe('step');
+});
+
 it('opens the invited year even after a January session, and remembers opening for that owner', async () => {
   state.now = new Date(2027, 0, 2).getTime();
   const view = render(<YearRecapGift owner="alpha" />);
@@ -181,6 +199,7 @@ it('cancels a pending export and saves only the new one with the selected settin
     .mockResolvedValueOnce(file);
   render(<YearRecapGift owner="export" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   const click = (key: string) =>
     fireEvent.click(screen.getByRole('button', { name: 'usageHistory.recap.' + key }));
   click('vinyl');
@@ -275,6 +294,7 @@ it('keeps the four canvas themes usable without WebGL', async () => {
   state.now = new Date(2026, 11, 20).getTime();
   render(<YearRecapGift owner="cpu-only" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   await waitFor(() => expect(screen.queryByText('usageHistory.recap.prism')).toBeNull());
   expect(screen.queryByText('usageHistory.recap.pulse')).toBeNull();
   expect(screen.queryByText('usageHistory.recap.lanterns')).toBeNull();
@@ -289,6 +309,7 @@ it('exports the full ranking and rolling timeline in every visual theme', async 
   encoder.encodeRecap.mockResolvedValue({ name: 'preview.mp4' });
   render(<YearRecapGift owner="all-themes" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   for (const [i, theme] of recapThemes.entries()) {
     fireEvent.click(screen.getByText('usageHistory.recap.' + theme));
     const save = () => screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement;
@@ -321,6 +342,7 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
   );
   render(<YearRecapGift owner="inspect-date" />);
   fireEvent.click(await screen.findByText(invitation));
+  await waitForPreview();
   fireEvent.click(screen.getByLabelText(/^3 · usageHistory.recap./));
   const main = await screen.findByTitle('usageHistory.recap.scrub.story');
   await waitForPreview();
@@ -331,11 +353,13 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
     fireEvent(main, new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, button: 0 }));
   const value = () => Number(screen.getByRole('slider').getAttribute('aria-valuenow'));
   point('pointerdown', 42, 151);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toContain('90 tokens');
   point('pointermove', 197, 151);
   point('pointerup', 197, 151);
   expect(capture).toHaveBeenCalled();
   const end = value();
   expect(end).toBeGreaterThan(0);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('2026-12-31');
   fireEvent.click(screen.getByText('usageHistory.recap.pulse'));
   await screen.findByTitle('usageHistory.recap.scrub.pulse');
   await waitForPreview();

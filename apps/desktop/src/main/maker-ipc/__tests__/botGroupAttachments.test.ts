@@ -237,4 +237,22 @@ describe('bot group attachment store', () => {
     expect(safeAttachmentFileName('...')).toBe('attachment');
     expect(safeAttachmentFileName(' 报告.pdf ')).toBe('报告.pdf');
   });
+
+  it('keeps complete code points and the final extension within both filename limits', () => {
+    const stem = '文'.repeat(83);
+    expect(safeAttachmentFileName(`${stem}ab.pdf`)).toBe(`${stem}ab.pdf`);
+    expect(safeAttachmentFileName(`../${stem}😀.pdf`)).toBe(`${stem}.pdf`);
+    expect(safeAttachmentFileName(`${'文'.repeat(117)}.PDF`)).toBe(`${stem}.PDF`);
+    expect(safeAttachmentFileName(`${'a'.repeat(115)}😀.docx`)).toBe(`${'a'.repeat(115)}.docx`);
+    expect(safeAttachmentFileName(`${'a'.repeat(119)}😀`)).toBe('a'.repeat(119));
+    expect(safeAttachmentFileName(`${'文'.repeat(85)}.tar.gz`)).toBe(`${'文'.repeat(84)}.gz`);
+    expect(safeAttachmentFileName(`${'文'.repeat(84)}.exe`)).toBe(`${stem}.exe`);
+  });
+
+  it('does not turn a truncated suffix into an executable extension or leave a trailing dot', () => {
+    const name = safeAttachmentFileName(`${'a'.repeat(116)}.exe${'x'.repeat(120)}`);
+    expect(name.length).toBeLessThanOrEqual(120);
+    expect(name).not.toMatch(/\.exe$/i);
+    expect(safeAttachmentFileName(`${'a'.repeat(119)}. ${'x'.repeat(120)}`)).not.toMatch(/[.\s]$/);
+  });
 });

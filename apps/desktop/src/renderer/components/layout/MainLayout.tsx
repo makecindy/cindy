@@ -65,6 +65,8 @@ import {
 } from '@/features/remote-device/deviceStatusModalStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
+import { RemoteTaskShortcutButton } from '@/cindy-brain/RemoteTaskShortcutButton';
+import { useRemoteTaskShortcuts } from '@/cindy-brain/useRemoteTaskShortcuts';
 import {
   TASK_LIVE_SCREEN_LIMIT,
   TaskLiveScreenButtons,
@@ -653,8 +655,17 @@ function MainLayoutContent() {
   );
   const taskLiveScreenEntries =
     remoteDesktopDeviceId && rightSidebarSessionId ? liveScreenEntries : [];
+  const isMac = window.electronAPI?.platform === 'darwin';
+  const remoteShortcuts = useRemoteTaskShortcuts(remoteDesktopDeviceId, taskRightSidebarSessionId);
+  const remoteShortcutButton = remoteShortcuts && (
+    <RemoteTaskShortcutButton
+      key={JSON.stringify([remoteDesktopDeviceId, taskRightSidebarSessionId])}
+      shortcuts={remoteShortcuts}
+      className={isMac ? 'mr-1' : undefined}
+    />
+  );
   const remoteTaskEntriesWidth = remoteDesktopDeviceId
-    ? (1 + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT)) * 32
+    ? (1 + (remoteShortcuts ? 1 : 0) + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT)) * 32
     : 0;
   const rowRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -662,7 +673,6 @@ function MainLayoutContent() {
   const { width: rightSidebarWidth, resizeEdge: rightResizeEdge } = useRightSidebarResize();
   const rightSidebarSide: 'left' | 'right' = rightResizeEdge === 'left' ? 'right' : 'left';
 
-  const isMac = window.electronAPI?.platform === 'darwin';
   const { isFullscreen } = useMacFullscreen();
   const {
     open: noticeOpen,
@@ -2352,6 +2362,7 @@ function MainLayoutContent() {
                         )}
                         {isMac && remoteDesktopDeviceId && (
                           <>
+                            {remoteShortcutButton}
                             {rightSidebarSessionId && (
                               <TaskLiveScreenButtons
                                 sessionId={rightSidebarSessionId}
@@ -2395,6 +2406,7 @@ function MainLayoutContent() {
                     >
                       {remoteDesktopDeviceId && (
                         <>
+                          {remoteShortcutButton}
                           {rightSidebarSessionId && (
                             <TaskLiveScreenButtons
                               sessionId={rightSidebarSessionId}

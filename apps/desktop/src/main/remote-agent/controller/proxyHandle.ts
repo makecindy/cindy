@@ -249,6 +249,11 @@ export interface SharedReconnectSendEvidence {
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
+export interface SharedAccessTeardown extends AgentSessionTeardownOptions {
+  reason: 'account-boundary';
+  sharedAccessEnd: 'shared-grant-expired' | 'shared-permission-changed';
+}
+
 export interface RemoteHandleDeps {
   runId?: string;
   sendDiagnosticHop?: RemoteSendHop;
@@ -456,7 +461,28 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     return disposal;
   };
 
-  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions) => {
+  const endSharedTurn = (reason: SharedAccessTeardown['sharedAccessEnd']) => {
+    if (disposed || !hasActiveProductTurn()) return;
+    const owner = sendOwnerOptions;
+    const wasTerminal = terminalEventDelivered;
+    interruption += 1;
+    lastCloseDiagnostic = { reason, recoveryReason: REMOTE_RUN_MANUAL_RECOVERY_REASON };
+    return (): AgentEvent | undefined => {
+      const observed = readSessionSendTerminalStatus(owner);
+      if (abortRequested || observed === 'settled' || (observed === undefined && wasTerminal)) return;
+      terminalEventDelivered = true;
+      return markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: {
+        message: reason === 'shared-grant-expired'
+          ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
+          : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
+        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
+        sdkError: `Shared task interrupted (${reason})`,
+      } });
+    };
+  };
+
+  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions | SharedAccessTeardown) => {
+    const finalEvent = opts && 'sharedAccessEnd' in opts ? endSharedTurn(opts.sharedAccessEnd) : undefined;
     teardownRequested = true;
     activeTurn = false;
     deps.cancelPendingConfirmations?.();
@@ -465,7 +491,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (reason === 'account-boundary') {
       const [remote, local] = await Promise.allSettled([
         Promise.resolve().then(() => link.close(mode, wireReason)),
-        dispose(),
+        dispose(finalEvent),
       ]);
       if (remote.status === 'rejected') {
         deps.log?.warn('remote agent: account-boundary close notification failed', {

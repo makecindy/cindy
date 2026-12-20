@@ -1471,11 +1471,24 @@
       "checkFailed": "Could not check this computer. Check its network connection.",
       "checkInterrupted": "Couldn’t confirm this computer’s status just now. It will be checked again the next time you view it.",
       "unresponsive": "This computer isn’t responding right now. It will be checked again automatically when it recovers.",
-      "screenRecordingRequired": "On the remote Mac, open System Settings → Privacy & Security and allow screen recording for Cindy. Reopen Cindy if prompted.",
+      "screenRecordingRequired": "On the remote Mac, allow screen recording for the app named in the remote desktop guide. Reopen that app if prompted.",
       "noDisplay": "No available display on this computer."
     },
     "viewer": {
       "displayPanel": "Display & Sound",
+      "fileDropHere": "Drop here to save to local Downloads",
+      "fileTransfer": "Transferring files…",
+      "fileCopied": "Copied to this computer. Paste into a folder.",
+      "filePasted": "Sent to the remote computer. Check the paste location.",
+      "fileDownloaded": "Saved to local Downloads",
+      "fileFailed": "File transfer failed. Check the selection and permissions, then retry.",
+      "filePausedDirect": "Paused. Restore the direct connection and resume within 10 minutes.",
+      "filePaused": "Transfer paused. Resume within 10 minutes",
+      "fileResume": "Resume transfer",
+      "fileDropSaved": "Saved to the remote folder",
+      "fileTargetFailed": "Drop on a folder or empty space in Finder, File Explorer, or the desktop",
+      "fileSpace": "Not enough disk space on the receiving computer",
+      "fileTooLarge": "Relay and older versions allow 1 GiB and 2,048 items per batch. Send smaller batches or update both devices and connect directly.",
       "clipboardPanel": "Clipboard",
       "securityPanel": "Security",
       "controlGroup": "Remote control",
@@ -1532,6 +1545,8 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
+    "windowsPrivacyScreenHint": "Covers all screens on the remote computer before connecting. Press Esc twice on that computer to disconnect.",
+    "windowsPrivacyActive": "Privacy screen is on. Press Esc twice on that computer to disconnect.",
     "privacyStarting": "Turning on the privacy screen",
     "privacyStartFailed": "Could not confirm that all screens were covered. The connection stopped. Check the remote computer’s version and permissions.",
     "privacyStartUnsupported": "This computer doesn’t support turning on the privacy screen before connecting yet. Connection stopped.",
@@ -1569,7 +1584,7 @@
     "credentialSigningRequired": "The Mac development build is missing its signing configuration. Restart Cindy on the Mac with signing configured, then try again.",
     "credentialPasswordRejected": "The Mac login password was not accepted. Enter it again.",
     "credentialIdentityChanged": "The computer identity could not be verified. No password was sent to an unverified device.",
-    "credentialAccessibilityRequired": "On the Mac, check control access for the running copy of Cindy, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
+    "credentialAccessibilityRequired": "On the remote Mac, check control access for the app named in the remote desktop guide, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
     "credentialUnlockUnavailable": "Could not safely unlock this Mac. Select your account on its lock screen, then reconnect; if it still fails, unlock the Mac locally.",
     "disconnecting": "Disconnecting…",
     "loadingDisplayModes": "Loading resolutions…",
@@ -1602,8 +1617,16 @@
     },
     "lockOnExitHintPrivacy": "Shows the privacy screen when you exit, so AI can keep working; touching the computer locks it.",
     "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
-    "standbyDragHint": "If {{app}} is missing, drag it from the floating guide or Finder into the permission list in System Settings, then turn it on.",
+    "standbyIntro": "Remote desktop is a separate app with its own permissions. Grant it access on this Mac even if Cindy already has access.",
+    "standbyScreenPurpose": "Lets you see this Mac’s screen remotely.",
+    "standbyControlPurpose": "Allow remote keyboard and mouse input in Accessibility.",
+    "standbyFullControl": "Requires control of the entire Mac. Allowing only selected apps blocks remote input.",
+    "standbyDragHint": "Allow {{app}} in System Settings. If it’s missing, drag the outlined app from the floating window into the list, then allow it.",
+    "standbyAutoCheck": "Cindy checks for access automatically.",
+    "standbySteps": "Show detailed steps",
     "revealCurrentApp": "Show {{app}} in Finder",
+    "listedAs": "In System Settings, look for",
+    "revealInFinder": "Show in Finder",
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
@@ -8760,6 +8783,7 @@
           "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
+          "reasonHostOutdated": "The Cindy background service on this cloud computer is too old to update online. Reinstall it once from the web console to enable online updates. Reinstalling wipes the system disk.",
           "outcomeUpdated": "Updated to {{version}}.",
           "outcomeAlreadyCurrent": "Already up to date.",
           "outcomeBusy": "A session was running, so it wasn’t updated.",
@@ -12749,11 +12773,13 @@
       "computers": "Active computers",
       "providers": "Model providers",
       "accounts": "Identified subscriptions",
-      "connected": "Connected here now",
+      "usedProviders": "Providers used this year",
+      "connected": "Currently connected",
       "rest": "Other",
       "empty": "No usage",
       "tie": "Tie",
       "changes": "Lead changes",
+      "tokenUsage": "Token usage",
       "share": "Token share",
       "lead": "Longest run at No. 1",
       "weeks": "weeks",
@@ -17801,7 +17827,11 @@
         "title": "An account needs to be set up first",
         "description": "Before you can use {{model}}, we need to set up an account for you. Apply in advance.",
         "descriptionNoLink": "Before you can use {{model}}, we need to set up an account for you. Apply through your organization’s internal process.",
-        "dismiss": "Got it"
+        "dismiss": "Got it",
+        "customTitle": "Before using this model",
+        "customHint": "Application required before use. Click for details.",
+        "provider": "Provider: {{provider}}",
+        "destination": "Opens {{domain}}"
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
@@ -19240,6 +19270,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "piRetryContextUnavailable": "Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the session or continue in a new session.",
       "claudeSessionLoginMismatch": "Claude Code can’t resume this session with the current sign-in. Use the original account or API key, or start a new session.",
       "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
@@ -20552,6 +20583,10 @@
       "providerGroupMemberPaused": "The computer assigned to this session is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
       "providerGroupMemberRemoved": "The computer assigned to this session was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
       "providerGroupMemberUnavailable": "The computer assigned to this session is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
+      "providerGroupModelCoolingUntil": "Model {{model}} is cooling down in the computer group until {{resetAt}}. Switch models or retry after cooldown ends.",
+      "providerGroupModelCooling": "Model {{model}} is cooling down in the computer group. Switch models or retry after cooldown ends.",
+      "providerGroupCoolingUntil": "Computers in the computer group are cooling down until {{resetAt}}. Switch models or retry after cooldown ends.",
+      "providerGroupCooling": "Computers in the computer group are cooling down. Switch models or retry after cooldown ends.",
       "legacy": "The subscription account assigned to this session is unavailable. Check its sign-in and usage status on the computer running the session, or choose another model source. This session does not switch accounts automatically."
     },
     "forkRecovery": {
@@ -25452,6 +25487,7 @@
       "doneOrca": "Also imported {{count}} collaboration Workers",
       "conflictTitle": "This session already exists",
       "conflictBody": "A session with the same identifier already exists on this device (it was imported before, or it originated here). Importing again will overwrite the existing session with the contents of this share file.",
+      "conflictBodyReplaceUnavailable": "A session with the same identifier already exists on this device. Replacing it isn't available on this device yet, so the existing session stays unchanged.",
       "conflictOverwrite": "Overwrite & import",
       "conflictCancel": "Cancel",
       "failed": "Import failed"
@@ -27679,6 +27715,37 @@
       },
       "start": "Get started",
       "next": "Next"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Bring Cindy over from your other computer",

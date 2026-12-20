@@ -401,17 +401,27 @@ export function createHostService(deps) {
             return { status: 400, body: { error: 'invalid_confirmation' } };
         }
         const kind = url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install';
+        const rawDefer = body?.deferAfterEngineTurns;
+        if (rawDefer !== undefined && (typeof rawDefer !== 'boolean' || kind !== 'install' || !context.resolveDocumentConfirmation)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const defer = rawDefer === true;
+        if (defer && (cancellingConfirmation || body?.confirmed !== true)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
         if (context.resolveDocumentConfirmation) {
             if (context.trustedNativeClient !== true) {
                 throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
             }
             const answering = body?.cancel === undefined && typeof body?.confirmed === 'boolean';
-            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering))
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering)
+                || (cancellingConfirmation && rawDefer !== undefined))
                 return { status: 400, body: { error: 'invalid_confirmation' } };
-            return { status: 200, body: { handled: context.resolveDocumentConfirmation(
-                kind, body.requestId, body.confirmed, cancellingConfirmation) } };
+            return { status: 200, body: { handled: defer
+                ? context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, false, true)
+                : context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, cancellingConfirmation) } };
         }
-        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined)
+        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined || rawDefer !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
         return { status: 200, body: { handled: deps.resolvePluginConfirmation(context.caller,
             kind, body.requestId, body.confirmed) } };

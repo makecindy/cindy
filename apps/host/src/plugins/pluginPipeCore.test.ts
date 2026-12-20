@@ -22,6 +22,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -404,6 +405,34 @@ test('Host pauseForDesktop drains in-flight pipe requests, blocks stale pages, a
   assertSlowFsObserved(t);
 });
 
+test('without an original-window subscription the Host runtime pipe never sends control state or reports it as observed', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const pageLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await pageLoaded;
+  const sent: unknown[] = [];
+  const bridge = createGhostPageBridge({
+    ping: () => page.send('ping') as never,
+    send: payload => { sent.push(payload); return page.send('send', payload); },
+  });
+
+  assert.deepEqual(await bridge.api.ping(), { ok: true, id: f.id }, 'the Host ping reports no native UI consumers');
+  const capabilities = await page.send('send', { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, true, 'the Host runtime offers native UI controls to original windows');
+  assert.equal(bridge.api.ui.hasConsumers('status'), false);
+  assert.equal(bridge.api.ui.hasConsumers('status', { sessionId: 'sess-active' }), false);
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' })), { ok: true, observed: false });
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' }), { sessionId: 'sess-active', clientId: 'client-a' }),
+    { ok: true, observed: false });
+  assert.deepEqual(sent, [], 'without a subscriber the SDK sends nothing to the Host');
+  assert.equal(browser.delivered.some(item => item.type === 'ui-consumers'), false, 'no window subscription reaches the Host page');
+
+  assert.deepEqual(await page.send('send', { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    { ok: true, observed: [false] }, 'a raw update without a subscriber is reported unobserved');
+  assert.equal(f.pushes.some(push => /plugin-ui/.test(push.channel)), false, 'nothing is broadcast to windows');
+});
+
 test('Host runtime serves context usage for a pending tool call', async t => {
   const browser = installSandboxSubstitute(t);
   const maintenance = { closed: false, assertAccepting() {} };
@@ -551,6 +580,10 @@ test('createHostPluginPipeCore enforces epoch, context usage, drain timeout, and
   });
 
   assert.deepEqual(await core.ping(ghost), { ok: true, id: 'pipe-unit' });
+  const capabilities = await core.send(ghost, { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, false, 'a pipe without the native UI port declares controls unavailable');
+  await assert.rejects(core.send(ghost, { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    /UNSUPPORTED_CAPABILITY/, 'a pipe without the native UI port refuses control state');
   assert.deepEqual(await core.send(ghost, { type: 'context-usage-request', callId: 'bound-call' }), {
     ok: true,
     status: 'available',
@@ -1058,6 +1091,163 @@ test('mounted delivery distinguishes old-request card-action-ack settlement from
   releasePersist.resolve();
   await stopping;
   assert.equal((await getGhostCard('distinguish-call'))?.html, '<p>admitted-before-stop</p>');
+  assertSlowFsObserved(t);
+});
+
+test('pluginPipe records autonomous activity only for admitted work and never for pure ping probes or refused writes', async t => {
+  const browser = installSandboxSubstitute(t);
+  let writable = true;
+  const f = await createRuntimeFixture(t, {
+    assertWritable() {
+      if (!writable) throw new Error('HOST_WRITES_DISABLED');
+    },
+  });
+  let clock = 1_760_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  let page = await loaded;
+
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  clock += 5_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  await page.send('send', { type: 'host-request', kind: 'app-context' });
+  await page.send('send', { type: 'host-request', kind: 'capabilities' });
+  await page.send('send', { type: 'session-state-request', sessionIds: ['sess-active'] });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  assert.equal(f.runtime.readPluginLastActivityAt(f.id), null);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+
+  f.runtime.cards.registerCall('auto-act-call', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'unknown-call', html: '<p>ignored</p>', v: 2 }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+
+  writable = false;
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unwritable</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'blocked' } }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  writable = true;
+
+  f.setHeld(true);
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>held</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'held' } }),
+    { ok: false },
+  );
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(
+    page.send('send', { type: 'event-verdict', eventId: 'evt-held', verdict: 'allow' }),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  f.setHeld(false);
+  const resumedPage = browser.waitForPage(2);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  page = await resumedPage;
+
+  clock += 1_000;
+  const unmountedCardAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unmounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  let ackAccept = false;
+  let cardUpdateCalls = 0;
+  const origHandleCardUpdate = f.runtime.cards.handleCardUpdate.bind(f.runtime.cards);
+  t.mock.method(f.runtime.cards, 'handleCardUpdate', (sender: string, payload: unknown, hostMail?: boolean) => {
+    cardUpdateCalls += 1;
+    return origHandleCardUpdate(sender, payload, hostMail);
+  });
+  const mounted = f.runtime.mountCardDelivery(() => ({
+    acknowledge() { return ackAccept; },
+    updated() {},
+    retire() {},
+    close() {},
+  }));
+  t.after(() => mounted.close());
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-reject', callId: 'auto-act-call', status: 'done' }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  clock += 1_000;
+  const mountedAckAt = clock;
+  ackAccept = true;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-ok', callId: 'auto-act-call', status: 'done' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedAckAt);
+
+  clock += 1_000;
+  const mountedCardAt = clock;
+  cardUpdateCalls = 0;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>mounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(cardUpdateCalls, 1);
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedCardAt);
+
+  clock += 1_000;
+  const corePipeAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'tool-progress', callId: 'auto-act-call', progress: 'working' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), corePipeAt);
+
+  clock += 1_000;
+  const browserExtAt = clock;
+  await page.send('send', { type: 'browser-extension-request', reqId: 'ext-1', op: 'status' });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), browserExtAt);
+
+  clock += 1_000;
+  const eventVerdictAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'event-verdict', eventId: 'evt-1', verdict: 'allow' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), eventVerdictAt);
+
+  clock += 1_000;
+  const mailAt = clock;
+  await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'ok' } });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+
+  clock += 60_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
   assertSlowFsObserved(t);
 });
 
