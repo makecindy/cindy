@@ -1,3 +1,4 @@
+import type { HomeStatusFilter } from './homeListPriority';
 import { isWorktreeChannelNotAllowedError } from './newSessionWorktree';
 
 export const PROJECT_ARCHIVE_CHANNEL = 'local-db:sessions:project-archive' as const;
@@ -10,6 +11,12 @@ export interface ProjectArchiveMember {
 }
 export type ProjectArchiveReceipt = 'updated' | 'changed' | ProjectArchiveBlock;
 export type ProjectArchiveAction = 'archive' | 'unarchive';
+
+export function projectListState(displayStatus: HomeStatusFilter, searchStatus: HomeStatusFilter) {
+  const listStatus = searchStatus === 'all' ? displayStatus : searchStatus;
+  const projectBulkArchiveMode: ProjectArchiveAction = listStatus === 'archived' ? 'unarchive' : 'archive';
+  return { listStatus, projectBulkArchiveMode };
+}
 
 export interface ProjectArchivePreviewSummary {
   eligible: ProjectArchiveMember[];

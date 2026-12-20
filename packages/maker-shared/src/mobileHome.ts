@@ -115,6 +115,7 @@ export interface MobileHomeOptions {
   pendingInteractionIndex?: ReadonlyMap<string, number>;
   scheduleIndex?: ReadonlyMap<string, RemoteSessionScheduleInfo>;
   searchQuery?: string;
+  sessionFilter?: (session: MobileHomeSessionLike) => boolean;
   selectedDeviceId?: string | null;
   sessions: readonly MobileHomeSessionLike[];
   statusFilter?: RemoteSessionStatusFilter;
@@ -124,7 +125,7 @@ export interface MobileHomeOptions {
 
 function selectMobileHomeSessions({
   devices = [], liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, projectAliases, scheduleIndex,
-  searchQuery = '', selectedDeviceId = null, sessions, statusFilter = 'active', unnamedLabel,
+  searchQuery = '', selectedDeviceId = null, sessions, sessionFilter, statusFilter = 'active', unnamedLabel,
 }: MobileHomeOptions) {
   const visibleSessions = CINDY_MAKE_ENABLED
     ? sessions
@@ -158,6 +159,7 @@ function selectMobileHomeSessions({
   const matched: Array<{ session: MobileHomeSessionLike; statusRank: number; activityTime: string }> = [];
   for (const session of normalizedSessions) {
     if (!matchesSelectedDevice(session, normalizedSelectedDeviceId)) continue;
+    if (sessionFilter && !sessionFilter(session)) continue;
     if (!matchesStatusFilter(session, statusFilter, pendingInteractionIndex, scheduleIndex)) continue;
     if (query && !matchesSearchQuery(
       session,

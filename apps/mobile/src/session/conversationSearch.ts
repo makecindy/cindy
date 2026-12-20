@@ -1,8 +1,11 @@
+import { isSharedTaskPeer, type SharedTaskListItem } from '@cindy/device-link';
+import { indexOwnedSharedHomeSessions, isSharedHomeSession } from './sharedHomeGroup';
 import {
   enforceExplicitConversationSearchResponse,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
+  createConversationSearchSessionFilter,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
   mergeConversationSearchFanout,
@@ -34,6 +37,7 @@ import { parsePluginSessionSource, type PluginSessionSource } from '@cindy/maker
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
+import type { MobileHomeSessionLike } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
 
 export const CONVERSATION_SEARCH_LIMIT = 24;
@@ -76,6 +80,28 @@ export function conversationSearchOriginsFromDeviceModels(
     deviceName: item.name,
     reachable: item.canOpen && !unresponsiveDeviceIds?.has(item.deviceId),
   }));
+}
+
+export function cachedHomeSearchOrigins(
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>[],
+  devices: readonly ConversationSearchDeviceModel[],
+  options: { directoryPending: boolean; selectedDeviceId?: string | null; revokedDeviceIds: ReadonlySet<string> },
+): ConversationSearchDeviceOrigin[] {
+  if (!options.directoryPending) return [];
+  const knownDevices = new Set(devices.map(device => device.deviceId));
+  const origins = new Map<string, ConversationSearchDeviceOrigin>();
+  for (const session of sessions) {
+    const physicalId = session.deviceLinkDeviceId;
+    const deviceId = session.canonicalDeviceId ?? physicalId;
+    if (!deviceId || isSharedTaskPeer(physicalId)) continue;
+    if (options.selectedDeviceId && options.selectedDeviceId !== deviceId) continue;
+    if (knownDevices.has(deviceId) || options.revokedDeviceIds.has(deviceId)
+      || (physicalId && (knownDevices.has(physicalId) || options.revokedDeviceIds.has(physicalId)))) continue;
+    if (!origins.has(deviceId)) origins.set(deviceId, {
+      deviceId, deviceName: session.deviceLinkDeviceName ?? null, reachable: false,
+    });
+  }
+  return [...origins.values()];
 }
 
 export interface SearchConversationsAcrossDevicesDeps {
@@ -511,6 +537,32 @@ export function scopedConversationSearchOrigins(
     if (!dirs?.length) return [];
     return [{ ...origin, workingDirs: dirs }];
   });
+}
+
+export function createHomeSearchSessionFilter(
+  origins: readonly ConversationSearchDeviceOrigin[],
+  filters: Pick<NonNullable<ConversationSearchRequest['filters']>, 'agentKind' | 'lastActivity' | 'status'>,
+  now: number,
+  sharing: {
+    owned?: readonly SharedTaskListItem[];
+    projects: ConversationSearchProjectSelection;
+    cachedOrigins?: readonly ConversationSearchDeviceOrigin[];
+  },
+): (session: MobileHomeSessionLike) => boolean {
+  const ownedKeys = indexOwnedSharedHomeSessions(sharing.owned ?? []);
+  const filtersByDevice = new Map([...origins, ...(sharing.cachedOrigins ?? [])].map(({ deviceId, workingDirs }) => [
+    deviceId, createConversationSearchSessionFilter({ ...filters, workingDirs }, now),
+  ]));
+  const sharedFilter = sharing.projects === 'all'
+    ? createConversationSearchSessionFilter(filters, now)
+    : null;
+  return (session) => {
+    const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
+    const deviceFilter = deviceId == null ? undefined : filtersByDevice.get(deviceId);
+    if (deviceFilter) return deviceFilter(session);
+    if (sharedFilter && isSharedHomeSession(session, ownedKeys)) return sharedFilter(session);
+    return false;
+  };
 }
 
 export function listConversationSearchProjects(

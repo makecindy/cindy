@@ -33,6 +33,7 @@ export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readon
   sessions: readonly MobileHomeSessionLike[];
   searchQuery: string;
   statusFilter: string;
+  includeDiscovered?: boolean;
 }): { home: MobileHomePresentation; rows: SharedHomeRow[] } {
   const owns = (session: MobileHomeSessionLike, task: SharedTaskListItem) =>
     session.id === task.sessionId && session.deviceLinkDeviceId === task.hostDeviceId;
@@ -46,7 +47,7 @@ export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readon
       const role: SharedHomeRole = isOwnedSharedHomeSession(session, ownedKeys) ? 'owned' : 'joined';
       return { key: `shared:${session.deviceLinkDeviceId}:${session.id}`, item, role };
     });
-  for (const task of owned) {
+  for (const task of options.includeDiscovered === false ? [] : owned) {
     if (!CINDY_MAKE_ENABLED && (task.source === undefined || isCindyMakeSource(task.source))) continue;
     if (options.sessions.some(session => owns(session, task))) continue;
     if (home.selectedDeviceId && home.selectedDeviceId !== task.hostDeviceId) continue;
