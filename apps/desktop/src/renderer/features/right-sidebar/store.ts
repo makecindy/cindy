@@ -284,29 +284,15 @@ function enqueueTabStateWrite(
   return promise;
 }
 
-export async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
-  const key = tabStateWriteKey(sessionId, tabId);
+export async function settleTabStateWrites(sessionId?: string, tabId?: string): Promise<void> {
   while (true) {
-    const writes = [
-      activeStateWrites.get(key)?.promise,
-      pendingStateWrites.get(key)?.promise,
-    ].filter((promise): promise is Promise<void> => promise != null);
+    const writes = [...activeStateWrites.values(), ...pendingStateWrites.values()]
+      .filter(({ input }) => (sessionId === undefined || sessionId === input.sessionId) &&
+        (tabId === undefined || tabId === input.id))
+      .map(({ promise }) => promise);
     if (writes.length === 0) return;
     await Promise.allSettled(writes);
   }
-}
-
-async function settleCurrentSessionStateWrites(sessionId: string): Promise<void> {
-  const prefix = `${sessionId}\0`;
-  const writes = [
-    ...[...activeStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-    ...[...pendingStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-  ];
-  await Promise.allSettled(writes);
 }
 
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
@@ -1052,7 +1038,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
   setBucket(sessionId, { tabs: nextTabs });
   try {
-    await settleCurrentSessionStateWrites(sessionId);
+    await settleTabStateWrites(sessionId);
     const ipc = ipcApi();
     if (ipc && shouldPersist(sessionId)) await ipc.reorder({ sessionId, orderedIds });
   } catch (err) {

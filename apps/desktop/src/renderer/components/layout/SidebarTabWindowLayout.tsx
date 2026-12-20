@@ -292,7 +292,7 @@ export function SidebarTabWindowLayout() {
     (tabId: string) => {
       const ref = refFor(tabId);
       if (!ref) return;
-      void mergeSidebarWindowBack(ref.sessionId, tabId).catch((err) => {
+      void mergeSidebarWindowBack(ref.sessionId, tabId, tabAssignmentsRef.current?.get(tabId)?.refresh).catch((err) => {
         log.warn('merge tab back failed', { tabId, err });
       });
     },

@@ -451,11 +451,18 @@ export function registerRsbWindowIpc(opts: {
     controller.close();
   });
 
-  ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED, (event, detached: unknown, rawHandoff: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED, (event, detached: unknown, rawHandoff: unknown, rawPhase: unknown) => {
     if (typeof detached !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'detached required (boolean)');
     }
     const handoff = parseTabHandoff(rawHandoff);
+    if (rawPhase !== undefined) {
+      const phase = requireEnum(rawPhase, ['prepare', 'cancel'] as const, 'phase');
+      if (detached || handoff || event.sender !== controller.getSidebarWebContents()) {
+        throwIpcError('PERMISSION_DENIED', 'return phase requires the detached sidebar sender');
+      }
+      return controller.setReturning(phase === 'prepare');
+    }
     if (handoff) {
       const main = getMainWindow();
       const sidebarWc = controller.getSidebarWebContents();

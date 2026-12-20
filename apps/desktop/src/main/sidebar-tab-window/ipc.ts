@@ -305,6 +305,11 @@ export function registerSidebarTabWindowIpc(opts: {
       log.warn('SIDEBAR_TAB_WINDOW_MERGE_BACK from non-owner sender, ignored', { tabId });
       return;
     }
+    if (obj.phase !== undefined) {
+      const phase = requireEnum(obj.phase, ['prepare', 'cancel'] as const, 'phase');
+      controller.setReturning(tabId, phase === 'prepare');
+      return;
+    }
     controller.mergeBack(event.sender, tabId, snapshot);
   });
 

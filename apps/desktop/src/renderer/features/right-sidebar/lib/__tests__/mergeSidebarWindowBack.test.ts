@@ -6,6 +6,8 @@ import { mergeSidebarWindowBack } from '../mergeSidebarWindowBack';
 
 const mocks = vi.hoisted(() => ({
   isSidebarTabWindow: vi.fn(() => false),
+  isSidebarWindow: vi.fn(() => false),
+  ensureHydrated: vi.fn(async () => {}),
   getBucket: vi.fn(),
   getSingleTabSnapshot: vi.fn(),
   getTabSnapshot: vi.fn(),
@@ -13,8 +15,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/sidebarTabWindow', () => ({ isSidebarTabWindow: mocks.isSidebarTabWindow }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: mocks.isSidebarWindow }));
 vi.mock('../tabHosting', () => ({ isTabHostedHere: () => true }));
 vi.mock('../../store', () => ({
+  ensureHydrated: mocks.ensureHydrated,
   getBucket: mocks.getBucket,
   getSingleTabSnapshot: mocks.getSingleTabSnapshot,
   getTabSnapshot: mocks.getTabSnapshot,
@@ -27,6 +31,8 @@ describe('mergeSidebarWindowBack', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isSidebarTabWindow.mockReturnValue(false);
+    mocks.isSidebarWindow.mockReturnValue(false);
+    mocks.settleTabStateWrites.mockReset();
     mocks.getTabSnapshot.mockReset();
     setDetached = vi.fn().mockResolvedValue({ detached: false, lastOpen: true, open: false });
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -81,11 +87,31 @@ describe('mergeSidebarWindowBack', () => {
     mocks.settleTabStateWrites.mockReturnValue(write);
 
     const merged = mergeSidebarWindowBack(sessionId, tabId);
+    await vi.waitFor(() => expect(mocks.settleTabStateWrites).toHaveBeenCalled());
     expect(mocks.settleTabStateWrites).toHaveBeenCalledWith(sessionId, tabId);
-    expect(mergeBack).not.toHaveBeenCalled();
+    expect(mergeBack.mock.calls).toEqual([[{ tabId, snapshot: null, phase: 'prepare' }]]);
 
     finishWrite();
     await merged;
     expect(mergeBack).toHaveBeenCalledWith({ tabId, snapshot: null });
+  });
+
+  it.each([false, true])('settles the detached renderer writes before returning it, failed=%s', async (fails) => {
+    mocks.isSidebarWindow.mockReturnValue(true);
+    mocks.getTabSnapshot.mockReturnValue(null);
+    let finishWrite!: () => void;
+    mocks.settleTabStateWrites.mockReturnValue(new Promise<void>((resolve) => { finishWrite = resolve; }));
+    if (fails) setDetached
+      .mockResolvedValueOnce({ detached: true, lastOpen: true, open: true })
+      .mockRejectedValueOnce(new Error('merge failed'));
+    const merged = mergeSidebarWindowBack('lead-1');
+    const settled = fails ? expect(merged).rejects.toThrow('merge failed') : expect(merged).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(mocks.settleTabStateWrites).toHaveBeenCalledWith());
+    expect(setDetached.mock.calls).toEqual([[false, undefined, 'prepare']]);
+    finishWrite();
+    await settled;
+    expect(setDetached.mock.calls.slice(1)).toEqual(fails
+      ? [[false, undefined], [false, undefined, 'cancel']]
+      : [[false, undefined]]);
   });
 });

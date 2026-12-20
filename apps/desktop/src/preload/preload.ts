@@ -2179,8 +2179,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),

@@ -2402,6 +2402,7 @@ interface ElectronAPI {
     setDetached: (
       detached: boolean,
       handoff?: import('../shared/rightSidebarWindow').RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow').SidebarReturnPhase,
     ) => Promise<{ detached: boolean; lastOpen: boolean; open: boolean }>;
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: () => Promise<{

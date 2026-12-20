@@ -32,7 +32,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
-import { trackTabPopout } from '../tabHosting';
+import { trackTabHandoff } from '../tabHosting';
 import {
   openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
@@ -317,7 +317,7 @@ describe('openUrlInSidebarBrowser', () => {
     window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
     let finishPopout!: () => void;
     const barrier = new Promise<void>((resolve) => { finishPopout = resolve; });
-    const popout = trackTabPopout(tab.id, async () => {
+    const popout = trackTabHandoff(tab.id, async () => {
       await barrier;
       if (result === 'failed') throw new Error('window failed to open');
       __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'popup', sessionId: 's1', open: true } });

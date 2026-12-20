@@ -10,7 +10,7 @@ import { peekBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNa
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
-import { getPendingTabPopout, isTabHostedHere } from './tabHosting';
+import { getPendingTabHandoff, isTabHostedHere } from './tabHosting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 
@@ -196,9 +196,9 @@ export async function openUrlInSidebarBrowser(
         });
       if (!match) break;
 
-      const popout = getPendingTabPopout(match.id);
-      if (popout) {
-        await Promise.allSettled([popout]);
+      const handoff = getPendingTabHandoff(match.id);
+      if (handoff) {
+        await Promise.allSettled([handoff]);
         if (!isCurrent()) return 'stale-context';
         continue;
       }

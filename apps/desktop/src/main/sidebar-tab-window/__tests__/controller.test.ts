@@ -419,6 +419,40 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it.each([false, true])('holds only the latest preview while a tab returns, canceled=%s', (cancel) => {
+    const h = makeHarness();
+    h.controller.open(request('preview'));
+    const win = h.created[0];
+    const windowId = h.controller.getState().preview.windowId;
+    h.controller.open({ ...request('sibling'), targetWindowId: windowId });
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.setReturning('preview', true);
+    const send = (url: string) => h.controller.focus('preview', { statePatch: { pluginPreviewNavigation: {
+      url, sessionId: 's1',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    } } });
+    expect(send('http://localhost/first')).toBe(true);
+    expect(send('http://localhost/latest')).toBe(true);
+    const pushedPreviews = () => h.sends.filter(({ payload }) =>
+      (payload as SidebarTabWindowAssignmentPayload | undefined)?.revealStatePatch?.pluginPreviewNavigation);
+    expect(pushedPreviews()).toHaveLength(0);
+
+    if (cancel) {
+      h.controller.setReturning('preview', false);
+      expect(pushedPreviews()).toHaveLength(1);
+      expect(pushedPreviews()[0].payload).toMatchObject({
+        revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/latest' } },
+      });
+    } else {
+      h.controller.mergeBack(h.wc(win), 'preview', null);
+      expect(h.returned).toMatchObject([{
+        tabId: 'preview', reason: 'merge', preview: { url: 'http://localhost/latest', sessionId: 's1' },
+      }]);
+      expect(h.controller.getState()).toHaveProperty('sibling');
+      expect(pushedPreviews()).toHaveLength(0);
+    }
+  });
+
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

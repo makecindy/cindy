@@ -111,7 +111,7 @@ import {
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
-import { releaseBrowserTabHost, trackTabPopout } from '@/features/right-sidebar/lib/tabHosting';
+import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
 import {
   findGlobalTab,
   rememberPluginWindowPlacement,
@@ -128,6 +128,7 @@ import {
 import {
   bootstrapRsbWindowState,
   getRsbWindowUiState,
+  subscribeRsbWindowUiState,
   useRightSidebarWindowState,
 } from '@/lib/rightSidebarWindowState';
 import {
@@ -139,7 +140,7 @@ import {
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
-import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
+import { openUrlInSidebarBrowser, updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { useSidebarResize } from '@/hooks/useSidebarResize';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
 import { useSidebarPeek } from '@/hooks/useSidebarPeek';
@@ -1413,18 +1414,19 @@ function MainLayoutContent() {
   }, []);
 
   const prevRsbDetachedRef = useRef(rsbDetached);
-  useEffect(() => {
-    const prev = prevRsbDetachedRef.current;
-    prevRsbDetachedRef.current = rsbDetached;
-    if (prev === rsbDetached) return;
-    if (rsbDetached) {
-      setIsRightSidebarMaximized(false);
-      browserWebviewPool.releaseAll();
+  useLayoutEffect(() => {
+    if (isSecondaryWindow()) return;
+    const syncHost = () => {
+      const { detached } = getRsbWindowUiState();
+      if (prevRsbDetachedRef.current === detached) return;
+      prevRsbDetachedRef.current = detached;
       markAllPtyDetached();
       resetCachesForHostTransition();
-    } else {
-      markAllPtyDetached();
-      resetCachesForHostTransition();
+      if (detached) {
+        setIsRightSidebarMaximized(false);
+        browserWebviewPool.releaseAll();
+        return;
+      }
       const sessionId = rightSidebarSessionIdRef.current;
       if (sessionId) {
         void ensureHydrated(sessionId).catch((err) => {
@@ -1436,8 +1438,10 @@ function MainLayoutContent() {
         writeCollapsedFor(sessionId, false);
         setIsRightSidebarCollapsed(false);
       }
-    }
-  }, [rsbDetached]);
+    };
+    syncHost();
+    return subscribeRsbWindowUiState(syncHost);
+  }, []);
 
   const rsbWindowBootstrappedRef = useRef(false);
   useEffect(() => {
@@ -1501,7 +1505,7 @@ function MainLayoutContent() {
       if (tab.kind === 'web-browser') releaseBrowserTabHost(tabId);
       if (tab.kind === 'terminal') markPtyDetached(tabId);
     };
-    const opened = tab.kind === 'web-browser' ? trackTabPopout(tabId, popout) : popout();
+    const opened = tab.kind === 'web-browser' ? trackTabHandoff(tabId, popout) : popout();
     void opened.catch((err) => {
       applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
     });
@@ -1535,7 +1539,7 @@ function MainLayoutContent() {
     if (isSecondaryWindow()) return;
     const api = window.electronAPI.sidebarTabWindow;
     if (!api?.onTabReturned) return;
-    return api.onTabReturned(({ sessionId, tabId, snapshot, reason }) => {
+    return api.onTabReturned(({ sessionId, tabId, snapshot, reason, preview }) => {
       if (reason === 'closed') {
         if (sessionId !== null) removeTabLocally(sessionId, tabId);
         return;
@@ -1554,9 +1558,19 @@ function MainLayoutContent() {
         return;
       }
       markPtyDetached(tabId);
-      const refreshed = snapshot
-        ? Promise.resolve(importReturnedTabState(snapshot))
-        : refreshSessionFromDb(sessionId, { forceTabIds: [tabId] });
+      const refreshed = trackTabHandoff(tabId, async () => {
+        if (snapshot) {
+          importReturnedTabState(snapshot);
+        } else {
+          await refreshSessionFromDb(sessionId, { forceTabIds: [tabId] });
+        }
+        if (!preview || preview.sessionId !== sessionId) return;
+        if (getRsbWindowUiState().detached && (await routeSidebarCommand({
+          type: 'open-web-browser', sessionId, url: preview.url, pluginPreview: preview.pluginPreview,
+        }, { userInitiated: false })) !== 'attached') return;
+        await ensureHydrated(sessionId);
+        await updatePluginPreviewBrowserTab(tabId, preview, () => !getRsbWindowUiState().detached);
+      });
       void refreshed
         .catch((err) => {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });

@@ -122,6 +122,7 @@ export class RsbWindowController {
   private knownContexts = new Map<string, RsbWindowContext>();
   private pendingDetachedTabHandoff: RsbWindowTabHandoff | null = null;
   private deferredCommands = new Map<string, RsbWindowCommand[]>();
+  private returning = false;
   private locale: SupportedLocale | null = null;
 
   constructor(private readonly deps: RsbWindowControllerDeps) {}
@@ -242,9 +243,15 @@ export class RsbWindowController {
     } else {
       this.pendingDetachedTabHandoff = null;
       this.sendTabHandoffToAttachedHost(handoff);
-      this.flushDeferredCommandsToAttachedHost();
       this.disposeCachedWindow();
+      this.flushDeferredCommandsToAttachedHost();
     }
+    return this.getState();
+  }
+
+  setReturning(returning: boolean): RsbWindowState {
+    this.returning = returning;
+    if (!returning) this.flushDeferredCommandsToDetachedHost();
     return this.getState();
   }
 
@@ -384,6 +391,14 @@ export class RsbWindowController {
     }
     const hostSessionId = commandHostSessionId(command);
     const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard !== undefined;
+    const holdPreview = (): RsbWindowCommandRouteResult | undefined => {
+      if (!this.returning || command.type !== 'open-web-browser' || !command.pluginPreview) return;
+      if (remotePreview) return 'stale-context';
+      this.enqueueDeferredCommand(command);
+      return 'queued';
+    };
+    const held = holdPreview();
+    if (held) return held;
     const canDispatch = () => this.canDispatchCommand(command) && (!remotePreview ||
       (this.lastReportedContext?.available === true && this.lastReportedContext.sessionId === hostSessionId));
     if (remotePreview && !canDispatch()) return 'stale-context';
@@ -404,6 +419,9 @@ export class RsbWindowController {
     }
     const adopted = remotePreview ? undefined : this.adoptHostSession(hostSessionId);
     if (adopted) await adopted;
+    if (!this.deps.settings.read().detached) return 'attached';
+    const heldAfterAdopt = holdPreview();
+    if (heldAfterAdopt) return heldAfterAdopt;
     if (!this.stillOwnsHost(hostSessionId)) {
       this.enqueueDeferredCommand(command);
       return 'queued';
@@ -444,6 +462,8 @@ export class RsbWindowController {
     }
 
     if (!this.deps.settings.read().detached) return 'attached';
+    const heldBeforeDelivery = holdPreview();
+    if (heldBeforeDelivery) return heldBeforeDelivery;
     if (!canDispatch() || (remotePreview && !this.visible)) return 'stale-context';
     const windowReady = this.winRef && !this.winRef.isDestroyed() && this.presentationReady;
     if (!windowReady) {
@@ -637,6 +657,7 @@ export class RsbWindowController {
     this.rendererReady = false;
     this.presentationReady = false;
     this.visible = false;
+    this.returning = false;
     this.pendingOpen = false;
     this.pendingOpenShouldFocus = true;
     this.openFallbackExtended = false;
@@ -1135,6 +1156,7 @@ export class RsbWindowController {
   private flushDeferredCommandsToDetachedHost(): void {
     if (
       !this.deps.settings.read().detached ||
+      this.returning ||
       !this.presentationReady ||
       !this.visible ||
       !this.winRef ||

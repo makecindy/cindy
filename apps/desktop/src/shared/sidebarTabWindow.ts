@@ -57,9 +57,12 @@ export interface SidebarTabReturnSnapshot {
   tab: { id: string; kind: string; state: unknown };
 }
 
+export type SidebarReturnPhase = 'prepare' | 'cancel';
+
 export interface SidebarTabWindowMergeBackRequest {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
+  phase?: SidebarReturnPhase;
 }
 
 export interface SidebarTabWindowAdoptRequest {
@@ -90,6 +93,7 @@ export interface SidebarTabReturnedPayload {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
   reason: 'merge' | 'crash' | 'closed';
+  preview?: SidebarTabPluginPreviewNavigation;
 }
 
 export interface RightSidebarTabsChangedPayload {

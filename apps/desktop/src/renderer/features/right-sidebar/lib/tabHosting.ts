@@ -7,18 +7,18 @@ import { browserWebviewPool } from './browserWebviewPool';
 
 let hosted: ReadonlySet<string> = new Set();
 const subscribers = new Set<() => void>();
-const pendingTabPopouts = new Map<string, Promise<void>>();
+const pendingTabHandoffs = new Map<string, Promise<void>>();
 
-export function trackTabPopout(tabId: string, popout: () => Promise<void>): Promise<void> {
-  const pending = pendingTabPopouts.get(tabId);
+export function trackTabHandoff(tabId: string, handoff: () => Promise<void>): Promise<void> {
+  const pending = pendingTabHandoffs.get(tabId);
   if (pending) return pending;
-  const transfer = popout().finally(() => pendingTabPopouts.delete(tabId));
-  pendingTabPopouts.set(tabId, transfer);
+  const transfer = handoff().finally(() => pendingTabHandoffs.delete(tabId));
+  pendingTabHandoffs.set(tabId, transfer);
   return transfer;
 }
 
-export function getPendingTabPopout(tabId: string): Promise<void> | undefined {
-  return pendingTabPopouts.get(tabId);
+export function getPendingTabHandoff(tabId: string): Promise<void> | undefined {
+  return pendingTabHandoffs.get(tabId);
 }
 
 function notify(): void {

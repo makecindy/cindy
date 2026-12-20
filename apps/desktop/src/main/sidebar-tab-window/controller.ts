@@ -74,7 +74,7 @@ function snapshotBoundTo(
 
 export class SidebarTabWindowsController {
   private readonly slots = new Map<string, WindowSlot>();
-  private readonly tabToWindow = new Map<string, { windowId: string; previewSlot?: SidebarTabPreviewSlot }>();
+  private readonly tabToWindow = new Map<string, { windowId: string; previewSlot?: SidebarTabPreviewSlot; returning?: boolean }>();
   private readonly tabTopicKeys = new Map<string, string>();
   private readonly tearingDownSlots = new Set<WindowSlot>();
   private windowSeq = 0;
@@ -238,7 +238,7 @@ export class SidebarTabWindowsController {
       }
     }
     if (navigation || (!slot.visible && slot.pendingOpen)) {
-      if (slot.rendererReady) {
+      if (slot.rendererReady && !(navigation && binding.returning)) {
         this.deliverAssignment(slot, tabId, options.statePatch);
       } else {
         const key = navigation ? tabId : null;
@@ -286,9 +286,22 @@ export class SidebarTabWindowsController {
     this.deps.log.info('sidebar tab window dropped closed tab', { tabId });
   }
 
+  setReturning(tabId: string, returning: boolean): void {
+    const binding = this.tabToWindow.get(tabId);
+    const slot = this.slotForTab(tabId);
+    if (!binding || !slot || Boolean(binding.returning) === returning) return;
+    binding.returning = returning;
+    const pending = slot.pendingReveals.get(tabId);
+    if (!returning && slot.rendererReady && pending) {
+      slot.pendingReveals.delete(tabId);
+      this.deliverAssignment(slot, tabId, pending.statePatch);
+    }
+  }
+
   mergeBack(sender: WebContents, tabId: string, snapshot: SidebarTabReturnSnapshot | null): void {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return;
+    const preview = slot.pendingReveals.get(tabId)?.statePatch?.pluginPreviewNavigation;
     const ref = this.removeTabFromSlot(slot, tabId);
     if (!ref) return;
     if (slot.assignment.tabs.length === 0) {
@@ -296,15 +309,16 @@ export class SidebarTabWindowsController {
     } else {
       this.deliverAssignment(slot);
     }
+    this.broadcast();
     if (!this.deps.isQuitting()) {
       this.deps.notifyTabReturned({
         sessionId: ref.sessionId,
         tabId,
         snapshot: snapshotBoundTo(snapshot, tabId, ref.sessionId),
         reason: 'merge',
+        ...(preview ? { preview } : {}),
       });
     }
-    this.broadcast();
     this.deps.log.info('sidebar tab merged back', { tabId, withSnapshot: snapshot !== null });
   }
 
@@ -381,6 +395,7 @@ export class SidebarTabWindowsController {
     const focus = slot.pendingReveals.get(null);
     slot.pendingReveals.delete(null);
     for (const [key, pending] of slot.pendingReveals) {
+      if (key !== null && this.tabToWindow.get(key)?.returning) continue;
       this.deliverAssignment(slot, pending.tabId, pending.statePatch);
       slot.pendingReveals.delete(key);
     }
