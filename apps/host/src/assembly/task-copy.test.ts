@@ -343,6 +343,18 @@ test('Host finishes copies to a peer without verified discard and leaves its par
   assert.equal((await f.open()(null, f.start)).stage, 'complete');
 });
 
+test('Host sizes a copy by the task it captures, so low free memory refuses only copies that would not fit', async t => {
+  const f = await copyFixture(t);
+  const freemem = t.mock.method(os, 'freemem', () => 160 * 1024 ** 2);
+  assert.equal((await f.open()(null, f.start)).stage, 'complete');
+  assert.equal(f.record()!.stage, 'complete');
+  const uploads = f.remote.uploads;
+  f.session('other');
+  freemem.mock.mockImplementation(() => 1024);
+  await assert.rejects(f.open()(null, { ...f.start, sessionId: 'other' }), /MIGRATION_NO_MEMORY/);
+  assert.equal(f.remote.uploads, uploads);
+});
+
 test('Host keeps its peer cleanup progress when a relay policy blocks discard on a peer that still holds the parts', async t => {
   const f = await copyFixture(t);
   f.remote.discardBlocked = true;

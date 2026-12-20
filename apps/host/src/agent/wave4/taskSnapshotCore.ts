@@ -9,6 +9,7 @@ import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbCli
 import { collectMediaUrls } from '../../../../desktop/src/main/session-share/mediaUrlRewrite.pure.js';
 import { createSessionShareExporter } from '../../../../desktop/src/main/session-share/sessionShareExportCore.js';
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
+import { MigrationSizeError, memoryBudget } from '../../../../desktop/src/main/task-migration/resources.js';
 import type { SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
 import { captureTaskWorkspace, openTaskProject, readOwned } from './taskWorkspaceCore.js';
@@ -111,13 +112,15 @@ export async function captureTaskSnapshot(input: Snapshot) {
     const guard = pinTransferEntry(stage, true);
     const current = () => { verify(); guard(); };
     try {
-      const captured = await captureTaskWorkspace(opened, stage, input.handoffId, 2 * maxSession);
+      const captured = await captureTaskWorkspace(opened, stage, input.handoffId);
       if (captured.repository || captured.description.git) unsupported();
       const capture = restrictedExporter({ ...input, check: verify });
       const result = await capture.exportSessionShare({
         sessionId: member.id, targetPath: path.join(stage, 'session.cshare'),
-        sizeLimitBytes: maxSession, migration: true, excludeMedia: true,
+        sizeLimitBytes: Math.min(maxSession, Math.floor(memoryBudget() / 2)), migration: true, excludeMedia: true,
       }, current);
+      if (result.status === 'oversize' && result.totalBytes <= maxSession)
+        throw new MigrationSizeError('MIGRATION_NO_MEMORY', 2 * result.totalBytes, 2 * result.limitBytes);
       if (result.status !== 'ok' || result.fidelity !== 'db-only' || result.missingTranscripts.length ||
           result.mediaMissing || result.mediaDropped || result.orcaWorkers || result.unpackedBytes > maxSession) unsupported();
       current();
