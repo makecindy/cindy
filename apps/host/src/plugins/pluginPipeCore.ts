@@ -22,6 +22,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
+import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
 import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
@@ -82,6 +83,10 @@ export interface HostPluginPipePorts {
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   windowOpens?: HostPluginWindowOpens;
+  pickDialogs?: {
+    dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
+    call: Omit<HostPluginPickCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
   cindyRequests?: HostPluginCindyRequests;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
@@ -165,7 +170,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         card: true,
         mcpApps: true,
         nativeUi: Boolean(ports.nativeUi),
-        pick: false,
+        pick: ports.pickDialogs?.dialogs.available() === true,
         form: Boolean(ports.pluginWindowPrompts),
         mobileRelay: true,
       },
@@ -377,6 +382,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (type === 'schedule-request') return ports.windowOpens.handleScheduleRequest(id, payload, call);
         if (type === 'task-view-request') return ports.windowOpens.handleTaskViewRequest(id, payload, call);
         return ports.windowOpens.handlePreviewRequest(id, payload, call);
+      }
+      if (type === 'pick-request' && ports.pickDialogs) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.pickDialogs.dialogs.handlePickRequest(id, payload,
+          { ...ports.pickDialogs.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
       }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);

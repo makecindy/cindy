@@ -1,4 +1,4 @@
-import { dispatchSetupApply, installSetupWindow } from './setupWindowCore.js';
+import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
@@ -916,11 +916,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     const progress = (item: SetupMigrationProgress) => {
       if (!sender.isDestroyed()) sender.send(SETUP_MIGRATION_IPC.PROGRESS, item);
     };
-    const local = () => applyFence.admit(() => service.applyWindowRequest(
-      raw,
+    const local = (continuation?: SetupApplyContinuation) => applyFence.admit(() => service.applyWindowRequest(
+      continuation?.request ?? raw,
       sender.id,
       createWindowGhostInstallConsentPrompt(sender),
       progress,
+      continuation?.token,
     ));
     return dispatchSetupApply(event, raw, progress, local);
   });

@@ -55,12 +55,14 @@ describe('profile refresh after model selection', () => {
 
 function createSession(id = 'bot-session', instanceId = 'runtime-1') {
   let running = false;
+  let turnActive = false;
   let backgroundTasks = 0;
   let pendingContinuations = 0;
   const session: BotCompactRuntimeSession = {
     id,
     instanceId,
     isTurnRunning: () => running,
+    getTurnControlSnapshot: () => ({ active: turnActive }),
     countPendingWakeContinuations: () => pendingContinuations,
     listBackgroundTasks: () => Array.from({ length: backgroundTasks }),
   };
@@ -68,6 +70,7 @@ function createSession(id = 'bot-session', instanceId = 'runtime-1') {
     session,
     setPendingContinuations: (value: number) => { pendingContinuations = value; },
     setRunning: (value: boolean) => { running = value; },
+    setTurnActive: (value: boolean) => { turnActive = value; },
     setBackgroundTasks: (value: number) => { backgroundTasks = value; },
   };
 }
@@ -151,6 +154,32 @@ describe('Bot compact runtime refresh coordinator', () => {
     await expect(coordinator.attempt(h.session)).resolves.toBe('refreshed');
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(coordinator.hasPending(h.session.id)).toBe(false);
+  });
+
+  it('retains a profile refresh when the provider goes idle before the terminal event', async () => {
+    const h = createSession();
+    const refresh = vi.fn(async () => 'refreshed' as const);
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({
+      hasPendingInteraction: () => false,
+      refresh,
+    });
+    h.setRunning(true);
+    h.setTurnActive(true);
+    coordinator.noteBoundary(h.session);
+    await expect(coordinator.attempt(h.session)).resolves.toBe('deferred');
+
+    h.setRunning(false);
+    await expect(coordinator.attempt(h.session)).resolves.toBe('deferred');
+    expect(coordinator.hasPending(h.session.id, h.session)).toBe(true);
+    expect(refresh).not.toHaveBeenCalled();
+    h.setBackgroundTasks(1);
+    expect(coordinator.isBlockedOnlyByBackgroundTasks(h.session)).toBe(false);
+    h.setBackgroundTasks(0);
+
+    h.setTurnActive(false);
+    await expect(coordinator.attempt(h.session)).resolves.toBe('refreshed');
+    expect(coordinator.hasPending(h.session.id)).toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('is scoped to the exact runtime instance and ignores late events from the old one', async () => {
