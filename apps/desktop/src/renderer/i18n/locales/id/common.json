@@ -28039,6 +28039,8 @@
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",
     "pluginLoginUnsupported": "Plugin tidak mendukung metode masuk ini.",
     "pluginLoginInvalidSecret": "Plugin tidak dapat menggunakan kunci ini. Periksa kunci dan coba lagi.",
+    "pluginLoginFailed": "Plugin tidak dapat menyelesaikan proses masuk. Coba lagi.",
+    "pluginLoginUnconfirmed": "Plugin melaporkan bahwa proses masuk berhasil, tetapi status akun belum dapat dikonfirmasi. Coba lagi.",
     "existing": {
       "menu": "Cara lain menambah akun",
       "connect": "Hubungkan login yang sudah ada…",
