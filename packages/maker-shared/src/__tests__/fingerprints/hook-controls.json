@@ -1,7 +1,7 @@
 {
-  "maker:hook-control:set-lifecycle-announcement": "ece3f65c29ea25bf",
-  "maker:hook-control:set-slack-communications": "dad15e88a270fdde",
-  "maker:hook-control:set-x-companion": "1b3fb50064dab26b",
+  "maker:hook-control:set-lifecycle-announcement": "72acaf1b2178cd87",
+  "maker:hook-control:set-slack-communications": "27fff1937865e932",
+  "maker:hook-control:set-x-companion": "1d6dbae0f0785293",
   "maker:hook-control:shared-prefs-get": "ba54893e081e1e2f",
   "maker:hook-control:shared-prefs-set": "d65f2d78aa6f1a5c",
   "maker:hook-control:telegram-behavior-set": "46c0f1d6f928f281",
