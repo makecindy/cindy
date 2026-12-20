@@ -1,3 +1,4 @@
+import { attachmentFields, attachmentReplies, bindAttachmentIngress } from './attachment-ingress.js';
 import { realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import * as legacyDeadDirs from '../../../desktop/src/main/cindy-media/legacyDeadDirs.js';
@@ -28,14 +29,32 @@ declare module './family-ports.js' {
   }
 }
 
+const clearChatAttachments = 'cindy-media:chat-attachments-clear';
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
 const companionWallpapers = [
-  'companion-wallpapers:delete-entry', 'companion-wallpapers:remove-wallpaper',
-  'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
+  'companion-wallpapers:delete-entry', 'companion-wallpapers:import-wallpaper',
+  'companion-wallpapers:remove-wallpaper', 'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
 ] as const;
 const companionSet = new Set<string>(companionWallpapers);
-const wallpapers = ['appearance-settings:remove-wallpaper', ...companionWallpapers] as const;
+const appearanceWallpapers = [
+  'appearance-settings:import-wallpaper', 'appearance-settings:remove-wallpaper',
+  'appearance-settings:reset-fields', 'appearance-settings:select-theme',
+] as const;
+const appearanceSet = new Set<string>(appearanceWallpapers);
+const wallpapers = [...appearanceWallpapers, ...companionWallpapers] as const;
+const appearanceFields = {
+  result: {
+    density: 'required', motion: 'required', uiFamily: 'required', codeFamily: 'required', terminalFamily: 'required',
+    uiSize: 'required', codeSize: 'required', terminalSize: 'required', windowZoom: 'required', appIcon: 'required',
+    wallpaperId: 'required', wallpaperOverlay: 'required', wallpaperMotion: 'required', wallpaperBlur: 'optional',
+    wallpaperVisibility: 'optional', desktopVisibility: 'optional', customizedKeys: 'optional',
+    customWallpaperUrl: 'optional', customWallpaperFallbackUrl: 'optional', singleWallpaperUrlDuringPlaylist: 'optional',
+    terminalFontResource: 'optional', uiFontResource: 'optional', codeFontResource: 'optional', bodyFontResource: 'optional',
+    uiFontTraits: 'optional', codeFontTraits: 'optional', bodyFont: 'optional', reading: 'optional',
+    contentStyle: 'optional', themeColors: 'optional',
+  } satisfies ResultFields<AppearanceSettings>,
+};
 const companionFields = {
   'result[*]': {
     wallpaperId: 'optional', wallpaperMotion: 'optional', wallpaperOverlay: 'optional', wallpaperVisibility: 'optional',
@@ -59,6 +78,8 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
   function capture(request: HostIpcHandlerContext) {
     return runtime().capture(request) ?? denied();
   }
+
+  const attachments = bindAttachmentIngress({ profile: ctx.profileDir, authority, admission, capture: req => capture(req).scope });
 
   const captureMedia: MediaDraftPorts['captureMedia'] = (doc, request) => {
     const snapshot = getCurrentDbClientSnapshot();
@@ -97,7 +118,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   };
 
-  function bind(channel: typeof report | typeof scan): HostIpcBinding {
+  function bind(channel: typeof clearChatAttachments | typeof report | typeof scan): HostIpcBinding {
     return async (args, request) => {
       const { scope } = capture(request);
       const db = getCurrentDbClientSnapshot();
@@ -123,6 +144,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
       shared.enrollDocument(scope.document);
       const run = async () => {
         verify();
+        if (channel === report) attachments.report(scope, request, args[0]);
         const result = await shared.bindings[channel]!(args, request);
         if (channel === scan && !(result as StorageScanResult).success) denied();
         return result;
@@ -131,14 +153,19 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   }
 
-  const bindings: Record<string, HostIpcBinding> = { [report]: bind(report), [scan]: bind(scan) };
+  const bindings: Record<string, HostIpcBinding> = {
+    ...attachments.bindings,
+    [clearChatAttachments]: bind(clearChatAttachments),
+    [report]: bind(report),
+    [scan]: bind(scan),
+  };
   for (const name of wallpapers) {
     bindings[name] = async (args, request) => {
       const grant = capture(request);
       const perform = grant.operation('wallpaper', name) ?? denied();
       const result = await perform(args);
       grant.scope.assertCurrent();
-      if (name === 'appearance-settings:remove-wallpaper') {
+      if (appearanceSet.has(name)) {
         ctx.publish({ type: 'settings_changed', domain: 'appearance', value: result });
       } else if (companionSet.has(name)) {
         ctx.publish({
@@ -160,30 +187,25 @@ export const wave4MediaFamily = {
   ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
   nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [report, scan, ...wallpapers],
+  replyChannels: [clearChatAttachments, report, scan, ...attachmentReplies, ...wallpapers],
   replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    const media = channel === report || channel === scan;
+    const media = attachmentReplies.some(name => name === channel) || channel === clearChatAttachments || channel === report || channel === scan;
     return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
   resultFields: {
+    ...attachmentFields,
+    [clearChatAttachments]: { result: { cleared: 'required' } },
+    'companion-wallpapers:import-wallpaper': companionFields,
     'companion-wallpapers:reset': companionFields,
     'companion-wallpapers:set-patch': companionFields,
     'companion-wallpapers:remove-wallpaper': companionFields,
-    'appearance-settings:remove-wallpaper': {
-      result: {
-        density: 'required', motion: 'required', uiFamily: 'required', codeFamily: 'required', terminalFamily: 'required',
-        uiSize: 'required', codeSize: 'required', terminalSize: 'required', windowZoom: 'required', appIcon: 'required',
-        wallpaperId: 'required', wallpaperOverlay: 'required', wallpaperMotion: 'required', wallpaperBlur: 'optional',
-        wallpaperVisibility: 'optional', desktopVisibility: 'optional', customizedKeys: 'optional',
-        customWallpaperUrl: 'optional', customWallpaperFallbackUrl: 'optional', singleWallpaperUrlDuringPlaylist: 'optional',
-        terminalFontResource: 'optional', uiFontResource: 'optional', codeFontResource: 'optional', bodyFontResource: 'optional',
-        uiFontTraits: 'optional', codeFontTraits: 'optional', bodyFont: 'optional', reading: 'optional',
-        contentStyle: 'optional', themeColors: 'optional',
-      } satisfies ResultFields<AppearanceSettings>,
-    },
+    'appearance-settings:import-wallpaper': appearanceFields,
+    'appearance-settings:remove-wallpaper': appearanceFields,
+    'appearance-settings:reset-fields': appearanceFields,
+    'appearance-settings:select-theme': appearanceFields,
     [scan]: {
       result: {
         success: 'required', error: 'optional', protectionComplete: 'optional', zeroRef: 'required', cache: 'required',

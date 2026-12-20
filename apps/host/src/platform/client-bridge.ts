@@ -4,6 +4,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isSameUserDataDir } from '../../../desktop/src/main/concurrentInstanceScan.js';
 import { isLaterProcessThan, readDesktopProcessIdentity } from '../../../desktop/src/main/desktopProcessIdentity.js';
+import {
+  isMaintenanceDirectoryPickerReply,
+  type MaintenanceDirectoryPickerPurpose,
+  type MaintenanceDirectoryPickerRequest,
+  type MaintenanceWindowRole,
+} from '../../../desktop/src/main/localDb/maintenanceDirectoryPickerCore.js';
 import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -51,6 +57,48 @@ export function createPlatformClientBridge(options: {
         throw Error('PLATFORM_WINDOW_UNAVAILABLE');
       return gate.call(request, { signal });
     },
+    captureCindyFileWindow() {
+      const client = current;
+      function check() {
+        options.assertCurrent();
+        const state = gate.status();
+        if (!client || client !== current || client.socket.readyState !== WebSocket.OPEN || !state.attached || state.paused)
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      }
+      check();
+      return {
+        check,
+        async call(ticket: string, document: string, action: 'take' | 'theme' | 'publish', signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ method: 'cindy.file', ticket, document, action }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply as Record<string, unknown>;
+        },
+      };
+    },
+    captureLibraryPickWindow() {
+      const client = current;
+      function check() {
+        options.assertCurrent();
+        const state = gate.status();
+        if (!client || client !== current || client.socket.readyState !== WebSocket.OPEN || !state.attached || state.paused)
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      }
+      check();
+      return {
+        check,
+        async call(ticket: string, document: string, ghostId: string, signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ method: 'library.pick', ticket, document, ghostId }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply as Record<string, unknown>;
+        },
+      };
+    },
     async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
       signal: AbortSignal) {
       options.assertCurrent();
@@ -65,6 +113,26 @@ export function createPlatformClientBridge(options: {
       options.assertCurrent(); signal.throwIfAborted();
       if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
       return { result, isAvailable };
+    },
+    captureSetupWindow() {
+      const selected = current;
+      const check = () => {
+        options.assertCurrent();
+        if (!selected || selected !== current || selected.socket.readyState !== WebSocket.OPEN ||
+            !gate.status().attached || gate.status().paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      };
+      check();
+      return {
+        check,
+        async call(payload: Record<string, unknown>, signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ ...payload, method: 'setup.window' }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply;
+        },
+      };
     },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
@@ -112,6 +180,67 @@ export function createPlatformClientBridge(options: {
       if (!await readSshRegistration(pid, registrationId)) throw Error('PLATFORM_SSH_WINDOW_NOT_REGISTERED');
       assertCurrent();
       return { answer: result.answer, assertCurrent };
+    },
+    async requestMaintenanceDirectory(
+      request: {
+        purpose: MaintenanceDirectoryPickerPurpose;
+        documentId: string;
+        ownerGeneration: number;
+        botId?: string;
+      },
+      signal: AbortSignal,
+    ): Promise<{
+      peerId: string;
+      windowId: string;
+      windowRole: MaintenanceWindowRole;
+      cancelled: boolean;
+      directory: string | null;
+      assertCurrent: () => void;
+    }> {
+      const selected = current;
+      if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      const assertCurrent = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        const status = gate.status();
+        if (
+          current !== selected ||
+          selected.socket.readyState !== WebSocket.OPEN ||
+          !status.attached ||
+          status.paused
+        ) {
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+        }
+      };
+      assertCurrent();
+      const operation: MaintenanceDirectoryPickerRequest = {
+        method: 'maintenance.chooseDirectory',
+        nonce: randomUUID(),
+        purpose: request.purpose,
+        documentId: request.documentId,
+        ownerId: options.ownerId,
+        ownerGeneration: request.ownerGeneration,
+        ...(request.botId !== undefined ? { botId: request.botId } : {}),
+      };
+      const reply = await gate.call(operation, { signal });
+      assertCurrent();
+      if (
+        !isMaintenanceDirectoryPickerReply(reply) ||
+        reply.nonce !== operation.nonce ||
+        reply.ownerId !== operation.ownerId ||
+        reply.ownerGeneration !== operation.ownerGeneration ||
+        reply.documentId !== operation.documentId
+      ) {
+        throw Error('PLATFORM_MAINTENANCE_WINDOW_SCOPE_INVALID');
+      }
+      return {
+        peerId: selected.id,
+        windowId: reply.windowId,
+        windowRole: reply.windowRole,
+        cancelled: reply.cancelled,
+        directory: reply.directory,
+        assertCurrent,
+      };
     },
     cleanupSession: gate.cleanupSession,
     status: gate.status,

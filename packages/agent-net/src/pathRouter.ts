@@ -471,7 +471,18 @@ export class PathRouter<R> {
     const active = this.port.path();
     const pick = (path: 'direct' | 'relay', shown: number | null): number | null =>
       this.bestIdleRtt(path, now) ?? (path === active && this.busy ? null : shown);
-    return { directRttMs: pick('direct', metrics.directRttMs), relayRttMs: pick('relay', metrics.relayRttMs) };
+    const directRttMs = pick('direct', metrics.directRttMs);
+    const relayRttMs = pick('relay', metrics.relayRttMs);
+    if (!this.busy && metrics.directRttMs !== null && metrics.relayRttMs !== null) {
+      const current = decideAutoPreferRelay({
+        currentPreferRelay: this.autoPreferRelay,
+        directRttMs: metrics.directRttMs,
+        relayRttMs: metrics.relayRttMs,
+        msSinceLastSwitch: Infinity,
+      });
+      if (current === this.autoPreferRelay) return metrics;
+    }
+    return { directRttMs, relayRttMs };
   }
 
   pathMetrics(mode?: 'passive'): PeerPathMetrics {
@@ -552,6 +563,11 @@ export class PathRouter<R> {
     this.measuredDirectRttMs = null;
     this.measuredDirectAt = 0;
     this.samples.direct = [];
+    this.measuredRelayRttMs = null;
+    this.measuredRelayAt = 0;
+    this.samples.relay = [];
+    this.trafficMark = null;
+    this.busy = false;
     this.autoDecided = false;
     this.pendingAutoFlip = null;
     this.pendingPeerReleaseSince = null;

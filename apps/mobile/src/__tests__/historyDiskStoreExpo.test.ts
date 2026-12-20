@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sha256 = async (text: string) => createHash('sha256').update(text).digest('hex');
 
 const state = vi.hoisted(() => ({
   files: new Map<string, string>(),
@@ -50,6 +53,7 @@ vi.mock('expo-file-system/legacy', () => ({
 import { createHistoryDiskIO } from '../session/historyDiskStoreExpo';
 import { HistoryDiskStore } from '../session/historyDiskStore';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { observeCrashWork } from '../debug/androidCrashWork';
 
 beforeEach(() => {
   state.files.clear();
@@ -60,6 +64,45 @@ beforeEach(() => {
   writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
+  it('keeps writes and original disk errors independent of a failing diagnostic clock', async () => {
+    const io = createHistoryDiskIO();
+    observeCrashWork(() => undefined);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => { throw new Error('clock unavailable'); });
+    try {
+      await io.write('view-clock.json', 'first');
+      expect(await io.read('view-clock.json')).toBe('first');
+      state.failWrite = true;
+      await expect(io.write('view-clock.json', 'second')).rejects.toThrow('write failed');
+      expect(await io.read('view-clock.json')).toBe('first');
+      expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+      observeCrashWork();
+    }
+  });
+
+  it('preserves queued writes and disk failures when the diagnostic observer throws', async () => {
+    const notify = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    observeCrashWork(notify);
+    try {
+      const io = createHistoryDiskIO();
+      const store = new HistoryDiskStore(io, sha256);
+      expect(await Promise.all([
+        store.write('task', 'first', () => true),
+        store.write('task', 'second', () => true),
+      ])).toEqual([true, true]);
+      expect(await store.read('task', () => true)).toBe('second');
+      expect(notify).toHaveBeenCalled();
+      state.failWrite = true;
+      await expect(io.write('view-failed.json', 'failed')).rejects.toThrow('write failed');
+      expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
+      state.failWrite = false;
+      expect(await store.write('task', 'recovered', () => true)).toBe(true);
+      expect(await store.read('task', () => true)).toBe('recovered');
+    } finally {
+      observeCrashWork();
+    }
+  });
   it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
     const io = createHistoryDiskIO('session-messages-v1');
     expect(await io.files()).toEqual([]);
@@ -88,14 +131,14 @@ describe('Expo history disk IO', () => {
     let allowBackupExclusion!: (excluded: boolean) => void;
     const exclusion = new Promise<boolean>(resolve => { allowBackupExclusion = resolve; });
     const io = createHistoryDiskIO('history-views-v1', { excludeFromBackup: () => exclusion });
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(await store.read('task', () => true)).toBe(body);
     expect(state.files.has(persistent + 'view-a.json')).toBe(false);
     allowBackupExclusion(true);
     expect(await store.write('task', body, () => true)).toBe(true);
     expect(state.files.get(persistent + 'view-a.json')).toBe(body);
     expect(state.files.has(cached + 'view-a.json')).toBe(false);
-    const reopened = new HistoryDiskStore(io);
+    const reopened = new HistoryDiskStore(io, sha256);
     expect(await reopened.read('task', () => true)).toBe(body);
   });
   it('removes files from both document and legacy cache directories', async () => {
@@ -202,7 +245,7 @@ describe('Expo history disk IO', () => {
     expect(await io.exists('view-legacy.json')).toBe(true);
     expect(await io.exists('view-missing.json')).toBe(false);
 
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(store.peek('docKey')).toBeNull();
     await store.warm();
     expect(store.peek('docKey')).toBe(true);

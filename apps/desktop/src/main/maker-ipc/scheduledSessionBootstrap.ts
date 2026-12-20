@@ -21,11 +21,17 @@ export type ScheduledSessionBootstrap = (
   inheritDesktopPrompt?: boolean,
 ) => CreateResult;
 
+export class ScheduledOwnerChangedError extends Error {
+  constructor() {
+    super('Scheduled session owner changed');
+  }
+}
+
 export function captureScheduledOwnerGuard(): () => void {
   const ownerScope = captureDataOwnerBroadcastScope();
   return () => {
     if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) {
-      throw new Error('Scheduled session owner changed');
+      throw new ScheduledOwnerChangedError();
     }
   };
 }

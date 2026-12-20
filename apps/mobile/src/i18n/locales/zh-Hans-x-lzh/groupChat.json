@@ -584,7 +584,8 @@
     "chatModeSwitchedToTopic": "自此始用话题之式",
     "chatModeSwitchedToStandard": "自此复归常谈",
     "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
-    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈"
+    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈",
+    "openOriginalSession": "览原叙"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -885,7 +886,9 @@
     "loadReactorsFailed": "暂不可见应者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "复语未遂",

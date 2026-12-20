@@ -584,7 +584,8 @@
     "chatModeSwitchedToTopic": "Topic mode starts here",
     "chatModeSwitchedToStandard": "Standard chat resumes here",
     "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
-    "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
+    "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat",
+    "openOriginalSession": "View original conversation"
   },
   "mask": {
     "toolAccess": "Tool access",
@@ -885,7 +886,9 @@
     "loadReactorsFailed": "Could not load who reacted",
     "unknownMember": "Member",
     "you": "You",
-    "formerMember": "Former member"
+    "formerMember": "Former member",
+    "remaining_one": "and {{count}} more person",
+    "remaining_other": "and {{count}} more people"
   },
   "failureHint": {
     "title": "Buddy failed to reply",

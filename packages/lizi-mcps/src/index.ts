@@ -43,6 +43,18 @@ export * from './computer/index.js';
 
 
 export { type TeammateVoiceRequest, type TeammateGroupRequest, type TeammateGroupBinding, teammateProfilePatch, groupRequest as teammateGroupRequest, TEAMMATE_CONTROL_GUIDANCE, BOT_CONTROL_GUIDANCE, type BotControlState, type TeammateCapabilityKind } from './xdt-helper/bot_capabilities.js';
+export {
+  isTeammateManagementWriteAction,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  type TeammateManagementCallbacks,
+  type TeammateManagementCaller,
+  type TeammateControlOperation,
+  type TeammateProfileOperation,
+  type TeammateCapabilityOperation,
+  type TeammateMemoryOperation,
+  type TeammateVoiceOperation,
+  type TeammateChannelOperation,
+} from './xdt-helper/teammate_management.js';
 export { TEAMMATE_CORE_TOPICS } from './xdt-helper/teammate_skills.js';
 
 export type { AppModelsRequest } from './xdt-helper/app_models.js';
@@ -50,4 +62,5 @@ export { providerReadInputSchema, projectProviderReadError, type ProviderReadReq
 export { providerShareMembersInputSchema, providerShareModelAccessInputSchema, projectProviderSharingError, type ProviderSharingRequest } from './xdt-helper/provider_sharing.js';
 export { providerGroupChange, providerPolicyChange, projectProviderSettingsError, isProviderSettingsWrite, type ProviderSettingsRequest, type ProviderGroupChange, type ProviderPolicyChange } from './xdt-helper/provider_settings.js';
 export { subscriptionUsageInputSchema, projectSubscriptionUsageError } from './xdt-helper/subscription_usage.js';
+export type { HostDeviceEntry, HostDevicesResult, HostServicesToolCallbacks } from './xdt-helper/host_services.js';
 export type { HostDiagnosticsLogArgs, HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';

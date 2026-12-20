@@ -7,6 +7,7 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 export * from './botGroupQuote';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
+export * from './botGroupAttachmentLinks.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -1443,6 +1444,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsMemberRemoval?: boolean;
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
+  supportsTopicLockManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1689,6 +1691,7 @@ export interface ChatServerApi {
   react(input: { groupId: string; messageId: string; emoji: string; present: boolean }): Promise<ChatServerResult<Record<never, never>>>;
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
+  reactorsPage(input: Parameters<ChatServerApi['reactors']>[0]): ReturnType<ChatServerApi['reactors']>;
   createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;

@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { TEST_CDN_BASE_URL as CDN_EXTERNAL_BASE_URL } from '../../test/vitest/clientEndpointsFixture';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
+import { ENDPOINT_MANIFEST_BASE_URL } from '../../shared/endpoints';
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -35,6 +37,10 @@ const getBaseUrl = vi.fn(() => CDN_EXTERNAL_BASE_URL);
 const isDev = vi.fn(() => false);
 const syncWindowsVersionAfterUpdate = vi.fn(async () => undefined);
 const download = vi.fn();
+const requestResponse = vi.fn();
+const readBetaReleaseSchema = vi.fn();
+vi.mock('../downloader/http', () => ({ requestResponse }));
+vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
 vi.mock('../agent-binaries/index.js', () => ({ hotUpdate: hotUpdateAgentBinary }));
 type TestAutoUpdateSettings = {
@@ -53,10 +59,20 @@ vi.mock('../updateScheduledRelaunchPrompt', () => ({
   promptScheduledRelaunch: (options: { countdownMs: number; signal: AbortSignal }) =>
     promptScheduledRelaunch(options),
 }));
-const spawnProcess = vi.fn(() => ({
-  unref: vi.fn(),
-  on: vi.fn(),
-}));
+function macJobFile(args: string[], name: string): string {
+  return path.join(path.dirname(args[2]), name);
+}
+
+const spawnProcess = vi.fn((command: string, args: string[]) => {
+  const on = vi.fn();
+  if (command === '/bin/launchctl') {
+    if (args[0] === 'bootstrap') fs.writeFileSync(macJobFile(args, 'ready'), String(process.pid));
+    on.mockImplementation((event: string, callback: (code: number) => void) => {
+      if (event === 'close') queueMicrotask(() => callback(0));
+    });
+  }
+  return { unref: vi.fn(), on };
+});
 type TestLinuxInstallation = { prefix: string; current: string; region: 'global' | 'cn' };
 const findLinuxUserInstallation = vi.fn<() => TestLinuxInstallation | null>(() => null);
 const recognizeLinuxUserInstallation = vi.fn<() => TestLinuxInstallation | null>(() => null);
@@ -259,6 +275,9 @@ function setArch(value: string): void {
 
 async function freshUpdateService(platform: NodeJS.Platform, arch: string = originalArch) {
   vi.resetModules();
+  if (platform === 'darwin') {
+    vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+  }
   setPlatform(platform);
   setArch(arch);
   return import('../updateService');
@@ -380,11 +399,260 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+  if (vi.isMockFunction(os.tmpdir)) vi.mocked(os.tmpdir).mockRestore();
   setPlatform(originalPlatform);
   setArch(originalArch);
 });
 
 describe.sequential('updateService', () => {
+describe('explicit Beta recovery to the official release', () => {
+  const payload = 'verified release';
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const version = '0.0.63';
+  const schema = 12;
+  const beforeInstall = vi.fn(async () => undefined);
+  const releaseFence = vi.fn(async () => undefined);
+  const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+
+  function manifest() {
+    const key = `${process.platform}-${process.arch}`;
+    const arch = process.platform === 'darwin' ? `-${process.arch}` : '';
+    const asset = { size: payload.length, sha256 };
+    return { app: {
+      version,
+      hotfix: { ...asset, file: `hotfix/${key}/cindy-${version}${arch}-hotfix.zip` },
+      installer: { ...asset, file: `app/${key}/cindy-${version}-amd64.deb` },
+    } };
+  }
+
+  function mockUpdaterEvent(event: 'spawn' | 'error') {
+    spawnProcess.mockImplementationOnce(() => ({
+      unref: vi.fn(),
+      on: vi.fn((name: string, listener: () => void) => {
+        if (name === event) queueMicrotask(listener);
+      }),
+    }));
+  }
+
+  beforeEach(() => {
+    vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+    vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    Object.defineProperty(process, 'resourcesPath', { value: TEST_ROOT, configurable: true });
+    fs.writeFileSync(path.join(TEST_ROOT, 'cindy-updater.exe'), 'updater');
+    readUpdateChannelSettings.mockReturnValue({ enableBeta: true, orgDefaultEnableBeta: false });
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    checkDebianManagedInstallation.mockReturnValue({ status: 'managed' });
+    requestResponse.mockReset().mockImplementation(async () => Response.json(manifest()));
+    readBetaReleaseSchema.mockReset().mockResolvedValue(schema);
+    beforeInstall.mockReset().mockResolvedValue(undefined);
+    releaseFence.mockClear();
+    acquirePiSubagentLaunchFenceSpy.mockResolvedValue(releaseFence);
+    hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+    stopAllPiSubagentRunsForExitSpy.mockResolvedValue(true);
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, payload);
+      return { path: targetPath, size: payload.length, sha256 };
+    });
+  });
+  afterEach(() => {
+    vi.mocked(os.tmpdir).mockRestore();
+    vi.mocked(process.exit).mockRestore();
+    if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+    else Reflect.deleteProperty(process, 'resourcesPath');
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)(
+    'pins the %s release before service startup and hands it off only after consent',
+    async (platform) => {
+      const service = await freshUpdateService(platform, 'x64');
+      runningTranslated.mockReturnValue(true);
+      await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      expect(requestResponse.mock.calls[0][0]).toBe(`${ENDPOINT_MANIFEST_BASE_URL}/manifest-${platform}-x64.json?t=${Date.now()}`);
+      const targetPath = path.join(TEST_USER_DATA, 'updates', 'beta-release', platform === 'linux' ? 'installer.deb' : 'hotfix.zip');
+      const asset = platform === 'linux' ? manifest().app.installer : manifest().app.hotfix;
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({
+        url: `${ENDPOINT_MANIFEST_BASE_URL}/${asset.file}`, targetPath, sha256,
+        expectedSize: payload.length, maxBytes: payload.length, redirect: 'error',
+      }));
+      expect(readBetaReleaseSchema).toHaveBeenCalledWith(targetPath, platform);
+      expect(readBetaReleaseSchema.mock.invocationCallOrder[0]).toBeGreaterThan(download.mock.invocationCallOrder[0]);
+      expect(service.getUpdateStatus()).toBe('idle');
+      expect(spawnProcess).not.toHaveBeenCalled();
+      if (platform !== 'darwin') mockUpdaterEvent('spawn');
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(requestResponse).toHaveBeenCalledTimes(2);
+      expect(fetchManifest).not.toHaveBeenCalled();
+      expect(getBaseUrl).not.toHaveBeenCalled();
+      expect(download).toHaveBeenCalledOnce();
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawnProcess).toHaveBeenCalledOnce();
+      expect(spawnProcess.mock.invocationCallOrder[0]).toBeGreaterThan(beforeInstall.mock.invocationCallOrder[0]);
+      const [, args] = spawnProcess.mock.calls[0] as unknown as [string, string[]];
+      if (platform === 'win32') expect(args).toContain(targetPath);
+      if (platform === 'darwin') {
+        expect(fs.readFileSync(macJobFile(args, 'update.sh'), 'utf8')).toContain(targetPath);
+        expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(true);
+      }
+      if (platform === 'linux') {
+        expect(args[1]).toContain(targetPath);
+        expect(args[1]).toContain(sha256);
+      }
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
+      expect(process.exit).toHaveBeenCalledWith(0);
+    },
+  );
+
+  it('refuses missing or changed package metadata and an altered release after confirmation', async () => {
+    const service = await freshUpdateService('darwin', 'arm64');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    readBetaReleaseSchema.mockRejectedValueOnce(new Error('missing metadata'));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('missing metadata');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    await service.prepareBetaRelease();
+    await expect(service.installBetaRelease('1.0.0', schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    await expect(service.installBetaRelease(version, schema + 1, beforeInstall)).rejects.toThrow('release_target_changed');
+    const changed = manifest();
+    changed.app.hotfix.sha256 = 'ab'.repeat(32);
+    requestResponse.mockResolvedValueOnce(Response.json(changed));
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    fs.writeFileSync(download.mock.calls[1][0].targetPath, 'x'.repeat(payload.length));
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_checksum_failed');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('refuses redirects, prereleases, URLs, mismatched architectures, invalid hashes and download failures', async () => {
+    const service = await freshUpdateService('darwin', 'x64');
+    const { app } = manifest();
+    requestResponse.mockResolvedValueOnce(new Response(null, { status: 302 }));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('release_manifest_unavailable');
+    for (const invalid of [
+      { ...app, version: '0.0.63-beta' },
+      { ...app, hotfix: { ...app.hotfix, file: 'https://untrusted.invalid/app.zip' } },
+      { ...app, hotfix: { ...app.hotfix, file: app.hotfix.file.replace('darwin-x64', 'darwin-arm64') } },
+      { ...app, hotfix: { ...app.hotfix, sha256: '1234' } },
+      { ...app, hotfix: { ...app.hotfix, size: 0 } },
+    ]) {
+      requestResponse.mockResolvedValueOnce(Response.json({ app: invalid }));
+      await expect(service.prepareBetaRelease()).rejects.toThrow(/release_(version|asset)_invalid/);
+    }
+    expect(download).not.toHaveBeenCalled();
+    download.mockRejectedValueOnce(new Error('checksum'));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('checksum');
+    expect(readBetaReleaseSchema).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('excludes all normal update entry points and keeps their staged patch on a cancelled recovery', async () => {
+    const service = await freshUpdateService('darwin', 'x64');
+    service.initUpdateService();
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      const info = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+      const original = fs.readFileSync(info, 'utf8');
+      let finishRequest!: (response: Response) => void;
+      requestResponse.mockImplementationOnce(() => new Promise(resolve => { finishRequest = resolve; }));
+      const pending = service.prepareBetaRelease();
+      await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('idle');
+      expect(await ipcHandlers.get('update-check-startup')?.()).toMatchObject({ hasUpdate: false });
+      finishRequest(Response.json(manifest()));
+      await pending;
+      await expect(service.installBetaRelease(version, schema, async () => {
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        expect(await ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).toMatchObject({ accepted: false });
+        await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+        throw new Error('marker_failed');
+      })).rejects.toThrow('marker_failed');
+      expect(service.isUpdateRelaunchImminent()).toBe(false);
+      expect(releaseFence).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(info, 'utf8')).toBe(original);
+      expect(service.getUpdateStatus()).toBe('ready');
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(process.exit).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('checks activity before and after fencing and aborts before handoff on a failed busy probe', async () => {
+    const service = await freshUpdateService('win32', 'x64');
+    await service.prepareBetaRelease();
+    const busy = vi.fn(async () => false).mockRejectedValueOnce(new Error('unavailable'));
+    service.setUpdateAutoRelaunchBusyProbe(busy);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(acquirePiSubagentLaunchFenceSpy).not.toHaveBeenCalled();
+    hasActivePiSubagentRunsSyncSpy.mockReturnValueOnce(true);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
+    busy.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    stageBundledWindowsUpdaterRuntime.mockReturnValueOnce('blocked');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('runtime_missing');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+    expect(releaseFence).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates asynchronous spawn errors and clears the Linux lock and launch fence', async () => {
+    const service = await freshUpdateService('linux', 'x64');
+    await service.prepareBetaRelease();
+    const dir = path.join(TEST_USER_DATA, 'updates');
+    const patch = path.join(dir, 'beta.deb');
+    const info = path.join(dir, 'patch-info.json');
+    fs.writeFileSync(patch, 'previous');
+    fs.writeFileSync(info, JSON.stringify({ fileName: 'beta.deb', version: '0.0.65', enableBeta: true }));
+    mockUpdaterEvent('error');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('updater_spawn_failed');
+    expect(beforeInstall).toHaveBeenCalledOnce();
+    expect(process.exit).not.toHaveBeenCalled();
+    expect(service.isUpdateRelaunchImminent()).toBe(false);
+    expect(fs.existsSync(service.getUpdateLockPath())).toBe(false);
+    expect(releaseFence).toHaveBeenCalledOnce();
+    expect(fs.existsSync(info)).toBe(true);
+    expect(fs.readFileSync(patch, 'utf8')).toBe('previous');
+    mockUpdaterEvent('spawn');
+    freezeSessionActiveTurnMarkers.mockImplementationOnce(() => {
+      expect(fs.existsSync(info)).toBe(false);
+      expect(fs.existsSync(patch)).toBe(false);
+      expect(fs.readFileSync(path.join(dir, 'beta-release', 'installer.deb'), 'utf8')).toBe(payload);
+    });
+    await service.installBetaRelease(version, schema, beforeInstall);
+    expect(freezeSessionActiveTurnMarkers).toHaveBeenCalledOnce();
+  });
+
+  it('allows recovery after switching Beta off in this session but rejects an ordinary stable start', async () => {
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      let finishWrite!: () => void;
+      writeEnableBeta.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+        finishWrite = () => {
+          readUpdateChannelSettings.mockReturnValue({ enableBeta: false, orgDefaultEnableBeta: false });
+          resolve(undefined);
+        };
+      }));
+      const switching = ipcHandlers.get('update-channel-settings-set')?.({}, { enableBeta: false });
+      expect(writeEnableBeta).toHaveBeenCalledWith(false);
+      await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
+      expect(download).not.toHaveBeenCalled();
+      finishWrite();
+      await expect(switching).resolves.toMatchObject({ enableBeta: false });
+      await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawnProcess).toHaveBeenCalledOnce();
+    } finally {
+      service.stopUpdateService();
+    }
+    const stable = await freshUpdateService('darwin', 'arm64');
+    await expect(stable.prepareBetaRelease()).rejects.toThrow('release_unsupported');
+    expect(download).toHaveBeenCalledOnce();
+  });
+});
+
 describe('installation version repair scope', () => {
   it.each(['darwin', 'linux'] as const)('does not add metadata work to %s startup', async (platform) => {
     const service = await freshUpdateService(platform);
@@ -1395,6 +1663,79 @@ describe('binary version checks after an applied update', () => {
     }
   });
 
+  it('keeps Cindy open until the independent macOS task acknowledges and the launch succeeds', async () => {
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    try {
+      await service.checkForUpdate(updateManifest());
+      let close!: (code: number) => void;
+      spawnProcess.mockImplementationOnce(() => ({
+        unref: vi.fn(),
+        on: vi.fn((event: string, listener: (code: number) => void) => {
+          if (event === 'close') close = listener;
+        }),
+      }));
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(close).toBeDefined(); });
+      const [command, args] = spawnProcess.mock.calls[0];
+      expect(command).toBe('/bin/launchctl');
+      expect(args.slice(0, 2)).toEqual(['bootstrap', `gui/${os.userInfo().uid}`]);
+      const plist = fs.readFileSync(args[2], 'utf8');
+      expect(plist).toContain('<key>KeepAlive</key><false/>');
+      expect(plist).toContain('<key>RunAtLoad</key><true/>');
+      expect(exit).not.toHaveBeenCalled();
+      close(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(exit).not.toHaveBeenCalled();
+      expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(false);
+      fs.writeFileSync(macJobFile(args, 'ready'), String(process.pid));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(true);
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      exit.mockRestore();
+      service.stopUpdateService();
+    }
+  });
+
+  it.each(['denied', 'timeout', 'invalid-pid'])('cancels the macOS job on %s without quitting or retrying automatically', async (failure) => {
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const release = vi.fn(async () => undefined);
+    acquirePiSubagentLaunchFenceSpy.mockResolvedValue(release);
+    service.initUpdateService();
+    try {
+      await service.checkForUpdate(updateManifest());
+      spawnProcess.mockImplementationOnce((_, args) => ({
+        unref: vi.fn(),
+        on: vi.fn((event: string, listener: (code: number) => void) => {
+          if (event !== 'close') return;
+          if (failure === 'invalid-pid') fs.writeFileSync(macJobFile(args, 'ready'), '0');
+          queueMicrotask(() => listener(failure === 'denied' ? 5 : 0));
+        }),
+      }));
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalled(); });
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(spawnProcess.mock.calls[1][1]).toEqual(['bootout', expect.stringContaining('/app.cindy.update.')]);
+      expect(fs.existsSync(path.dirname(spawnProcess.mock.calls[0][1][2]))).toBe(false);
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({ status: 'error', errorCode: 'updater_spawn_failed' });
+      expect(release).toHaveBeenCalledOnce();
+      expect(exit).not.toHaveBeenCalled();
+      const infoPath = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+      expect(JSON.parse(fs.readFileSync(infoPath, 'utf8')).applyAttempts).toBe(1);
+      await service.checkForUpdate(updateManifest());
+      expect(JSON.parse(fs.readFileSync(infoPath, 'utf8')).applyAttempts).toBe(1);
+      await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'agent-binary-update-once.json'))).toBe(false);
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json'))).toBe(false);
+    } finally {
+      service.stopUpdateService();
+      exit.mockRestore();
+    }
+  });
+
   it('removes the marker when spawning the updater fails', async () => {
     const service = await freshUpdateService('darwin');
     service.initUpdateService();
@@ -2016,7 +2357,7 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
       );
       expect(updatedInfo).toMatchObject({ version: '0.0.65', targetArch: 'arm64' });
       const [, spawnArgs] = (spawnProcess.mock.calls[0] ?? []) as unknown as [string, string[]];
-      const script = fs.readFileSync(spawnArgs[0], 'utf8');
+      const script = fs.readFileSync(macJobFile(spawnArgs, 'update.sh'), 'utf8');
       expect(script).toContain('xdt-maker-0.0.65-arm64.zip');
       expect(script).not.toContain('xdt-maker-0.0.65-x64.zip');
     } finally {
@@ -2150,6 +2491,187 @@ describe('app update forward-only policy', () => {
       }
     },
   );
+
+  it.each([1, 3])('keeps an interrupted Mac patch available for manual installation after %i attempts', async (applyAttempts) => {
+    fetchManifest.mockResolvedValue(updateManifest());
+    const dir = path.join(TEST_USER_DATA, 'updates');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'staged.zip'), 'update');
+    fs.writeFileSync(path.join(dir, 'patch-info.json'), JSON.stringify({
+      version: '0.0.65', fileName: 'staged.zip', sha256: 'abc', enableBeta: false, applyAttempts,
+    }));
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    try {
+      await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+        hasUpdate: true, action: 'none', version: '0.0.65',
+      });
+      expect(service.getUpdateStatus()).toBe('ready');
+      await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(download).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(0); });
+      expect(spawnProcess).toHaveBeenCalledOnce();
+    } finally {
+      service.stopUpdateService();
+      exit.mockRestore();
+    }
+  });
+
+  describe('first Mac background check after an interrupted update', () => {
+    const stagedVersion = '0.0.65';
+    const applyAttempts = 3;
+
+    async function prepareColdStart(
+      file: 'cached' | 'corrupt' | 'missing',
+      policy: 'idle' | 'scheduled',
+      latestVersion = stagedVersion,
+      patchInfo: Record<string, unknown> = {},
+    ) {
+      vi.setSystemTime(new Date(2026, 11, 8, 2, 59));
+      readAutoUpdateSettings.mockReturnValue(policy === 'scheduled'
+        ? { autoRelaunchOnIdle: false, scheduledRelaunch: { hour: 3, weekdays: [0, 1, 2, 3, 4, 5, 6] } }
+        : { autoRelaunchOnIdle: true });
+      powerMonitorGetSystemIdleState.mockReturnValue('active');
+      const payload = 'update archive';
+      const sha256 = createHash('sha256').update(payload).digest('hex');
+      const manifest = updateManifest(latestVersion);
+      manifest.app.hotfix = { ...manifest.app.hotfix, sha256, size: payload.length };
+      fetchManifest.mockResolvedValue(manifest);
+
+      const dir = path.join(TEST_USER_DATA, 'updates');
+      const infoPath = path.join(dir, 'patch-info.json');
+      const fileName = path.basename(updateManifest(stagedVersion).app.hotfix.file);
+      fs.mkdirSync(dir, { recursive: true });
+      if (file !== 'missing') fs.writeFileSync(path.join(dir, fileName), file === 'cached' ? payload : 'corrupt archive');
+      fs.writeFileSync(infoPath, JSON.stringify({
+        version: stagedVersion, fileName, sha256, enableBeta: false, applyAttempts, ...patchInfo,
+      }));
+
+      const service = await freshUpdateService('darwin', 'arm64');
+      acquirePiSubagentLaunchFenceSpy.mockResolvedValue(async () => {});
+      stopAllPiSubagentRunsForExitSpy.mockResolvedValue(true);
+      hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+      const { createDownloader } = await import('../downloader/service');
+      const transfer = createDownloader();
+      const request = vi.fn(async () => ({ response: new Response(payload) }));
+      download.mockImplementation((options: Parameters<typeof transfer>[0]) => transfer({ ...options, request }));
+      return { service, request, readInfo: () => JSON.parse(fs.readFileSync(infoPath, 'utf8')) };
+    }
+
+    it('preserves attempts when the startup IPC stages a cached Mac patch', async () => {
+      const { service, request, readInfo } = await prepareColdStart('cached', 'idle');
+      service.initUpdateService();
+      try {
+        await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+          hasUpdate: true, action: 'none', version: stagedVersion,
+        });
+        expect(download).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await expect(service.checkForUpdate(updateManifest('0.0.64'))).resolves.toBe('idle');
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(request).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+        expect(spawnProcess).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
+    it('preserves accumulated attempts after repeated failed Mac handoffs and rechecks', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        for (const expected of [applyAttempts + 1, applyAttempts + 2]) {
+          spawnProcess.mockImplementationOnce(() => ({
+            unref: vi.fn(),
+            on: vi.fn((event: string, listener: (code: number) => void) => {
+              if (event === 'close') queueMicrotask(() => listener(5));
+            }),
+          }));
+          ipcListeners.get('update-relaunch')?.({}, 'dark');
+          await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
+
+          await expect(service.checkForUpdate()).resolves.toBe('ready');
+          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
+          await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+        }
+        expect(exit).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it.each([
+      ['cached', 'idle'],
+      ['corrupt', 'idle'],
+      ['missing', 'idle'],
+      ['cached', 'scheduled'],
+      ['corrupt', 'scheduled'],
+    ] as const)('holds a %s patch for manual restart with %s auto-install enabled', async (file, policy) => {
+      const { service, request, readInfo } = await prepareColdStart(file, policy);
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(fetchManifest).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ applyAttempts });
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(request).toHaveBeenCalledTimes(file === 'cached' ? 0 : 1);
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect.soft(promptScheduledRelaunch).not.toHaveBeenCalled();
+        expect.soft(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it.each([
+      ['a newer target', '0.0.66', {}],
+      ['another channel', stagedVersion, { enableBeta: true }],
+      ['an invalid saved version', stagedVersion, { version: 'not-semver' }],
+      ['an invalid attempts count', stagedVersion, { applyAttempts: '3' }],
+    ] as const)('does not let %s block the downloaded patch', async (_scenario, latestVersion, patchInfo) => {
+      const { service, readInfo } = await prepareColdStart('missing', 'scheduled', latestVersion, patchInfo);
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: latestVersion });
+        expect(readInfo()).not.toHaveProperty('applyAttempts');
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+        expect(exit).toHaveBeenCalledWith(0);
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+  });
 
   it.each(['darwin', 'win32'] as const)('still restores a newer staged patch when %s startup is offline', async (platform) => {
     vi.useFakeTimers();

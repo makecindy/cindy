@@ -584,7 +584,8 @@
     "chatModeSwitchedToTopic": "ここからトピックモード",
     "chatModeSwitchedToStandard": "ここから通常チャット",
     "chatModeSwitchedToTopicBy": "{{name}} がトピックモードをオンにしました · 以降の投稿はトピックとして表示されます",
-    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました"
+    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました",
+    "openOriginalSession": "元の会話を見る"
   },
   "mask": {
     "toolAccess": "ツールの権限",
@@ -885,7 +886,9 @@
     "loadReactorsFailed": "リアクションしたメンバーを読み込めませんでした",
     "unknownMember": "メンバー",
     "you": "あなた",
-    "formerMember": "退出済み"
+    "formerMember": "退出済み",
+    "remaining_one": "ほか {{count}} 人",
+    "remaining_other": "ほか {{count}} 人"
   },
   "failureHint": {
     "title": "返信に失敗",

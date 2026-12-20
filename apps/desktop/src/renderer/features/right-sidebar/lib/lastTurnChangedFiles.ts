@@ -1,3 +1,5 @@
+import { isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
@@ -94,24 +96,47 @@ function toolPathToWorkdirRelative(
   return normalizeWorkdirRelativePath(filePath);
 }
 
+function turnAnchor(message: ChatMessage): string {
+  return message.queuedBatchHeadClientId || message.clientId;
+}
+
+function lastTurnStart(messages: readonly ChatMessage[]): number {
+  let start = 0;
+  let anchor: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'user' || isSteerUserRow(message) || isContinuationMessage(message)) continue;
+    const id = turnAnchor(message);
+    if (anchor !== undefined && id !== anchor) break;
+    start = i;
+    if (message.clientId === id) break;
+    anchor = id;
+  }
+  return start;
+}
+
 export function collectLastTurnPaths(
   messages: readonly ChatMessage[],
   workdir: string | null,
   platform = defaultPlatform(),
 ): Set<string> {
+  return collectLastTurnEvidence(messages, workdir, platform).paths;
+}
+
+export function collectLastTurnEvidence(
+  messages: readonly ChatMessage[],
+  workdir: string | null,
+  platform = defaultPlatform(),
+) {
   const paths = new Set<string>();
-  if (!workdir) return paths;
-  let start = 0;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === 'user') {
-      start = i;
-      break;
-    }
+  const anchors = new Set<string>();
+  if (!workdir) return { paths, anchors };
+  for (let i = lastTurnStart(messages); i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message.role === 'user') anchors.add(turnAnchor(message));
+    for (const rel of editedPathsOfToolCall(message, workdir, platform)) paths.add(rel);
   }
-  for (let i = start; i < messages.length; i += 1) {
-    for (const rel of editedPathsOfToolCall(messages[i], workdir, platform)) paths.add(rel);
-  }
-  return paths;
+  return { paths, anchors };
 }
 
 export function editedPathsOfToolCall(

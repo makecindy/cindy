@@ -3,6 +3,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
+import { AutoContinueNotice } from './AutoContinueNotice';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -31,7 +32,7 @@ import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
-import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
+import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
   iconSize,
@@ -58,6 +59,7 @@ export interface InlineQueueSectionProps {
   onContinueAfterError?(): void;
   onClearError(): void;
   onCancelUsageLimitWait?(): void;
+  onChangeModel?(): void;
   onDiagnose?(error: ErrorDiagnosisSource): void;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
   onSwitchModelAndRetry?: () => void;
@@ -79,6 +81,7 @@ export function InlineQueueSection({
   onContinueAfterError,
   onClearError,
   onCancelUsageLimitWait,
+  onChangeModel,
   onDiagnose,
   modelGroupSwitchOffer,
   onSwitchModelAndRetry,
@@ -99,6 +102,14 @@ export function InlineQueueSection({
   const hasBlockingQueueLock = hasBlockingQueueInteractionLock(projection.queueInteractionLocks);
   const showPausedBanner = (projection.queuePaused && !onlyHiddenPendingQueue)
     || (executionPaused && hasVisiblePendingQueue);
+  const visibleQueue = (pendingQueue ?? []).filter((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const heldCount = projection.queueHoldPerMessage === true
+    ? visibleQueue.filter((item) => item.held === true).length
+    : 0;
+  const showHeldNotice = heldCount > 0
+    && heldCount === visibleQueue.length
+    && !effectiveQueuePaused
+    && !projection.queueAbortPending;
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
     && hasVisiblePendingQueue
     && isRunning === true
@@ -109,6 +120,7 @@ export function InlineQueueSection({
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
     || showPausedBanner
+    || showHeldNotice
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
@@ -169,8 +181,24 @@ export function InlineQueueSection({
         )))
     : null;
 
+  const autoContinue = !!projection.error && !pluginLoginMessage && Boolean(usageLimitResumeAt || projection.networkRecoveryWait);
+  const minuteLimit = usageLimitResumeAt && projection.error && parseGeminiInputRateLimit(projection.error) !== null;
+  const changeModel = modelGroupSwitchOffer
+    ? { ...modelGroupSwitchOffer, testID: 'queue.inline.modelGroupSwitchButton' }
+    : usageLimitResumeAt && !minuteLimit && onChangeModel
+      ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+      : undefined;
+  const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
+    && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
+    ? t('session.tail.geminiSwitchSuggestion') : undefined;
+  const diagnose = onDiagnose ? () => onDiagnose({
+    message: projectionError ?? '',
+    details: projection.error ?? '',
+    reason: projection.errorReason,
+  }) : undefined;
+  const explainButton = errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined;
   const errorActions = (<>
-    {modelGroupSwitchOffer ? <ErrorNoticeAction
+    {!autoContinue && modelGroupSwitchOffer ? <ErrorNoticeAction
       primary
       disabled={!!errorDisabledReason}
       busy={busy}
@@ -189,7 +217,7 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}
@@ -200,9 +228,59 @@ export function InlineQueueSection({
     {onRecoverHistory ? <ReadableHistoryRecovery onRecover={onRecoverHistory} busy={busy} disabled={controlsDisabled} /> : null}
   </>);
 
+  const pausedRow = showPausedBanner && !projection.queueAbortPending ? (
+    <View style={autoContinue ? styles.queueFooter : styles.banner} testID="queue.inline.pausedBanner">
+      <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      <Text style={styles.bannerText}>{t(autoContinue ? 'session.recovery.followingPaused' : 'message.queue.paused')}</Text>
+      <QueueTouchButton
+        accessibilityLabel={t('message.queue.resumeSendQueue')}
+        busy={busy}
+        disabled={controlsDisabled || hasBlockingQueueLock}
+        disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
+        onPress={onResume}
+        style={autoContinue ? styles.queueAction : styles.resumePill}
+        testID="queue.inline.resumeButton"
+      >
+        {!autoContinue ? <Play color={colors.ctaText} fill={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.regular} /> : null}
+        <Text style={autoContinue ? styles.queueActionText : styles.resumePillText}>{t(autoContinue ? 'message.queue.resumeSendQueue' : 'message.queue.resume')}</Text>
+      </QueueTouchButton>
+    </View>
+  ) : null;
+
   return (
     <View style={styles.container} testID="queue.inline.section">
-      {projection.error ? (
+      {projection.error && autoContinue ? (
+        <AutoContinueNotice
+          key={projection.errorInstanceId ?? projection.errorPersistId ?? projection.sessionId}
+          footer={pausedRow}
+          title={projectionError ?? ''}
+          testID={usageLimitResumeAt ? 'queue.inline.usageLimitWait' : 'queue.inline.networkRecoveryWait'}
+          status={usageLimitResumeAt && projection.usageLimitWait
+            ? <RetryStatus deadline={projection.usageLimitWait.resumeAt} countdown={!!minuteLimit}
+                label={t('message.queue.usageLimitAutoContinueAt', { time: usageLimitResumeAt })} />
+            : <RetryStatus deadline={projection.networkRecoveryWait?.expiresAt}
+                label={projection.networkRecoveryWait?.reason === 'remote-device'
+                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
+                  : t('message.queue.networkRecoveryAutoContinue')} />}
+          busy={busy}
+          disabledReason={errorDisabledReason}
+          changeModel={changeModel}
+          cancel={onCancelUsageLimitWait ? {
+            label: t('message.queue.usageLimitAutoContinueCancel'),
+            onPress: onCancelUsageLimitWait,
+            testID: usageLimitResumeAt ? 'queue.inline.cancelUsageLimitWaitButton' : 'queue.inline.cancelNetworkRecoveryWaitButton',
+          } : undefined}
+          message={projection.error}
+          suggestion={suggestion}
+          detailActions={<>
+            {errorActions}
+            {suggestion ? null : explainButton}
+            {retryable && retryDisabledReason && !errorDisabledReason
+              ? <Text style={styles.disabledHint}>{retryDisabledReason}</Text> : null}
+          </>}
+          onDiagnose={diagnose}
+        />
+      ) : projection.error ? (
         <ErrorNotice
           message={pluginLoginMessage ?? projectionError ?? ''}
           testID="queue.inline.error"
@@ -216,55 +294,14 @@ export function InlineQueueSection({
         >
           {pluginLoginMessage ? <View style={styles.errorActions}>{errorActions}</View> : <AgentErrorDetails
             message={projection.error}
-            explainButton={errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined}
-            onDiagnose={onDiagnose
-            ? () => onDiagnose({
-              message: projectionError ?? '',
-              details: projection.error ?? '',
-              reason: projection.errorReason,
-            })
-            : undefined} actions={errorActions} />}
+            explainButton={explainButton}
+            onDiagnose={diagnose}
+            actions={errorActions}
+          />}
           {retryable && retryDisabledReason ? (
             <Text style={styles.disabledHint} testID="queue.inline.errorDisabledReason">
               {retryDisabledReason}
             </Text>
-          ) : null}
-          {usageLimitResumeAt ? (
-            <View style={styles.errorActions} testID="queue.inline.usageLimitWait">
-              <Text style={styles.disabledHint}>
-                {projection.usageLimitWait && parseGeminiInputRateLimit(projection.error) !== null
-                  ? <GeminiRetryCountdown resumeAt={projection.usageLimitWait.resumeAt} />
-                  : t('message.queue.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
-              </Text>
-              {onCancelUsageLimitWait ? (
-                <ActionPill
-                  busy={busy}
-                  disabled={!!errorDisabledReason}
-                  disabledReason={errorDisabledReason}
-                  label={t('message.queue.usageLimitAutoContinueCancel')}
-                  onPress={onCancelUsageLimitWait}
-                  testID="queue.inline.cancelUsageLimitWaitButton"
-                />
-              ) : null}
-            </View>
-          ) : projection.networkRecoveryWait ? (
-            <View style={styles.errorActions} testID="queue.inline.networkRecoveryWait">
-              <Text style={styles.disabledHint}>
-                {projection.networkRecoveryWait.reason === 'remote-device'
-                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
-                  : t('message.queue.networkRecoveryAutoContinue')}
-              </Text>
-              {onCancelUsageLimitWait ? (
-                <ActionPill
-                  busy={busy}
-                  disabled={!!errorDisabledReason}
-                  disabledReason={errorDisabledReason}
-                  label={t('message.queue.usageLimitAutoContinueCancel')}
-                  onPress={onCancelUsageLimitWait}
-                  testID="queue.inline.cancelNetworkRecoveryWaitButton"
-                />
-              ) : null}
-            </View>
           ) : null}
         </ErrorNotice>
       ) : null}
@@ -281,22 +318,10 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : showPausedBanner ? (
-        <View style={styles.banner} testID="queue.inline.pausedBanner">
+      ) : showPausedBanner && !autoContinue ? pausedRow : showHeldNotice ? (
+        <View style={styles.banner} testID="queue.inline.heldNotice">
           <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          <Text style={styles.bannerText}>{t('message.queue.paused')}</Text>
-          <QueueTouchButton
-            accessibilityLabel={t('message.queue.resumeSendQueue')}
-            busy={busy}
-            disabled={controlsDisabled || hasBlockingQueueLock}
-            disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
-            onPress={onResume}
-            style={styles.resumePill}
-            testID="queue.inline.resumeButton"
-          >
-            <Play color={colors.ctaText} fill={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-            <Text style={styles.resumePillText}>{t('message.queue.resume')}</Text>
-          </QueueTouchButton>
+          <Text style={styles.bannerText}>{t('message.queue.heldCount', { n: heldCount })}</Text>
         </View>
       ) : showSteerUnsupportedNotice ? (
         <Text style={styles.steerUnsupportedNotice} testID="queue.inline.steerUnsupportedNotice">
@@ -310,6 +335,7 @@ export function InlineQueueSection({
 function formatUsageLimitResumeAt(resumeAt: number, language: string): string | null {
   if (!Number.isFinite(resumeAt)) return null;
   const date = new Date(resumeAt);
+  if (!Number.isFinite(date.getTime())) return null;
   const sameDay = date.toDateString() === new Date().toDateString();
   return new Intl.DateTimeFormat(
     language,
@@ -317,37 +343,6 @@ function formatUsageLimitResumeAt(resumeAt: number, language: string): string | 
       ? { hour: '2-digit', minute: '2-digit' }
       : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
   ).format(date);
-}
-
-function ActionPill({
-  busy,
-  disabled,
-  disabledReason,
-  label,
-  onPress,
-  testID,
-}: {
-  busy?: boolean;
-  disabled?: boolean;
-  disabledReason?: string | null;
-  label: string;
-  onPress(): void;
-  testID?: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <QueueTouchButton
-      accessibilityLabel={label}
-      busy={busy}
-      disabled={disabled}
-      disabledReason={disabledReason}
-      onPress={onPress}
-      style={styles.actionPill}
-      testID={testID}
-    >
-      <Text style={styles.actionPillText}>{label}</Text>
-    </QueueTouchButton>
-  );
 }
 
 function QueueTouchButton({
@@ -412,6 +407,12 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.caption,
       minWidth: 0,
     },
+    queueFooter: {
+      flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border, paddingTop: spacing.xs,
+    },
+    queueAction: { maxWidth: '48%', minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
+    queueActionText: { color: colors.textPrimary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption, textAlign: 'center' },
     resumePill: {
       alignItems: 'center',
       backgroundColor: colors.cta,
@@ -440,30 +441,14 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.xs,
     },
     errorActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    actionPill: {
-      alignItems: 'center',
-      backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      gap: 6,
-      justifyContent: 'center',
-      minHeight: 36,
-      paddingHorizontal: spacing.md,
-    },
-    actionPillText: {
-      color: colors.textPrimary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.42 },
   });
 
-function GeminiRetryCountdown({ resumeAt }: { resumeAt: number }) {
+function RetryStatus({ deadline, countdown, label }: { deadline?: number; countdown?: boolean; label: string }) {
   const { t } = useTranslation();
-  const now = useDeadlineNow(resumeAt);
-  return <>{t('chat.geminiRateLimit.retryIn', { seconds: Math.max(0, Math.ceil((resumeAt - now) / 1000)) })}</>;
+  const now = useDeadlineNow(deadline, countdown ? 1000 : 3600_000);
+  if (deadline == null || !Number.isFinite(deadline)) return <>{label}</>;
+  if (now >= deadline) return <>{t('session.recovery.checking')}</>;
+  return <>{countdown ? t('chat.geminiRateLimit.retryIn', { seconds: Math.ceil((deadline - now) / 1000) }) : label}</>;
 }

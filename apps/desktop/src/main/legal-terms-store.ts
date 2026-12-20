@@ -6,37 +6,22 @@ import { recoveryFailure } from './handoverFailureCore.js';
 
 import { LEGAL_TERMS_VERSION } from '../shared/legalTermsVersion';
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
+import { createTermsStore } from './privacyTermsCore.js';
+export type { LegalTermsConsent } from './privacyTermsCore.js';
 
 const log = desktopMakerLogger.child('legal-terms-store');
-
-export interface LegalTermsConsent {
-  acceptedVersion: string | null;
-}
-
-const DEFAULTS: LegalTermsConsent = { acceptedVersion: null };
 
 function settingsFilePath(): string {
   return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'legal-terms-consent.json');
 }
 
-const store = createOverrideSettingsFile<LegalTermsConsent>({
-  filePath: settingsFilePath,
-  defaults: DEFAULTS,
-  normalize: (raw) => {
-    if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
-    const value = (raw as Record<string, unknown>).acceptedVersion;
-    return {
-      acceptedVersion: typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : null,
-    };
-  },
-  log,
-  label: 'legal-terms',
-  maxBytes: 4096,
-  preserveUnreadableFile: true,
-});
+const store = createTermsStore(settingsFilePath, log);
 
 let acceptedThisSession: string | null = null;
+
+export function acknowledgeCurrentTerms(): void {
+  acceptedThisSession = LEGAL_TERMS_VERSION;
+}
 
 export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown' {
   settingsFilePath();
@@ -47,7 +32,18 @@ export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown
   return acceptedVersion === LEGAL_TERMS_VERSION ? 'current' : 'outdated';
 }
 
+export function hasSavedLegalTerms(version: string) {
+  store.invalidateIfChanged();
+  const value = store.read();
+  return !store.isUnreadable() && value.acceptedVersion === version;
+}
+
 export function acceptCurrentLegalTerms(check = () => {}): void {
+  saveCurrentLegalTerms(check);
+}
+
+export function saveCurrentLegalTerms(check: () => void): boolean {
+  let persisted = true;
   const target = settingsFilePath();
   const verifyTarget = () => {
     check();
@@ -55,19 +51,18 @@ export function acceptCurrentLegalTerms(check = () => {}): void {
   };
   acceptLegalTerms(LEGAL_TERMS_VERSION, {
     acceptSession: version => { acceptedThisSession = version; },
-    alreadySaved: () => {
-      store.invalidateIfChanged();
-      return !store.isUnreadable() && store.read().acceptedVersion === LEGAL_TERMS_VERSION;
-    },
+    alreadySaved: () => hasSavedLegalTerms(LEGAL_TERMS_VERSION),
     save: acceptedVersion => store.writePatch({ acceptedVersion }, undefined, verifyTarget),
     saved: () => log.info('legal terms accepted', { version: LEGAL_TERMS_VERSION }),
     persistFailed: error => {
+      persisted = false;
       if (error instanceof Error && error.name === 'AdmissionError') throw error;
       log.warn('persist legal terms consent failed; treating as accepted for this session', {
         error: error instanceof Error ? error.message : String(error),
       });
     },
   }, verifyTarget);
+  return persisted;
 }
 
 export const __testing = {

@@ -157,7 +157,7 @@ export async function addInstall(
   skillName: string,
   installPath: string,
   entry: StoredInstall,
-  options: RegistryReadOptions = {},
+  options: RegistryReadOptions & { beforePublish?: () => Promise<void> } = {},
 ): Promise<void> {
   const { check, strict, expected } = options;
   const normalizedPath = path.normalize(installPath);
@@ -183,6 +183,10 @@ export async function addInstall(
           [normalizedPath]: { ...entry, catalogScopeMigrated: true },
         },
       };
+    }
+    if (options.beforePublish) {
+      await options.beforePublish();
+      check?.();
     }
     await writeManifestWithBackup(skillName, manifest, check);
     return true;

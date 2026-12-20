@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
   },
   "renderer": {
+    "sourcePeer": "{{name}} さんの Cindy から",
+    "sourcePeerUnnamed": "Cindy メッセージ",
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
@@ -376,6 +378,8 @@
     "loadingOriginal": "元の画像を読み込み中…",
     "sourceMissing": "このコンピューターに元の画像がありません。元のファイルを再度インポートしてください。",
     "deviceOffline": "コンピューターが未接続です。再接続してからお試しください。",
+    "agentNetUnavailable": "スマートフォンとパソコンの両方で Agent-Net がオンになっていることを確認し、再接続してからもう一度お試しください。",
+    "checkAgentNet": "Agent-Net の設定を確認",
     "cancelAnnotation": "注釈をキャンセル",
     "cancel": "キャンセル",
     "undoLastStroke": "直前の描画を取り消す",
@@ -398,6 +402,7 @@
     "annotateImageUnavailable": "画像に注釈（現在利用不可）"
   },
   "queue": {
+    "savingLocally": "保存中…",
     "continueSystemInstruction": "未完了のタスクを続行(システム指令)",
     "systemInstruction": "システム指令",
     "withSource": "{{source}}：{{message}}",
@@ -430,6 +435,10 @@
     "moveUp": "1つ前へ",
     "moveDown": "1つ後ろへ",
     "cancelSend": "送信をキャンセル",
+    "hold": "送信を一時停止",
+    "releaseHold": "送信を再開",
+    "held": "一時停止中",
+    "heldCount": "{{n}} 件が一時停止中・メッセージ下の「一時停止中」から再開できます",
     "collapseQueued": "キュー内メッセージを折りたたむ",
     "expandRemainingQueued": "残り {{n}} 件のキュー内メッセージを展開",
     "collapse": "折りたたむ",
@@ -505,6 +514,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
         "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+        "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
         "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
         "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
         "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"
@@ -564,7 +574,8 @@
       "syntheticHint": "システムが自動生成した指令です。キャンセルはできますが、編集や割り込み送信はできません。",
       "steeringHint": "現在のターンに割り込みを送信中のため、まだ編集や移動はできません。",
       "editHint": "このメッセージは編集中で、デスクトップの自動送信は一時停止しています。",
-      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。"
+      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。",
+      "heldSteerDisabled": "このメッセージは一時停止中です。割り込む前に再開してください。"
     }
   },
   "payloadPresentation": {
@@ -646,6 +657,7 @@
     "sendTextUnavailable": "送信するメッセージを作成できませんでした。",
     "sendFailed": "メッセージを送信できませんでした。入力内容は保持されています。",
     "playVideo": "動画を再生",
+    "switchToOriginalVideo": "プレビュー中・元の画質で再生",
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",

@@ -100,12 +100,14 @@ function fromRow(row: MediaInvocationRow): StoredMediaInvocation {
 export async function recoverInterruptedMediaInvocations(
   owner: string,
   db: DbClient = getDbClient(),
+  preSend?: () => void,
 ): Promise<number> {
   const result = await db.exec(
     `UPDATE media_invocations
        SET state = 'unknown', updated_at = ?
      WHERE owner = ? AND state = 'submitting'`,
     [Date.now(), owner],
+    preSend,
   );
   return Number(result.changes);
 }
@@ -117,6 +119,7 @@ export async function pruneMediaInvocations(
     terminalBefore: number;
   },
   db: DbClient = getDbClient(),
+  preSend?: () => void,
 ): Promise<void> {
   await db.exec(
     `DELETE FROM media_invocations
@@ -127,6 +130,8 @@ export async function pruneMediaInvocations(
              AND substr(response_json, 1, ?) <> ?))
      )`,
     [input.owner, input.preparedBefore, input.terminalBefore, SUBMISSION_RECEIPT_PREFIX.length, SUBMISSION_RECEIPT_PREFIX],
+
+    preSend,
   );
 }
 
@@ -155,6 +160,7 @@ export async function createMediaInvocation(
     receipt?: { taskId?: string; responseJson: string };
   },
   db: DbClient = getDbClient(),
+  preSend?: () => void,
 ): Promise<void> {
   await db.exec(
     `INSERT INTO media_invocations (
@@ -174,6 +180,7 @@ export async function createMediaInvocation(
       input.createdAt,
       input.createdAt,
     ],
+    preSend,
   );
 }
 
@@ -212,6 +219,7 @@ export async function transitionMediaInvocation(
     responseJson?: string;
   },
   db: DbClient = getDbClient(),
+  preSend?: () => void,
 ): Promise<boolean> {
   const result =
     input.taskId !== undefined
@@ -220,6 +228,7 @@ export async function transitionMediaInvocation(
            SET state = ?, task_id = ?, response_json = COALESCE(?, response_json), updated_at = ?
          WHERE id = ? AND owner = ? AND state = ?`,
           [input.to, input.taskId, input.responseJson ?? null, Date.now(), input.id, input.owner, input.from],
+          preSend,
         )
       : input.responseJson !== undefined
         ? await db.exec(
@@ -227,12 +236,14 @@ export async function transitionMediaInvocation(
              SET state = ?, response_json = ?, updated_at = ?
            WHERE id = ? AND owner = ? AND state = ?`,
             [input.to, input.responseJson, Date.now(), input.id, input.owner, input.from],
+            preSend,
           )
         : await db.exec(
             `UPDATE media_invocations
            SET state = ?, updated_at = ?
          WHERE id = ? AND owner = ? AND state = ?`,
             [input.to, Date.now(), input.id, input.owner, input.from],
+            preSend,
           );
   return Number(result.changes) === 1;
 }

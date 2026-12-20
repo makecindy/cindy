@@ -85,7 +85,19 @@ describe('mobile session composer desktop-first surface', () => {
     expect(attachment).toBeGreaterThan(firstFrame);
     expect(composer.slice(attachment, input)).toContain('</ComposerFrame>');
     expect(input).toBeGreaterThan(attachment);
-    expect(composer.slice(input)).toContain('toolbar={controls.toolbar}');
+    expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
+  });
+
+  it('keeps minimized speech inside the task and new-task composer card', () => {
+    for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), path), 'utf8');
+      expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
+      expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
+      expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
+    }
+    const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
+    expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
@@ -196,7 +208,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('marginVertical: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('marginHorizontal: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('left: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
-    expect(composerInputSource).toContain('toolbar={controls.toolbar}');
+    expect(composerInputSource).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
     expect(source).toContain('const renderComposerToolbar = () => (');
     expect(attachmentButtonSource).toContain('<Plus');
     expect(source).toContain('<Mic color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />');
@@ -364,11 +376,11 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
     expect(source).toContain('const composerInputIsMultiline = composerResize.dragging');
     expect(source).toContain('const composerEffectiveContentHeight = composerInputContentHeight;');
-    expect(source).toMatch(/const \{\s*showDecoration: showWinterCat,\s*composerChromeHeight,\s*autoMaxContentHeight: composerInputMaxContentHeight,\s*\}\s*=\s*resolveComposerHeightBudget\(/);
+    expect(source).toContain('const composerInputMaxContentHeight = useMemo(() => {');
     expect(source).toContain('const statusReserve = voiceStatusVisible');
-    expect(source).toMatch(/resolveComposerHeightBudget\(\{\s*composerMaxHeight: nativeShellLayout\.composerMaxHeight,[^}]*decorationHeight: winterCatVisible && canUseComposer \? winterCatPerchHeight \+ spacing\.xs : 0,/);
+    expect(source).toContain('const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;');
+    expect(source).toContain('Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight)');
     expect(source).toMatch(/const composerResize = useComposerResize\(\{[^}]*autoMaxContentHeight: composerInputMaxContentHeight,[^}]*\bcomposerChromeHeight,/);
-    expect(source).toContain('const composerResize = useComposerResize({');
     expect(source).toContain('const composerInputVisibleHeight = composerResize.visibleContentHeight;');
     expect(source).toContain('const composerInputScrollEnabled = composerResize.scrollEnabled;');
     expect(source).toContain('const composerShellHasScrollableContent = attachmentCount > 0');
@@ -548,7 +560,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}');
     expect(composerInputSource).not.toContain('floatingVoiceButtonStyle=');
     expect(composerInputSource).toContain('voicePlacement={composerVoicePlacement}');
-    expect(sharedSource).toContain('voicePlacement?.inline || voicePlacement?.floating');
+    expect(sharedSource).toContain('recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating)');
     expect(sharedSource).toContain('resolveMobileComposerVoiceButtonAnchorStyle({');
     expect(sharedSource).toContain('floating: voicePlacement.floating,');
     expect(sharedSource).toContain('pointerEvents="box-none"\n          style={[\n            styles.voiceButtonTouchTarget,');
@@ -626,7 +638,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('readComposerDocumentDraft,');
     expect(source).toContain('readComposerDocumentDraftSync,');
     expect(source).toContain('saveComposerDocumentDraft,');
-    expect(source).toContain('saveComposerDocumentDraft(sessionId, value);');
+    expect(source).toContain('saveComposerDocumentDraft(sessionId, value, options);');
     expect(source).toContain('saveComposerDraft(sessionId, projected);');
     expect(source).toContain('void flushComposerDraftWrites(sessionId);');
     expect(source).toContain('readComposerDraftSync(sessionId)');
@@ -634,7 +646,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const quoteHydration = immediateQuotes.length > 0');
     expect(source).toContain(': hydrateQuotes(sessionId);');
     expect(source).toContain('quoteHydration,');
-    expect(source).toContain('!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)');
+    expect(source).toContain('visibleEditedAt !== undefined || !composerDocumentsEqual(visibleDocument, immediateDocumentSnapshot)');
     expect(source).toContain('if (canUseRemoteSessionControls) return;');
     expect(source).toContain('setModelSheetOpen(false);');
     expect(source).toContain('if (!canUseRemoteSessionControls || !currentSession || !modelSheetSelection) return;');

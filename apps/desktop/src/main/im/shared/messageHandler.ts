@@ -105,7 +105,7 @@ export function createMessageHandler(
       return;
     }
 
-    if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
+    if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
         options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
@@ -601,7 +601,7 @@ export function createMessageHandler(
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = findImQuestionReply(im, event);
+      const answer = findImQuestionReply(im, event, () => adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority);
       if (answer) {
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));

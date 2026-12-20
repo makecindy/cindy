@@ -600,6 +600,97 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.guide).not.toHaveBeenCalled();
   });
 
+  const tokenPlan = 'https://token-plan.cn-beijing.maas.aliyuncs.com';
+  const happyWanResult = 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com';
+  const synthesisPath = '/api/v1/services/aigc/video-generation/video-synthesis';
+
+  async function submitHappyWan(baseUrl: string, source = 'official', prefix = '/dashscope', modelId = 'happywan') {
+    const video = recoveryVideoOperation(['output', 'task_id'], ['output', 'task_status']);
+    const op = {
+      ...video,
+      request: { ...video.request, path: prefix + synthesisPath, headers: { 'X-DashScope-Async': 'enable' } },
+      response: { ...video.response, poll: {
+        ...video.response.poll, path: prefix + '/api/v1/tasks/{taskId}', successValues: ['SUCCEEDED'],
+        media: [{ path: ['output', 'video_url'], encoding: 'url', kind: 'video', allowedUrlHosts: [] }],
+      } },
+    };
+    const { model, connection, value } = setupGuideDriven(op);
+    expect(parseMediaInvocationGuide(value)).toMatchObject({ ok: true });
+    model.id = modelId;
+    connection.baseUrl = baseUrl;
+    mocks.resolvedGuide.mockResolvedValueOnce({ source, protocol: 'gateway', value });
+    const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId, capability: 'video.generate' });
+    const invocationId = String(prepared.invocation_id);
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({ output: { task_id: 'paid-task' } }));
+    expect(await callCindyMedia({ action: 'request', invocationId, body: { input: { prompt: 'wave' } } }))
+      .toMatchObject({ ok: true, status: 'pending' });
+    return invocationId;
+  }
+
+  function happyWanResponse(origin = happyWanResult) {
+    return Response.json({ output: { task_status: 'SUCCEEDED', video_url: origin + '/video.mp4?signature=opaque' } });
+  }
+
+  it.each([
+    ['', '/dashscope'], ['/compatible-mode/v1', '/dashscope'], ['/apps/anthropic', '/dashscope'], ['/api/v1', ''],
+  ])('saves an official HappyWan result without an approval channel at Token Plan %s', async (basePath, prefix) => {
+    const invocationId = await submitHappyWan(tokenPlan + basePath, 'official', prefix);
+    mocks.outboundFetch.mockResolvedValueOnce(happyWanResponse()).mockResolvedValueOnce(new Response(MP4));
+    expect(await invokeMedia({ action: 'poll', invocationId })).toMatchObject({ ok: true, status: 'complete' });
+    expect(mocks.outboundFetch.mock.calls.map(([url]) => url)).toEqual([
+      tokenPlan + synthesisPath, tokenPlan + '/api/v1/tasks/paid-task', happyWanResult + '/video.mp4?signature=opaque',
+    ]);
+    expect(mocks.outboundFetch.mock.calls[0]![1].headers['X-DashScope-Async']).toBe('enable');
+    expect(mocks.outboundFetch.mock.calls[2]![1].headers).toBeUndefined();
+    expect(mocks.ingestMedia).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [tokenPlan, 'custom', 'happywan'],
+    ['https://relay.example', 'official', 'happywan'],
+    [tokenPlan + '/tenant', 'official', 'happywan'],
+    [tokenPlan, 'official', 'another-model'],
+  ])('keeps original paths and approval for %s with a %s Guide for %s', async (baseUrl, source, modelId) => {
+    const invocationId = await submitHappyWan(baseUrl, source, '/dashscope', modelId);
+    mocks.confirm.mockResolvedValue(false);
+    mocks.outboundFetch.mockResolvedValueOnce(happyWanResponse());
+    expect(await callCindyMedia({ action: 'poll', invocationId })).toMatchObject({ errorCode: 'MEDIA_DOWNLOAD_DENIED' });
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith({ source: happyWanResult, reasons: ['source'] });
+    expect(mocks.outboundFetch.mock.calls.map(([url]) => url)).toEqual([
+      baseUrl + '/dashscope' + synthesisPath, baseUrl + '/dashscope/api/v1/tasks/paid-task',
+    ]);
+  });
+
+  it.each([
+    'https://another-bucket.oss-cn-beijing.aliyuncs.com',
+    'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com',
+    happyWanResult + ':8443',
+    'https://user@dashscope-result-bj.oss-cn-beijing.aliyuncs.com',
+  ])('requires confirmation before downloading a HappyWan result from %s', async origin => {
+    const invocationId = await submitHappyWan(tokenPlan);
+    mocks.outboundFetch.mockResolvedValueOnce(happyWanResponse(origin));
+    expect(await invokeMedia({ action: 'poll', invocationId })).toMatchObject({ errorCode: 'MEDIA_DOWNLOAD_CONFIRMATION_REQUIRED' });
+    expect(mocks.guardedOutboundFetch).not.toHaveBeenCalled();
+    expect(mocks.rows.get(invocationId)?.state).toBe('pending');
+  });
+
+  it('checks redirects on HappyWan downloads and resumes the saved result without generating again', async () => {
+    const invocationId = await submitHappyWan(tokenPlan);
+    const other = 'https://other.dashscope-result-bj.oss-cn-beijing.aliyuncs.com';
+    mocks.confirm.mockResolvedValueOnce(false);
+    mocks.outboundFetch.mockResolvedValueOnce(happyWanResponse())
+      .mockResolvedValueOnce(Response.redirect(other + '/video.mp4'))
+      .mockResolvedValueOnce(new Response(MP4));
+    expect(await callCindyMedia({ action: 'poll', invocationId })).toMatchObject({ errorCode: 'MEDIA_DOWNLOAD_DENIED' });
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith({ source: other, reasons: ['source'] });
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(3);
+    expect(await invokeMedia({ action: 'poll', invocationId })).toMatchObject({ ok: true, status: 'complete' });
+    expect(mocks.outboundFetch.mock.calls.map(([url]) => url)).toEqual([
+      tokenPlan + synthesisPath, tokenPlan + '/api/v1/tasks/paid-task',
+      happyWanResult + '/video.mp4?signature=opaque', happyWanResult + '/video.mp4?signature=opaque',
+    ]);
+  });
+
   it.each(['sync', 'async'] as const)('bounds repeated %s receipt copies without submitting again', async mode => {
     const capability = mode === 'sync' ? 'image.generate' : 'video.generate';
     const op = mode === 'sync'
@@ -2822,7 +2913,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     await expect(
       callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat' } }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'INVOCATION_ALREADY_USED' });
-    expect(mocks.recover).toHaveBeenCalledWith(`cn:${mocks.currentUserId}`, mocks.db);
+    expect(mocks.recover).toHaveBeenCalledWith(`cn:${mocks.currentUserId}`, mocks.db, expect.any(Function));
     expect(mocks.outboundFetch).not.toHaveBeenCalled();
   });
 

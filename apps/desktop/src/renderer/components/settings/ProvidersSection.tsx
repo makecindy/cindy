@@ -64,7 +64,11 @@ import {
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
@@ -172,6 +176,7 @@ import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRef
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
+import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
@@ -2508,6 +2513,22 @@ const PROVIDER_PAGE_TARGET_PARAMS = [
   PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
+const ownerSubscriptionPoolViews = new WeakMap<DataOwnerGeneration, Map<string, Map<string, SubscriptionPoolView>>>();
+
+function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: string): Map<string, SubscriptionPoolView> {
+  let byScope = ownerSubscriptionPoolViews.get(owner);
+  if (!byScope) {
+    byScope = new Map();
+    ownerSubscriptionPoolViews.set(owner, byScope);
+  }
+  let map = byScope.get(scopeKey);
+  if (!map) {
+    map = new Map<string, SubscriptionPoolView>();
+    byScope.set(scopeKey, map);
+  }
+  return map;
+}
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
@@ -2543,7 +2564,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
-  const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
+  const poolViewsScope = target.kind === 'remote' ? target.deviceId : 'local';
+  const currentOwner = getDataOwnerGeneration();
+  const subscriptionPoolViews = useMemo(
+    () => getOwnerSubscriptionPoolViews(currentOwner, poolViewsScope),
+    [currentOwner, poolViewsScope, dataOwnerId, ownerGeneration],
+  );
   const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
   const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
   const pendingReshares = pageHooks.useProviderSharePendingReshares();
@@ -3003,16 +3029,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (!entry) return null;
       open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
     } else {
-      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
-      if (!entry) return null;
-      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      const direct = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      const owner = direct ? undefined : taskGroups.memberOf.get(remoteProviderEntryKey(source.agentDeviceId, source.providerId));
+      if (owner?.deviceId === null) {
+        if (!byId.has(owner.providerId)) return null;
+        open = () => { selectProvider(owner.providerId); return `${owner.providerId}\n\n\n`; };
+      } else {
+        const entry = direct ?? (owner && ownRemoteProviders.find((item) => item.deviceId === owner.deviceId && item.provider.id === owner.providerId));
+        if (!entry) return null;
+        open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      }
     }
     return () => {
       setFocusedModel(null);
       beginRoutingReturn(open());
       onRoutingChange(false);
     };
-  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId, taskGroups.memberOf]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);

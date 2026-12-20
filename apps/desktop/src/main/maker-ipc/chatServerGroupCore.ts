@@ -11,7 +11,7 @@ import {
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
   readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
-  resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission,
+  resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope,
   type BotGroupJoinVerification, type BotGroupMemberView, type BotGroupMessageView,
   type BotGroupOrgPolicyLocks, type BotGroupThreadShareView, type BotGroupTopicPostPermission,
@@ -156,7 +156,7 @@ export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupPro
   && !(m.author.kind === 'bot' && (readBotGroupTaskCard(b) || readBotGroupLiveTaskCard(b))));
 const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已删除）' : forModel && readBotGroupCapabilityNotice(m) ? '' : readImportedBotGroupRuntimeFailureCode(m) ? '' : bodyBlocks(m)
   .flatMap(b => b.type !== 'media' ? [b.text ?? b.fallback ?? ''] : forModel ? [b.text ?? b.fallback ?? `[附件: ${b.caption ?? '文件'}]`] : []).join('\n');
-export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : contentText(m, true);
+export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : stripBotGroupAttachmentLinks(contentText(m, true));
 export const titleWords = (m?: Message) => {
   if (!m || m.deleted || m.origin === 'system') return '';
   const titled = normalizeBotGroupTopicTitle(m.title);
