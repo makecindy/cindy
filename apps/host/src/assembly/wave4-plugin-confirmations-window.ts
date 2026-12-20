@@ -1,4 +1,5 @@
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { SessionDraftPorts } from '../../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import {
   createHostPluginWindowPrompts,
@@ -11,6 +12,11 @@ import {
   type HostPluginPickDialogs,
   type HostPluginPickPlatform,
 } from '../agent/wave4/pluginPickDialogsCore.js';
+import {
+  createHostPluginWorkspaceRequests,
+  type HostPluginWorkspacePlatform,
+  type HostPluginWorkspaceRequests,
+} from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import {
   createWave4CaptureTrafficRegistrar,
   createWave4WindowRegistrar,
@@ -31,7 +37,8 @@ export interface Wave4ConfirmationsWiringPorts {
   admission: HostTaskWriteAdmissionDeps;
   lease(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
-  platform?(): HostPluginPickPlatform | null | undefined;
+  platform?(): (HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>) | null | undefined;
+  drafts?: Pick<SessionDraftPorts, 'emitSessionCreated' | 'notifyPluginSessionCreated'>;
   now?: () => number;
   forgeConfirmTimeoutMs?: number;
   confirmTimeoutMs?: number;
@@ -46,15 +53,27 @@ export interface Wave4ConfirmationsWiring {
   pluginWindowPrompts: HostPluginWindowPrompts & {
     readonly windowOpens: HostPluginWindowOpens;
     readonly pickDialogs: HostPluginPickDialogs;
+    readonly workspaceRequests?: HostPluginWorkspaceRequests;
   };
   close(): void;
+}
+
+function workspacePlatform(
+  platform: (HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>) | null | undefined,
+): HostPluginWorkspacePlatform | null {
+  return platform?.canOpenPluginWorkspace && platform.focusPluginTask ? platform as HostPluginWorkspacePlatform : null;
 }
 
 export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   prompts: T,
   confirmations: Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>,
-  ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'platform' | 'now' | 'log'>,
-): T & { readonly windowOpens: HostPluginWindowOpens; readonly pickDialogs: HostPluginPickDialogs } {
+  ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'platform' | 'now' | 'log'>
+    & Partial<Pick<Wave4ConfirmationsWiringPorts, 'admission' | 'drafts'>>,
+): T & {
+  readonly windowOpens: HostPluginWindowOpens;
+  readonly pickDialogs: HostPluginPickDialogs;
+  readonly workspaceRequests?: HostPluginWorkspaceRequests;
+} {
   const windowOpens = createHostPluginWindowOpens({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
@@ -68,15 +87,31 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });
+  const drafts = ports.drafts;
+  const workspaceRequests = ports.admission && drafts ? createHostPluginWorkspaceRequests({
+    selectMainDocument: () => confirmations.selectMainPromptDocument(),
+    readOwnerStamp: ports.readOwnerStamp,
+    platform: () => workspacePlatform(ports.platform?.()),
+    admission: ports.admission,
+    sessionCreated: (sessionId, workdir) => {
+      drafts.emitSessionCreated(sessionId);
+      drafts.notifyPluginSessionCreated({ sessionId, ...(workdir ? { workdir } : {}) });
+    },
+    ...(ports.now ? { now: ports.now } : {}),
+    log: ports.log,
+  }) : undefined;
   const { invalidatePlugin, invalidateAll } = prompts;
   return Object.assign(prompts, {
     windowOpens,
     pickDialogs,
+    ...(workspaceRequests ? { workspaceRequests } : {}),
     invalidatePlugin(id: string) {
+      workspaceRequests?.invalidatePlugin(id);
       pickDialogs.invalidatePlugin(id);
       invalidatePlugin(id);
     },
     invalidateAll() {
+      workspaceRequests?.invalidateAll();
       pickDialogs.invalidateAll();
       invalidateAll();
     },
@@ -115,6 +150,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     confirmations,
     pluginWindowPrompts,
     close() {
+      pluginWindowPrompts.workspaceRequests?.close();
       pluginWindowPrompts.pickDialogs.close();
       pluginWindowPrompts.close();
       confirmations.close();
