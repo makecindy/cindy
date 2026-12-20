@@ -36,20 +36,22 @@ function status(){send({type:'status',page:current,pages:pdf?.numPages||0,zoom})
 async function paint(entry){
  if(entry.rendering||entry.rendered||!pdf)return;
  const epoch=generation;entry.rendering=true;
+ let attachedCanvas=null;
+ const stale=()=>epoch!==generation||!visible.has(entry)||(attachedCanvas!==null&&attachedCanvas.parentNode!==entry.element);
  try{
-  const page=await pdf.getPage(entry.number);if(epoch!==generation)return;
+  const page=await pdf.getPage(entry.number);if(stale())return;
   const natural=page.getViewport({scale:1});entry.ratio=natural.height/natural.width;const scale=fittedWidth(entry.ratio)/natural.width*zoom;
   const viewport=page.getViewport({scale});entry.element.style.width=viewport.width+'px';entry.element.style.height=viewport.height+'px';
   const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(4000000/(viewport.width*viewport.height)));
-  const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);entry.element.replaceChildren(canvas);
+  const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);entry.element.replaceChildren(canvas);attachedCanvas=canvas;
   const render=page.render({canvasContext:canvas.getContext('2d'),viewport,transform:[ratio,0,0,ratio,0,0],background:'rgb(255,255,255)'});entry.task=render;await render.promise;
-  if(epoch!==generation||!visible.has(entry))return;
+  if(stale())return;
   const layer=document.createElement('div');layer.className='textLayer';layer.style.setProperty('--scale-factor',viewport.scale);layer.style.setProperty('--total-scale-factor',viewport.scale);entry.element.append(layer);
-  const text=await page.getTextContent();if(epoch!==generation)return;
+  const text=await page.getTextContent();if(stale())return;
   await new pdfjsLib.TextLayer({textContentSource:text,container:layer,viewport}).render();
-  entry.rendered=true;
- }catch(error){if(error?.name!=='RenderingCancelledException')send({type:'error'});}
- finally{entry.rendering=false;if(epoch!==generation&&visible.has(entry))paint(entry);}
+  if(!stale())entry.rendered=true;
+ }catch(error){if(!stale()&&error?.name!=='RenderingCancelledException')send({type:'error'});}
+ finally{entry.rendering=false;if(visible.has(entry)&&stale())paint(entry);}
 }
 const observer=new IntersectionObserver(changes=>{for(const change of changes){const entry=entries[Number(change.target.dataset.page)-1];if(!entry)continue;if(change.isIntersecting){visible.add(entry);paint(entry);}else{visible.delete(entry);entry.task?.cancel();entry.element.replaceChildren();entry.rendered=false;}}},{rootMargin:'400px 0px'});
 function redraw(){generation++;for(const entry of entries){entry.task?.cancel();entry.rendered=false;entry.element.replaceChildren();entry.element.style.width=fittedWidth(entry.ratio)*zoom+'px';entry.element.style.height=fittedWidth(entry.ratio)*zoom*entry.ratio+'px';}for(const entry of visible)paint(entry);status();}
@@ -120,6 +122,6 @@ task=pdfjsLib.getDocument({data:decode(${scriptValue(base64)}),BinaryDataFactory
 task.onPassword=(update,reason)=>{passwordReply=update;send({type:'password',incorrect:reason===2});};
 task.promise.then(async document=>{pdf=document;const first=await pdf.getPage(1),view=first.getViewport({scale:1}),ratio=view.height/view.width;for(let number=1;number<=pdf.numPages;number++){const element=documentOwner.createElement('section');element.className='page';element.dataset.page=number;element.style.width=fittedWidth(ratio)+'px';element.style.height=fittedWidth(ratio)*ratio+'px';const entry={number,element,ratio,rendering:false,rendered:false};entries.push(entry);pages.append(element);observer.observe(element);}status();}).catch(()=>send({type:'error'}));
 const documentOwner=window.document;
-addEventListener('pagehide',()=>{searchGeneration++;generation++;observer.disconnect();task?.destroy();});
+addEventListener('pagehide',()=>{searchGeneration++;generation++;observer.disconnect();visible.clear();task?.destroy();});
 </script></body></html>`;
 }

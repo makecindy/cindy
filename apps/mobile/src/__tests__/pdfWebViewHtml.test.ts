@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { createContext, runInContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { buildPdfWebViewHtml } from "@/session/pdfWebViewHtml";
@@ -9,6 +10,95 @@ vi.mock("@/session/webviewRuntimeAssets", () => ({
     binaryAssets: {},
   }),
 }));
+
+it.each([
+  ["canvas", "early"],
+  ["text", "early"],
+  ["text", "late"],
+  ["layer", "early"],
+  ["layer", "late"],
+  ["text", "stale error"],
+  ["text", "current error"],
+  ["text", "pagehide"],
+] as const)("keeps PDF paints scoped to the active page on tablet resize: %s / %s", async (stage, action) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const html = buildPdfWebViewHtml("", { surface: "#fff", textPrimary: "#000" });
+  const dom = new JSDOM(html, { runScripts: "outside-only" });
+  const { window } = dom;
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  let blocked = false;
+  const wait = async (step: string) => {
+    if (!blocked || stage !== step) return;
+    await gate;
+    if (stage === "canvas") throw new DOMException("Canceled", "RenderingCancelledException");
+    if (action.endsWith("error")) throw new Error("Text unavailable");
+  };
+  const errors: string[] = [];
+  let intersect!: (changes: { target: Element; isIntersecting: boolean }[]) => void;
+  const render = vi.fn(() => ({ cancel() {}, promise: wait("canvas") }));
+  const page = {
+    getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 900 * scale, scale }),
+    render,
+    getTextContent: () => wait("text"),
+  };
+  Object.assign(window, {
+    innerWidth: 380, innerHeight: 760,
+    ReactNativeWebView: { postMessage: (raw: string) => {
+      if (JSON.parse(raw).type === "error") errors.push(raw);
+    } },
+    IntersectionObserver: class {
+      constructor(callback: typeof intersect) { intersect = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({ destroy() {}, promise: Promise.resolve({ numPages: 3, getPage: async () => page }) }),
+      TextLayer: class { render() { return wait("layer"); } },
+    },
+  });
+  window.HTMLCanvasElement.prototype.getContext = () => null;
+  try {
+    runInContext(window.document.querySelector("script").textContent, dom.getInternalVMContext());
+    await flush();
+    const third = window.document.querySelector('[data-page="3"]');
+    const show = (isIntersecting: boolean) => intersect([{ target: third, isIntersecting }]);
+    show(true);
+    await flush();
+    expect(third.querySelector("canvas")).not.toBeNull();
+    expect(parseFloat(third.style.height)).toBeCloseTo(534);
+    blocked = true;
+    Object.assign(window, { innerWidth: 1180, innerHeight: 740 });
+    window.dispatchEvent(new window.Event("resize"));
+    await flush();
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(parseFloat(third.style.height)).toBeCloseTo(716);
+    if (action === "pagehide") {
+      window.dispatchEvent(new window.Event("pagehide"));
+    } else if (action !== "current error") {
+      show(false);
+      expect(third.childElementCount).toBe(0);
+      if (action !== "late") show(true);
+    }
+    blocked = false;
+    resume();
+    await flush();
+    if (action === "pagehide" || action === "current error") {
+      expect(errors).toHaveLength(action === "current error" ? 1 : 0);
+      expect(render).toHaveBeenCalledTimes(2);
+      return;
+    }
+    if (action === "late") show(true);
+    await flush();
+    expect(third.querySelectorAll("canvas")).toHaveLength(1);
+    expect(third.querySelectorAll(".textLayer")).toHaveLength(1);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(errors).toEqual([]);
+  } finally {
+    dom.window.close();
+  }
+});
 
 it.each([
   [390, 640],
