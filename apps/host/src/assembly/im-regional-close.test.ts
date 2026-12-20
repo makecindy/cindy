@@ -437,6 +437,7 @@ async function createCloseFixture(context: TestContext, variant: { window?: bool
     const connectionId = createHash('sha256').update(JSON.stringify([id, document, documentTicket])).digest('hex');
     return {
       connectionId,
+      stop: () => stream.stop(),
       async request(operation: string, operationId = 'move', epoch = 2) {
         const response = await post('im/regional-handover', {
           documentTicket,
@@ -935,5 +936,46 @@ test('production lifecycle retirement between take and active appends abort so D
     f.state.current = true;
     assert.equal(f.state.stopped, 1);
     await assert.rejects(() => f.reclaimPeer('back-after-lost-authority', 2), /REGIONAL_IM_NOT_HELD/);
+  });
+});
+
+test('production lifecycle retirement after SSE disconnect between take and active still appends abort, and lost authority never fakes it', async t => {
+  const triggers = ['owner stop', 'closeOwner', 'close', 'window key change'] as const;
+  for (const trigger of triggers) {
+    await t.test(trigger, async t => {
+      const f = await createCloseFixture(t, { production: true });
+      const p = f.production!;
+      const conn = await f.activateHandover(f.makeOffer(), 'take');
+      assert.equal(f.state.starts, 1);
+      const before = p.endpoint();
+      assert.ok(before);
+      conn.stop();
+      await settle(() => f.state.stopped === 1);
+      await assert.rejects(() => f.reclaimPeer('blocked-before-' + trigger.replace(/ /g, '-'), 2));
+      if (trigger === 'owner stop') {
+        p.stopOwner();
+        await settle(() => p.endpoint() === undefined);
+      } else if (trigger === 'closeOwner') {
+        await p.lifecycle.closeOwner();
+      } else if (trigger === 'close') {
+        await p.lifecycle.close();
+      } else {
+        f.window.key.bind(generateKeyPairSync('ed25519').publicKey);
+        await settle(() => p.endpoint() !== before);
+      }
+      const reclaimed = await f.reclaimPeer('back-disconnect-' + trigger.replace(/ /g, '-'), 2);
+      assert.equal(reclaimed.phase, 'active');
+    });
+  }
+  await t.test('authority lost after disconnect before close', async t => {
+    const f = await createCloseFixture(t, { production: true });
+    const p = f.production!;
+    const conn = await f.activateHandover(f.makeOffer(), 'take');
+    conn.stop();
+    await settle(() => f.state.stopped === 1);
+    f.state.current = false;
+    await p.lifecycle.closeOwner().catch(() => {});
+    f.state.current = true;
+    await assert.rejects(() => f.reclaimPeer('back-disconnect-lost-authority', 2), /REGIONAL_IM_NOT_HELD/);
   });
 });

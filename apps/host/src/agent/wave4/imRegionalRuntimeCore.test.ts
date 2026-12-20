@@ -57,6 +57,7 @@ async function fixture(context: TestContext, proof = true) {
     held: false, generation: 0, current: true, events: [] as string[], live: 0,
     starts: 0, stopped: 0, boots: 0, writes: 0, fail: false, refuseStop: false,
     failTeamStartup: false, teamStarts: 0, teamDrains: 0, wait: Promise.resolve(),
+    onDrainStart: undefined as (() => void) | undefined,
     onStopped: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
@@ -119,6 +120,7 @@ async function fixture(context: TestContext, proof = true) {
         teamTerms.push(term);
         boundTerm = term;
         term.onDrain(async () => {
+          state.onDrainStart?.();
           await drainHook;
           state.teamDrains++;
           if (boundTerm === term) boundTerm = undefined;
@@ -555,4 +557,75 @@ test('close after SSE disconnect still writes abort for the previously drained H
   assert.equal(f.gate.phase(), 'local');
   await f.gate.retireLocal();
   assert.equal(f.gate.phase(), 'idle');
+});
+
+test('close after SSE disconnect between take and active writes abort so peer can reclaim, while lost authority never fakes it', async t => {
+  for (const mode of ['direct-close', 'pause-resume-close', 'pause-close', 'lost-authority'] as const) {
+    await t.test(mode, async t => {
+      const f = await fixture(t);
+      const taken = await f.a.request('take');
+      assert.equal(taken.phase, 'take');
+
+      const disconnectDrained = Promise.withResolvers<void>();
+      f.state.onStopped = disconnectDrained.resolve;
+      f.a.stop();
+      await disconnectDrained.promise;
+      assert.equal(f.state.stopped, 1);
+
+      await assert.rejects(f.gate.reclaim('blocked-before-host-close-' + mode, 2));
+      await assert.rejects(f.b.request('take', 'no-recover-take-' + mode, 3));
+
+      if (mode === 'pause-resume-close') {
+        await f.center.pause();
+        f.center.resume();
+      } else if (mode === 'pause-close') {
+        await f.center.pause();
+      } else if (mode === 'lost-authority') {
+        f.state.current = false;
+      }
+
+      await f.center.close();
+
+      if (mode === 'lost-authority') {
+        f.state.current = true;
+        await assert.rejects(f.gate.reclaim('blocked-after-lost-authority', 2), /REGIONAL_IM_NOT_HELD/);
+      } else {
+        const peer = await f.gate.reclaim('peer-after-take-disconnect-' + mode, 2);
+        assert.equal(peer.phase, 'active');
+        assert.equal(peer.epoch, 3);
+        assert.equal(peer.holder, 'desktop');
+        assert.equal(f.gate.phase(), 'local');
+        await f.gate.retireLocal();
+        assert.equal(f.gate.phase(), 'idle');
+      }
+    });
+  }
+});
+
+test('concurrent hold during SSE disconnect drain preserves previousConnectionLost for reconnect recovery', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const drainStarted = Promise.withResolvers<void>();
+  const waitDrain = Promise.withResolvers<void>();
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.setDrainHook(waitDrain.promise);
+  f.state.onDrainStart = drainStarted.resolve;
+  f.state.onStopped = disconnectDrained.resolve;
+
+  f.a.stop();
+  await drainStarted.promise;
+  const paused = f.center.pause();
+  waitDrain.resolve();
+  await Promise.all([disconnectDrained.promise, paused]);
+
+  f.center.resume();
+  const recovered = await f.b.request('take', 'reconnect-after-overlap', 3);
+  assert.equal(recovered.phase, 'take');
+  assert.equal(recovered.epoch, 3);
+  await f.b.request('active', 'reconnect-after-overlap', 3);
+  await f.center.whenTeammatesReady();
+  await f.center.close();
 });
