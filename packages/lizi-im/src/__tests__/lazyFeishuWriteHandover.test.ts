@@ -300,7 +300,7 @@ it('every credential entry refuses to write or reconnect after pause, a Host hol
     const coldRows: Row[] = [];
     for (const { entry, interruption } of table) coldRows.push(await startRow(createFeishuIM, entry, interruption, false));
     await vi.advanceTimersByTimeAsync(1000);
-    expect(sdkControl.loadCalls).toBe(1);
+    await vi.waitFor(() => expect(sdkControl.loadCalls).toBe(1));
     for (const row of coldRows) if (row.entry !== 'registration') row.interrupt();
     sdkControl.release();
     await settle();
