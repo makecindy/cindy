@@ -336,6 +336,30 @@ describe('host IPC proxy', () => {
     expect(host.ipc).toHaveLength(0);
   });
 
+  it('routes draft companion creation to local-db:bots:create:v2 with document lifetime while keeping ordinary create direct', async () => {
+    const legacy = findHostIpcEntry('local-db:bots:create')!;
+    const extended = findHostIpcEntry('local-db:bots:create:v2')!;
+    expect(extended.nativeOnly).toBe(true);
+    expect(extended.documentScope).toBe('connection');
+
+    const old = fakeHost();
+    old.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+
+    old.host.replies.push(() => ({ status: 200, body: { ok: true, result: { id: 'plain-bot' } } }));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Plain' }])).resolves.toEqual({ id: 'plain-bot' });
+    expect(old.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+
+    const current = fakeHost();
+    current.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    current.host.offered.set(extended.channel, hostIpcFingerprint(extended));
+    await expect(current.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(current.host.ipc).toHaveLength(0);
+  });
+
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
     const legacy = findHostIpcEntry('maker:schedule:update')!;
     const extended = findHostIpcEntry('maker:schedule:update:v2')!;

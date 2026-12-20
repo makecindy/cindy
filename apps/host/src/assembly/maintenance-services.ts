@@ -1,9 +1,10 @@
+import { captureCompanionSchedules, type CompanionScheduleSource } from '../agent/m8/companionSchedulesCore.js';
 import type { createHostScheduler } from '../agent/scheduler.js';
 import type { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhooksCore.js';
 
-type HostScheduler = Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>;
+type HostScheduler = CompanionScheduleSource & Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>;
 type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
 type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
@@ -17,7 +18,11 @@ export function createMaintenanceServices(ports: {
   provisioning(): Provisioning | null;
   receiver(): ReceiverPorts | null;
 }) {
-  const templates = new Set<Promise<unknown>>();
+  const schedulerWrites = new Set<Promise<unknown>>();
+  function track<T>(work: Promise<T>) {
+    schedulerWrites.add(work);
+    return work.finally(() => schedulerWrites.delete(work));
+  }
   let generation = 0;
   let draining: Promise<void> = Promise.resolve();
   let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; stop(): Promise<void>;
@@ -30,7 +35,7 @@ export function createMaintenanceServices(ports: {
   }
   function retire() {
     generation++;
-    return Promise.all([stopReceiver(), Promise.allSettled(templates)]).then(() => {});
+    return Promise.all([stopReceiver(), Promise.allSettled(schedulerWrites)]).then(() => {});
   }
   function capture() {
     const lease = ports.current();
@@ -61,14 +66,14 @@ export function createMaintenanceServices(ports: {
       assertCurrent,
       deliver,
       getSchedulerIfInitialized() { assertCurrent(); return scheduler === ports.scheduler.getSchedulerIfInitialized() ? scheduler : null; },
+      companionSchedules: () => captureCompanionSchedules(ports.scheduler, checkScheduler, track),
       createFromTemplate: scheduler && ((raw: unknown, authority: Parameters<HostScheduler['createFromTemplate']>[1]) => {
         checkScheduler();
         const work = ports.scheduler.createFromTemplate(raw, {
           check() { checkScheduler(); authority.check(); },
           deliver: () => { deliver(); authority.deliver(); },
         });
-        templates.add(work);
-        return work.finally(() => templates.delete(work));
+        return track(work);
       }),
       retryProvisioning: provisioning && (async (sessionId: string) => {
         const check = () => {

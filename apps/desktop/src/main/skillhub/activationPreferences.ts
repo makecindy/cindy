@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getAppDataDir, getUserDataDir } from '../userDataPath';
 import { createLogger } from '../logger';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
+import { createOverrideSettingsFile, type LockedPublication } from '../maker-host/override-settings-file';
 import {
   BUILT_IN_LEARN_SKILL_NAME,
   builtInSkillDescriptors,
@@ -143,7 +143,8 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
   }, skillMutationWriteOptions(canMutate));
 }
 
-export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
+export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true,
+  discoveryPaths: readonly string[] = [], publishLocked?: LockedPublication): Promise<void> {
   const key = skillActivationKey(source);
   await store.updateAtomic(({ value }) => {
     const aliases = { ...value.discoveryPaths };
@@ -157,7 +158,7 @@ export async function setCindySkillEnabled(source: string, enabled: boolean, can
       ? value.disabledPaths.filter((item) => item !== key)
       : [...new Set([...value.disabledPaths, key])].sort(),
     };
-  }, skillMutationWriteOptions(canMutate));
+  }, { ...skillMutationWriteOptions(canMutate), publishLocked });
 }
 
 export async function renameSkillWithActivation(

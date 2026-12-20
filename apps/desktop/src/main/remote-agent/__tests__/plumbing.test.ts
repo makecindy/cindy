@@ -61,6 +61,19 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('only enables strict native resume for an explicit request with an original session', () => {
+  const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
+  const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
+  const encoded = encodeStartOptions({ ...base, vendorOptions }, 'pi');
+  expect(decodeStartOptions(JSON.parse(JSON.stringify(encoded)))).toEqual({
+    model: 'm', resumeSessionId: 'native-1', requireNativeResume: true,
+  });
+  expect(encodeStartOptions(base, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(encodeStartOptions({ ...base, resumeSessionId: undefined, vendorOptions }, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ model: 'm', requireNativeResume: true })).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ ...base, requireNativeResume: 'true' })).not.toHaveProperty('requireNativeResume');
+});
+
 it('roundtrips the task context budget and drops an invalid or missing one', () => {
   const base = { model: 'm', workingDir: '/project' };
   const encoded = encodeStartOptions({ ...base, contextWindowBudget: 1_000_000 });

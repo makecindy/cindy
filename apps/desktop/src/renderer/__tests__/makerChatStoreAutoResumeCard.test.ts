@@ -1502,8 +1502,14 @@ describe('错误横幅日志只记用户真正看到的红条', () => {
     message: 'SDK error surfaced to user',
     fields: expect.objectContaining({ sessionId: SID, ...fields }),
   });
-  const emitError = (source: string, data: Record<string, unknown>) =>
-    makerEventCb!({ sessionId: SID, event: { type: 'error', source, data } });
+  const emitError = (
+    source: string,
+    data: Record<string, unknown>,
+    hostTurn?: { runtime: string; seq: number },
+  ) => makerEventCb!({
+    sessionId: SID,
+    event: { type: 'error', source, data, ...(hostTurn ? { hostTurn } : {}) },
+  });
 
   beforeEach(() => {
     (globalThis as { window?: unknown }).window = { electronAPI: makeElectronApiStub() };
@@ -1546,6 +1552,63 @@ describe('错误横幅日志只记用户真正看到的红条', () => {
     expect(bannerLogs('info')).toEqual([
       suppressedLog({ message: 'Temporary upstream error', isTerminal: false, reason: 'retrying' }),
     ]);
+  });
+
+  it('新的宿主回合限流重试会替换旧的终态 404 并保留恢复时间', () => {
+    const resetAt = Date.now() + 60 * 60 * 1000;
+    emitError(
+      'pi',
+      { message: 'HTTP 404 connection failure', errorStatus: 404, isTerminal: true },
+      { runtime: 'fixture', seq: 1 },
+    );
+    emitError(
+      'pi',
+      {
+        message: 'Too many requests',
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        usageResetAt: resetAt,
+        isTerminal: false,
+        willRetry: true,
+        retryAttempt: 1,
+        maxRetries: 3,
+      },
+      { runtime: 'fixture', seq: 1 },
+    );
+
+    expect(makerChatStore.getSnapshot(SID)).toMatchObject({
+      error: null,
+      recoverableError: 'Too many requests (HTTP 429) (rate-limit-retry 1/3)',
+      usageLimitRecovery: { resetAtMs: resetAt },
+    });
+    expect(makerChatStore.getSnapshot(SID).agentStatus.isRunning).toBe(true);
+  });
+
+  it('旧宿主回合的迟到限流重试不会复活已成功结束的任务', () => {
+    makerEventCb!({
+      sessionId: SID,
+      event: { type: 'done', source: 'pi', hostTurn: { runtime: 'fixture', seq: 2 }, data: {} },
+    });
+    emitError(
+      'pi',
+      {
+        message: 'Too many requests',
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        isTerminal: false,
+        willRetry: true,
+        retryAttempt: 1,
+        maxRetries: 3,
+      },
+      { runtime: 'fixture', seq: 1 },
+    );
+
+    expect(makerChatStore.getSnapshot(SID)).toMatchObject({
+      error: null,
+      recoverableError: null,
+      isStreaming: false,
+    });
+    expect(makerChatStore.getSnapshot(SID).agentStatus.isRunning).toBe(false);
   });
 
   it('真实终态错误照常记 error，之后迟到的非终态事件不把旧红条再算一次', () => {

@@ -41,7 +41,7 @@ type HostBindingContext = HostIpcHandlerContext & {
   readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly platformClient?: Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'readPluginTransfer'> &
-    Partial<Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'captureCindyFileWindow' | 'captureSetupWindow' | 'requestMaintenanceDirectory'>>;
+    Partial<Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'captureCindyFileWindow' | 'captureLibraryPickWindow' | 'captureSetupWindow' | 'requestMaintenanceDirectory'>>;
 };
 export type { HostBindingContext as HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;

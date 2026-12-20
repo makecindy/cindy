@@ -3,6 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { parseSetupSnapshot } from '@cindy/device-link';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationPlan } from '../../shared/setupMigration.js';
+import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 
@@ -51,15 +52,43 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
   const ticket = randomUUID();
   let opened = false;
   let used = false;
+  const proof = randomUUID();
   let delivered = false;
   let plan: SetupMigrationPlan | undefined;
-  const authorize = async (planId: string) => {
+  const authorize = async (planId: string): Promise<SetupCheck> => {
     scope.assertCurrent();
     if (!delivered || !plan || plan.planId !== planId) expired();
     delivered = false;
     const receipt = await call({ consume: planId, deviceId });
     scope.assertCurrent();
     if ((receipt as Request)?.planId !== planId) expired();
+    return async (finish, phase) => {
+      scope.assertCurrent();
+      const challenge = randomUUID();
+      let verified = false;
+      let committed = false;
+      requests.set(challenge, async (op, signal) => {
+        signal.throwIfAborted();
+        scope.assertCurrent();
+        if (op.document !== document.id || op.channel !== channel || op.deviceId !== deviceId) expired();
+        if (op.action === 'open' && !verified) {
+          verified = true;
+          return { verifyPlan: planId, proof, finish: phase === 'item' ? 'item' : !!finish };
+        }
+        if (!verified || !finish || committed || op.action !== 'settle' || op.proof !== proof ||
+            op.planId !== planId) expired();
+        finish();
+        committed = true;
+        return { planId };
+      });
+      try {
+        const answer = await call({ ticket: challenge, deviceId });
+        scope.assertCurrent();
+        if (!verified || committed !== !!finish || (answer as Request)?.planId !== planId) expired();
+      } finally {
+        requests.delete(challenge);
+      }
+    };
   };
   requests.set(ticket, async (op, signal) => {
     scope.assertCurrent();
@@ -81,7 +110,7 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
       owner, sender.id, scope, authorize);
     signal.throwIfAborted();
     scope.assertCurrent();
-    return { planId: plan.planId };
+    return { planId: plan.planId, proof };
   });
   try {
     const reply = await call(guide

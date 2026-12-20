@@ -1489,11 +1489,24 @@
       "checkFailed": "Não foi possível verificar este computador. Verifique a conexão de rede dele.",
       "checkInterrupted": "Não foi possível confirmar o status deste computador agora. Ele será verificado novamente na próxima vez que você o visualizar.",
       "unresponsive": "Este computador não está respondendo no momento. Ele será verificado automaticamente quando voltar a responder.",
-      "screenRecordingRequired": "No Mac remoto, abra Ajustes do Sistema → Privacidade e Segurança e permita a gravação de tela para Cindy. Reabra Cindy se solicitado.",
+      "screenRecordingRequired": "No Mac remoto, permita a gravação de tela para o app indicado no guia da área de trabalho remota. Reabra esse app se solicitado.",
       "noDisplay": "Nenhuma tela disponível neste computador."
     },
     "viewer": {
       "displayPanel": "Tela e som",
+      "fileDropHere": "Solte aqui para salvar em Downloads neste computador",
+      "fileTransfer": "Transferindo arquivos…",
+      "fileCopied": "Copiado para este computador. Cole em uma pasta.",
+      "filePasted": "Enviado ao computador remoto. Confira o local de destino.",
+      "fileDownloaded": "Salvo em Downloads neste computador",
+      "fileFailed": "Falha ao transferir. Verifique a seleção e as permissões e tente novamente.",
+      "filePausedDirect": "Em pausa. Restabeleça a conexão direta e retome a transferência em até 10 minutos.",
+      "filePaused": "Transferência pausada. Retome em até 10 minutos",
+      "fileResume": "Retomar",
+      "fileDropSaved": "Salvo na pasta remota",
+      "fileTargetFailed": "Solte em uma pasta ou área vazia no Finder, Explorador de Arquivos ou na área de trabalho",
+      "fileSpace": "Espaço insuficiente no computador de destino",
+      "fileTooLarge": "Por retransmissão ou em versões antigas, o limite por lote é de 1 GiB e 2048 itens. Envie lotes menores ou atualize os dois dispositivos e conecte-os diretamente.",
       "clipboardPanel": "Área de transferência",
       "securityPanel": "Segurança",
       "controlGroup": "Controle remoto",
@@ -1550,6 +1563,8 @@
     "privacyScreen": "Tela de privacidade durante a conexão",
     "privacyScreenHint": "Cobre a tela deste computador durante o controle remoto. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
     "privacyActive": "A tela de privacidade está ativada. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
+    "windowsPrivacyScreenHint": "Oculta todas as telas do computador remoto antes da conexão. Pressione Esc duas vezes no computador remoto para desconectar.",
+    "windowsPrivacyActive": "A tela de privacidade está ativa. Pressione Esc duas vezes no computador remoto para desconectar.",
     "privacyStarting": "Ativando a tela de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todas as telas. A conexão foi interrompida. Verifique a versão e as permissões do computador remoto.",
     "privacyStartUnsupported": "Este computador ainda não suporta ativar a tela de privacidade antes da conexão. Conexão interrompida.",
@@ -1587,7 +1602,7 @@
     "credentialSigningRequired": "A versão de desenvolvimento para Mac está sem configuração de assinatura. Reinicie o Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A senha de login do Mac não foi aceita. Digite-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Nenhuma senha foi enviada a um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac, verifique a permissão de controle da cópia do Cindy em execução e conecte-se novamente. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, confira a permissão de controle do app indicado no guia da área de trabalho remota e conecte-se novamente. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac com segurança. Selecione sua conta na tela de bloqueio e reconecte; se ainda falhar, desbloqueie o Mac localmente.",
     "disconnecting": "Desconectando…",
     "loadingDisplayModes": "Carregando resoluções…",
@@ -1621,8 +1636,16 @@
     },
     "lockOnExitHintPrivacy": "Mostra a tela de privacidade ao sair, para a IA continuar trabalhando; tocar no computador o bloqueia.",
     "lockedEnablePrivacyHint": "Para a IA continuar usando este computador enquanto você está fora, ative a tela de privacidade nas Configurações dele → Geral → Quando você está fora.",
-    "standbyDragHint": "Se {{app}} não aparecer, arraste o app do guia flutuante ou do Finder para a lista de permissões nos Ajustes do Sistema e ative-o.",
+    "standbyIntro": "A área de trabalho remota é um app separado e não compartilha permissões com a Cindy. Conceda acesso a esse app neste Mac.",
+    "standbyScreenPurpose": "Permite ver a tela deste Mac remotamente.",
+    "standbyControlPurpose": "Permita o uso remoto do teclado e do mouse em Acessibilidade.",
+    "standbyFullControl": "É necessário controlar todo o Mac. Se você permitir apenas alguns apps, o macOS bloqueará a entrada remota.",
+    "standbyDragHint": "Autorize {{app}} nos Ajustes do Sistema. Se o app não estiver na lista, arraste o app destacado da janela flutuante para a lista e autorize-o.",
+    "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
+    "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
+    "listedAs": "Nos Ajustes do Sistema, procure",
+    "revealInFinder": "Mostrar no Finder",
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
@@ -8852,6 +8875,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para atualizá-lo.",
           "reasonReleaseUnavailable": "A nova versão não está disponível no momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é antigo demais para ser atualizado online. Reinstale uma vez pelo console web para ativar as atualizações online. Reinstalar apaga o disco do sistema.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, então não foi atualizado.",
@@ -12857,11 +12881,13 @@
       "computers": "Computadores ativos",
       "providers": "Provedores de modelos",
       "accounts": "Contas de assinatura identificadas",
-      "connected": "Conexões locais atuais",
+      "usedProviders": "Provedores usados no ano",
+      "connected": "Conexões atuais",
       "rest": "Outros",
       "empty": "Sem uso",
       "tie": "Empate",
       "changes": "Mudanças de líder",
+      "tokenUsage": "Uso de tokens",
       "share": "Fatia de tokens",
       "lead": "Maior sequência na liderança",
       "weeks": "semanas",
@@ -17972,7 +17998,11 @@
         "title": "É preciso preparar uma conta primeiro",
         "description": "Antes de usar {{model}}, precisamos preparar uma conta para você. Solicite com antecedência.",
         "descriptionNoLink": "Antes de usar {{model}}, precisamos preparar uma conta para você. Faça a solicitação pelo processo interno da sua organização.",
-        "dismiss": "Entendi"
+        "dismiss": "Entendi",
+        "customTitle": "Antes de usar este modelo",
+        "customHint": "É necessário fazer uma solicitação antes do uso. Clique para ver os detalhes.",
+        "provider": "Provedor: {{provider}}",
+        "destination": "Abre {{domain}}"
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
@@ -19398,6 +19428,7 @@
       "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
+      "piRetryContextUnavailable": "A mensagem não foi enviada. O Pi não conseguiu confirmar espaço de contexto suficiente para tentar novamente a resposta incompleta. Compacte a tarefa ou continue em uma nova tarefa.",
       "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com o login atual. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
       "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível.",
       "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
@@ -20774,6 +20805,10 @@
       "providerGroupMemberPaused": "O computador atribuído a esta tarefa está pausado no grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
       "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
       "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está pausado ou não está mais disponível no grupo de computadores. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+      "providerGroupModelCoolingUntil": "O modelo {{model}} está em período de espera no grupo de computadores até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupModelCooling": "O modelo {{model}} está em período de espera no grupo de computadores. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupCoolingUntil": "Os computadores do grupo de computadores estão em período de espera até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupCooling": "Os computadores do grupo de computadores estão em período de espera. Troque de modelo ou tente novamente quando ele terminar.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {
@@ -25743,6 +25778,7 @@
       "doneOrca": "Também foram importados {{count}} Workers de colaboração",
       "conflictTitle": "Esta tarefa já existe",
       "conflictBody": "Já existe uma tarefa com o mesmo identificador neste dispositivo (ela foi importada antes ou foi criada aqui). Importar novamente substituirá a tarefa existente pelo conteúdo deste arquivo compartilhado.",
+      "conflictBodyReplaceUnavailable": "Já existe uma tarefa com o mesmo identificador neste dispositivo. Substituí-la ainda não está disponível neste dispositivo, então a tarefa existente permanece inalterada.",
       "conflictOverwrite": "Substituir e importar",
       "conflictCancel": "Cancelar",
       "failed": "Falha na importação"
@@ -28001,6 +28037,37 @@
       },
       "start": "Começar",
       "next": "A seguir"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Traga o Cindy do seu outro computador",
