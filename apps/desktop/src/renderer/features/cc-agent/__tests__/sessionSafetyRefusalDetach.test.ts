@@ -133,6 +133,25 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     });
   });
 
+  it('does not let the model picker bypass the safety refusal retry gate', async () => {
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      isSafetyRefusalOffer: true,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => 'user-1',
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'provider-safety-refusal',
+    });
+
+    await handleModelPickerSelectionApplied();
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
   it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
     const activeSafetyRefusalRef: { current: SafetyRefusalActiveIdentity | null } = {
       current: { surface: 'live', liveInstanceId: 'inst-1', persistedMessageId: null },
