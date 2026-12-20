@@ -5,7 +5,11 @@ import { createHostMarketInstallProgressFrame, createHostWallpaperProgressFrame,
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
-import { DOCUMENT_SCOPED_IM_PUSH_CHANNELS, REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
+import {
+  DOCUMENT_SCOPED_IM_PUSH_CHANNELS,
+  REGIONAL_PUSH_CHANNELS,
+  WECHAT_AUTHORIZATION_PUSH_CHANNEL,
+} from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -965,6 +969,7 @@ export function createHostServer(input) {
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
           const visible = event.type === 'host_model_progress' || event.type === 'host_wallpaper_progress' || event.type === 'host_market_install_progress'
             || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
+            || (event.type === 'plugin_push' && event.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL)
             || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
@@ -1135,7 +1140,8 @@ export function createHostServer(input) {
               if ((deps.regionalHandover || life) && !isCaptureTraffic) {
                 const canDeliverRegional = (channel, targetDoc, targetStamp) => {
                   try { life.assertCurrent(); } catch { return false; }
-                  const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(channel))
+                  const allowedChannel = (!!deps.regionalHandover?.()
+                    && (REGIONAL_PUSH_CHANNELS.has(channel) || channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL))
                     || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(channel);
                   return allowedChannel
                     && targetDoc === document && stream.current(targetStamp) && isWebAuthorized(request, deps)

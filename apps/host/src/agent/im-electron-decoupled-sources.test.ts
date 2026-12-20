@@ -168,6 +168,10 @@ test('six WeChat commands use the original opener, SQLite binding, owner setting
   await invoke('wechatBot:reset-working-directory', []);
   assert.equal(readWechatChannelSettings(ownerRoot).workingDir, null);
   assert.equal(readWechatChannelSettings(ownerRoot).companionBotId, 'teammate');
+  await assert.rejects(invoke('wechatBot:set-working-directory', ['']), /WECHAT_WORKING_DIR_INVALID/);
+  await invoke('wechatBot:set-working-directory', [ownerRoot]);
+  assert.equal(readWechatChannelSettings(ownerRoot).workingDir, fs.realpathSync.native(ownerRoot));
+  await invoke('wechatBot:reset-working-directory', []);
   await invoke('wechatBot:authorize', [], screen);
   await connected;
   assert.deepEqual(state.screen, ['https://fixture.invalid/qr']);

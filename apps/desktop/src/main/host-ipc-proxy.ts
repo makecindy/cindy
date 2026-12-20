@@ -109,7 +109,7 @@ interface CallerScope {
 interface CallerDocument extends CallerScope { readonly id: string }
 
 type RegionalOperation = RegionalReceipt['phase'] | 'query';
-interface RegionalLink {
+export interface RegionalLink {
   control: RegionalControl;
   request(identity: RegionalIdentity, operation: RegionalOperation, id: string, epoch: number, preflight?: boolean): Promise<RegionalReceipt | null>;
   handover(identity: RegionalIdentity, gate: RegionalClientGate, id: string, epoch: number): Promise<RegionalReceipt>;
