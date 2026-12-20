@@ -464,7 +464,12 @@ describe('local MCP persistence', () => {
     expect(disk).not.toContain('fake-argument-secret');
     expect(disk).not.toContain('fake-env-secret');
     vi.spyOn(safeStorage, 'encryptString').mockImplementation(() => { throw new Error('fake-env-secret'); });
+    loggerWarn.mockClear();
     await expect(updateCustomMcpServer('local', { ...local, name: 'changed' })).rejects.toThrow('MCP local configuration encryption failed');
+    expect(loggerWarn).toHaveBeenCalledWith('stdio mcp configuration encrypt failed', {
+      operation: 'update', stage: 'encode', reason: 'stdio_encrypt_failed',
+    });
+    expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain('fake-env-secret');
     expect(await getCustomMcpServer('local')).toEqual({ ...local, id: 'local' });
   });
   it('reports unreadable local data without falling back to another transport', async () => {

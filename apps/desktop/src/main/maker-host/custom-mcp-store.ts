@@ -16,6 +16,7 @@ export type { CustomMcpConfig, McpTransport };
 const log = createLogger('custom-mcp-store');
 const STDIO_READ_LOG_INTERVAL_MS = 60_000;
 const stdioReadLogAt = new Map<string, number>();
+const stdioWriteLogAt = new Map<string, number>();
 
 export const CUSTOM_MCP_ID_RE = /^[a-z0-9_-]+$/;
 
@@ -151,14 +152,24 @@ export function createCustomMcpStore(ports: {
 const { getDbClient, credentials, canUpgradeLegacyHeaders, assertWritable } = ports;
 const ENCRYPTED_HEADERS_PREFIX = 'safe-storage:v1:';
 
-function encodeStdio(config: CustomMcpConfig): string | null {
+function encodeStdio(config: CustomMcpConfig, operation: 'create' | 'update'): string | null {
   if (config.transport !== 'stdio') return null;
   requireMcpEncryption();
   try {
     return ENCRYPTED_HEADERS_PREFIX + credentials.encrypt(JSON.stringify(config.stdio));
   } catch {
+    logStdioWriteFailure(operation);
     throw new Error('MCP local configuration encryption failed');
   }
+}
+
+function logStdioWriteFailure(operation: 'create' | 'update'): void {
+  const key = `${operation}:stdio_encrypt_failed`;
+  const now = Date.now();
+  const last = stdioWriteLogAt.get(key) ?? 0;
+  if (now - last < STDIO_READ_LOG_INTERVAL_MS) return;
+  stdioWriteLogAt.set(key, now);
+  log.warn('stdio mcp configuration encrypt failed', { operation, stage: 'encode', reason: 'stdio_encrypt_failed' });
 }
 
 function decodeStdio(raw: string | null): CustomMcpConfig['stdio'] {
@@ -320,7 +331,7 @@ async function createCustomMcpServer(
     transport: c.transport,
     url: c.url,
     headers: encodeHeaders(c.headers),
-    stdio: encodeStdio(c),
+    stdio: encodeStdio(c, 'create'),
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
@@ -350,7 +361,7 @@ async function updateCustomMcpServer(
       transport: c.transport,
       url: c.url,
       headers: encodeHeaders(c.headers),
-      stdio: encodeStdio(c),
+      stdio: encodeStdio(c, 'update'),
       updatedAt: now,
     })
     .where(eq(customMcpServers.id, id));
