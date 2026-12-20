@@ -3867,7 +3867,8 @@
         "ariaLabel": "Seleção de idioma",
         "options": {
           "auto": "Automática",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "Deixar o serviço de reconhecimento detectar",
@@ -3876,7 +3877,8 @@
           "en": "Inglês",
           "ja": "Japonês",
           "ko": "Coreano",
-          "es": "Espanhol"
+          "es": "Espanhol",
+          "th": "Tailandês"
         }
       },
       "shortcut": {
