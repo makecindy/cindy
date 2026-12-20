@@ -61,6 +61,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
     agentPluginWriteReceipts?: boolean;
     agentPluginUninstall?: boolean;
     composerPetConsent?: boolean;
+    sessionBadgeConsent?: boolean;
   }>('snapshot', { read: 'capabilities' });
   const assertSupported = async () => {
     const capabilities = await readCapabilities();
@@ -211,7 +212,8 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         let receipt = await call<PluginManagementReceipt>('begin', {
           operationId, kind: 'install', pluginId: target.pluginId,
           expectedReleaseId: target.releaseId, expectedManifest: detail.manifest,
-          expectedInstalledApproval: before.approval, uiConsentVersion: capabilities.composerPetConsent === true ? 2 : 1,
+          expectedInstalledApproval: before.approval,
+          uiConsentVersion: capabilities.sessionBadgeConsent === true ? 3 : capabilities.composerPetConsent === true ? 2 : 1,
         }, before.instanceId);
         accepted = true;
         while (receipt.operationId === operationId) {

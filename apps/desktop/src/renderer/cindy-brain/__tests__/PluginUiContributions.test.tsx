@@ -781,6 +781,8 @@ it('shares badge demand, updates inactive local sessions independently and stops
         ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
         host: { contributions: [{ id: 'progress', title: 'Cache', position: 'session.badge', kind: 'status' }] },
       } } }];
+  expect(readPluginUiEntries('session.badge')).toHaveLength(0);
+  installed.ghosts = [{ ...installed.ghosts[0], approvedSessionBadges: ['progress'] }];
   function Toggle() {
     const setting = useSessionBadgeSetting();
     return <button onClick={setting?.toggle}>toggle</button>;
