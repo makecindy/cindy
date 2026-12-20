@@ -1858,21 +1858,24 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
-  it('holds a rejected non-Pi selection after a window mismatch and lets the next pick land', async () => {
+  it.each([
+    ['claude-code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'],
+    ['pi', 'MODEL_CONTEXT_USAGE_UNKNOWN'],
+  ] as const)('holds a rejected %s window selection and lets the next pick land', async (targetAgentKind, code) => {
     const h = selectionHarness();
     h.pending.set('s1', {
-      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B',
+      sameAgentSelection: true, targetAgentKind, model: 'a', providerId: 'B',
     });
     h.apply.mockRejectedValueOnce(Object.assign(
       new Error('confirmed context window 200000 cannot be verified for model "a"'),
-      { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' },
+      { code },
     ));
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      .rejects.toHaveProperty('code', code);
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      .rejects.toHaveProperty('code', code);
     expect(h.apply).toHaveBeenCalledTimes(1);
-    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'b', providerId: 'B' });
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind, model: 'b', providerId: 'B' });
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
     expect(h.pending.get('s1')).toBeUndefined();

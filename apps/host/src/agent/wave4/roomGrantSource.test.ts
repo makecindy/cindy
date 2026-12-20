@@ -374,7 +374,9 @@ const localKeys = ['maker:bot-group:create', 'maker:bot-group:update', 'maker:bo
 const cloudKeys = ['maker:bot-group:plan-start', 'maker:bot-group:plan-edit', 'maker:bot-group:plan-retry',
   'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:chat-server:followThread', 'maker:chat-server:reply',
   'maker:chat-server:shareToMain', 'maker:chat-server:listThreads', 'maker:chat-server:previewInvite',
-  'maker:chat-server:readers', 'maker:chat-server:reactors', 'maker:chat-server:thread'] as const;
+  'maker:chat-server:readers', 'maker:chat-server:reactors', 'maker:chat-server:thread', 'maker:chat-server:acceptInvite',
+  'maker:chat-server:createInvite', 'maker:chat-server:manage', 'maker:chat-server:mask', 'maker:chat-server:mentions',
+  'maker:chat-server:ownedBots', 'maker:chat-server:react', 'maker:chat-server:revokeInvite'] as const;
 
 async function localFixture(t: TestContext) {
   const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'local-rooms-')));
@@ -549,4 +551,18 @@ test('detail prefetch rechecks the original write admission when the room snapsh
     assert.throws(() => authority.assertWritable(groupId));
   });
   fresh.finish();
+  assert.deepEqual(f.writes, []);
+});
+
+test('group detail and direct read keep their own room kind checks', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  const directRead = { groupId, action: { type: 'read', messageId: randomUUID(), conversationKind: 'direct' } };
+  await assert.rejects(request().prepare('maker:chat-server:manage', directRead), /CONVERSATION_NOT_FOUND/);
+  await assert.rejects(request().prepare('maker:bot-group:get', { groupId, options: { conversationKind: 'direct' } }), /NOT_A_GROUP/);
+  const group = request();
+  const prepared = await group.prepare('maker:bot-group:get', { groupId, options: {} });
+  prepared.run(() => prepared.capture(group.ctx, groupId).authority.assertReadable(groupId));
+  group.finish();
+  assert.deepEqual(f.writes, []);
 });

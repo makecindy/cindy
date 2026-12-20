@@ -1,3 +1,4 @@
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
@@ -14,10 +15,11 @@ import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
+import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
-import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { createTaskMigrationBridge } from './taskMigration';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
 import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
@@ -358,6 +360,7 @@ import {
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -588,6 +591,9 @@ const fanOutWorktreeChanged = createIpcFanOut('worktree:changed');
 const fanOutWorktreeProvisioningChanged = createIpcFanOut('worktree:provisioning:changed');
 const fanOutWorktreeCreateProgress = createIpcFanOut('worktree:create-progress');
 const fanOutAuthStateChange = createIpcFanOut('auth:state-change');
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection(file => webUtils.getPathForFile(file)) : null;
+if (selectedAttachments) fanOutAuthStateChange(() => selectedAttachments.clear());
 const fanOutAuthSessionExpired = createIpcFanOut('auth:session-expired');
 const fanOutAnalyticsSettingsChange = createIpcFanOut(ANALYTICS_SETTINGS_CHANGE_CHANNEL);
 const fanOutFullscreenChange = createIpcFanOut('fullscreen-change');
@@ -2184,8 +2190,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
@@ -2219,7 +2226,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
@@ -4424,7 +4431,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           | 'unsupported_type'
           | 'copy_failed';
       }
-  > => ipcRenderer.invoke('chat-attachment:stage', params),
+  > => selectedAttachments
+    ? selectedAttachments.consume(params.sourcePath, params.suggestedName).then(input => ipcRenderer.invoke('chat-attachment:stage', input))
+    : ipcRenderer.invoke('chat-attachment:stage', params),
 
   cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
     ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
@@ -4754,7 +4763,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('fs:mkdir-p', { path }),
   },
 
-  getFilePath: (file: File): string => webUtils.getPathForFile(file),
+  getFilePath: (file: File): string => selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file),
 
   readFileForAttachment: (params: {
     filePath: string;
@@ -4805,7 +4814,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sourcePath: string;
     originalName: string;
   }): Promise<{ url: string; filename: string }> =>
-    ipcRenderer.invoke('image-cache:from-path', params),
+    selectedAttachments
+      ? selectedAttachments.consume(params.sourcePath, params.originalName, params.sessionId)
+        .then(input => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
 
   cacheImageFromBuffer: (params: {
     sessionId: string;
@@ -5039,6 +5051,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  ...(process.platform === 'darwin'
+    ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
+    : {}),
 
   onWindowNavigationGesture: (
     callback: (event: WindowNavigationGestureEvent) => void,
@@ -5147,8 +5162,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE, request),
     confirmSkillMutation: (deviceId: string, operationId: string): Promise<import('../shared/remoteSkills').RemoteSkillReceipt> => ipcRenderer.invoke('device-link:confirm-skill-mutation', { deviceId, operationId }),
     pickPluginPackage: (deviceId: string): Promise<{ attachment: string } | null> => ipcRenderer.invoke('device-link:pick-plugin-package', deviceId),
-    taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest): Promise<import('@cindy/device-link').TaskMigrationView> =>
-      ipcRenderer.invoke(TASK_MIGRATION_LOCAL_CHANNEL, deviceId, request),
+    taskMigration: createTaskMigrationBridge(ipcRenderer),
     getState: (): Promise<{
       remoteControlEnabled: boolean;
       remoteTerminalEnabled?: boolean;
@@ -5564,7 +5578,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       id: string,
     ): Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }> => ipcRenderer.invoke('maker:remote-ssh:sync-codex-auth', { id }),
 
     listLocalKeys: (): Promise<{
@@ -5745,6 +5759,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       patch: Record<string, string | null>,
     ): Promise<{ prefs: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:shared-prefs-set', { workspace, patch }),
+    listFeishuGroups: (appId: string): Promise<{ groups: unknown; hook?: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:feishu-groups-list', { appId }),
+    setFeishuGroupSettings: (appId: string, settings: import('../shared/feishuGroupSettings').FeishuGroupSettings): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:feishu-group-settings-set', { appId, settings }),
     getTelegramBehavior: (bindingId: string): Promise<{ behavior: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:telegram-behavior-get', { bindingId }),
     setTelegramBehavior: (

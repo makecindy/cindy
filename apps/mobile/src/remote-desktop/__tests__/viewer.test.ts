@@ -2943,6 +2943,73 @@ describe("remote desktop three-segment backdrop", () => {
     expect(v.elements.bg.style.display).toBe("none");
   });
 
+  it("accepts only the current lease's screenshot in a protected viewer and preserves ordinary compatibility", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080 };
+    const image = v.elements.image as unknown as { onload: (() => void) | null; src?: string };
+    v.send({ ...init, epoch: "ordinary" });
+    const legacy = { type: "frame", jpeg: "b2xk" };
+    v.send(legacy);
+    image.onload!();
+    expect(v.messages).toContainEqual({ type: "framePresented", epoch: "ordinary" });
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "bmV3" });
+    const loaded = image.onload!;
+    v.send({ ...legacy, epoch: "ordinary" });
+    v.send(legacy);
+    expect(image.onload).toBe(loaded);
+    expect(image.src).toBe("data:image/jpeg;base64,bmV3");
+    loaded();
+    expect(v.messages.filter((m) => m.type === "framePresented" && m.epoch === "protected"))
+      .toEqual([{ type: "framePresented", epoch: "protected" }]);
+  });
+
+  it("clears the protected screenshot when an ordinary session replaces it directly", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, trickleIce: true };
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    const remove = vi.spyOn(v.elements.image, "removeAttribute");
+    v.send({ ...init, epoch: "ordinary" });
+    expect(remove).toHaveBeenCalledWith("src");
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    expect(v.elements.image).toHaveProperty("onload", null);
+  });
+
+  it("retires pending paints and ignores stale channel and stop events after a protected restart", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, privacyActive: true, trickleIce: true };
+    const image = v.elements.image as unknown as { onload: (() => void) | null };
+    const channel = v.dataChannel as typeof v.dataChannel & { onclose: () => void };
+    const closed = () => v.messages.filter((m) => m.type === "channelClosed");
+    v.send({ ...init, epoch: "old" });
+    v.playVideo();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD", displayRevision: 1 });
+    const stalePaint = image.onload!;
+    stalePaint();
+    v.frame();
+    const staleClose = channel.onclose;
+    staleClose();
+    expect(closed()).toEqual([{ type: "channelClosed", epoch: "old", attemptId: "1" }]);
+    expect(image.onload).toBeNull();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD" });
+    expect(image.onload).toBeNull();
+    v.send({ ...init, epoch: "new" });
+    v.playVideo();
+    v.send({ type: "stop", epoch: "old" });
+    stalePaint();
+    staleClose();
+    v.videoFrame();
+    v.frame();
+    v.frame();
+    expect(v.messages.some((m) => m.type === "framePresented")).toBe(false);
+    expect(v.elements.video.style.display).toBe("block");
+    expect(closed()).toHaveLength(1);
+    channel.onclose();
+    expect(closed().at(-1)).toMatchObject({ epoch: "new" });
+    expect(v.elements.video.style.display).toBe("none");
+  });
+
   it("confirms only the switched display screenshot that survives until paint", () => {
     const view = landscapeViewer();
     const image = view.elements.image as unknown as { onload: () => void };

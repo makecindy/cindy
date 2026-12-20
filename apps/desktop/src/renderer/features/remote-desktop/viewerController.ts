@@ -11,6 +11,7 @@ import {
   remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
   isRemoteDesktopPrivacyStartUnsupported,
+  supportsRemoteDesktopPrivacyStart,
   isDesktopInput,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
@@ -621,6 +622,7 @@ export class DesktopViewerController {
       this.runtime.receive({
         type: 'init',
         epoch: lease.lease,
+        ...(this.protectedDesktop && lease.privacyActive === true && { privacyActive: true }),
         width: lease.display.width,
         height: lease.display.height,
         fillHeight: false,
@@ -965,6 +967,7 @@ export class DesktopViewerController {
     if (patch.privacyScreen !== undefined && this.windowsDesktop &&
         !this.scope.target?.handoff && !this.scope.target?.screen) {
       if (this.state.closing || this.opening || this.disposed) return;
+      if (patch.privacyScreen && !supportsRemoteDesktopPrivacyStart(this.state.caps)) return;
       if (patch.privacyScreen) this.privacyRequired = true;
       this.cancel();
       this.opening = true;
@@ -1568,7 +1571,12 @@ export class DesktopViewerController {
         this.applySettings();
         break;
       case 'channelClosed': {
-        if (!this.streaming || !this.media.matches(message.attemptId)) break;
+        if (!this.media.matches(message.attemptId)) break;
+        if (this.protectedDesktop) {
+          this.handleStop('DESKTOP_STOPPED', this.epoch);
+          break;
+        }
+        if (!this.streaming) break;
         const heartbeats = [...this.channelRequests.values()].filter(
           (pending) => pending.op === 'heartbeat',
         );

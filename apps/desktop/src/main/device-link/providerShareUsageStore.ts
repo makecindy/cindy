@@ -6,6 +6,15 @@ import { randomUUID } from 'node:crypto';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage';
+import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
+import {
+  providerShareUsageRangeStart,
+  providerShareUsageWindowStart,
+  providerUsageLocalDay as localDay,
+} from '../usage/providerUsageDates.js';
+
+export type { ProviderShareUsageRange } from '../../shared/providerShare.js';
+export { providerShareUsageRangeStart, providerShareUsageWindowStart, localDay as providerUsageLocalDay };
 
 const FILE_VERSION = 1;
 const DELTA_FILE_VERSION = 1;
@@ -104,8 +113,6 @@ export interface ProviderShareDirectReceipt {
   samples: readonly GuestUsageSample[];
 }
 
-export type ProviderShareUsageRange = '7d' | 'month' | 'all';
-
 export interface ProviderShareModelUsage extends Counters {
   kind: string;
   providerId: string | null;
@@ -130,26 +137,6 @@ export interface ProviderShareMemberDailyUsage {
 export interface ProviderShareUsageHistoryOptions {
   maxRows?: number;
   memberKeys?: ReadonlySet<string>;
-}
-
-export function providerUsageLocalDay(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-const localDay = providerUsageLocalDay;
-
-export function providerShareUsageWindowStart(days: number, now = Date.now()): string {
-  const date = new Date(now);
-  return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() - (days - 1)).getTime());
-}
-
-export function providerShareUsageRangeStart(range: ProviderShareUsageRange, now = Date.now()): string | null {
-  if (range === 'all') return null;
-  const date = new Date(now);
-  if (range === 'month') return localDay(new Date(date.getFullYear(), date.getMonth(), 1).getTime());
-  return providerShareUsageWindowStart(7, now);
 }
 
 const isCount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;

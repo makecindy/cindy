@@ -159,6 +159,7 @@ import {
 } from '@/components/new-chat/SessionSubscriptionAccount';
 import {
   bindModelGroupSession,
+  deviceLinkNameSources,
   stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
   modelGroupLocationNameFrom,
@@ -3016,8 +3017,15 @@ function CCAgentSessionContent({
     return rawModelGroupSwitchOffer;
   }, [rawModelGroupSwitchOffer, isSafetyRefusalOffer, refusedCanonicalModel]);
   const modelGroupSwitchLocationName = useMemo(
-    () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
-    [selectableDevices, providerShareDeviceName],
+    () => modelGroupLocationNameFrom(
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      {
+        shareName: providerShareDeviceName,
+        isReceivedShare: isReceivedProviderShare,
+        remoteLocations: controlledModelRoute.devices,
+      },
+    ),
+    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
