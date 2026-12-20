@@ -616,8 +616,9 @@ function createCodexUsageStore(providerId: string) {
       codexAppServerLatestBucketKey = bucketKey;
       pruneStaleCodexBuckets(Date.now());
     }
-    const payload = buildCodexAccountUsagePayload('quota');
-    broadcastCodexAccountUsage(buildCodexAccountUsagePayload('public'), providerId);
+    const quotaSnapshot = buildCodexAccountUsagePayload('quota');
+    const payload = buildCodexAccountUsagePayload('public');
+    broadcastCodexAccountUsage(payload, providerId);
 
     if (!codexAccountUsageHydrated) {
       log.warn('skip persisting codex account usage snapshot: hydration unavailable');
@@ -625,7 +626,7 @@ function createCodexUsageStore(providerId: string) {
     }
 
     try {
-      await writeStoredAccountUsage('openai', accountId, payload,
+      await writeStoredAccountUsage('openai', accountId, quotaSnapshot,
         () => startedGeneration === generation && owner === currentAccountUsageOwner() && accountPresent());
     } catch (err) {
       log.warn(
