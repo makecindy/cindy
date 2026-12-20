@@ -935,7 +935,8 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
 import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
@@ -2104,8 +2105,15 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  const settingsObservation = createDesktopSettingsObservationSource({
+    enabled: true,
+    profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    observe: observeDesktopDeviceControl,
+  });
+  app.once('will-quit', settingsObservation.dispose);
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    settingsObservation,
     contributionHandoff: contributionHandoffClient,
     documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
