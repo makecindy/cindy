@@ -227,11 +227,7 @@ export async function saveAndConnect(
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
       return { verdict: 'pending' };
     }
-    if (options.assertWritable && !(await sdkReadyForAttempt(attempt, options.assertWritable))) {
-      return { verdict: 'error' };
-    }
-    persistOwner();
-    return reconnectSavedCredentials(options.assertWritable);
+    return reconnectForAttempt(attempt, options.assertWritable, persistOwner);
   }
 
   const creds = { appId, appSecret, service };
@@ -291,10 +287,17 @@ function persistReplacementOwner(ownerOpenId: string): void {
   ownerGuard.loadFromDisk();
 }
 
-export async function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
+export function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
   verdict: 'connected' | 'conflict' | 'error';
 }> {
-  const attempt = ++S().credentialAttempt;
+  return reconnectForAttempt(++S().credentialAttempt, assertWritable);
+}
+
+async function reconnectForAttempt(
+  attempt: number,
+  assertWritable?: () => void,
+  beforeReconnect: () => void = () => {},
+): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
   const creds = storage.readCredentials();
   if (!creds) {
     throw new Error('[NO_CREDENTIALS] IM bot credentials are not configured');
@@ -311,10 +314,12 @@ export async function reconnectSavedCredentials(assertWritable?: () => void): Pr
   });
   if (assertWritable) {
     if (!(await sdkReadyForAttempt(attempt, assertWritable))) return { verdict: 'error' };
+    beforeReconnect();
     let start: ReturnType<typeof startSaved> | undefined;
     await wsClient.stop({ ...stopOptions, beforeTeardown: assertWritable, afterTeardown() { start = startSaved(); } });
     return { verdict: await start! };
   }
+  beforeReconnect();
   await wsClient.stop(stopOptions);
   return { verdict: await startSaved() };
 }

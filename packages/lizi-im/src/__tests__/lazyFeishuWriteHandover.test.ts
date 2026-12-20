@@ -126,7 +126,7 @@ function createMemoryHost(
   return { host, handlers };
 }
 
-it('discards credential saves, reconnects, and owner replacements that lose pause, write authority, or registration during the first SDK import', async () => {
+it('discards credential saves, reconnects, and owner replacements that lose pause, write authority, or registration during the first SDK import, without persisting the owner or reconnecting', async () => {
   const { createFeishuIM } = await import('../feishu/index.js');
   const saved = (appId: string, owner?: string) => new Map<string, string>([
     ['feishu_bot_app_id', appId],
@@ -142,6 +142,13 @@ it('discards credential saves, reconnects, and owner replacements that lose paus
   const pausedReconnectSecrets = saved('cli_paused_reconnect');
   const pausedReconnectIm = createFeishuIM(createMemoryHost(pausedReconnectSecrets).host, { ipc: false, registerAsDefault: false });
   const pausedReconnect = pausedReconnectIm.reconnect(() => {});
+
+  const pausedOwnerSecrets = saved('cli_owner_paused', 'ou_paused_old');
+  const pausedOwnerIm = createFeishuIM(createMemoryHost(pausedOwnerSecrets).host, { ipc: false, registerAsDefault: false });
+  const pausedOwnerSave = pausedOwnerIm.saveCredentials(
+    { appId: 'cli_owner_paused', appSecret: 'sec_cli_owner_paused', service: 'feishu', ownerOpenId: 'ou_paused_new' },
+    () => {},
+  );
 
   let writable = true;
   const revokedSecrets = saved('cli_owner_revoked', 'ou_revoked_old');
@@ -180,6 +187,7 @@ it('discards credential saves, reconnects, and owner replacements that lose paus
 
     await pausedSaveIm.pause();
     await pausedReconnectIm.pause();
+    await pausedOwnerIm.pause();
     writable = false;
     runOpen = false;
     await handlers.get('feishuBot:registration-cancel')!({});
@@ -192,16 +200,19 @@ it('discards credential saves, reconnects, and owner replacements that lose paus
 
   await expect(pausedSave).resolves.toEqual({ verdict: 'error' });
   await expect(pausedReconnect).resolves.toEqual({ verdict: 'error' });
+  await expect(pausedOwnerSave).resolves.toEqual({ verdict: 'error' });
   await expect(revokedOutcome).resolves.toBe('REVOKED');
 
   expect(pausedSaveSecrets.size).toBe(0);
   expect(pausedReconnectSecrets).toEqual(saved('cli_paused_reconnect'));
+  expect(pausedOwnerSecrets).toEqual(saved('cli_owner_paused', 'ou_paused_old'));
+  expect(pausedOwnerIm.getOwnerOpenId()).not.toBe('ou_paused_new');
   expect(revokedSecrets).toEqual(saved('cli_owner_revoked', 'ou_revoked_old'));
   expect(revokedIm.getOwnerOpenId()).not.toBe('ou_revoked_new');
   expect(cancelledSecrets).toEqual(saved('cli_owner_cancelled', 'ou_cancelled_old'));
   expect(cancelledIm.getOwnerOpenId()).not.toBe('ou_cancelled_new');
-  for (const im of [pausedSaveIm, pausedReconnectIm, revokedIm, cancelledIm]) expect(im.getStatus().kind).toBe('idle');
+  for (const im of [pausedSaveIm, pausedReconnectIm, pausedOwnerIm, revokedIm, cancelledIm]) expect(im.getStatus().kind).toBe('idle');
   expect(sdkControl.wsConstructed).toBe(0);
 
-  for (const im of [pausedSaveIm, pausedReconnectIm, revokedIm, cancelledIm]) await im.dispose(true);
+  for (const im of [pausedSaveIm, pausedReconnectIm, pausedOwnerIm, revokedIm, cancelledIm]) await im.dispose(true);
 });
