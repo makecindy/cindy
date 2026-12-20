@@ -13713,6 +13713,99 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
   });
 
+  it.each(['preparing', 'dispatched'])('drains input queued while the first turn was %s if its done callback is lost', async (phase) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'queued-before-live-idle';
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(true);
+      const ready = deferred<void>();
+      if (phase === 'preparing') h.beforeDispatchUserTurn.mockImplementationOnce(() => ready.promise);
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      ready.resolve();
+      await flush();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_249);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['first', 'second']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'normal-done', 'unknown', 'wrong-generation', 'replaced', 'no-terminal', 'error', 'idle-denied',
+    'pending-interaction', 'editing', 'held', 'paused', 'credential-switch', 'closed', 'cleared',
+  ])('rechecks a queued turn without bypassing the current boundary: %s', async (boundary) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = `queued-turn-${boundary}`;
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(boundary !== 'idle-denied');
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+
+      if (boundary === 'normal-done') h.coordinator.onTurnEvent(sid, 'done');
+      if (boundary === 'unknown') h.setLiveRunning('unknown');
+      if (boundary === 'wrong-generation') {
+        h.setRunning(true);
+        h.setLiveRunning(false);
+        h.setTurnGeneration(8);
+        h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 8 });
+      }
+      if (boundary === 'replaced') h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      if (boundary === 'no-terminal') h.setObservedCurrentTurnTerminal({ kind: 'none' });
+      if (boundary === 'error') h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 7 });
+      if (boundary === 'pending-interaction') h.setPendingInteraction(true);
+      if (boundary === 'editing') h.coordinator.setEditLock(sid, 'second', true);
+      if (boundary === 'held') h.coordinator.hold(sid, 'second');
+      if (boundary === 'paused') {
+        h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+        await flush();
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      }
+      if (boundary === 'credential-switch') h.setHasPendingCredentialSwitch(() => true);
+      if (boundary === 'closed') h.coordinator.onSessionClosed(sid);
+      if (boundary === 'cleared') h.coordinator.clearSession(sid);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      if (boundary === 'idle-denied') expect(h.reconcileTurnIdle).toHaveBeenCalled();
+      else if (boundary === 'paused') {
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      } else expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(boundary === 'normal-done' ? ['first', 'second'] : ['first']);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId))
+        .toEqual(boundary === 'normal-done' || boundary === 'cleared' ? [] : ['second']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reclaims a leftover activeTurn when the live Session already observed the current terminal', async () => {
     vi.useFakeTimers();
     try {
