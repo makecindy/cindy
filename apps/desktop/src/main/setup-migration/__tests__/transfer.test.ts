@@ -11,6 +11,8 @@ import {
 import {
   SetupTransferBox,
   createSetupTransferSource,
+  isSetupTransferNotDispatched,
+  negotiateSetupTransfer,
   requestSetupTransfer,
   type SetupTransferPrompt,
   type SetupTransferSourceDeps,
@@ -278,5 +280,72 @@ describe('setup transfer', () => {
         'dev-new',
       ),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
+
+  it('marks pre-dispatch caps failures as not dispatched while keeping post-dispatch failures uncertain', async () => {
+    const unavailableClient = {
+      invoke: vi.fn(async () => {
+        throw new Error('Request timed out');
+      }),
+      randomId: () => 'request-caps-timeout',
+    };
+    const capsErr = await negotiateSetupTransfer(unavailableClient, {
+      deviceId: 'dev-old',
+      hasSecrets: true,
+      hasSsh: false,
+    }).catch((err: unknown) => err);
+    expect(capsErr).toBeInstanceOf(Error);
+    expect((capsErr as Error).message).toBe('SETUP_SOURCE_UNAVAILABLE');
+    expect(isSetupTransferNotDispatched(capsErr)).toBe(true);
+
+    const v1Client = {
+      invoke: vi.fn(async () => ({ setupTransfer: 1 })),
+      randomId: () => 'request-v1-skills',
+    };
+    const outdatedErr = await requestSetupTransfer(v1Client, {
+      deviceId: 'dev-old',
+      secrets: null,
+      ssh: null,
+      skills: ['local-only'],
+      onCode: () => {},
+    }).catch((err: unknown) => err);
+    expect(outdatedErr).toBeInstanceOf(Error);
+    expect((outdatedErr as Error).message).toBe('SETUP_SOURCE_OUTDATED');
+    expect(isSetupTransferNotDispatched(outdatedErr)).toBe(true);
+    expect(v1Client.invoke).toHaveBeenCalledTimes(1);
+
+    const dispatchTimeoutClient = {
+      invoke: vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+        if (request.action === 'caps') return { setupTransfer: 2 };
+        throw new Error('Request timed out');
+      }),
+      randomId: () => 'request-dispatch-timeout',
+    };
+    const postErr = await requestSetupTransfer(dispatchTimeoutClient, {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: () => {},
+    }).catch((err: unknown) => err);
+    expect(postErr).toBeInstanceOf(Error);
+    expect((postErr as Error).message).toBe('SETUP_SOURCE_UNAVAILABLE');
+    expect(isSetupTransferNotDispatched(postErr)).toBe(false);
+
+    const { handle } = source();
+    const tamperedErr = await requestSetupTransfer(
+      client(handle, (reply) => {
+        const sealed = reply.sealed as string;
+        reply.sealed = `${sealed.slice(0, -2)}${sealed.endsWith('AA') ? 'BB' : 'AA'}`;
+      }),
+      {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {},
+      },
+    ).catch((err: unknown) => err);
+    expect(tamperedErr).toBeInstanceOf(Error);
+    expect((tamperedErr as Error).message).toBe('SETUP_TRANSFER_INVALID');
+    expect(isSetupTransferNotDispatched(tamperedErr)).toBe(false);
   });
 });

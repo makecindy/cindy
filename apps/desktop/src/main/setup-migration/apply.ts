@@ -1,5 +1,6 @@
 import type { SetupSnapshot, SetupSnapshotMarketSource } from '@cindy/device-link';
 
+import { createIpcError } from '../../shared/ipc-errors.js';
 import type { GhostManifest } from '../../shared/ghost.js';
 import {
   ghostInstallConsentKey,
@@ -14,7 +15,7 @@ import type {
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
-import { reconcileSetupSelection } from './setupReconciliationCore.js';
+import { canonicalSkillPath, reconcileSetupSelection, skillReceiptFacts } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
   finalizeSetupTransferStep,
@@ -53,10 +54,18 @@ export interface SetupApplyDeps {
   findGhost(ghostId: string, namespace: string | null): InstalledGhostRef | null;
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
   windowPrompt: GhostInstallConsentPrompt;
-  installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
+  installSkill(
+    name: string,
+    catalogScope: 'market' | 'team' | null,
+    writer?: SetupWriter,
+  ): Promise<{ absolutePath: string; version?: string | null; folderHash?: string | null }>;
   setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
   findSkill(name: string): Promise<{
-    absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
+    absolutePath: string;
+    enabled: boolean;
+    version?: string | null;
+    catalogScope?: string | null;
+    folderHash?: string | null;
   } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
   pluginSetupMissing(instanceKey: string): string[] | null;
@@ -100,18 +109,23 @@ export async function applySetupPlan(
   deps: SetupApplyDeps,
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
   const { plan, snapshot } = input;
-  const { keys, results, targets } = await reconcileSetupSelection(input, deps);
+  const { keys, results, targets, resumedSkills, resumedPlugins, blockedKeys } = await reconcileSetupSelection(input, deps);
   const handled = results.filter(item => isRendererOwnedKey(item.key)).map(item => item.key);
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
   const skills = plan.skills.filter(
-    (item) => keys.has(item.key) && item.state === 'ready' && item.localTransfer !== true,
+    (item) => keys.has(item.key) && item.state === 'ready' && (item.localTransfer !== true || resumedSkills.has(item.key)),
   );
   const settings = plan.settings.filter((item) => keys.has(item.key) && item.state === 'ready');
   const total =
-    plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys).length : 0);
+    plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys, resumedSkills).length : 0);
   const { execution } = deps;
-  const effect = <T>(key: string, work: (...writer: [] | [SetupWriter]) => Promise<T>) =>
-    execution ? execution.effect(key, work, targets.get(key)) : work();
+  const effect = <T>(
+    key: string,
+    work: (...writer: [] | [SetupWriter]) => Promise<T>,
+    targetOverride?: string,
+    initialWritten?: readonly string[],
+  ) =>
+    execution ? execution.effect(key, work, targetOverride ?? targets.get(key), initialWritten) : work();
   let completed = 0;
   const run = async (key: string, task: () => Promise<'done' | 'skipped'>, recordResult = true) => {
     await execution?.check();
@@ -138,6 +152,8 @@ export async function applySetupPlan(
           plan,
           snapshot,
           keys,
+          skipLocalSkills: resumedSkills,
+          blockedKeys,
           onCode: (key, confirmCode, confirmDeadlineAt) =>
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total, confirmCode, confirmDeadlineAt }),
           onCodeCleared: (key) =>
@@ -149,7 +165,9 @@ export async function applySetupPlan(
     : null;
 
   const neededMarkets = new Set(
-    plugins.filter((item) => item.source === 'custom-market' && item.marketName).map((item) => item.marketName!),
+    plugins
+      .filter((item) => item.source === 'custom-market' && item.marketName && !resumedPlugins.has(item.key))
+      .map((item) => item.marketName!),
   );
   const marketErrors = new Map<string, string>();
   if (neededMarkets.size > 0) {
@@ -177,12 +195,48 @@ export async function applySetupPlan(
     }
   }
 
+  const failedPlugins = new Set<string>();
+  const verifiedPlugins = new Map<string, InstalledGhostRef>();
   for (const item of plugins) {
-    await run(item.key, async () => {
+    const pluginRef = `${item.namespace ?? ''}:${item.ghostId}`;
+    const pluginResult = await run(item.key, async () => {
+      const resumedPlugin = resumedPlugins.get(item.key);
+      if (resumedPlugin) {
+        const existing = deps.findGhost(item.ghostId, item.namespace);
+        if (
+          !existing ||
+          existing.instanceKey !== resumedPlugin.instanceKey ||
+          existing.pluginId !== resumedPlugin.pluginId ||
+          existing.version !== resumedPlugin.version ||
+          existing.approval !== resumedPlugin.approval
+        ) {
+          throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
+        }
+        verifiedPlugins.set(pluginRef, existing);
+        if (existing.enabled === false) {
+          await execution?.commitDeferred?.(item.key);
+          return 'skipped';
+        }
+        const disableTarget = JSON.stringify([item.namespace, item.pluginId, existing.version ?? item.version, false]);
+        await effect(
+          'disable:' + item.key,
+          () => deps.setPluginEnabled(existing, false),
+          disableTarget,
+          ['plugin-install:' + existing.instanceKey + ':' + existing.approval],
+        );
+        return 'done';
+      }
       const existing = deps.findGhost(item.ghostId, item.namespace);
       if (existing) {
+        verifiedPlugins.set(pluginRef, existing);
         if (existing.enabled === item.enabledOnSource) return 'skipped';
-        await effect(item.key, () => deps.setPluginEnabled(existing, item.enabledOnSource));
+        const toggleTarget = JSON.stringify([item.namespace, item.pluginId, existing.version ?? item.version, item.enabledOnSource]);
+        await effect(
+          item.enabledOnSource ? item.key : 'disable:' + item.key,
+          () => deps.setPluginEnabled(existing, item.enabledOnSource),
+          toggleTarget,
+          ['plugin-install:' + existing.instanceKey + ':' + existing.approval],
+        );
         return 'done';
       }
       if (!item.pluginId) return 'skipped';
@@ -202,20 +256,36 @@ export async function applySetupPlan(
         return allowed;
       };
       deps.assertCurrent();
-      const installed = await effect(item.key, (...writer) => deps.installPlugin(
-        pluginId,
-        {
-          expectedReleaseId: detail.releaseId,
-          ...(item.source === 'custom-market' ? { expectedManifest: detail.manifest } : {}),
-        },
-        prompt, ...writer,
-      ));
+      const installTarget = JSON.stringify([item.namespace, item.pluginId, detail.manifest.version, item.enabledOnSource]);
+      const installed = await effect(item.key, async (...writer) => {
+        const ref = await deps.installPlugin(
+          pluginId,
+          {
+            expectedReleaseId: detail.releaseId,
+            ...(item.source === 'custom-market' ? { expectedManifest: detail.manifest } : {}),
+          },
+          prompt, ...writer,
+        );
+        writer[0]?.recordWritten(['plugin-install:' + ref.instanceKey + ':' + ref.approval]);
+        return ref;
+      }, installTarget);
+      verifiedPlugins.set(pluginRef, installed);
       if (!item.enabledOnSource && installed.enabled) {
         deps.assertCurrent();
-        await effect('disable:' + item.key, () => deps.setPluginEnabled(installed, false));
+        const disableTarget = JSON.stringify([item.namespace, item.pluginId, installed.version ?? detail.manifest.version, item.enabledOnSource]);
+        await effect(
+          'disable:' + item.key,
+          () => deps.setPluginEnabled(installed, false),
+          disableTarget,
+          ['plugin-install:' + installed.instanceKey + ':' + installed.approval],
+        );
       }
       return 'done';
     });
+    if (pluginResult.outcome === 'failed') {
+      failedPlugins.add(pluginRef);
+      verifiedPlugins.delete(pluginRef);
+    }
   }
 
   let nextSkill = 0;
@@ -228,18 +298,55 @@ export async function applySetupPlan(
         skillResults[idx] = await run(
           item.key,
           async () => {
+            const resumedSkill = resumedSkills.get(item.key);
             const local = await deps.findSkill(item.name);
             await execution?.check();
             deps.assertCurrent();
-            if (local) {
-              if (local.enabled === item.enabledOnSource) return 'skipped';
-              await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
+            if (resumedSkill) {
+              if (
+                !local ||
+                canonicalSkillPath(local.absolutePath) !== resumedSkill.absolutePath ||
+                (local.version ?? null) !== resumedSkill.version ||
+                (local.catalogScope ?? null) !== resumedSkill.catalogScope ||
+                (local.folderHash ?? null) !== resumedSkill.folderHash
+              ) {
+                throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
+              }
+              if (local.enabled === false) {
+                await execution?.commitDeferred?.(item.key);
+                return 'skipped';
+              }
+              await effect(
+                'disable:' + item.key,
+                (...writer) => deps.setSkillEnabled(local.absolutePath, false, ...writer),
+                undefined,
+                skillReceiptFacts(local.absolutePath, local.version, local.folderHash),
+              );
               return 'done';
             }
-            const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
+            if (local) {
+              if (local.enabled === item.enabledOnSource) return 'skipped';
+              await effect(
+                item.enabledOnSource ? item.key : 'disable:' + item.key,
+                (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer),
+                undefined,
+                skillReceiptFacts(local.absolutePath, local.version, local.folderHash),
+              );
+              return 'done';
+            }
+            const installed = await effect(item.key, async (...writer) => {
+              const res = await deps.installSkill(item.name, item.catalogScope, ...writer);
+              writer[0]?.recordWritten(skillReceiptFacts(res.absolutePath, res.version ?? item.version, res.folderHash));
+              return res;
+            });
             deps.assertCurrent();
             if (!item.enabledOnSource) {
-              await effect('disable:' + item.key, (...writer) => deps.setSkillEnabled(installed.absolutePath, false, ...writer));
+              await effect(
+                'disable:' + item.key,
+                (...writer) => deps.setSkillEnabled(installed.absolutePath, false, ...writer),
+                undefined,
+                skillReceiptFacts(installed.absolutePath, installed.version ?? item.version, installed.folderHash),
+              );
             }
             return 'done';
           },
@@ -272,7 +379,7 @@ export async function applySetupPlan(
   const transfer = transferDeps
     ? await finalizeSetupTransferStep(
         preparedTransfer,
-        { snapshot },
+        { snapshot, failedPlugins, verifiedPlugins, findGhost: execution ? deps.findGhost : undefined },
         transferDeps,
         (key, task) => run(key, task),
       )
