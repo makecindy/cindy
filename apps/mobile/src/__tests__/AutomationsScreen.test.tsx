@@ -7,6 +7,18 @@ import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/Automati
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
 
+const foreground = vi.hoisted(() => ({
+  state: 'active',
+  listeners: new Set<(state: string) => void>(),
+}));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => foreground.state,
+  subscribeAppForegroundState: (listener: (state: string) => void) => {
+    foreground.listeners.add(listener);
+    return { remove: () => foreground.listeners.delete(listener) };
+  },
+}));
+
 const h = vi.hoisted(() => ({
   push: vi.fn(),
   alert: vi.fn(),
@@ -42,6 +54,8 @@ vi.mock('react-native', async () => {
     onChangeText?: (v: string) => void;
     placeholder?: string;
     numberOfLines?: number;
+    autoCapitalize?: string;
+    autoCorrect?: boolean;
   };
   const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
     createElement(
@@ -99,11 +113,13 @@ vi.mock('react-native', async () => {
         : null,
     );
   };
-  const Input = ({ testID, value, onChangeText, placeholder }: Props) =>
+  const Input = ({ testID, value, onChangeText, placeholder, autoCapitalize, autoCorrect }: Props) =>
     createElement('input', {
       'data-testid': testID,
       value: value ?? '',
       placeholder,
+      'data-autocapitalize': autoCapitalize,
+      'data-autocorrect': autoCorrect === undefined ? undefined : String(autoCorrect),
       onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
     });
   return {
@@ -480,6 +496,8 @@ describe('AutomationsScreen', () => {
     ];
     h.presence.set('mac-1', true);
     h.presence.set('win-2', true);
+    foreground.state = 'active';
+    foreground.listeners.clear();
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -490,6 +508,34 @@ describe('AutomationsScreen', () => {
     vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('pauses the relative-time tick while the app is backgrounded and resumes it on foreground', async () => {
+    vi.useFakeTimers();
+    h.invoke.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'tick', name: 'Daily', prompt: 'Check', kind: 'cron', cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+      }];
+      return [];
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    const deliver = (state: string) => act(async () => {
+      foreground.state = state;
+      foreground.listeners.forEach((listener) => listener(state));
+    });
+    const activeTimers = vi.getTimerCount();
+    expect(activeTimers).toBeGreaterThan(0);
+    await deliver('background');
+    expect(vi.getTimerCount()).toBe(activeTimers - 1);
+    await act(async () => { vi.advanceTimersByTime(120_000); });
+    expect(vi.getTimerCount()).toBe(activeTimers - 1);
+    await deliver('active');
+    expect(vi.getTimerCount()).toBe(activeTimers);
+    expect(foreground.listeners.size).toBeGreaterThan(0);
+    await act(async () => root.unmount());
+    expect(foreground.listeners.size).toBe(0);
   });
 
   it('opens the exact failed schedule and rechecks a timed out start without repeating the run', async () => {
@@ -1296,5 +1342,14 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
     expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
+  });
+
+  it('disables autocorrect and auto-capitalisation on the automation search field', async () => {
+    h.invoke.mockImplementation(async () => []);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const search = container.querySelector('[data-testid="automations.search"]');
+    expect(search?.getAttribute('data-autocapitalize')).toBe('none');
+    expect(search?.getAttribute('data-autocorrect')).toBe('false');
   });
 });

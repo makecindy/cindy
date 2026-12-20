@@ -1,0 +1,75 @@
+import type { SetupSnapshot } from '@cindy/device-link';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
+import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
+
+export const SETUP_HOST_EXECUTION_VERSION = 1;
+
+export type SetupHostExecutionRequest = {
+  planId: string;
+  deviceId: string;
+  name: string;
+  snapshot: SetupSnapshot;
+  keys: readonly string[];
+};
+
+type Op = Record<string, unknown>;
+
+function expired(): never {
+  throw createIpcError('SETUP_PLAN_EXPIRED', 'Original migration window required');
+}
+
+const PHASES = new Set(['running', 'done', 'skipped', 'failed']);
+
+export function createSetupWindowHandoff(input: {
+  fence: Pick<ReturnType<typeof createSetupApplyFence>, 'seal'>;
+  binding: SetupWriterBinding;
+  request: SetupHostExecutionRequest;
+  current(): void;
+  progress(progress: SetupMigrationProgress): void;
+}) {
+  const { request } = input;
+  if (request.keys.length !== 1 || !request.keys[0].startsWith('skill:')) expired();
+  let offer: string | undefined;
+  let finished: SetupMigrationResult[] | undefined;
+  const offered = (op: Op) => {
+    if (!offer || op.offer !== offer || op.planId !== request.planId || finished) expired();
+  };
+  return {
+    get results() { return finished; },
+    async answer(op: Op): Promise<unknown> {
+      input.current();
+      switch (op.action) {
+        case 'capabilities':
+          return { setupHostExecution: SETUP_HOST_EXECUTION_VERSION };
+        case 'handoff': {
+          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION) expired();
+          const sealed = await input.fence.seal(input.binding, input.current);
+          offer = sealed.offer;
+          input.current();
+          return { offer, token: sealed.token, deviceId: request.deviceId, name: request.name,
+            snapshot: request.snapshot, keys: [...request.keys] };
+        }
+        case 'check':
+          offered(op);
+          return { planId: request.planId };
+        case 'progress': {
+          offered(op);
+          const progress = op.progress as SetupMigrationProgress;
+          if (!progress || typeof progress !== 'object' || !PHASES.has(progress.phase)) expired();
+          input.progress(structuredClone(progress));
+          return { planId: request.planId };
+        }
+        case 'finished': {
+          offered(op);
+          const results = op.results as SetupMigrationResult[];
+          if (!Array.isArray(results) || results.some(item => !request.keys.includes(item?.key))) expired();
+          finished = structuredClone(results);
+          return { planId: request.planId };
+        }
+        default:
+          return expired();
+      }
+    },
+  };
+}

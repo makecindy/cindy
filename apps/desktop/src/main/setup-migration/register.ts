@@ -1,5 +1,6 @@
 import type { SetupWriter } from './setupExecutionCore.js';
 import { installSetupWindow } from './setupWindowCore.js';
+import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
 import { projectSkillList } from '../skillhub/customizationScanHost';
@@ -546,6 +547,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     };
   };
 
+  const applyFence = createSetupApplyFence(() => ownerScopedUserDataPath());
   const service = createSetupMigrationService({
     platform: process.platform,
     now: () => Date.now(),
@@ -717,6 +719,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     settingsGroups: SETUP_SETTINGS_GROUPS,
     hostClient: options.hostClient,
     executionRoot: () => ownerScopedUserDataPath(),
+    executionWriter: () => applyFence.assertWriter(),
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {
@@ -974,14 +977,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   ipcMain.handle(SETUP_MIGRATION_IPC.APPLY, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const sender = event.sender;
-    return service.applyWindowRequest(
+    return applyFence.admit(() => service.applyWindowRequest(
       raw,
       sender.id,
       createWindowGhostInstallConsentPrompt(sender),
       (progress) => {
         if (!sender.isDestroyed()) sender.send(SETUP_MIGRATION_IPC.PROGRESS, progress);
       },
-    );
+    ));
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.STATE, (event) => {
     assertTrustedAppRendererEvent(event);

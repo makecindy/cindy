@@ -1538,6 +1538,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   await sweepLeftoverProvisionalSessions();
   await hostWorktreeProvisioning?.reconcileForCurrentOwner().catch(error =>
     hostLog.warn('worktree provisioning reconcile failed', { error }));
+  sharedGlobalSkills.open();
+  botDirectory.open();
   void sharedGlobalSkills.ensureSharedGlobalSkills();
   void reconcileSavepointRefsForDeletedSessions().catch(error =>
     hostLog.warn('savepoint reconcile postponed', { error: error instanceof Error ? error.message : String(error) }));
@@ -5100,6 +5102,8 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => drainedApps);
     pluginManager?.disposeNotificationIndex();
     await attempt(() => usageRecording.drain());
+    await attempt(() => botDirectory.drain());
+    await attempt(() => sharedGlobalSkills.drain());
     await attempt(disposeBotSkillRuntimeCache);
     await attempt(() => closeStorage?.());
   } finally {
