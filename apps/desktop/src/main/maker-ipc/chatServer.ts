@@ -17,7 +17,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, normalizeBotGroupSlowmodeSeconds, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, patchBotGroupMessageAttachments, resolveBotGroupMemberInvitePermission, type ChatJoinRequestPage } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -138,7 +138,7 @@ async function readDetailMetadata<T>(slot: MetadataRead<T> | undefined, key: str
   slot.result = pending;
   return pending;
 }
-const CHAT_ROUTE_WORDS = ['conversations','media','complete','messages','plans','members','snapshot','import','actors','me','executions','conversation-list-state','preferences','changes','mentions','read','dissolve','list-state','availability','claim'];
+const CHAT_ROUTE_WORDS = ['conversations','media','complete','messages','plans','members','snapshot','import','actors','me','executions','conversation-list-state','preferences','changes','mentions','read','dissolve','list-state','availability','claim','join-requests','decide','mine','invite-links','public-addresses','preview','accept','join','request','revoke'];
 const HISTORY_UPGRADE_RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000, 300_000];
 function historyUpgradeRetryAt(error: unknown, failures: number): number {
   const delay = HISTORY_UPGRADE_RETRY_DELAYS_MS[Math.min(failures, HISTORY_UPGRADE_RETRY_DELAYS_MS.length) - 1]!;
@@ -454,6 +454,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMessageDelete = false;
   let supportsSlowmode = false;
   let supportsTopicLock = false;
+  let supportsJoinControl = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
@@ -604,7 +605,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsJoinControl,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -944,6 +945,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       'X-Chat-Desktop': '1',
+      'X-Chat-Join-Control': '1',
       ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
     };
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
@@ -1340,6 +1342,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsSlowmode = groupCaps.supportsSlowmode === true;
       supportsTopicLock = groupCaps.supportsTopicLock === true;
+      supportsJoinControl = groupCaps.supportsJoinControl === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
@@ -1971,7 +1974,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   function invitationActor(s: Snapshot) {
     checkRoomAccess(false, s.room.id);
     return chatGroupInvitationActor(s.members, selfId,
-      supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true);
+      supportsJoinControl && s.room.kind === 'group'
+        ? resolveBotGroupMemberInvitePermission({
+          memberInvitePermission: s.room.member_invite_permission,
+          allowMemberInvites: s.room.allow_member_invites,
+        })
+        : (supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true));
   }
   function localBot(actorId: string) {
     const actor = actors.find(a => a.id === actorId && a.kind === 'bot');
@@ -3373,6 +3381,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       const managed = await groupManagement.manage(target, action);
       if (action.type === 'read' || action.type === 'notifications') return {};
+      if (action.type === 'listJoinRequests') {
+        const listed = managed as { joinRequests?: ChatJoinRequestPage } | undefined;
+        return listed?.joinRequests ? { joinRequests: listed.joinRequests } : {};
+      }
+      if (action.type === 'withdrawJoinRequest') return {};
+      if (action.type === 'decideJoinRequest') {
+        const decided = managed as { decidedBy?: string | null; finalStatus?: string } | undefined;
+        changed(target);
+        return {
+          ...(decided?.decidedBy !== undefined ? { decidedBy: decided.decidedBy } : {}),
+          ...(decided?.finalStatus !== undefined ? { finalStatus: decided.finalStatus } : {}),
+        };
+      }
       if (action.type === 'dissolve') {
         let mergedHidden = false;
         if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
@@ -3455,10 +3476,20 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     previewInvite: input => result(() => invites.previewLink(input.link, () => {})),
     acceptInvite: input => result(async () => {
       const address = parseGroupPublicAddress(input.link);
-      const room = address
-        ? await api<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId: operationId.parse(input.clientId) })
-        : await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
-      rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId); return room;
+      const opId = operationId.parse(input.clientId);
+      const mode = input.mode === 'request' ? 'request' : 'accept';
+      const note = normalizeBotGroupJoinNote(input.note, BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS);
+      const room = mode === 'request'
+        ? (address
+          ? await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/request', 'POST', { address, operationId: opId, ...(note ? { note } : {}) })
+          : await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/request', 'POST', { token: await inviteToken(input.link), operationId: opId, ...(note ? { note } : {}) }))
+        : (address
+          ? await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/join', 'POST', { address, operationId: opId })
+          : await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: opId }));
+      if (room.status !== 'pending') {
+        rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId);
+      }
+      return room;
     }),
   };
   function inactiveRoomSummary(room: Room): BotGroupDetail {
@@ -3539,6 +3570,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsJoinControl ? { supportsJoinControl: true, canInviteBots: false } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),
       selfActorId: selfId,

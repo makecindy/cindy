@@ -713,11 +713,50 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds', 'joinScope', 'joinVerification', 'memberInvitePermission', 'botInvitePermission', 'disablePublicAddress'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
           result = await current.updateGroup(patch);
+          break;
+        }
+        case 'list-join-requests': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const listed = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'listJoinRequests',
+              ...(typeof input.before === 'string' && input.before ? { before: input.before } : {}),
+              ...(typeof input.limit === 'number' && Number.isInteger(input.limit) ? { limit: input.limit } : {}),
+            },
+          });
+          if (!listed.ok) refuse(chatGroupFailure(new Error(listed.errorCode)));
+          return { result: listed.joinRequests ?? { requests: [], hasMore: false, nextBefore: null }, effects: [] };
+        }
+        case 'decide-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer || typeof input.requestId !== 'string'
+            || (input.decision !== 'approve' && input.decision !== 'reject' && input.decision !== 'reject_and_ban'))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const decided = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'decideJoinRequest',
+              requestId: input.requestId,
+              decision: input.decision,
+              ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+            },
+          });
+          if (!decided.ok) refuse(chatGroupFailure(new Error(decided.errorCode)));
+          result = { ok: true };
+          break;
+        }
+        case 'withdraw-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const withdrawn = await current.chatServer.manage({ groupId, action: { type: 'withdrawJoinRequest' } });
+          if (!withdrawn.ok) refuse(chatGroupFailure(new Error(withdrawn.errorCode)));
+          result = { ok: true };
           break;
         }
         case 'remove-member': {

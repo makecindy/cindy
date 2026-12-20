@@ -29,7 +29,9 @@ const fields = {
   },
   'maker:chat-server:previewInvite': {
     'result|0': { ok: 'required', groupId: 'required', name: 'required', expiresAt: 'required', joined: 'required',
-      inviterName: 'optional', reusable: 'optional', publicAddress: 'optional' } satisfies Success<'previewInvite'>,
+      inviterName: 'optional', reusable: 'optional', publicAddress: 'optional',
+      joinScope: 'optional', joinVerification: 'optional', requiresApproval: 'optional',
+      orgName: 'optional', externalNotice: 'optional', pendingRequest: 'optional' } satisfies Success<'previewInvite'>,
     'result|1': failure,
   },
   'maker:chat-server:reactors': {

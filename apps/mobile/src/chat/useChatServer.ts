@@ -115,7 +115,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     const url = await endpoint(); check();
     try {
       const result = await session.auth.apiFetch<T>(`/v1${path}`, { baseUrl: url, method, cache: 'no-store', ...(body !== undefined ? { body } : {}),
-        ...(actorId ? { headers: { 'X-Chat-Actor': actorId } } : {}), ...(signal ? { signal } : {}), assertCurrent: check });
+        headers: { 'X-Chat-Join-Control': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) }, ...(signal ? { signal } : {}), assertCurrent: check });
       check();
       return result;
     } catch (error) {

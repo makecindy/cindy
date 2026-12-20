@@ -5,8 +5,13 @@ import { ChatResponseError, rateLimitDeadline } from '../../../desktop/src/main/
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
-const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'];
-const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
+const joinControlErrors = [
+  'ORG_MEMBERSHIP_REQUIRED', 'MEMBER_BANNED', 'JOIN_APPROVAL_REQUIRED', 'JOIN_DISABLED',
+  'INVITATION_EXHAUSTED', 'BOT_INVITE_FORBIDDEN', 'EXTERNAL_INVITE_FORBIDDEN',
+  'ORG_POLICY_LOCKED', 'PUBLIC_ADDRESS_CONFLICT', 'JOIN_REQUEST_ALREADY_DECIDED', 'JOIN_REQUEST_PENDING',
+];
+const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', ...joinControlErrors];
+const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', ...joinControlErrors];
 const previewErrors = [...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
   'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'];
 
@@ -17,7 +22,7 @@ export function invitePreviewFailure(error: unknown, warn: (code: string) => voi
   if (isIpcError(error)) throw error;
   if (error instanceof ChatResponseError) {
     if (error.status === 401 && !['INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(error.message)) return { ok: false, errorCode: 'AUTH_REQUIRED' };
-    if (error.status === 403) return { ok: false, errorCode: 'FORBIDDEN' };
+    if (error.status === 403 && !joinControlErrors.includes(error.message)) return { ok: false, errorCode: 'FORBIDDEN' };
     if (error.status >= 500) return { ok: false, errorCode: 'REQUEST_FAILED' };
   }
   const errorCode = error instanceof Error && previewErrors.find(code => code === error.message);
@@ -52,7 +57,7 @@ export function createHostGroupChatRequest(ports: {
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
           'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
-          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
+          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED', ...joinControlErrors,
           ...(route === '/invite-links/preview' ? inviteErrors : route === '/public-addresses/preview' ? addressErrors : [])],
         prepareHop,
         authAdmission() {
@@ -69,7 +74,7 @@ export function createHostGroupChatRequest(ports: {
           assertCurrent?.();
         },
         ...(beforeDispatch ? { beforeDispatch() { assertOwner(); beforeDispatch(); } } : {}),
-        headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
+        headers: { 'X-Chat-Desktop': '1', 'X-Chat-Join-Control': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
       });
     } catch (error) {
       if (!(error instanceof ServerApiError) || error.statusCode === 0) throw error;
