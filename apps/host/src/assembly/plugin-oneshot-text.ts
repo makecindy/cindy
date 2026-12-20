@@ -13,24 +13,22 @@ import type { HostPluginOneshotAgent, HostPluginOneshotTextPorts } from '../plug
 export interface HostPluginOneshotTextSources {
   graph(): { maker: Maker; autoReview: { oneShot: Pick<HostPluginOneshotAgent, 'requestUtilityText'> } } | null;
   modelAccess(): { gateway: { credential: string; endpoint: string }; sync: { getStatus(): ModelAccessStatus } } | null;
-  routeCandidates(routeId: string): readonly ModelGroupCandidate[];
-  hasCredential(provider: Provider, agentKind: AgentKind): boolean;
+  modelGroups(): { localRouteCandidatesInPickOrder(routeId: string): readonly ModelGroupCandidate[] };
+  auxiliaryModels(): { hasOneshotProviderCredential(provider: Provider, agentKind: AgentKind): boolean };
 }
 
-/** Plugin `oneshot_text` reads the same stores Desktop reads and never writes them. */
 export function createHostPluginOneshotTextPorts(
   sources: HostPluginOneshotTextSources,
 ): Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'> {
   const agents = new WeakMap<object, HostPluginOneshotAgent>();
   return {
     models: {
-      // Read-only projection: unmigrated legacy oneshot pins apply as on Desktop, without migrating the file.
       readTaskConfig: ghostId => readAllPluginTaskConfigs({ allowMigrate: false })[ghostId] ?? {},
-      routeCandidates: routeId => sources.routeCandidates(routeId),
+      routeCandidates: routeId => sources.modelGroups().localRouteCandidatesInPickOrder(routeId),
       catalog: () => getActiveCatalog(),
       disableOverrides: () => readModelDisableOverrides(),
       providerOrder: () => readProviderOrder(),
-      hasCredential: (provider, agentKind) => sources.hasCredential(provider, agentKind),
+      hasCredential: (provider, agentKind) => sources.auxiliaryModels().hasOneshotProviderCredential(provider, agentKind),
     },
     agent() {
       const graph = sources.graph();

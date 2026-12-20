@@ -38,7 +38,6 @@ export interface HostPluginOneshotTextPorts {
 
 export type HostPluginOneshotRefusal = 'account' | 'page';
 export type HostPluginOneshotGuard = () => HostPluginOneshotRefusal | null;
-/** `signal` is the pipe request's delivery signal; a Desktop handover or runtime close aborts it synchronously. */
 export interface HostPluginOneshotRequestScope {
   refused: HostPluginOneshotGuard;
   signal?: AbortSignal;
@@ -58,7 +57,6 @@ type SlotOneshotDeps = Required<Pick<CindySlotDeps,
   | 'isModelAccessTransientlyUnavailable'
 >> & Pick<CindySlotDeps, 'getPendingCallSignal'>;
 
-/** Same choice order as Desktop `getPluginOneshotModelSelection`: model group, then a stored model, else the auxiliary chain. */
 export function createHostPluginOneshotModels(ports: HostPluginOneshotModelPorts) {
   const resolve = (model: string, order: readonly string[]) => resolveOneshotCatalogModel(
     ports.catalog(),
@@ -108,6 +106,16 @@ export function createHostPluginOneshotModels(ports: HostPluginOneshotModelPorts
   };
 }
 
+function failClosed(refused: HostPluginOneshotGuard): HostPluginOneshotGuard {
+  return () => {
+    try {
+      return refused();
+    } catch {
+      return 'page';
+    }
+  };
+}
+
 function waitForAgent(
   ports: HostPluginOneshotTextPorts,
   deadline: number,
@@ -127,7 +135,12 @@ function waitForAgent(
     const onAbort = () => finish(null);
     const poll = () => {
       timer = null;
-      const agent = ports.agent();
+      let agent: HostPluginOneshotAgent | null;
+      try {
+        agent = ports.agent();
+      } catch {
+        return finish(null);
+      }
       if (agent || signal?.aborted || refused() || now() >= deadline) return finish(agent);
       timer = setTimeout(poll, Math.min(ports.agentPollMs ?? AGENT_POLL_MS, Math.max(1, deadline - now())));
     };
@@ -136,15 +149,6 @@ function waitForAgent(
   });
 }
 
-/**
- * Plugin `oneshot_text` on the Host. `captureScope` is called once per request inside the
- * pipe call; its guard reports whether the same account and the same writable page still hold.
- * The model is dispatched at most once, never after the guard fails, and a result that
- * returns after the guard fails is dropped. A call in flight is aborted at once when the pipe
- * delivery signal aborts (Desktop handover, runtime close) and within one poll when the guard
- * fails for another reason (maintenance, retirement), so the pipe drains without waiting for
- * the model and no usage is recorded after Desktop takes the profile.
- */
 export function createHostPluginOneshotText(
   ports: HostPluginOneshotTextPorts,
   getGhost: (id: string) => InstalledGhost | null,
@@ -165,7 +169,9 @@ export function createHostPluginOneshotText(
       : {}),
     oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
       signal?.throwIfAborted();
-      const { refused, signal: delivery } = captureScope();
+      const scope = captureScope();
+      const refused = failClosed(scope.refused);
+      const delivery = scope.signal;
       const deadline = now() + timeoutMs;
       const agent = await waitForAgent(ports, deadline, refused, signal);
       signal?.throwIfAborted();

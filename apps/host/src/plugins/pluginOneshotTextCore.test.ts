@@ -26,10 +26,36 @@ const modelPorts = (over: Partial<HostPluginOneshotModelPorts> = {}): HostPlugin
   ...over,
 });
 
+function settleWithin<T>(value: Promise<T> | T, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`the fake model reply did not settle within ${ms}ms`)), ms);
+  });
+  return Promise.race([Promise.resolve(value), bound]).finally(() => clearTimeout(timer));
+}
+
+function untilAborted(signal: AbortSignal, ms = 2_000): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the model call was never aborted')), ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new DOMException('aborted', 'AbortError'));
+    }, { once: true });
+  });
+}
+
+async function until(condition: () => boolean, label: string, ms = 2_000) {
+  const deadline = performance.now() + ms;
+  while (!condition()) {
+    if (performance.now() > deadline) assert.fail(`timed out waiting for ${label}`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 const success = (text = 'hello'): UtilityTextResult =>
   ({ ok: true, text, providerId: 'xd', model: 'fast', transport: 'litellm-chat-completions' });
 
-function harness(opts: { agentReady?: boolean; now?: () => number; livenessPollMs?: number } = {}) {
+function harness(opts: { agentReady?: boolean; now?: () => number; livenessPollMs?: number; guardThrows?: () => boolean } = {}) {
   const maker = { id: 'maker' } as unknown as Maker;
   const calls: Array<{ prompt: string; options: UtilityTextRequestOptions; dispatched: boolean }> = [];
   let respond: (options: UtilityTextRequestOptions) => Promise<UtilityTextResult> = async () => success();
@@ -40,7 +66,7 @@ function harness(opts: { agentReady?: boolean; now?: () => number; livenessPollM
       calls.push(call);
       call.dispatched = await options.beforeDispatch!({ providerId: 'xd', agentKind: 'codex', model: 'fast' });
       if (!call.dispatched) return { ok: false, reason: 'all_candidates_failed', attempts: [] };
-      return respond(options);
+      return settleWithin(respond(options), 5_000);
     },
   };
   let current: HostPluginOneshotAgent | null = opts.agentReady === false ? null : agent;
@@ -55,7 +81,16 @@ function harness(opts: { agentReady?: boolean; now?: () => number; livenessPollM
     agentPollMs: 2,
     livenessPollMs: opts.livenessPollMs ?? 2,
     ...(opts.now ? { now: opts.now } : {}),
-  }, () => null, () => { guards += 1; return { refused: () => refusal, signal: delivery.signal }; });
+  }, () => null, () => {
+    guards += 1;
+    return {
+      refused: () => {
+        if (opts.guardThrows?.()) throw new Error('ghost lookup failed');
+        return refusal;
+      },
+      signal: delivery.signal,
+    };
+  });
   return {
     deps, calls, agent, maker,
     setAgent(next: HostPluginOneshotAgent | null) { current = next; },
@@ -133,7 +168,7 @@ test('a oneshot dispatches once with the plugin-text source, the chosen route an
 test('a oneshot waits for the Host agent like Desktop waits for Maker, and times out without dispatching', { timeout: 10_000 }, async () => {
   const h = harness({ agentReady: false });
   const pending = h.deps.oneshotText({ prompt: 'p', timeoutMs: 2_000 });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(h.calls.length, 0, 'nothing is dispatched while the Host agent is missing');
   h.setAgent(h.agent);
   assert.deepEqual(await pending, { ok: true, text: 'hello', model: 'xd/fast' });
 
@@ -203,20 +238,17 @@ test('chain failures map to the same reasons and messages as Desktop', { timeout
 test('a model call in flight is aborted soon after the guard fails, so the pipe can drain', { timeout: 10_000 }, async () => {
   for (const settle of ['rejects', 'resolves'] as const) {
     const h = harness();
-    const aborted = Promise.withResolvers<void>();
-    h.respondWith(options => new Promise((resolve, reject) => {
-      options.signal!.addEventListener('abort', () => {
-        aborted.resolve();
-        if (settle === 'rejects') reject(new DOMException('aborted', 'AbortError'));
-        else resolve({ ok: false, reason: 'all_candidates_failed', attempts: [] });
-      }, { once: true });
+    h.respondWith(options => untilAborted(options.signal!).catch((error: unknown) => {
+      if (settle === 'rejects' || !options.signal!.aborted) throw error;
+      return { ok: false, reason: 'all_candidates_failed', attempts: [] } as UtilityTextResult;
     }));
     const pending = h.deps.oneshotText({ prompt: 'p', timeoutMs: 60_000 });
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => h.calls[0]?.dispatched === true, 'the model call to start');
     h.refuse('page');
-    await aborted.promise;
     assert.deepEqual(await pending, { ok: false, reason: 'failed', message: '插件页面已不可用,本次结果已丢弃' },
       `an aborted call that ${settle} reports the lost page, not a model error`);
+    assert.equal(h.calls[0]!.options.signal!.aborted, true,
+      'the poll aborts the model call instead of waiting for it to finish on its own');
   }
 });
 
@@ -229,15 +261,38 @@ test('a model error that is not caused by a lost guard is passed on', { timeout:
 test('a Desktop handover aborts the model call at once through the pipe delivery signal', { timeout: 10_000 }, async () => {
   const h = harness({ livenessPollMs: 60_000 });
   let abortedSync = false;
-  h.respondWith(options => new Promise((_resolve, reject) => {
-    options.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
-  }));
+  h.respondWith(options => untilAborted(options.signal!));
   const pending = h.deps.oneshotText({ prompt: 'p', timeoutMs: 60_000 });
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await until(() => h.calls[0]?.dispatched === true, 'the model call to start');
   const signal = h.calls[0]!.options.signal!;
   h.refuse('page');
   h.delivery.abort();
   abortedSync = signal.aborted;
   assert.equal(abortedSync, true, 'the model call is aborted in the same tick as the pause, before any usage can be recorded');
   assert.deepEqual(await pending, { ok: false, reason: 'failed', message: '插件页面已不可用,本次结果已丢弃' });
+});
+
+test('a guard that throws refuses the request and never crashes a timer callback', { timeout: 10_000 }, async () => {
+  let throwing = false;
+  const before = harness({ guardThrows: () => throwing });
+  throwing = true;
+  assert.deepEqual(await before.deps.oneshotText({ prompt: 'p', timeoutMs: 1_000 }),
+    { ok: false, reason: 'failed', message: '插件页面已不可用,本次结果已丢弃' });
+  assert.equal(before.calls.length, 0, 'nothing is dispatched when the guard cannot be evaluated');
+
+  throwing = false;
+  const during = harness({ guardThrows: () => throwing });
+  during.respondWith(options => untilAborted(options.signal!));
+  const pending = during.deps.oneshotText({ prompt: 'p', timeoutMs: 60_000 });
+  await until(() => during.calls[0]?.dispatched === true, 'the model call to start');
+  throwing = true;
+  assert.deepEqual(await pending, { ok: false, reason: 'failed', message: '插件页面已不可用,本次结果已丢弃' },
+    'a guard that starts throwing while the model runs aborts the call from the poll instead of crashing it');
+
+  throwing = false;
+  const waiting = harness({ agentReady: false, guardThrows: () => throwing });
+  const queued = waiting.deps.oneshotText({ prompt: 'p', timeoutMs: 60_000 });
+  assert.equal(waiting.calls.length, 0, 'the request is still waiting for the Host agent');
+  throwing = true;
+  assert.deepEqual(await queued, { ok: false, reason: 'failed', message: '插件页面已不可用,本次结果已丢弃' });
 });

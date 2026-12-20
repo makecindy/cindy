@@ -288,8 +288,8 @@ async function createRuntimeFixture(
     ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
       graph: () => oneshotGraph,
       modelAccess: () => null,
-      routeCandidates: () => [],
-      hasCredential: () => true,
+      modelGroups: () => ({ localRouteCandidatesInPickOrder: () => [] }),
+      auxiliaryModels: () => ({ hasOneshotProviderCredential: () => true }),
     }) } : {}),
   });
   cleanup.after(() => runtime.close());
@@ -1750,7 +1750,7 @@ test('plugin media deposits land once in this account library and release only t
   const twice = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
   assert.deepEqual([twice.ok, twice.released], [true, false]);
 
-  for (const kind of ['oneshot_text', 'generate_image', 'embed_text', 'query_job', 'media_request']) {
+  for (const kind of ['oneshot_text', 'gen_image', 'embed_text', 'query_job', 'media_request']) {
     await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
       `${kind} stays with Desktop until the Host can serve it`);
   }
@@ -1878,6 +1878,14 @@ async function waitFor(condition: () => boolean, label: string, ms = 5_000) {
   }
 }
 
+function settleWithin<T>(value: Promise<T> | T, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`the fake model reply did not settle within ${ms}ms`)), ms);
+  });
+  return Promise.race([Promise.resolve(value), bound]).finally(() => clearTimeout(timer));
+}
+
 function fakeModelChain() {
   const calls: Array<{ prompt: string; options: Parameters<HostPluginOneshotAgent['requestUtilityText']>[2]; dispatched: boolean }> = [];
   type Options = Parameters<HostPluginOneshotAgent['requestUtilityText']>[2];
@@ -1889,7 +1897,7 @@ function fakeModelChain() {
     beforeCall?.();
     call.dispatched = await options.beforeDispatch!({ providerId: 'xd', agentKind: 'codex', model: 'fast-model' });
     if (!call.dispatched) return { ok: false, reason: 'all_candidates_failed', attempts: [] };
-    return { ok: true, text: await reply(options), providerId: 'xd', model: 'fast-model', transport: 'litellm-chat-completions' };
+    return { ok: true, text: await settleWithin(reply(options), 10_000), providerId: 'xd', model: 'fast-model', transport: 'litellm-chat-completions' };
   };
   return {
     calls, requestUtilityText,
@@ -1937,7 +1945,7 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   assert.deepEqual(await first, { ok: true, text: 'slow', model: 'xd/fast-model' });
   assert.equal(chain.calls.length, 3);
 
-  for (const kind of ['generate_image', 'embed_text', 'query_job', 'media_request', 'search_web']) {
+  for (const kind of ['gen_image', 'edit_video', 'decisions', 'embed_text', 'query_job', 'media_request', 'search_web']) {
     await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
       `${kind} is not served by the oneshot package`);
   }
@@ -2006,9 +2014,19 @@ test('plugin oneshot text never reaches a model or returns its answer across a D
   assert.equal(switched.ok, false, 'an answer that arrives after the account changed is dropped');
   assert.ok(!JSON.stringify(switched).includes('other account answer'));
 
+  const reopened = new Database(':memory:');
+  const reopenedClient = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+  chain.replyWith(() => { setCurrentDbClient(reopenedClient, f.ownerId); return 'reopened account answer'; });
+  const relogged = await ask();
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  reopened.close();
+  assert.equal(relogged.ok, false, 'an answer that arrives after the same user signed in again is dropped');
+  assert.ok(!JSON.stringify(relogged).includes('reopened account answer'));
+  assert.match(JSON.stringify(relogged), /ACCOUNT_CHANGED/, 'a new sign-in of the same user counts as an account switch');
+
   chain.replyWith(() => 'back');
   assert.deepEqual(await ask(), { ok: true, text: 'back', model: 'xd/fast-model' }, 'requests resume after the hand-back');
-  assert.equal(chain.calls.filter(call => call.dispatched).length, 4, 'each request dispatched at most once');
+  assert.equal(chain.calls.filter(call => call.dispatched).length, 5, 'each request dispatched at most once');
   assertSlowFsObserved(t);
 });
 

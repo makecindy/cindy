@@ -1960,8 +1960,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
-      routeCandidates: id => hostModelGroups.localRouteCandidatesInPickOrder(id),
-      hasCredential: (provider, agentKind) => hostAuxiliaryModels.hasOneshotProviderCredential(provider, agentKind) }),
+      modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
