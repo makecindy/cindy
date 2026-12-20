@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   dbReadyListeners: [] as Array<() => void>,
   invalidatedListeners: [] as Array<() => void>,
   committedListeners: [] as Array<() => void>,
+  stableListeners: [] as Array<() => void>,
   applySettings: vi.fn(),
   setPaused: vi.fn(),
 }));
@@ -39,6 +40,10 @@ vi.mock('../../../appSessionState.js', () => ({
     m.committedListeners.push(listener);
     return () => undefined;
   },
+  onAppSessionStable: (listener: () => void) => {
+    m.stableListeners.push(listener);
+    return () => undefined;
+  },
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -61,6 +66,7 @@ describe('registerWakeWordIpc', () => {
   it('keeps the account pause until committed settings trigger a refresh', () => {
     expect(m.invalidatedListeners).toHaveLength(1);
     expect(m.committedListeners).toHaveLength(1);
+    expect(m.stableListeners).toHaveLength(1);
     m.applySettings.mockClear();
     m.setPaused.mockClear();
 
@@ -69,6 +75,21 @@ describe('registerWakeWordIpc', () => {
 
     m.committedListeners[0]();
     expect(m.setPaused).not.toHaveBeenCalledWith('account', false);
+    expect(m.applySettings).toHaveBeenCalledWith(m.settings, { resumeAccount: true });
+  });
+
+  it('requests a refresh after stable boundary completion for an aborted account transition', () => {
+    expect(m.invalidatedListeners).toHaveLength(1);
+    expect(m.stableListeners).toHaveLength(1);
+    m.applySettings.mockClear();
+    m.setPaused.mockClear();
+
+    m.invalidatedListeners[0]();
+    expect(m.setPaused).toHaveBeenCalledWith('account', true);
+    m.setPaused.mockClear();
+
+    m.stableListeners[0]();
+    expect(m.setPaused).not.toHaveBeenCalled();
     expect(m.applySettings).toHaveBeenCalledWith(m.settings, { resumeAccount: true });
   });
 });

@@ -2,7 +2,11 @@ import { app, ipcMain } from 'electron';
 
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 import { subscribeBotProfilesChanged } from '../../maker-ipc/botProfilesChangedSignal.js';
-import { onAppSessionCommitted, onAppSessionInvalidated } from '../../appSessionState.js';
+import {
+  onAppSessionCommitted,
+  onAppSessionInvalidated,
+  onAppSessionStable,
+} from '../../appSessionState.js';
 import { onCurrentDbClientInstalled } from '../../localDb/client/current.js';
 import type { VoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { WAKE_WORD_CHANNELS, type WakeWordTiming } from '../../../shared/wakeWordIpc.js';
@@ -18,9 +22,11 @@ export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings })
   subscribeBotProfilesChanged(() => service.applySettings(deps.getSettings()));
   onCurrentDbClientInstalled(() => service.applySettings(deps.getSettings()));
   onAppSessionInvalidated(() => service.setPaused('account', true));
-  onAppSessionCommitted(() => {
+  const refreshAfterAccountTransition = () => {
     service.applySettings(deps.getSettings(), { resumeAccount: true });
-  });
+  };
+  onAppSessionCommitted(refreshAfterAccountTransition);
+  onAppSessionStable(refreshAfterAccountTransition);
 
   ipcMain.handle(WAKE_WORD_CHANNELS.getStatus, (event) => {
     assertTrustedAppRendererEvent(event);
