@@ -5,7 +5,7 @@ import {
   setActiveLedgerCurrency,
 } from '../ledgerCurrency';
 import type { ModelUsageDeltaEntry } from '../modelUsageDelta';
-import { resolveClaudeTurnCostSinks } from '../turnCostCalculator';
+import { buildClaudeTurnUsageDetails, hasNonStandardObservedSegment, resolveClaudeTurnCostSinks } from '../turnCostCalculator';
 import type {
   ModelPriceQuote,
   ModelPricingCatalog,
@@ -222,6 +222,59 @@ describe('turn cost routing regression', () => {
       money: { amount: 3, kind: 'actual-cost' },
     });
     expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+  });
+  it('keeps the observed model for gateway discount restoration', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 1_000_000,
+      })],
+      pricing({
+        ...quote('group/auto-deepseek-v4-1-flash', 2, 5),
+        costDiscount: 0.2,
+      }),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+    const details = buildClaudeTurnUsageDetails(
+      undefined,
+      [delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 })],
+      'fallback',
+      result.perModel,
+    );
+
+    expect(result.perModel[0]?.money?.amount).toBeCloseTo(1.6, 8);
+    expect(details?.perModelCost).toMatchObject([
+      { model: 'group/auto-deepseek-v4-1-flash', money: { amount: 1.6 } },
+    ]);
+  });
+
+  it('matches non-standard segments through the observed pricing model after auto aliasing', () => {
+    expect(hasNonStandardObservedSegment(
+      [{
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        priceVariant: 'priority',
+      }],
+      ['auto/deepseek-v4.1-flash', 'group/auto-deepseek-v4-1-flash'],
+    )).toBe(true);
   });
   it('deduplicates aggregate auto usage across independent main requests', () => {
     const result = resolveClaudeTurnCostSinks(

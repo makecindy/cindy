@@ -349,6 +349,23 @@ export interface TurnCostResolution {
   source: TurnCostSource;
 }
 
+export function hasNonStandardObservedSegment(
+  segments: readonly TurnUsageSegment[] | undefined,
+  models: readonly (string | undefined)[],
+): boolean {
+  const normalizedModels = new Set(
+    models
+      .filter((model): model is string => Boolean(model))
+      .map(normalizeModelIdForPricing),
+  );
+  return segments?.some(segment =>
+    normalizedModels.has(normalizeModelIdForPricing(segment.model)) &&
+    (segment.ambiguousPriceVariant ||
+      (segment.priceVariant && segment.priceVariant !== 'standard') ||
+      Boolean(segment.cacheCreate1hTokens)),
+  ) === true;
+}
+
 export function normalizeModelIdForPricing(model: string | null | undefined): string {
   const trimmed = (model ?? '').trim();
   if (!trimmed) return 'unknown';
@@ -611,6 +628,7 @@ export function resolveTurnCost(args: {
 
 export interface ResolvedModelCost {
   model: string;
+  pricingModel?: string;
   money: RegionalMoney | null;
   source: TurnCostSource;
   deltas: TurnTokenDeltas;
@@ -904,6 +922,7 @@ export function resolveClaudeTurnCostSinks(
     });
     perModel.push({
       model: resolved.model,
+      ...(delta.pricingModel ? { pricingModel: delta.pricingModel } : {}),
       money: resolved.money,
       source: resolved.source,
       deltas: tokens,
@@ -987,7 +1006,7 @@ export function buildClaudeTurnUsageDetails(
   const uniqueModels = hasModelUsageDeltas ? [...new Set(deltas!.map((delta) => delta.model))] : undefined;
   const perModelCost = perModel
     ?.filter(item => item.money && item.money.amount > 0)
-    .map(item => ({ model: item.model, money: item.money!, ...claudeModelBilling(item, billing) }));
+    .map(item => ({ model: item.pricingModel ?? item.model, money: item.money!, ...claudeModelBilling(item, billing) }));
   return buildTurnUsageDetails({
     ...billing,
     inputTokens: hasModelUsageDeltas
