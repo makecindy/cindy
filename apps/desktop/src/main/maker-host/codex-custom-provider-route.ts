@@ -75,7 +75,10 @@ export function hasCodexAppliedCustomProviderCapability(
   capability: keyof CodexCustomProviderCapabilities,
 ): boolean {
   const storedProviderId = storedCustomProviderId(providerId);
-  return [...appliedCustomProviderRoutes, ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat()].some(
+  return [
+    ...appliedCustomProviderRoutes,
+    ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat(),
+  ].some(
     (route) =>
       storedCustomProviderId(route.providerId) === storedProviderId &&
       route.capabilities[capability] === true,
@@ -132,21 +135,21 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
     credentialRevision: getProviderRouteCredentialRevision(provider.id),
     routing: frozenRouting,
     responseEffortsByModel: Object.fromEntries(
-      responseModels.map(model => [model.id, [...model.efforts]]),
+      responseModels.map((model) => [model.id, [...model.efforts]]),
     ),
     responseRoutingByModel: Object.fromEntries(
       responseModels.map((model) => {
-        if (!model.route) return [model.id, { ...frozenRouting }];
         const inherited = { ...frozenRouting };
-        delete inherited.requestPath;
         if (
-          provider.source === 'user'
-          && model.route.wireProtocol === 'openai-responses'
-          && frozenRouting.authStrategy !== 'oauth-passthrough'
-          && inherited.supportsResponsesCustomTools === undefined
+          provider.source === 'user' &&
+          effectiveModelWireProtocol(model, routing) === 'openai-responses' &&
+          frozenRouting.authStrategy !== 'oauth-passthrough' &&
+          inherited.supportsResponsesCustomTools === undefined
         ) {
           inherited.supportsResponsesCustomTools = false;
         }
+        if (!model.route) return [model.id, inherited];
+        delete inherited.requestPath;
         return [
           model.id,
           {
@@ -171,13 +174,13 @@ export function codexCustomProviderConfigSignature(config: CustomProviderConfig)
         providerId: route.providerId,
         modelProviderId: route.modelProviderId,
         capabilities: Object.fromEntries(
-          Object.entries(route.capabilities).sort(([left], [right]) =>
-            left.localeCompare(right),
-          ),
+          Object.entries(route.capabilities).sort(([left], [right]) => left.localeCompare(right)),
         ),
         responseModels: [...route.responseModels].sort(),
         responseEffortsByModel: Object.fromEntries(
-          Object.entries(route.responseEffortsByModel).sort(([left], [right]) => left.localeCompare(right)),
+          Object.entries(route.responseEffortsByModel).sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
         ),
         routing: route.routing,
         responseRoutingByModel: Object.fromEntries(
@@ -267,7 +270,10 @@ export function crossesCodexAppliedCustomProviderIdentity(
   }
 
   const actual = input.currentThreadModelProviderId?.trim() || null;
-  const appliedRoutes = [...appliedCustomProviderRoutes, ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat()];
+  const appliedRoutes = [
+    ...appliedCustomProviderRoutes,
+    ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat(),
+  ];
   const target = resolveCodexCustomProviderModelProviderId(
     appliedRoutes,
     input.targetProviderId?.trim() || null,
@@ -284,10 +290,12 @@ export function crossesCodexAppliedCustomProviderIdentity(
     : actualIsAppliedCustomProviderIdentity || actualIsRetiredPrototypeIdentity;
 }
 
-export function isAppliedCodexCustomProviderIdentity(providerId: string | null | undefined): boolean {
+export function isAppliedCodexCustomProviderIdentity(
+  providerId: string | null | undefined,
+): boolean {
   const actual = providerId?.trim() || null;
-  return actual !== null && appliedCustomProviderRoutes.some(
-    (route) => route.modelProviderId === actual,
+  return (
+    actual !== null && appliedCustomProviderRoutes.some((route) => route.modelProviderId === actual)
   );
 }
 
