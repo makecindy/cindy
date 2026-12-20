@@ -3255,6 +3255,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         if (!established) upstreamReqForEarlyClose?.destroy();
       },
     };
+    let firstCloseFrame: { closeFrameFrom: 'client' | 'upstream'; closeCode?: number } | undefined;
+    const recordClose = (closeFrameFrom: 'client' | 'upstream') => (code?: number) => {
+      if (firstCloseFrame) return;
+      firstCloseFrame = { closeFrameFrom };
+      if (typeof code === 'number' && Number.isInteger(code) &&
+          ((code >= 1000 && code <= 1014 && ![1004, 1005, 1006].includes(code)) || (code >= 3000 && code <= 4999))) {
+        firstCloseFrame.closeCode = code;
+      }
+    };
     const settle = (why: string, outcome: 'failed' | 'cancelled' | 'http-fallback' = 'failed', status?: number): void => {
       if (settled) return;
       settled = true;
@@ -3267,7 +3276,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       liveWebSockets -= 1;
       liveWebSocketConnections.delete(connection);
       if (handshakeFinished) {
-        logger.info?.('◀ websocket closed', { ...attemptFields(), why, live: liveWebSockets });
+        logger.info?.('◀ websocket closed', { ...attemptFields(), why, ...firstCloseFrame, live: liveWebSockets });
       } else {
         finishUpgrade(outcome, why, status);
       }
@@ -3468,6 +3477,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.({ url, headers }); }
         catch { abort('websocket-guard-failed')(); return; }
         if (guarded) {
+          guarded.outbound.once('webSocketCloseFrame', recordClose('client'));
+          guarded.inbound.once('webSocketCloseFrame', recordClose('upstream'));
           guarded.outbound.on('error', abort('websocket-outbound-rejected'));
           guarded.inbound.on('error', abort('websocket-inbound-rejected'));
           clientSocket.once('close', () => { guarded?.outbound.destroy(); guarded?.inbound.destroy(); });

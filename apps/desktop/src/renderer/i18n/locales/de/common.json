@@ -20011,6 +20011,7 @@
         "label": "Leere Antwort – automatisch fortgesetzt"
       },
       "autoResumePending": {
+        "codexReconnect": "Neuverbindung {{attempt}}/{{total}} in dieser Runde. Nach 2 Minuten ohne Fortschritt endet die Runde.",
         "label": "Verbindung wird wiederhergestellt",
         "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
         "labelWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}",

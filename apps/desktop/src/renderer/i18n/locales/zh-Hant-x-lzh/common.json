@@ -19933,6 +19933,7 @@
         "label": "未得答，已自續"
       },
       "autoResumePending": {
+        "codexReconnect": "此輪復連 {{attempt}}/{{total}}，逾二分無進則止",
         "label": "方重連",
         "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "方重連 {{attempt}}/{{total}}",

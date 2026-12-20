@@ -17,6 +17,7 @@ export interface AutoResumeCardInfo {
   usageLimitReset?: boolean;
   networkRecovery?: boolean;
   reconnectStalled?: boolean;
+  codexReconnect?: boolean;
   geminiInputRetry?: true;
   agentSwitch?: AutoResumeAgentSwitch;
   agentReconnect?: AutoResumeAgentReconnect;
@@ -51,6 +52,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
   return {
     recoveryAction: readModelRecoveryAction(data?.recoveryAction),
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
+    ...(data?.codexReconnect === true ? { codexReconnect: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),
     ...(data?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON ? { networkRecovery: true } : {}),

@@ -19942,6 +19942,7 @@
         "label": "回复为空，已自动继续"
       },
       "autoResumePending": {
+        "codexReconnect": "本轮重连 {{attempt}}/{{total}}，连续 2 分钟无进展将中断本轮",
         "label": "重新连接中",
         "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新连接中 {{attempt}}/{{total}}",

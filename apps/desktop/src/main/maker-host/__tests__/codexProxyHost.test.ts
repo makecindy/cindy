@@ -4082,6 +4082,48 @@ describe('codex proxy host', () => {
     expect(forgetWebSocketStateForThread).not.toHaveBeenCalledWith('thread-untouched');
   });
 
+  it('declines one proven OAuth upgrade for the stalled turn, without disturbing another turn or session', async () => {
+    const host = await freshCodexProxyHost();
+    const hasProvenWebSocketForThread = vi.fn(() => true);
+    const disconnectWebSocketsForThread = vi.fn();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', hasProvenWebSocketForThread, disconnectWebSocketsForThread,
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    host.registerComposed('session', 'thread', 'SYNTHETIC_TEST_INSTRUCTION');
+    const { resolveWebSocketUpstream } = mockState.createAnthropicCompatProxy.mock.calls[0][0];
+    const resolve = (turn: string) => resolveWebSocketUpstream({
+      url: '/v1/responses', headers: {
+        'thread-id': 'thread',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'thread', request_kind: 'turn', turn_id: turn }),
+      },
+    });
+    const upstream = 'https://chatgpt.com/backend-api/codex';
+    host.armCodexStreamFallback('other', 'thread', 'a');
+    expect(resolve('a')).toBe(upstream);
+    host.armCodexStreamFallback('session', 'thread', 'a');
+    expect(resolve('b')).toBe(upstream);
+    expect(resolve('a')).toBeNull();
+    expect(resolve('a')).toBe(upstream);
+    const cancel = host.armCodexStreamFallback('session', 'thread', 'a');
+    cancel?.();
+    expect(resolve('a')).toBe(upstream);
+    const now = performance.now();
+    host.armCodexStreamFallback('session', 'thread', 'a');
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 11_000);
+    try {
+      expect(resolve('a')).toBe(upstream);
+    } finally {
+      clock.mockRestore();
+    }
+    hasProvenWebSocketForThread.mockReturnValue(false);
+    host.armCodexStreamFallback('session', 'thread', 'b');
+    expect(resolve('b')).toBe(upstream);
+    expect(disconnectWebSocketsForThread).not.toHaveBeenCalled();
+  });
+
   it('declines the next websocket upgrade after a body recovery error is armed', async () => {
     const host = await freshCodexProxyHost();
     const disconnectWebSocketsForThread = vi.fn(() => 2);

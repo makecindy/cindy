@@ -105,6 +105,17 @@ function Task({ taskId }: { taskId: string }) {
     </div>
   </div>;
 }
+function CodexReconnect() {
+  const state = handleStreamEvent(EMPTY_SESSION_STATE, {
+    sessionId, type: 'error', source: 'codex',
+    data: { message: 'Reconnecting... 3/5', isTerminal: false, willRetry: true },
+  });
+  const card = state.messages.find(message => message.systemCardType === 'auto-resume-pending');
+  return <div className="min-h-screen bg-[var(--surface)] p-4" data-ui-page-subject data-testid="auto-resume">
+    {card && <SystemCard cardType="auto-resume-pending" data={card.systemCardData} />}
+  </div>;
+}
+
 function EngineRetry() {
   const [counted, setCounted] = useState(false);
   const state = handleStreamEvent(EMPTY_SESSION_STATE, {
@@ -187,7 +198,7 @@ void mountPage({
       auth: { onStateChanged: subscription('authStateChanged') },
     },
   }),
-  render: (context) => context.data.omittedImage
+  render: (context) => context.data.codexReconnect ? <CodexReconnect /> : context.data.omittedImage
     ? <div data-testid="image-omission"><ErrorBanner error={String(context.data.omittedImage)} errorReason="claude-image-omitted" isRecoverable onRetry={() => {}} /></div>
     : context.data.pluginGroupError ? <PluginGroupErrorTask /> : context.data.engineRetry ? <EngineRetry /> : context.data.routedCapacity ? <RoutedCapacityRecovery /> : context.data.autoResume
     ? <div className="p-4" data-ui-page-subject data-testid="auto-resume">

@@ -20026,6 +20026,7 @@
         "label": "Koneksi terputus, dilanjutkan otomatis"
       },
       "autoResumePending": {
+        "codexReconnect": "Menyambung ulang {{attempt}}/{{total}} pada giliran ini. Giliran berhenti setelah 2 menit tanpa kemajuan.",
         "label": "Menyambung ulang",
         "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
         "labelWithProgress": "Menyambung ulang {{attempt}}/{{total}}",

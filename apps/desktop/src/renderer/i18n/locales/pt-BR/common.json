@@ -20216,6 +20216,7 @@
         "label": "Resposta vazia — retomada automaticamente"
       },
       "autoResumePending": {
+        "codexReconnect": "Reconexão {{attempt}}/{{total}} neste turno. O turno será interrompido após 2 minutos sem progresso.",
         "label": "Reconectando",
         "continuingWithProgress": "Continuando automaticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconectando {{attempt}}/{{total}}",

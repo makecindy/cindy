@@ -24,6 +24,7 @@ export default {
     'plugin-group-error': { about: 'Plugin account stopped; explicit continue on another group computer', data: { pluginGroupError: true }, viewport: { width: 780, height: 480 } },
     'plugin-group-error-narrow': { about: 'Plugin group continuation with a long computer name at 320 px', data: { pluginGroupError: true, computerName: longComputerName }, viewport: { width: 320, height: 480 } },
     'plugin-group-error-compact': { about: 'Plugin group continuation with a long computer name at 560 px', data: { pluginGroupError: true, computerName: longComputerName }, viewport: { width: 560, height: 480 } },
+    'codex-reconnect': { about: 'Codex retry count and shared timeout in a narrow task', data: { codexReconnect: true }, viewport: { width: 320, height: 144 } },
     'engine-retry': { about: 'Unknown engine retry with and without a reported count', data: { engineRetry: true }, viewport: { width: 320, height: 160 } },
     'routed-capacity': { about: 'Capacity retries, smart route takeover and final recovery actions at 320 px', data: { routedCapacity: true }, viewport: { width: 320, height: 220 } },
     'automatic-reconnect': { about: 'A scheduled continuation shows its own attempt count after the model connection times out', data: { autoResume: true }, viewport: { width: 360, height: 200 } },
@@ -70,6 +71,12 @@ export default {
       await button.click();
       await page.getByTestId('plugin-group-continued').waitFor();
       assert.equal(await button.count(), 0);
+      return;
+    }
+    if (ui.data.codexReconnect) {
+      const key = ui.role === 'after' ? 'codexReconnect' : 'labelWithProgress';
+      await page.getByText(await ui.t(`chat.systemCard.autoResumePending.${key}`, { attempt: 3, total: 5 })).waitFor();
+      assert.ok(await page.getByTestId('auto-resume').evaluate(el => el.scrollWidth <= el.clientWidth));
       return;
     }
     if (ui.data.engineRetry) {

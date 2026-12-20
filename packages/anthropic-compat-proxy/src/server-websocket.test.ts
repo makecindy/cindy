@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAnthropicCompatProxy } from './server.js';
+import { createWebSocketMessageTransform } from './websocket-message-transform.js';
 import { listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { startSocks5Stub } from './test-socks5-stub.js';
 import type { ProxyHandle } from './types.js';
@@ -200,6 +201,35 @@ function startUpgradeUpstream(opts: { handshakeDelayMs?: number; stallRequest?: 
 }
 
 describe('anthropic-compat-proxy websocket upgrades', () => {
+  it('records only the direction and code of the first close frame, without the reason', async () => {
+    const server = createServer();
+    server.on('upgrade', (_req, socket) => {
+      sockets.add(socket);
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+      const reason = Buffer.from('private-reason');
+      socket.write(Buffer.concat([Buffer.from([0x88, reason.length + 2, 0x03, 0xf3]), reason]));
+      socket.on('data', () => socket.end());
+    });
+    const port = await listenOnAvailableLoopbackPort(server);
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const record = vi.fn();
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid',
+      resolveWebSocketUpstream: () => `http://127.0.0.1:${port}`,
+      webSocketTransforms: () => ({
+        outbound: createWebSocketMessageTransform(true, b => b),
+        inbound: createWebSocketMessageTransform(false, b => b),
+      }),
+      logger: { info: record, warn: record, debug: record, error: record },
+    });
+    const reply = await openUpgrade(proxy.url);
+    await waitForSocketText(reply.socket, reply.rest, 'private-reason');
+    reply.socket.end(Buffer.from([0x88, 0x82, 1, 2, 3, 4, 0x02, 0xea]));
+    await vi.waitFor(() => expect(record).toHaveBeenCalledWith('◀ websocket closed',
+      expect.objectContaining({ closeFrameFrom: 'upstream', closeCode: 1011, reqId: 1, attempt: 1 })));
+    expect(JSON.stringify(record.mock.calls)).not.toContain('private-reason');
+  });
+
   it('correlates a timed-out reconnect through recovery without combining concurrent upgrades or proxy instances', async () => {
     const deadlines = captureHandshakeDeadlines();
     const upstream = await startUpgradeUpstream({ stallRequest: 2 });

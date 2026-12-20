@@ -333,6 +333,7 @@ export function createHostCodexRuntime(options: {
         });
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
+    armCodexStreamFallback: proxy.armCodexStreamFallback,
     getCodexBudgetRequestId: proxy.getCodexBudgetRequestId,
     hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,

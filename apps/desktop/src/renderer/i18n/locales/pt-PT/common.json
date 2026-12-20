@@ -20216,6 +20216,7 @@
         "label": "Resposta vazia — retoma automática"
       },
       "autoResumePending": {
+        "codexReconnect": "Restabelecimento da ligação {{attempt}}/{{total}} neste turno. O turno é interrompido após 2 minutos sem progresso.",
         "label": "A restabelecer ligação",
         "continuingWithProgress": "A continuar automaticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "A restabelecer ligação {{attempt}}/{{total}}",

@@ -6031,7 +6031,7 @@ export function handleStreamEvent(
   let usageLimitRecovery: UsageLimitRecoveryHint | null = null;
   let overloadRetry: unknown = false;
   let nativeRetryCard:
-    | ReturnType<typeof parseReconnectAttemptMessage>
+    | (NonNullable<ReturnType<typeof parseReconnectAttemptMessage>> & { codexReconnect?: true })
     | ({ recoveryAction: 'retry' } & NonNullable<ReturnType<typeof readModelRequestRetry>>)
     | null = null;
   if (errorData) {
@@ -6054,7 +6054,13 @@ export function handleStreamEvent(
     );
     overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
     const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
-    nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
+    if (reconnectAttempt) {
+      const showCodexTimeout = event.source === 'codex' && status !== 429 && !usageLimitRecovery &&
+        retryReason !== TERMINAL_RATE_LIMIT_RETRY_REASON && !isOverloadErrorMessage(retryMessage, status, retryReason);
+      nativeRetryCard = showCodexTimeout ? { ...reconnectAttempt, codexReconnect: true } : reconnectAttempt;
+    } else if (genericRetry) {
+      nativeRetryCard = { recoveryAction: 'retry', ...nativeRetry };
+    }
   }
   const shouldSurfaceRateLimitRetry =
     Boolean(event.hostTurn) && (Boolean(rateLimitRetry) || usageLimitRetry) && usageLimitRecovery !== null;

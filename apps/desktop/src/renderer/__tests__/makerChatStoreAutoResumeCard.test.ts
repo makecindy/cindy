@@ -772,6 +772,15 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     projectionCapability: state.continuationInFlightProjectionCapability,
   });
 
+  it('keeps the ordinary Codex timeout off a capacity retry without native retry fields', () => {
+    const state = handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: SID, source: 'codex', type: 'error',
+      data: { message: 'Reconnecting... 2/5', reason: 'upstream-overload', isTerminal: false, willRetry: true },
+    });
+    expect(composerReconnect(state)).toMatchObject({ attempt: 2, maxAttempts: 5 });
+    expect(composerReconnect(state)?.codexReconnect).toBeUndefined();
+  });
+
   it.each(['codex', 'pi'] as const)('%s reconnect overrides stale generation until substantive output or termination', (source) => {
     const generating = {
       ...EMPTY_SESSION_STATE,
@@ -783,6 +792,7 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
       data: { message: 'Reconnecting... 1/5', isTerminal: false, willRetry: true },
     });
     expect(composerReconnect(pending)).toMatchObject({ attempt: 1, maxAttempts: 5 });
+    expect(composerReconnect(pending)?.codexReconnect).toBe(source === 'codex' ? true : undefined);
     const whitespace = handleStreamEvent(pending, {
       sessionId: SID, source, type: 'text', data: { text: ' ', isFinal: false },
     });
@@ -864,7 +874,7 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     );
     const firstCard = first.messages.find((m) => m.clientId === '__codex_reconnect_pending__');
     expect(firstCard?.systemCardType).toBe('auto-resume-pending');
-    expect(firstCard?.systemCardData).toEqual({ attempt: 1, maxAttempts: 5 });
+    expect(firstCard?.systemCardData).toEqual({ attempt: 1, maxAttempts: 5, codexReconnect: true });
     expect(first.recoverableError).toBeNull();
 
     const second = handleStreamEvent(first, reconnectEvent('Reconnecting... 2/5', false));

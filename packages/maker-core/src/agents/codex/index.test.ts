@@ -35194,6 +35194,53 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { delay: 82_000, attempt: 3, fallback: true },
+    { delay: 82_000, attempt: 3, recovered: true, fallback: true },
+    { delay: 10_000, attempt: 3, fallback: false },
+    { delay: 82_000, attempt: 2, fallback: false },
+    { delay: 82_000, attempt: 3, status: 502, fallback: false },
+    { delay: 82_000, attempt: 3, progress: true, fallback: false },
+  ])('requests a scoped transport change only for slow disconnected retries: %j', async scenario => {
+    vi.useFakeTimers();
+    try {
+      const cancelFallback = vi.fn();
+      const armCodexStreamFallback = vi.fn(() => cancelFallback);
+      const { host, handle, handlers, seen } = await startReconnectTurn(
+        new CodexAgent(createDeps({}, { armCodexStreamFallback })), 'slow-stream',
+      );
+      const disconnect = (attempt: number) => handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: `Reconnecting... ${attempt}/5`, codexErrorInfo: {
+          responseStreamDisconnected: { httpStatusCode: scenario.status ?? null },
+        } },
+      } as never);
+      disconnect(2);
+      await vi.advanceTimersByTimeAsync(scenario.delay);
+      if (scenario.progress) {
+        handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Working' });
+      }
+      disconnect(scenario.attempt);
+      expect(armCodexStreamFallback).toHaveBeenCalledTimes(scenario.fallback ? 1 : 0);
+      if (scenario.fallback) {
+        expect(armCodexStreamFallback).toHaveBeenCalledWith('slow-stream', 'start-thread-id', 'turn-1');
+        expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+        if (scenario.recovered) {
+          handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+          expect(cancelFallback).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS);
+          expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+        } else {
+          await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - scenario.delay + 1);
+          expect(seen).toContainEqual(expect.objectContaining({
+            type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', idleMs: 120_000 }),
+          }));
+        }
+      }
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('首次重连提示后 120s 无进展 → 收口为 codex_reconnect_stalled', async () => {
     vi.useFakeTimers();
     try {

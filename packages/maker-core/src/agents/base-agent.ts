@@ -951,6 +951,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
+  armCodexStreamFallback?: (sessionId: string, threadId: string, turnId: string) => (() => void) | undefined;
   getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;

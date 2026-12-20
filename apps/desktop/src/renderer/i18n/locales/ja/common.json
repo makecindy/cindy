@@ -19942,6 +19942,7 @@
         "label": "応答が空だったため、自動で再開しました"
       },
       "autoResumePending": {
+        "codexReconnect": "このターンの再接続 {{attempt}}/{{total}}。2 分間進展がないとターンを中断します。",
         "label": "再接続中",
         "continuingWithProgress": "自動で続行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "再接続中 {{attempt}}/{{total}}",

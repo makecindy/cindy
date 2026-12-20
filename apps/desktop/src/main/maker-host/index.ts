@@ -326,6 +326,7 @@ import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shar
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
+  armCodexStreamFallback,
   getCodexBudgetRequestId,
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
@@ -1791,6 +1792,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
+      armCodexStreamFallback,
       getCodexBudgetRequestId,
       hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,

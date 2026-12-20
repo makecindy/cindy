@@ -20216,6 +20216,7 @@
         "label": "Réponse vide — reprise automatique"
       },
       "autoResumePending": {
+        "codexReconnect": "Reconnexion {{attempt}}/{{total}} pour ce tour. Le tour s’interrompt après 2 minutes sans progression.",
         "label": "Reconnexion",
         "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnexion {{attempt}}/{{total}}",

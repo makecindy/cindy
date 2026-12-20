@@ -17,6 +17,16 @@ function frame(payload: Buffer, masked: boolean, opcode = 1, fin = true): Buffer
   return Buffer.concat([header, encoded]);
 }
 
+it('reads a masked close code across chunks without exposing the reason or changing the frame', async () => {
+  const input = frame(Buffer.from([3, 232, 120]), true, 8);
+  const transform = createWebSocketMessageTransform(true, b => b);
+  const close = once(transform, 'webSocketCloseFrame');
+  transform.write(input.subarray(0, 7));
+  transform.end(input.subarray(7));
+  expect(await close).toEqual([1000]);
+  expect(transform.read()).toEqual(input);
+});
+
 it.each([0, 125, 126, 65535, 65536])('retains unchanged messages at frame length %i', async length => {
   for (const masked of [false, true]) {
     const input = frame(Buffer.alloc(length, 120), masked);

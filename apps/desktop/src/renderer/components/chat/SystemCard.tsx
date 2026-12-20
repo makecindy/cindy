@@ -977,7 +977,7 @@ function AutoResumeActionRow({
   const networkRecoveryLabel = networkRecovery
     ? t(NETWORK_RECOVERY_LABEL_KEYS[autoResumeInterruptionKind(info)])
     : null;
-  const showAttemptDetail = hasProgress && networkRecoveryLabel === null;
+  const showAttemptDetail = hasProgress && networkRecoveryLabel === null && !info.codexReconnect;
   const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
@@ -1013,6 +1013,8 @@ function AutoResumeActionRow({
             ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
             : info.reconnectStalled
             ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : info.codexReconnect
+            ? 'chat.systemCard.autoResumePending.codexReconnect'
             : 'chat.systemCard.autoResumePending.labelWithProgress',
           {
             attempt: info.attempt,
@@ -1074,7 +1076,7 @@ function AutoResumeActionRow({
         </span>
         <span
           aria-live={live && routeRecovery ? 'polite' : undefined}
-          className={cn('text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery ? 'min-w-0 break-words' : 'shrink-0')}
+          className={cn('text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery || info.codexReconnect ? 'min-w-0 break-words' : 'shrink-0')}
         >{label}</span>
         {summary && (
           <span

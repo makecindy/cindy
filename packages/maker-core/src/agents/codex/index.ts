@@ -6555,6 +6555,7 @@ assertRouteCurrent();
     let reconnectStallErrorStatus: number | undefined;
     let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
+    let cancelStreamFallback: (() => void) | undefined;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
     let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
@@ -8966,6 +8967,8 @@ assertRouteCurrent();
       upstreamIdleSliceStartedAt = 0;
     }
     function clearReconnectStall(): void {
+      cancelStreamFallback?.();
+      cancelStreamFallback = undefined;
       unsubscribeReconnectAwake?.();
       unsubscribeReconnectAwake = undefined;
       if (reconnectStallTimer) {
@@ -9125,6 +9128,19 @@ assertRouteCurrent();
         ((isTurnInFlight && currentTurnId === reconnectStallTurnId) || pendingTurnStart)
       );
     }
+
+    const tryStreamFallback = (turnId: string, retry: ReconnectAttempt): void => {
+      if (!sid || opts.remoteHostId || cancelStreamFallback || !this.deps.armCodexStreamFallback) return;
+      if (turnId !== currentTurnId || !isReconnectStallCurrent() || reconnectStallCleanupTurnId !== null) return;
+      if (reconnectStallErrorStatus || reconnectStallSawServerError || !reconnectStallAttempt) return;
+      if (retry.attempt !== reconnectStallAttempt.attempt + 1 || retry.maxAttempts !== reconnectStallAttempt.maxAttempts) return;
+      const remaining = captureWatchdogRemainingMs(
+        reconnectStallTimer, reconnectStallRemainingMs, reconnectStallSliceStartedAt, reconnectWatchdogNow,
+      );
+      if (remaining !== null && remaining > 0 && remaining <= CODEX_RECONNECT_STALL_TIMEOUT_MS / 2) {
+        cancelStreamFallback = this.deps.armCodexStreamFallback(sid, threadId, turnId);
+      }
+    };
 
     function deferReconnectStallUntilAwake(): boolean {
       if (unsubscribeReconnectAwake) return true;
@@ -13060,11 +13076,9 @@ assertRouteCurrent();
           });
           return;
         }
-        if (
-          !isTerminalError &&
-          targetsCurrentTurn &&
-          parseReconnectAttemptMessage(params.error?.message ?? '') !== null
-        ) {
+        const reconnect = !isTerminalError && targetsCurrentTurn
+          ? parseReconnectAttemptMessage(params.error?.message ?? '') : null;
+        if (reconnect) {
           const reconnectTurnId = params.turnId || currentTurnId;
           const turnStartedAt = reconnectTurnId ? turnOriginByTurnId.get(reconnectTurnId)?.startedAtMs ?? 0 : 0;
           const observedCapacity =
@@ -13120,8 +13134,7 @@ assertRouteCurrent();
           const retrySignals = extractNonSecretErrorSignals(rawMessage);
           const isRateLimitBackoff = retrySignals.errorStatus === 429 || retrySignals.usageLimit;
           const isCompactionReconnect =
-            compactingTurnIds.has(params.turnId || currentTurnId || '') &&
-            parseReconnectAttemptMessage(rawMessage) !== null;
+            compactingTurnIds.has(params.turnId || currentTurnId || '') && reconnect !== null;
           if (
             !isAuthRelatedErrorMessage(rawMessage)
             && !isRateLimitBackoff
@@ -13173,6 +13186,12 @@ assertRouteCurrent();
               });
               effectiveParams = { ...params, willRetry: false, error: { message } };
               isTerminalError = true;
+            } else if (reconnect && !isTransportError && params.threadId === threadId && params.turnId) {
+              const info = params.error?.codexErrorInfo;
+              if (info && typeof info === 'object' && 'responseStreamDisconnected' in info &&
+                  info.responseStreamDisconnected?.httpStatusCode === null) {
+                tryStreamFallback(params.turnId, reconnect);
+              }
             }
           }
         }
