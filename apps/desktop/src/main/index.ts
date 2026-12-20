@@ -1,5 +1,6 @@
 import { windowsTempStartup } from './windowsTempStartup.js';
 import './personalBuildMonitor.js';
+import { configureMacImportantCapacityNativePath } from './worktree/idleWorktreeCleanup.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
@@ -478,6 +479,10 @@ async function startDesktop(): Promise<void> {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  configureMacImportantCapacityNativePath(path.join(
+    app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
+    'tools/macos-disk-space/cindy-macos-disk-space.node',
+  ));
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);
   }
