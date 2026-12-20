@@ -1087,7 +1087,7 @@ describe('local-db:sessions:update handler wiring', () => {
     const scope = captureDataOwnerBroadcastScope();
     broadcastSessionPatched('codex-local', { title: 'Renamed' }, scope);
     h.ownerGeneration += 1;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.dynamicImportSettled();
     expect(notifyGhostSessionEvent).not.toHaveBeenCalledWith('updated', expect.anything());
   });
 
