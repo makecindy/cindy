@@ -83,6 +83,8 @@ it('verifies complete bytes, retains retryable staging and fences another contro
   await copyPeerAttachment({ ...metadata, ticket }, path.join(state.root, 'out'));
   expect(await readFile(path.join(state.root, 'out'), 'utf8')).toBe('hello');
   state.peer = 'b';
+  await copyPeerAttachment({ ...metadata, ticket }, path.join(state.root, 'out-explicit'), 'a');
+  expect(await readFile(path.join(state.root, 'out-explicit'), 'utf8')).toBe('hello');
   await expect(
     copyPeerAttachment({ ...metadata, ticket }, path.join(state.root, 'out2')),
   ).rejects.toThrow('DENIED');

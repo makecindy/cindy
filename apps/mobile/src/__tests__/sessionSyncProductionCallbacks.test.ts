@@ -250,11 +250,22 @@ describe('production session recovery callbacks', () => {
     expect(f.state.rows).toEqual(page.messages);
   });
 
-  it.each([true, false])('shows a newer turn while waiting for ACK and only verifies after ACK (ack=%s)', async (ack) => {
+  it.each([
+    { signal: 'active', ack: true }, { signal: 'active', ack: false },
+    { signal: 'sent', ack: true }, { signal: 'sent', ack: false },
+    { signal: 'quick', ack: true }, { signal: 'same', ack: true }, { signal: 'invalid', ack: true }, { signal: 'metadata', ack: true },
+  ])('checks the cached page before ACK only when a newer message is indicated ($signal, ack=$ack)', async ({ signal, ack }) => {
     vi.useFakeTimers();
     const f = fixture(true);
     const start = Date.parse(session.updatedAt) + 5000;
-    f.store.getSessions = () => [{ ...session, activeTurnStartedAt: start }];
+    const early = signal === 'active' || signal === 'sent';
+    const sentTimes: Record<string, string> = {
+      sent: new Date(start).toISOString(), quick: new Date(start).toISOString(), same: session.updatedAt, invalid: 'unknown',
+    };
+    f.store.getSessions = () => [{
+      ...session, updatedAt: new Date(start).toISOString(), userSendAt: sentTimes[signal],
+      activeTurnStartedAt: signal === 'active' ? start : null,
+    }];
     const read = vi.fn(async () => ({ version: 1 as const, items: projectHistoryView([
       { id: 'new', clientId: 'new', role: 'user', content: 'new', createdAt: new Date(start).toISOString() },
     ], false), hasMore: false, nextCursor: null }));
@@ -273,13 +284,16 @@ describe('production session recovery callbacks', () => {
     coordinator.setContext('d1:s1:open');
     const refresh = coordinator.request({ reason: 'passive-refresh' });
     await vi.advanceTimersByTimeAsync(200);
-    expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+    expect(read).toHaveBeenCalledTimes(signal === 'active' ? 1 : 0);
+    if (signal !== 'quick') await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledTimes(early ? 1 : 0);
+    expect(historyViewEndMs(view.getSnapshot())).toBe(early ? start : Date.parse(session.updatedAt));
     expect(f.maker.getSession).not.toHaveBeenCalled();
     expect(f.state.readAck).toBeNull();
     if (ack) identity = 12;
     await vi.advanceTimersByTimeAsync(2000);
     await refresh;
-    expect(read).toHaveBeenCalledTimes(ack ? 2 : 1);
+    expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
   });
 

@@ -148,15 +148,88 @@ it('holds media and input through slow preferences and Windows privacy confirmat
   expect(f.ops().filter((op) => op === 'input')).toHaveLength(1);
 });
 
+it.each([true, false])('clears protected media on the current channel close before the next heartbeat (streaming=%s)', async (streaming) => {
+  const f = await setup();
+  expect(runtime.receive).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'init', epoch: 'lease-1', privacyActive: true,
+  }));
+  const channel = { epoch: 'lease-1', attemptId: 'video', type: 'channelClosed' };
+  runtime.post({ ...channel, type: 'iceConfig' });
+  if (streaming) runtime.post({ ...channel, type: 'streaming' });
+  runtime.receive.mockClear();
+  runtime.post({ ...channel, epoch: 'retired' });
+  runtime.post({ ...channel, attemptId: 'retired' });
+  expect(f.ops()).not.toContain('stop');
+  runtime.post(channel);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(state).toMatchObject({ status: 'stopped', ready: false, controlling: false });
+  runtime.post(channel);
+  runtime.post({ ...channel, type: 'streaming' });
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(f.ops().filter((op) => op === 'start')).toHaveLength(1);
+  expect(f.ops().filter((op) => op === 'stop')).toHaveLength(1);
+  expect(f.ops()).not.toContain('heartbeat');
+  expect(state.ready).toBe(false);
+});
+
 it('does not downgrade on an old host and permits an explicit ordinary connection', async () => {
   const f = await setup({ capable: false });
   await vi.advanceTimersByTimeAsync(10000);
   expect(f.ops()).toEqual(['capabilities']);
-  expect(state.error).toBe('privacyStartFailed');
+  expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: true });
   await viewer.preference({ privacyScreen: false });
   await flush();
   expect(f.ops()).toEqual(['capabilities', 'capabilities', 'start']);
   expect(f.requests.at(-1)).not.toHaveProperty('privacyScreenOnStart');
+  expect(state.privacyStartUnsupported).toBe(false);
+});
+
+it('ignores an unsupported privacy toggle without saving or stopping the ordinary session', async () => {
+  const save = vi.fn(async () => {});
+  const f = await setup({ protected: false, capable: false, save });
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  const count = runtime.receive.mock.calls.length;
+  await viewer.preference({ privacyScreen: true });
+  await flush();
+  expect(save).not.toHaveBeenCalled();
+  expect(f.ops()).toEqual(['capabilities', 'start']);
+  expect(runtime.receive.mock.calls.slice(count)).not.toContainEqual(expect.objectContaining({ type: 'stop' }));
+  expect(state).toMatchObject({ status: 'live', controlling: true, preferences: { privacyScreen: false } });
+});
+
+it('refuses to reconnect unprotected when the host loses support after the toggle', async () => {
+  const f = await setup({ protected: false });
+  f.caps.privacyScreenOnStart = false;
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  runtime.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 0 });
+  await viewer.preference({ privacyScreen: true });
+  await flush();
+  expect(state).toMatchObject({
+    status: 'stopped',
+    error: 'privacyStartFailed',
+    privacyStartUnsupported: true,
+  });
+  expect(f.ops().filter((op) => op === 'start')).toHaveLength(1);
+});
+
+it('keeps strict failure wording when saving privacy disable fails after an unsupported start', async () => {
+  const save = vi.fn(async () => {
+    throw new Error('save failed');
+  });
+  const f = await setup({ capable: false, save });
+  expect(state).toMatchObject({
+    status: 'disconnected',
+    error: 'privacyStartFailed',
+    privacyStartUnsupported: true,
+  });
+  await viewer.preference({ privacyScreen: false });
+  await flush();
+  expect(state).toMatchObject({
+    status: 'disconnected',
+    error: 'privacyStartFailed',
+    privacyStartUnsupported: false,
+  });
+  expect(f.ops()).toEqual(['capabilities']);
 });
 
 it.each([
@@ -170,7 +243,12 @@ it.each([
   const f = await setup({ reply });
   await vi.advanceTimersByTimeAsync(6000);
   expect(f.ops()).toEqual(['capabilities', 'start', 'stop']);
-  expect(state).toMatchObject({ ready: false, controlling: false, error: 'privacyStartFailed' });
+  expect(state).toMatchObject({
+    ready: false,
+    controlling: false,
+    error: 'privacyStartFailed',
+    privacyStartUnsupported: false,
+  });
 });
 
 it('rechecks protection on switch and resume, including loss of host capability', async () => {
@@ -184,7 +262,7 @@ it('rechecks protection on switch and resume, including loss of host capability'
   f.caps.privacyScreenOnStart = false;
   f.activate(true);
   await vi.advanceTimersByTimeAsync(6000);
-  expect(state.error).toBe('privacyStartFailed');
+  expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: false });
   expect(f.requests.filter((r) => r.op === 'start')).toHaveLength(2);
 });
 
@@ -223,9 +301,15 @@ it('stops a late privacy confirmation after timeout without requesting lock or r
 });
 
 it('blocks on preference read failure instead of quietly starting without protection', async () => {
-  const f = await setup({ protected: false, read: async () => { throw new Error('read failed'); } });
+  const f = await setup({
+    protected: false,
+    capable: false,
+    read: async () => {
+      throw new Error('read failed');
+    },
+  });
   await vi.advanceTimersByTimeAsync(9000);
-  expect(state.error).toBe('privacyStartFailed');
+  expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: false });
   expect(f.ops()).toEqual(['capabilities']);
 });
 
@@ -235,7 +319,7 @@ it.each([
 ])('terminates on %s without fallback or retries', async (code, error) => {
   const f = await setup({ start: async () => { throw new Error(code); } });
   await vi.advanceTimersByTimeAsync(15000);
-  expect(state).toMatchObject({ error, ready: false, controlling: false });
+  expect(state).toMatchObject({ error, privacyStartUnsupported: false, ready: false, controlling: false });
   expect(f.ops()).toEqual(['capabilities', 'start']);
 });
 
@@ -244,10 +328,10 @@ it('never retries an unsuccessful privacy upgrade as an ordinary session', async
   const f = await setup({ protected: false, save });
   runtime.post({ type: 'streaming', epoch: 'lease-1' });
   await viewer.preference({ privacyScreen: true });
-  expect(state.error).toBe('privacyStartFailed');
+  expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: false });
   viewer.retry();
   await vi.advanceTimersByTimeAsync(7000);
-  expect(state.error).toBe('privacyStartFailed');
+  expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: false });
   expect(f.ops().filter((op) => op === 'start')).toHaveLength(1);
   await viewer.preference({ privacyScreen: false });
   await flush();
@@ -293,7 +377,12 @@ it('stops when the host reports loss of coverage instead of reconnecting', async
   const f = await setup({ heartbeat: () => { throw Error('DESKTOP_PRIVACY_UNAVAILABLE'); } });
   runtime.post({ type: 'streaming', epoch: 'lease-1' });
   await vi.advanceTimersByTimeAsync(15000);
-  expect(state).toMatchObject({ ready: false, controlling: false, error: 'privacyStartFailed' });
+  expect(state).toMatchObject({
+    ready: false,
+    controlling: false,
+    error: 'privacyStartFailed',
+    privacyStartUnsupported: false,
+  });
   expect(f.ops()).toEqual(['capabilities', 'start', 'heartbeat', 'stop']);
 });
 

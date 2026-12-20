@@ -1,0 +1,91 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { createCrashSceneSampler } from './androidCrashScene';
+import { crashEvidence, safeCrashScene } from './androidCrashEvidence';
+
+afterEach(() => { vi.useRealTimers(); });
+
+it('coalesces navigation, retains only bounded categories and stops periodic sampling in the background', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  sampler.observe('active', '/sessions/[sessionId]');
+  sampler.observe('active', '/settings');
+  sampler.observe('active', '/private/input');
+  sampler.observe('active', '/plugins');
+  expect(write).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(5000);
+  expect(write).toHaveBeenLastCalledWith('active', 'session>settings>other>plugins');
+  vi.advanceTimersByTime(30_000);
+  expect(write).toHaveBeenCalledTimes(3);
+  sampler.observe('background', '/plugins');
+  vi.advanceTimersByTime(90_000);
+  expect(write).toHaveBeenCalledTimes(4);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'session>settings>other>plugins', 1000);
+  expect(JSON.stringify(write.mock.calls)).not.toContain('private');
+  sampler.observe('active', '/');
+  sampler.reset();
+  expect(write).toHaveBeenLastCalledWith('', '');
+  expect(vi.getTimerCount()).toBe(0);
+  sampler.observe('active', '/settings');
+  expect(write).toHaveBeenLastCalledWith('active', 'settings');
+  sampler.reset();
+});
+
+it('accepts only code frames or selected tombstone tokens and rejects malformed summaries', () => {
+  expect(safeCrashScene('active|private|heap=high|age=4s')).toBeUndefined();
+  expect(safeCrashScene('active|home|heap=high|age=4s\nsecret')).toBeUndefined();
+  const input = [
+    'java.lang.RuntimeException: private conversation',
+    'at app.cindy.Main.read(/data/private.kt:12)',
+    'at app.cindy.Main.go(UserProvided.kt:42)',
+    'at app.cindy.Main.ghp_mockvalue0123456(Main.kt:55)',
+    'Caused by: java.lang.OutOfMemoryError',
+    'at android.graphics.Bitmap.createBitmap(Native Method)',
+    'https://private.example/token',
+  ].join('\n');
+  expect(crashEvidence('java_crash', input)).toEqual({
+    kind: 'java_frames',
+    stack: 'at app.cindy.Main.go(SourceFile:42)\nCaused by: java.lang.OutOfMemoryError\nat android.graphics.Bitmap.createBitmap(Native Method)',
+  });
+  expect(crashEvidence('signaled', input)).toEqual({ kind: 'unavailable', stack: undefined });
+  expect(crashEvidence('native_crash', [
+    'abort message: private conversation',
+    'native-tombstone-signals: SIGSEGV, SEGV_MAPERR',
+    'native-tombstone-libs: libhermes.so, personal.so, /data/private.so',
+    'native-tombstone-symbols: _ZN6hermes2vm11Interpreter8execImplEv, private',
+  ].join('\n'))).toEqual({
+    kind: 'native_tokens',
+    stack: 'native-tombstone-signals: SIGSEGV, SEGV_MAPERR\nnative-tombstone-libs: libhermes.so\nnative-tombstone-symbols: _ZN6hermes2vm11Interpreter8execImplEv',
+  });
+});
+
+it('truncates on frame boundaries within the upload budget', () => {
+  const frames = Array.from({ length: 90 }, (_, i) => 'at app.cindy.Main.' + 'x'.repeat(90) + i + '(File.kt:42)');
+  const result = crashEvidence('anr', frames.join('\n'), 'trace=available|timeout=unknown|wait=unknown|owner=unknown');
+  expect(result.kind).toBe('anr_frames_truncated');
+  expect(result.stack!.length).toBeLessThanOrEqual(1200);
+  expect(result.stack!.split('\n').length).toBeLessThanOrEqual(16);
+  expect(result.stack!.endsWith('(SourceFile:42)')).toBe(true);
+});
+
+it('never treats arbitrary old thread dumps as main or owner evidence', () => {
+  const raw = 'at app.cindy.Worker.run(Worker.kt:1)\nowner: at app.cindy.Lock.hold(Lock.kt:2)';
+  expect(crashEvidence('anr', raw).stack).toBeUndefined();
+  expect(crashEvidence('anr', raw, 'trace=failed|timeout=unknown|wait=unknown|owner=unknown').stack).toBeUndefined();
+  expect(crashEvidence('anr', raw, 'trace=available|timeout=input|wait=unknown|owner=unknown').stack).not.toContain('owner');
+});
+
+it('restarts background duration even when both transitions fit inside a sampling interval', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('background', '/');
+  vi.advanceTimersByTime(100);
+  sampler.observe('active', '/');
+  vi.advanceTimersByTime(400);
+  sampler.observe('background', '/');
+  vi.advanceTimersByTime(500);
+  expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 500);
+  sampler.reset();
+});

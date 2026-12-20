@@ -242,6 +242,38 @@ it('shows the steer-unsupported notice only while running with queued items and 
   expect(notice()).toBeNull();
 });
 
+it('shows how many messages are paused once only paused messages are left', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1', held: true }, { clientId: 'q2' }],
+    queueHoldPerMessage: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+  const notice = () => host.querySelector('[data-testid="queue.inline.heldNotice"]');
+  const allHeld = [{ clientId: 'q1', held: true }, { clientId: 'q2', held: true }] as never[];
+
+  await show({ projection: base, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()?.textContent).toBe('message.queue.heldCount');
+
+  await show({ projection: { ...base, queueHoldPerMessage: false, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, queuePaused: true, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+});
+
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
   const base = {
     sessionId: 's1',

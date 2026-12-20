@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Share, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
 import * as Clipboard from 'expo-clipboard';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -30,6 +31,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const [navigation, setNavigation] = useState<WebViewNavigation | null>(null);
   const [source, setSource] = useState({ uri: visit.url });
   const [rendererEpoch, setRendererEpoch] = useState(0);
+  const renderer = useWebViewLifetime(rendererEpoch);
   const [paintedEpoch, setPaintedEpoch] = useState<number | null>(null);
   const rendererGone = useRef(false);
   const pendingAddress = useRef<{ url: string; previous: string[] } | null>(null);
@@ -59,7 +61,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
     setNavigation(null);
     setFailed(false);
     setSource({ uri: url });
-    if (rendererGone.current) { rendererGone.current = false; setRendererEpoch(value => value + 1); }
+    if (rendererGone.current) { rendererGone.current = false; setReady(true); setRendererEpoch(value => value + 1); }
     else if (url === address && ready) webView.current?.reload();
     return true;
   };
@@ -84,29 +86,35 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
           injectedJavaScriptBeforeContentLoaded={script}
           injectedJavaScript={script}
           onLoadStart={event => {
-            if (!live.current) return;
+            if (!renderer.isCurrent()) return;
             if (event.nativeEvent.url === pendingAddress.current?.url) pendingAddress.current = null;
             setFailed(false);
           }}
           onLoadEnd={() => {
-            if (!live.current) return;
+            if (!renderer.isCurrent()) return;
             setPaintedEpoch(rendererEpoch);
             if (script) webView.current?.injectJavaScript(script);
           }}
           onScroll={({ nativeEvent: { contentOffset } }: { nativeEvent: { contentOffset: { x: number; y: number } } }) => {
-            if (live.current) webView.current?.injectJavaScript(browserViewportScrollScript(contentOffset.x, contentOffset.y));
+            if (renderer.isCurrent()) webView.current?.injectJavaScript(browserViewportScrollScript(contentOffset.x, contentOffset.y));
           }}
           onNavigationStateChange={state => {
-            if (!live.current || !allowWebsiteNavigation(state.url)) return;
+            if (!renderer.isCurrent() || !allowWebsiteNavigation(state.url)) return;
             const pending = pendingAddress.current;
             if (pending && state.url !== pending.url && pending.previous.includes(state.url)) return;
             pendingAddress.current = null;
             setNavigation(state);
             setSource(old => old.uri === state.url ? old : { uri: state.url });
           }}
-          onError={() => { if (live.current) setFailed(true); }}
+          onError={() => { if (renderer.isCurrent()) setFailed(true); }}
           onContentProcessDidTerminate={() => { if (live.current) { rendererGone.current = true; setFailed(true); } }}
-          onRenderProcessGone={() => { if (live.current) { rendererGone.current = true; setFailed(true); } }}
+          onRenderProcessGone={() => {
+            if (!renderer.finish()) return;
+            rendererGone.current = true;
+            setNavigation(null);
+            setReady(false);
+            setFailed(true);
+          }}
           style={[styles.fill, { backgroundColor: colors.surface }, paintedEpoch !== rendererEpoch && styles.unpainted]}
         />}
         {!ready && !failed && <View style={styles.center}><ActivityIndicator color={colors.textSecondary} /></View>}
@@ -123,7 +131,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
       onBack={() => navigation?.canGoBack ? webView.current?.goBack() : onReturn()}
       onForward={() => webView.current?.goForward()}
       onReload={() => {
-        if (rendererGone.current) { rendererGone.current = false; setFailed(false); setRendererEpoch(value => value + 1); }
+        if (rendererGone.current) { rendererGone.current = false; setReady(true); setFailed(false); setRendererEpoch(value => value + 1); }
         else webView.current?.reload();
       }}
       onToggleSource={onReturn}

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync } from 'node:fs';
 import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +47,7 @@ async function incompleteBlobSnapshot(
   const parts: string[] = [];
   for (const file of entries) {
     try {
-      const info = await stat(path.join(blobsDir, file));
+      const info = await stat(path.join(blobsDir, file), { bigint: true });
       parts.push(`${file}:${info.size}:${info.mtimeMs}`);
     } catch {
       parts.push(`${file}:missing`);
@@ -83,6 +85,7 @@ export async function waitForIncompleteBlobsToSettle(opts: {
     }
     await sleep(intervalMs);
   }
+  throw new Error('Ollama blobs are still changing');
 }
 
 function collectDigestsFromManifest(value: unknown, into: Set<string>): void {
@@ -97,7 +100,7 @@ function collectDigestsFromManifest(value: unknown, into: Set<string>): void {
   }
 }
 
-export async function collectReferencedBlobNames(modelsDir: string): Promise<Set<string>> {
+export async function collectReferencedBlobNames(modelsDir: string, strict = false): Promise<Set<string>> {
   const used = new Set<string>();
   const manifestsDir = path.join(modelsDir, 'manifests');
   const files: string[] = [];
@@ -105,20 +108,25 @@ export async function collectReferencedBlobNames(modelsDir: string): Promise<Set
     let entries: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>;
     try {
       entries = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict && (dir !== manifestsDir || (error as NodeJS.ErrnoException).code !== 'ENOENT')) throw error;
       return;
     }
     for (const entry of entries) {
       const next = path.join(dir, entry.name);
       if (entry.isDirectory()) await walk(next);
       else if (entry.isFile()) files.push(next);
+      else if (strict) throw new Error('Unknown Ollama manifest entry');
     }
   }
   await walk(manifestsDir);
   for (const file of files) {
     try {
-      collectDigestsFromManifest(JSON.parse(await readFile(file, 'utf8')), used);
-    } catch {
+      const manifest = JSON.parse(await readFile(file, 'utf8'));
+      if (strict && !Array.isArray(manifest?.layers)) throw new Error('Invalid Ollama manifest');
+      collectDigestsFromManifest(manifest, used);
+    } catch (error) {
+      if (strict) throw error;
     }
   }
   return used;
@@ -150,8 +158,59 @@ function isRetryableUnlink(error: unknown): boolean {
   return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
 }
 
-async function unlinkRetry(filePath: string): Promise<boolean> {
+function blobIdentity(dir: string, file: string) {
+  try {
+    const root = lstatSync(dir, { bigint: true });
+    const item = lstatSync(path.join(dir, file), { bigint: true });
+    if (!root.isDirectory() || !root.ino || !item.isFile() || !item.ino || item.nlink !== 1n) return;
+    const snapshot = createHash('sha256')
+      .update([root.dev, root.ino, file, item.dev, item.ino, item.ctimeNs, item.size].join('/')).digest('hex');
+    const identity = createHash('sha256')
+      .update([root.dev, root.ino, blobBaseName(file), item.dev, item.ino, item.birthtimeNs].join('/')).digest('hex');
+    return { snapshot, identity };
+  } catch {
+    return;
+  }
+}
+
+export function trackPullPartials(modelsDir: string, previous: readonly string[] = []) {
+  const dir = path.join(modelsDir, 'blobs');
+  const before = new Set<string>();
+  const complete = new Set<string>();
+  const owned = new Set(previous);
+  try {
+    for (const file of readdirSync(dir)) {
+      if (!isIncompleteBlobName(file)) {
+        complete.add(file);
+        continue;
+      }
+      const item = blobIdentity(dir, file);
+      if (!item) return () => [];
+      if (!owned.has(item.snapshot) && !owned.has(item.identity)) before.add(item.snapshot);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return () => [];
+  }
+  return (digests: readonly string[]) => {
+    const names = new Set(digests.filter(digest => /^sha256:[a-f0-9]{64}$/.test(digest)).map(blobFileName));
+    if (!names.size) return [];
+    try {
+      return readdirSync(dir).flatMap(file => {
+        if (!names.has(blobBaseName(file)) || (!isIncompleteBlobName(file) && !names.has(file))) return [];
+        const item = blobIdentity(dir, file);
+        if (!item || before.has(item.snapshot) || (complete.has(file) && !owned.has(item.identity))) return [];
+        return [item.identity];
+      });
+    } catch {
+      return [];
+    }
+  };
+}
+
+async function unlinkRetry(filePath: string, verify?: () => void, eligible?: () => boolean): Promise<boolean> {
   for (let attempt = 0; attempt < UNLINK_RETRIES; attempt += 1) {
+    verify?.();
+    if (eligible && !eligible()) return false;
     try {
       await unlink(filePath);
       return true;
@@ -167,6 +226,9 @@ export async function purgeCancelledOllamaPull(opts: {
   modelsDir: string;
   name: string;
   digests: readonly string[];
+  verify?: () => void;
+  partials?: readonly string[];
+  inUse?: (base: string) => boolean;
   deleteAllIncomplete?: boolean;
   pruneUnreferenced?: boolean;
   deleteManifest?: boolean;
@@ -176,17 +238,18 @@ export async function purgeCancelledOllamaPull(opts: {
   const deleted: string[] = [];
   const names = new Set(opts.digests.map(blobFileName).filter((value) => value.startsWith('sha256-')));
   const manifestRel = manifestRelPathForModel(opts.name);
-  if (manifestRel) {
+  if (manifestRel && !opts.partials) {
     const manifestPath = path.join(opts.modelsDir, manifestRel);
     try {
       collectDigestsFromManifest(JSON.parse(await readFile(manifestPath, 'utf8')), names);
     } catch {
     }
-    if (opts.deleteManifest !== false && (await unlinkRetry(manifestPath))) {
+    if (opts.deleteManifest !== false && (await unlinkRetry(manifestPath, opts.verify))) {
       deleted.push(manifestPath);
     }
   }
-  const used = await collectReferencedBlobNames(opts.modelsDir);
+  const used = await collectReferencedBlobNames(opts.modelsDir, !!opts.partials);
+  const owned = opts.partials && new Set(opts.partials);
   const blobsDir = path.join(opts.modelsDir, 'blobs');
   let blobEntries: string[] = [];
   try {
@@ -204,7 +267,7 @@ export async function purgeCancelledOllamaPull(opts: {
     let recent = false;
     if (opts.touchedSinceMs != null && !incomplete) {
       try {
-        const info = await stat(path.join(blobsDir, file));
+        const info = await stat(path.join(blobsDir, file), { bigint: true });
         recent = info.mtimeMs >= opts.touchedSinceMs;
       } catch {
         recent = false;
@@ -216,7 +279,12 @@ export async function purgeCancelledOllamaPull(opts: {
       opts.pruneUnreferenced === true ||
       recent;
     if (!shouldDelete) continue;
-    if (await unlinkRetry(path.join(blobsDir, file))) deleted.push(file);
+    const settled = owned && blobIdentity(blobsDir, file);
+    if (owned && (!settled || !names.has(base) || (!incomplete && file !== base) ||
+        (!owned.has(settled.identity) && !(incomplete && owned.has(settled.snapshot))))) continue;
+    const eligible = () => !opts.inUse?.(base) &&
+      (!settled || blobIdentity(blobsDir, file)?.snapshot === settled.snapshot);
+    if (await unlinkRetry(path.join(blobsDir, file), opts.verify, eligible)) deleted.push(file);
   }
   return { deleted };
 }

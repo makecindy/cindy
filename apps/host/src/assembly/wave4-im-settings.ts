@@ -59,28 +59,30 @@ const providerBinding = {
   remediationUrl: required, actions: required,
 } satisfies ResultFields<ProviderBindingView>;
 const device = { name: required, isCurrent: required } satisfies ResultFields<NonNullable<ProviderBindingView['workingDevice']>>;
-function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom') {
+function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk') {
   const path = 'result.hook.' + provider;
   return {
     [path]: {
       applications: optional, companionBotId: optional, enabled: required, url: required, status: required, lastError: required,
       available: required, capabilityPending: required, behaviorAvailable: optional, binding: required, bindings: optional,
       multiBindAvailable: optional, defaultWorkspace: required,
+      feishuGroupSettingsAvailable: optional, feishuGroupSettings: optional,
     } satisfies ResultFields<ProviderHookView>,
     [path + '.applications[]']: {
       appId: required, brand: required, appType: required, botName: required, organization: required, tenantName: optional,
     } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
     [path + '.binding']: providerBinding, [path + '.bindings[]']: providerBinding,
     [path + '.binding.workingDevice']: device, [path + '.bindings[].workingDevice']: device,
+    [path + '.feishuGroupSettings[*]']: { requireMention: required, alwaysUseThread: required, overrides: required },
   };
 }
-const hookFields = {
+export const hookFields = {
   result: { hook: required } satisfies ResultFields<{ hook: SlackHookView }>,
   'result.hook': {
     enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required, workspaces: required,
     status: required, lastError: required, binding: required, bindings: required, pendingBind: required, serverMultiTeam: required,
     serverSlackCommunications: optional, telegram: required, x: required, feishu: required, discord: required,
-    wecom: required,
+    wecom: required, dingtalk: required,
   } satisfies ResultFields<SlackHookView>,
   'result.hook.binding': {
     state: required, slackUserId: required, slackUserName: required, message: required, authorizeUrl: required,
@@ -95,6 +97,7 @@ const hookFields = {
     installUrl: required, teamId: required, intent: required,
   } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
   ...laneFields('telegram'), ...laneFields('x'), ...laneFields('feishu'), ...laneFields('discord'), ...laneFields('wecom'),
+  ...laneFields('dingtalk'),
 };
 
 export const wave4ImSettingsFamily = {

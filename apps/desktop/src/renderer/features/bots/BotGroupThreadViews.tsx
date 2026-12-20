@@ -2,7 +2,7 @@ import { useId, type ReactNode } from 'react';
 import { ChevronRight, CornerDownRight, Lock, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
-import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer, type MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
 import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
@@ -262,12 +262,14 @@ export function botGroupThreadShareLabel(share: BotGroupThreadShareView, t: (key
   return share.sharedByAuthor ? t(key('alsoSent')) : t(key('sharedReplyFrom'), { name: share.authorName });
 }
 
-export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner }: {
+export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner, resolveInlineAttachment, onOpenInlineAttachment }: {
   richScope?: string;
   corner?: ReactNode;
   share: BotGroupThreadShareView; members: readonly BotGroupMemberView[]; attachments: ReactNode;
   onOpenThread?: () => void;
   inset?: boolean;
+  resolveInlineAttachment?: (attachmentId: string) => MarkdownInlineAttachmentInfo | null;
+  onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
@@ -291,6 +293,8 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
             <blockquote className={`min-w-0 break-words text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
               <SessionQuickSendProvider value={null}>
                 <MarkdownRenderer workingDir="" content={share.content} allowPrivilegedLinks={false}
+                  resolveInlineAttachment={resolveInlineAttachment}
+                  onOpenInlineAttachment={onOpenInlineAttachment}
                   preserveGroupMessageLines={share.authorKind === 'user'}
                   renderRichAnswers={share.authorKind === 'bot'} streamFadeKey={`group:${richScope}:${share.messageId}`} />
               </SessionQuickSendProvider>
