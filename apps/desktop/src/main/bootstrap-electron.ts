@@ -1137,6 +1137,8 @@ import { broadcastRsbWindowState, RsbWindowController } from './right-sidebar-wi
 import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolveHostContext.js';
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
+import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
+import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -2022,6 +2024,8 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayLiveScreen = createPluginScreenRelay(pluginLiveScreenViews,
+    sender => capturePickerDocument?.(sender), () => hostManagementIpcProxy);
   const relayPluginWindowOpen = createHostPluginWindowOpenRelay<BrowserWindow>({
     readStream: () => modelConnection,
     readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -2034,7 +2038,13 @@ function installHostClientMode(): boolean {
     isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
     isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
     isMainShellWindow: win => isMainShellWindowUrl(win.webContents.getURL()),
-    sendToWindow: (win, channel, payload, ownerStamp) => { win.webContents.send(channel, payload, ownerStamp); },
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      if (channel === 'ghosts:live-screen-view') {
+        void relayLiveScreen(win.webContents, payload, modelConnection?.signal).catch(() => {});
+        return;
+      }
+      win.webContents.send(channel, payload, ownerStamp);
+    },
   });
   const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
     readStream: () => modelConnection,
@@ -4354,6 +4364,9 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
   },
 });
 registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+const viewerRelay = hostClientMode
+  ? createViewerRelay(() => hostManagementIpcProxy, sender => capturePickerDocument?.(sender))
+  : undefined;
 const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) =>
     isResourceUsageOpenSender({
@@ -4365,6 +4378,7 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
   undefined,
   false,
+  viewerRelay,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
 function readViewerResumeOwnerKey(): string | null {
@@ -11942,7 +11956,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const startupPurgeDrain = drainPurgeQueue();
   setMirrorCacheReadGate(startupPurgeDrain);
   registerSettingsNavigationIpc();
-  registerDeviceLinkIpc();
+  registerDeviceLinkIpc(undefined, viewerRelay);
   registerTaskMigrationIpc((sessionId, workingDir, assertAuthority) =>
     moveSessionProjectFromHost(isSessionInTurn, sessionId, workingDir, assertAuthority),
     {

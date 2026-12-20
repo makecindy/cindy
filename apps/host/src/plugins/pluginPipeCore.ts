@@ -81,7 +81,7 @@ export interface HostPluginPipePorts {
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'liveScreens' | 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   windowOpens?: HostPluginWindowOpens;
   pickDialogs?: {
     dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
@@ -361,6 +361,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       if (type === 'badge') {
         if (!canWrite()) throw new Error(rejectionMessage());
         return ports.handleBadge(id, payload);
+      }
+      if (type === 'live-screen-view-request') {
+        return ports.pluginWindowPrompts?.liveScreens?.handle(id, ghost, payload, canWrite)
+          ?? { ok: false, errorCode: 'HOST_NOT_READY' };
       }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);

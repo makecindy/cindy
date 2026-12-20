@@ -1026,7 +1026,8 @@ export function createHostServer(input) {
           if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
-          return written || response.writableLength === 0;
+          return written || response.writableLength === 0 ||
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
@@ -1087,8 +1088,12 @@ export function createHostServer(input) {
               const isCaptureTraffic = life?.windowBinding?.kind === 'capture-traffic';
               const deliver = isCaptureTraffic
                 ? () => false
-                : event => stream.current(owner) &&
-                    sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                : event => {
+                    if (!stream.current(owner)) return false;
+                    const sent = sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                    if (!sent && event.channel === 'ghosts:live-screen-view' && event.payload?.retire) response.destroy();
+                    return sent;
+                  };
               if (life?.windowBinding) {
                 deliver.retireWindow = life.retire;
                 if (isCaptureTraffic) {

@@ -150,7 +150,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
   };
   const session = {
-    epoch: 1, plans: 0, actions: [] as string[], onRead: async () => {},
+    viewerRequests: [] as unknown[], viewer: false, viewerCalls: 0, epoch: 1, plans: 0, actions: [] as string[], onRead: async () => {},
     transfer: undefined as undefined | ((request: unknown) => Promise<unknown>),
     value: snapshot({ skills: [{ name: 'sample', version: '1', enabled: true, catalogScope: 'market', origin: 'installed' }] }),
   };
@@ -158,7 +158,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     listCompanionDevices: () => second.setup.listCompanionDevices(),
     captureRemoteAgentAccess(peer: string, read: boolean) {
       assert.equal(peer, 'peer');
-      assert.equal(read, true);
+      if (!session.viewer) assert.equal(read, true);
       const epoch = session.epoch;
       const verify = () => { if (epoch !== session.epoch) throw Error('peer replaced'); };
       return Object.assign(verify, { assertDeliveryCurrent: verify });
@@ -166,6 +166,14 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean) {
       assert.equal(id, 'peer');
       assert.equal(fresh, true);
+      if (session.viewer) {
+        assert.equal(channel, 'device-link:remote-desktop:v1');
+        before();
+        session.viewerCalls++;
+        session.viewerRequests.push(args[0]);
+        await session.onRead();
+        return { ok: true, result: (args[0] as { op: string }).op === 'start' ? { lease: 'held-lease' } : args[0] };
+      }
       if (channel === SETUP_TRANSFER_CHANNEL && session.transfer) {
         before();
         return session.transfer(args[0]);
@@ -216,7 +224,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending };
   const route = createHostIpcRoute(options.hostExecution
     ? { ...routeDeps, ...nativeInternalRoute({ bindings: attachNativeInternalBindings(bindings, [family], ctx) }),
-      unsupported: HOST_IPC_ENTRIES.map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
+      unsupported: [...HOST_IPC_ENTRIES, { channel: 'ghosts:live-screen-view:resolve' }].map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
     : { ...routeDeps, entries });
   const routeEntries = options.hostExecution ? HOST_IPC_ROUTE_ENTRIES : entries;
 
@@ -2794,3 +2802,42 @@ for (const mode of ['host', 'absent'] as const) {
     assert.equal(f.effects.archives, 1);
   });
 }
+
+test('attached viewer uses native relay with original document and refuses a held profile', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  const invoke = () => win.invoke('remote-viewer:host-relay', 'peer', { op: 'screens' });
+  assert.deepEqual(await ok(invoke()), { ok: true, result: { op: 'screens' } });
+  f.hold();
+  assert.notEqual((await invoke()).status, 200);
+  assert.equal(f.session.viewerCalls, 1);
+});
+
+for (const boundary of ['peer', 'owner', 'hold', 'document'] as const) {
+  test('attached viewer discards an in-flight response after ' + boundary + ' changes', async t => {
+    const f = await fixture(t, { hostExecution: true });
+    f.session.viewer = true;
+    const win = await f.open();
+    f.session.onRead = async () => {
+      if (boundary === 'peer') f.session.epoch++;
+      if (boundary === 'owner') f.switchOwner('synthetic-b');
+      if (boundary === 'hold') { f.hold(); f.state.held = false; }
+      if (boundary === 'document') await win.retire();
+    };
+    const response = await win.invoke('remote-viewer:host-relay', 'peer', { op: 'capabilities' });
+    assert.equal(f.session.viewerCalls, 1);
+    assert.notEqual(response.status, 200);
+  });
+}
+
+test('attached viewer compensates a start that crossed a hold without delivering the lease', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  f.session.onRead = async () => { f.hold(); };
+  const response = await win.invoke('remote-viewer:host-relay', 'peer', { op: 'start', displayId: 'screen', lockOnExit: true });
+  assert.notEqual(response.status, 200);
+  assert.equal(f.session.viewerCalls, 2);
+  assert.deepEqual(f.session.viewerRequests[1], { op: 'stop', lease: 'held-lease', lockScreen: true });
+});

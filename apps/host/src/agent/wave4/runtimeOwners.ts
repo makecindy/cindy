@@ -72,6 +72,8 @@ import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHis
 import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
 import { createSetupMigrationHost, type SetupHostExecutor, type SetupLink } from './setupMigrationCore.js';
+import { VIEWER_RELAY_IPC } from '@cindy/maker-shared/host-ipc-registry';
+import { relayViewer } from './viewerRelayCore.js';
 import { SETUP_HOST_EXECUTION_CHANNEL } from './setupHostExecutionCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
@@ -1482,6 +1484,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
         case 'setup-migration:first-run-guide':
         case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
+        case VIEWER_RELAY_IPC.channel: return !remote && input.setupLink
+          ? value => relayViewer(() => input.setupLink?.() ?? null, ctx, args(value), holdGeneration) : null;
         case SETUP_HOST_EXECUTION_CHANNEL: return input.setupExecution
           ? value => migration(name, args(value), req, grant, senderFor(grant.registration)) : null;
         case 'setup-migration:sources': return () => {
