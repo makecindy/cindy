@@ -213,7 +213,8 @@ export function mergeScannedSessions(params: {
       return;
     }
     const isDeletedCindyNative = existing.nativeDeleted.has(key);
-    const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !peerDialogue;
+    const sharedClaudeDialogue = s.source === 'claude' && peerDialogue;
+    const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !sharedClaudeDialogue;
     const hidden = ranByThisEdition || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
     const group = groupFor(s.cwd, s.dialogue === true, env);

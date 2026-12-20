@@ -811,10 +811,13 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
     await put(`${peerSessions}/project.jsonl`, piTask('peer-project', project(), injected('ship the release')));
     await put(`${peerSessions}/dialogue.jsonl`, piTask('peer-dialogue', dialogueDir, injected('plan my week')));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/imported/local-copy.jsonl', piTask('local-copy', dialogueDir, injected('local copy')));
     await put(`${peerSessions}/bot.jsonl`, piTask('peer-bot', path.join(peerUserData(), 'owners', 'u1', 'bots', 'bot-1'), injected('heartbeat')));
 
     const listed = await piAdapter.list(scanContext());
     const peer = listed.sessions.filter((s) => s.peerEdition);
+    const localCopy = listed.sessions.find((s) => s.sourceSessionId === 'local-copy')!;
+    expect(localCopy.ranByCindy).toBe(true);
     expect(peer.map((s) => s.sourceSessionId).sort()).toEqual(['peer-bot', 'peer-dialogue', 'peer-project']);
     expect(peer.every((s) => s.ranByCindy === undefined)).toBe(true);
     const task = peer.find((s) => s.sourceSessionId === 'peer-project')!;
@@ -838,7 +841,7 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     };
     const merged = mergeScannedSessions({
       settled: [
-        { adapter: { id: 'pi', label: 'Pi' }, result: { sessions: peer, internalCount: 0 }, error: null },
+        { adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [...peer, localCopy], internalCount: 0 }, error: null },
         { adapter: { id: 'claude', label: 'Claude Code' }, result: {
           sessions: [
             claudeTask('cc-peer-dialogue', path.join(peerUserData(), 'dialogues', 'chat-2')),
@@ -853,11 +856,12 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
     expect(candidates.get('pi:peer-project')).toMatchObject({ hidden: null, dialogue: false });
     expect(candidates.get('pi:peer-dialogue')).toMatchObject({ hidden: null, dialogue: true, groupKey: 'dialogue' });
+    expect(candidates.get('pi:local-copy')).toMatchObject({ hidden: 'cindy', dialogue: true });
     expect(merged.sessions.get('pi:peer-dialogue')?.dialogue).toBe(true);
     expect(candidates.get('pi:peer-bot')?.hidden).toBe('cindy');
     expect(candidates.get('claude:cc-peer-dialogue')).toMatchObject({ hidden: null, dialogue: true });
     expect(candidates.get('claude:cc-unattributed')?.hidden).toBe('cindy');
-    expect(merged.result.hiddenCounts.cindy).toBe(2);
+    expect(merged.result.hiddenCounts.cindy).toBe(3);
   });
 
   it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
