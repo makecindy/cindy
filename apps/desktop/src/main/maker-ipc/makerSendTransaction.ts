@@ -436,11 +436,17 @@ export interface MakerSendTransactionDeps {
     role: 'lead' | 'worker' | null | undefined,
   ): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
-  prepareSendUserMessage(sessionId: string, message: unknown, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY): Promise<IpcUserMessage>;
+  prepareSendUserMessage(
+    sessionId: string,
+    message: unknown,
+    replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+    peerDeviceId?: string,
+  ): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
     sendOpts: unknown,
+    peerDeviceId?: string,
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
@@ -1850,11 +1856,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
+      const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
           outgoingMessage,
           outgoingSendOpts,
+          peerDeviceId,
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
@@ -1899,8 +1907,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
-          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay)
-          : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
+          : peerDeviceId
+            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peerDeviceId)
+            : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();
         throw err;

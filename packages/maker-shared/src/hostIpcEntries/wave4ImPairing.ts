@@ -30,6 +30,10 @@ const lane = object({
   companionBotId: optional(nullable), enabled: flag, url: text, status, lastError: nullable, available: flag,
   capabilityPending: flag, behaviorAvailable: optional(flag), binding: { ...binding, nullable: true },
   bindings: optional(array(binding)), multiBindAvailable: optional(flag), defaultWorkspace: nullable,
+  feishuGroupSettingsAvailable: optional(flag),
+  feishuGroupSettings: optional({ type: 'record', values: object({
+    requireMention: flag, alwaysUseThread: flag, overrides: { type: 'record', values: choice('origin', 'thread') },
+  }) }),
 });
 const result = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: text,

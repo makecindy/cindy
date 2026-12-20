@@ -956,7 +956,7 @@ export function ErrorBanner({
         return;
       }
       setSyncedSinceError(true);
-      toast.success(t('chat.errorBanner.syncAuthSuccess'));
+      toast.success(t(syncResult.daemonRestart.deferred ? 'chat.errorBanner.syncAuthDeferred' : 'chat.errorBanner.syncAuthSuccess'));
     } catch (e) {
       const ipcErr = extractIpcError(e);
       const msg = ipcErr?.message ?? (e instanceof Error ? e.message : String(e));
