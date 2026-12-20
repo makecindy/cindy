@@ -3,7 +3,8 @@ import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desk
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
 export { SETUP_HOST_EXECUTION_CHANNEL } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import {
-  isSetupHostExecutionKey, isSetupHostSkill, SETUP_HOST_EXECUTION_SELECTION, SETUP_HOST_EXECUTION_VERSION,
+  isSetupHostExecutionKey, isSetupHostSettings, isSetupHostSkill, SETUP_HOST_EXECUTION_SELECTION,
+  SETUP_HOST_EXECUTION_VERSION,
 } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import type { SetupMigrationApplyResponse, SetupMigrationProgress } from '../../../../desktop/src/shared/setupMigration.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -38,7 +39,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
   ports.admission();
   const capabilities = await ports.window({ action: 'capabilities' });
   const version = capabilities?.setupHostExecution;
-  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 2 && version !== 1) unsupported();
+  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();
   const offered = await ports.window({ action: 'handoff', planId, version,
     selection: SETUP_HOST_EXECUTION_SELECTION, root: ports.root, profile: ports.profile });
@@ -78,8 +79,13 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
         };
       });
     const local = { planId: plan.planId };
-    const selected = (keys as string[]).map(key => plan.skills.find(skill => skill.key === key));
-    if (selected.some(item => !item || !isSetupHostSkill(item, version))) expired();
+    const accepted = (keys as string[]).every(key => {
+      const skill = plan.skills.find(item => item.key === key);
+      if (skill) return isSetupHostSkill(skill, version);
+      const settings = plan.settings.find(item => item.key === key);
+      return !!settings && isSetupHostSettings(settings, version);
+    });
+    if (!accepted) expired();
     answer = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
     await delivery;

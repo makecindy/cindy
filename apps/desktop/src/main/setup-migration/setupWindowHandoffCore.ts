@@ -4,17 +4,30 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 3;
+export const SETUP_HOST_EXECUTION_VERSION = 4;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
+
+export const SETUP_HOST_SETTINGS_GROUPS = [
+  'agentResource', 'compaction', 'gitSafety', 'modelCatalogOverrides', 'modelPriceOverrides',
+  'modelVisibility', 'pluginEnginePrefs', 'providerOrder', 'sessionRuntimeFallback', 'silentEncryptedRetry',
+  'subagentModels',
+] as const;
+
+const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
 
 export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
   return item.state === 'ready' && (item.localTransfer === true || version >= 3);
 }
 
+export function isSetupHostSettings(item: { key: string; state: string },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return version >= 4 && item.state === 'ready' && HOST_SETTINGS_KEYS.has(item.key);
+}
+
 export function isSetupHostExecutionKey(key: unknown): key is string {
-  return typeof key === 'string' && key.startsWith('skill:');
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
 }
 
 export type SetupHostExecutionRequest = {
