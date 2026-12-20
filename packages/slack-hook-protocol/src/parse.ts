@@ -241,10 +241,17 @@ function validateAttachments(v: unknown, label: string): string | null {
   return null;
 }
 
+function validFeishuGroup(v: unknown): boolean {
+  return isPlainObject(v) && typeof v.chatId === 'string' && /^oc_[a-zA-Z0-9_-]{1,124}$/.test(v.chatId)
+    && typeof v.mentioned === 'boolean' && typeof v.repliedToBot === 'boolean'
+    && typeof v.inThread === 'boolean' && (v.replyInThread === undefined || typeof v.replyInThread === 'boolean') && (v.chatMode === 'group' || v.chatMode === 'topic' || v.chatMode === null);
+}
+
 function validateSource(v: unknown): string | null {
   if (v === undefined) return null;
   if (!isPlainObject(v)) return 'task.dispatch.source must be an object when present';
   if (!isNonEmptyString(v.im)) return 'task.dispatch.source.im must be a non-empty string';
+  if (v.feishuGroup !== undefined && (v.im !== 'feishu' || !validFeishuGroup(v.feishuGroup))) return 'invalid Feishu group message context';
   if (v.xContext !== undefined) {
     const x = v.xContext;
     if (!isPlainObject(x) || !isNonEmptyString(x.requesterId) ||
@@ -1060,6 +1067,7 @@ function validateQueryRequest(p: Record<string, unknown>): string | null {
   ) {
     return 'query.request.recipient must be { scopeId, principalId } non-empty strings when present';
   }
+  if (p.kind === 'feishu-group-decision' && (!p.recipient || !validFeishuGroup(p.feishuGroup))) return 'invalid Feishu group decision request';
   if (p.kind === 'session-new') {
     if (!isPlainObject(p.sessionNew)) {
       return 'query.request.sessionNew must be an object when kind is session-new';
@@ -1182,6 +1190,10 @@ function validateQueryResponse(p: Record<string, unknown>): string | null {
   }
   if (kind === 'models') return validateAgentModels(p.agents);
   if (kind === 'sessions') return validateQuerySessions(p.sessions);
+  if (kind === 'feishu-group-decision') {
+    return ['legacy', 'ignore', 'origin', 'thread'].some(value => value === p.feishuGroupDecision)
+      ? null : 'invalid Feishu group decision response';
+  }
   return isNonEmptyString(p.sessionId)
     ? null
     : 'query.response.sessionId must be a non-empty string when kind is session-new';
