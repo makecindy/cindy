@@ -382,7 +382,7 @@ it('immediately removes a held task and restores it if the remote completion is 
   fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:a' }));
   fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
   expect(screen.queryByTestId('row')).toBeNull();
-  expect(view.container.querySelector('section > button')?.lastElementChild?.textContent).toBe('0');
+  expect(screen.getByTestId('inbox-tab-inbox').lastElementChild?.textContent).toBe('0');
   await act(async () => cancel());
   expect(view.container.querySelector('section')?.querySelector('[data-testid="row"]')?.textContent).toBe('a');
 });
