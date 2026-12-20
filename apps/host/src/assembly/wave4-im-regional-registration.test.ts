@@ -10,6 +10,7 @@ import { setImmediate } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { WSClient } from '@wecom/aibot-node-sdk';
+import type { IMMessageEvent, WecomIM } from '@cindy/im';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import {
   HOST_INSTANCE_HEADER,
@@ -265,6 +266,7 @@ async function setupHarness(
   const holdListeners = new Set<() => void>();
   const ownerListeners = new Set<() => void>();
   const orchestrators: ImOrchestrator[] = [];
+  const personalRuntimes: WecomIM[] = [];
   const mismatches: string[] = [];
   let captureCount = 0;
 
@@ -380,6 +382,7 @@ async function setupHarness(
     fetch: options.fetchHandler ?? defaultFetch,
     socket: opts => new FakeWecomSocket(opts, socketState) as unknown as WSClient,
     settleMs: 500,
+    onPersonalWecomRuntime(rt) { personalRuntimes.push(rt); },
     onPersonalWecomOrchestrator(orch) { orchestrators.push(orch); },
     onTeammateWecomRuntime(_id, _im, orch) { orchestrators.push(orch); },
   });
@@ -825,6 +828,7 @@ async function setupHarness(
     published,
     documentPushes,
     orchestrators,
+    personalRuntimes,
     secretBox,
     openHttpWindow,
     openDesktopProxyWindow,
@@ -1026,6 +1030,111 @@ test('personal WeCom QR registration continues past onReplyFinished, enforces or
   await setImmediate();
   assert.equal(h.socketState.disconnectCalls, 0);
   assert.equal(h.socketState.sockets.at(-1)?.isConnected, true);
+});
+
+test('personal WeCom QR success hands the socket to the connection lease: status and inbound keep flowing after the originating window closes', async t => {
+  const h = await setupHarness(t, { useTimers: true });
+  const winA = h.openDirectDocument('win-a');
+  const winB = h.openDirectDocument('win-b');
+  const begin = await winA.call('wecomBot:registration-begin');
+  assert.equal((begin.body.result as { ok: boolean }).ok, true);
+  t.mock.timers.tick(3100);
+  await waitUntil(() => winA.docEvents.some(e => e.channel === 'wecomBot:registration-status' && (e.payload as { status: string }).status === 'success'));
+  assert.ok(winA.docEvents.some(e => (e.payload as { status?: string }).status === 'success'));
+
+  const im = h.personalRuntimes.at(-1)!;
+  const socket = h.socketState.sockets.at(-1)!;
+  const received: IMMessageEvent[] = [];
+  im.onMessage(event => { received.push(event); });
+  winA.retire();
+  await setImmediate();
+
+  socket.emit('reconnecting');
+  assert.equal(im.getConfigState().status.kind, 'connecting');
+  socket.emit('authenticated');
+  assert.deepEqual(im.getConfigState().status, { kind: 'connected', appId: 'wx-qr-bot' });
+  socket.emit('message.text', {
+    body: {
+      msgid: 'after-qr-1', aibotid: 'wx-qr-bot', chattype: 'single',
+      from: { userid: 'owner-u' }, msgtype: 'text', text: { content: 'hello after QR' },
+    },
+  });
+  await waitUntil(() => received.length > 0);
+  assert.deepEqual(received.map(event => event.text), ['hello after QR']);
+
+  const status = await winB.call('wecomBot:get-status');
+  assert.equal(status.status, 200);
+  assert.deepEqual((status.body.result as { status: unknown; botId: string }).status, { kind: 'connected', appId: 'wx-qr-bot' });
+  assert.equal(socket.isConnected, true);
+  assert.equal(h.socketState.disconnectCalls, 0);
+});
+
+test('personal WeCom QR success refuses a bot a teammate already holds (APP_IN_USE) and leaves only the teammate connected', async t => {
+  const h = await setupHarness(t, {
+    useTimers: true,
+    fetchHandler: async (input, _init, beforeDispatch) => {
+      beforeDispatch();
+      const url = new URL(input);
+      if (url.origin === WECOM_QR_ORIGIN && url.pathname === WECOM_QR_GENERATE_PATH) {
+        return Response.json({ errcode: 0, data: { scode: 'shared-sc', auth_url: 'https://work.weixin.qq.com/qr/shared' } });
+      }
+      if (url.origin === WECOM_QR_ORIGIN && url.pathname === WECOM_QR_QUERY_PATH) {
+        return Response.json({ errcode: 0, data: { status: 'success', bot_info: { botid: 'wx-shared', secret: 'shared-sec' } } });
+      }
+      return Response.json({ errcode: 404 }, { status: 404 });
+    },
+  });
+  const winA = h.openDirectDocument('win-a');
+  const team = await winA.call('botImConnection:wecom-registration-begin', [{ botId: 'bot-active' }]);
+  assert.equal((team.body.result as { ok: boolean }).ok, true);
+  t.mock.timers.tick(3100);
+  await waitUntil(() => winA.docEvents.some(e => e.channel === 'botImConnection:wecom-registration-status' && (e.payload as { status: string }).status === 'success'));
+  assert.equal(h.runtime.activeTeammateConnectionIds().length, 1);
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 1);
+
+  const personal = await winA.call('wecomBot:registration-begin');
+  assert.equal((personal.body.result as { ok: boolean }).ok, true);
+  t.mock.timers.tick(3100);
+  const done = (e: RegionalPushFrame) => e.channel === 'wecomBot:registration-status'
+    && ['success', 'error'].includes((e.payload as { status: string }).status);
+  await waitUntil(() => winA.docEvents.some(done));
+  assert.deepEqual(winA.docEvents.filter(done).map(e => (e.payload as { status: string }).status), ['error']);
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 1);
+  const status = await winA.call('wecomBot:get-status');
+  assert.equal((status.body.result as { botId: string | null }).botId, null);
+});
+
+test('concurrent WeCom callers during a hold drain share one owner session, and handover then dispose retire every socket', async t => {
+  const h = await setupHarness(t);
+  const winA = h.openDirectDocument('win-a');
+  const winB = h.openDirectDocument('win-b');
+  const saved = await winA.call('wecomBot:set-config', [{ botId: 'wx-race', secret: 'sec-race' }]);
+  assert.equal(saved.status, 200);
+  await setImmediate();
+  assert.equal(h.personalRuntimes.length, 1);
+
+  const closing = Promise.withResolvers<void>();
+  h.socketState.closeWait = closing.promise;
+  h.triggerHold(true);
+  h.triggerHold(false);
+  const first = winA.call('wecomBot:reconnect');
+  const second = winB.call('wecomBot:set-lifecycle-announcement', [{ enabled: false }]);
+  for (let i = 0; i < 6; i += 1) await setImmediate();
+  closing.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  assert.equal(b.status, 200, JSON.stringify(b.body));
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+
+  assert.equal(h.personalRuntimes.length, 2);
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 1);
+  await h.runtime.retireForHandoff();
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 0);
+  assert.equal(h.runtime.activeHandleCount(), 0);
+  await h.runtime.dispose();
+  assert.equal(h.runtime.isRetired(), true);
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 0);
 });
 
 for (const mode of ['cancel', 'retire-doc', 'hold', 'owner-switch'] as const) {

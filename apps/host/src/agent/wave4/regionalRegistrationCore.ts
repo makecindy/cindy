@@ -300,6 +300,7 @@ export function createRegionalRegistrationRuntime(
   let accountCounter = 0;
   let disposed = false;
   let transitionGate: Promise<unknown> = Promise.resolve();
+  let sessionGate: Promise<void> = Promise.resolve();
   let offRegionalHandoff: (() => void) | undefined;
 
   function runTransition<T>(run: () => Promise<T>): Promise<T> {
@@ -653,7 +654,13 @@ export function createRegionalRegistrationRuntime(
     return session;
   }
 
-  async function ensureSession(requireWrite: boolean): Promise<OwnerSession> {
+  function ensureSession(requireWrite: boolean): Promise<OwnerSession> {
+    const next = sessionGate.then(() => ensureSessionNow(requireWrite));
+    sessionGate = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  async function ensureSessionNow(requireWrite: boolean): Promise<OwnerSession> {
     if (disposed) unavailable('Regional IM runtime disposed');
     const stamp = ports.readOwnerStamp();
     if (!stamp?.dataOwnerId || isAppSessionBoundaryPending() || ports.isOwnerBoundaryPending()) {
@@ -703,6 +710,9 @@ export function createRegionalRegistrationRuntime(
     }
     if (requireWrite && !(await retryUnconfirmedForSession())) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
     const canActivate = requireWrite || (writableNow && (await retryUnconfirmedForSession()));
+    if (disposed) unavailable('Regional IM runtime disposed');
+    if (canActivate && isRegionalImHandoffActive(profileReal, ports.readOwnerStamp())) unavailable('IM_REGIONAL_HANDOVER_ACTIVE');
+    if (canActivate && activeSession) unavailable('Regional IM session changed');
     const created = createOwnerSession(canActivate);
     if (canActivate) activeSession = created;
     return created;
@@ -870,7 +880,7 @@ export function createRegionalRegistrationRuntime(
         },
         captureOwnership() {
           const beginRun = registrationBeginScope.getStore();
-          if (beginRun) {
+          if (beginRun?.phase === 'starting') {
             const assertReg = () => {
               check();
               if (beginRun.phase === 'done' || beginRun.abort.signal.aborted) throw new Error('WECOM_REGISTRATION_CANCELLED');
