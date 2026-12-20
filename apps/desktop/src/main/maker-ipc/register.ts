@@ -7118,7 +7118,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 }
 
 function routedLocalAccountStep(
-  sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
+  sessionId: string, providerId: string, accountId: string | undefined, changes = false,
 ) {
   const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
@@ -7139,7 +7139,6 @@ function routedLocalAccountStep(
       } else {
         await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
       }
-      commitRoute?.();
     },
   };
 }
@@ -22386,7 +22385,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
+        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, modelChoiceCommit }) =>
           performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -22402,7 +22401,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             preserveModelGroupBinding: true,
             routeChangeAttribution,
             ...(!agentDeviceId ? {
-              localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
+              localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true),
             } : {}),
           }),
         usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProviderRef(providerId),

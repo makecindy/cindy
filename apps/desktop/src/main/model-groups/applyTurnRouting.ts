@@ -301,8 +301,7 @@ export async function runModelGroupBeforeSend(
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
     const scheduledBaselineHold = !!(row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable);
-    const binding = ports.resolveDeferredSelection || (row?.scheduledModelBaseline && (options.forceCurrentUnavailable || scheduledBaselineHold))
-      ? await readModelGroupBindingForDispatch(sessionId) : null;
+    const binding = await readModelGroupBindingForDispatch(sessionId);
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
@@ -416,7 +415,8 @@ export async function runModelGroupBeforeSend(
           : (alignedMatchesLive ? aligned!.targetKey : null);
         const canonicalAccountless = modelGroupCandidateBaseKey(binding.pickedKey)
             === modelGroupCandidateBaseKey(liveKey)
-          && modelGroupCandidateAccountId(binding.pickedKey) === undefined;
+          && modelGroupCandidateAccountId(binding.pickedKey) === undefined
+          && !!recoveredKey && modelGroupCandidateAccountId(recoveredKey) === undefined;
         if (!canonicalAccountless && (!aligned || alignedMatchesLive) && recoveredKey
           && (recoveredKey !== binding.pickedKey || (alignedMatchesLive && aligned))) {
           ports.assertRouteCurrent?.();

@@ -1273,7 +1273,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           const bound = accountId ? readSessionBoundSubscriptionAccount(sid, providerId) : undefined;
@@ -1317,7 +1317,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                     await clearSessionSubscriptionAccount(sid, providerId, assertRoute)
                       .catch(error => { warnPinFailure('clear', error); return false; });
                   }
-                  commitLocalRoute?.();
                 },
               },
             } : {}),
