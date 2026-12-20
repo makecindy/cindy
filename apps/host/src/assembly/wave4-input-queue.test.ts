@@ -87,6 +87,7 @@ async function fixture(context: TestContext) {
   const sessionControlAdmission = createSessionControlAdmission(lease, readOwner, onAppSessionInvalidated)!;
   t.after(() => sessionControlAdmission.dispose());
   const hooks = { readSession: async () => {}, persist: async () => {}, admitted() {} };
+  const clearedNotifications: Array<{ id: string; boundary: number }> = [];
   const queue = createInputQueue({
     getMaker: () => maker, statDirectory: async () => ({ isDirectory: () => true }), hub: events,
     async readSession(id: string) {
@@ -95,6 +96,7 @@ async function fixture(context: TestContext) {
         providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
     },
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent() {}, admitLocalRoute: async () => {},
+    onSessionCleared: (id: string, boundary: number) => { clearedNotifications.push({ id, boundary }); },
     sessionControlAdmission, readOwnerStamp: readOwner, loadQueueSnapshot: loadAgentInputQueueSnapshot,
     async persistQueueSnapshot(...args: Parameters<typeof saveAgentInputQueueSnapshot>) {
       await saveAgentInputQueueSnapshot(...args);
@@ -208,7 +210,7 @@ async function fixture(context: TestContext) {
     assert.ok(delayTrace && delayTrace.first.some(ms => ms > 0));
     t.diagnostic('positive fs delay ms=' + Math.max(...delayTrace.first));
   }
-  return { t, state, queue, maker, owners, registered, hooks, cancelled, cancelGate, window, session, stored, clearedAt,
+  return { t, state, queue, maker, owners, registered, hooks, cancelled, cancelGate, clearedNotifications, opened, window, session, stored, clearedAt,
     projection: (id: string) => queue.projection(id) as Projection };
 }
 
@@ -411,4 +413,42 @@ test('input queue controls refuse device-link callers before reading the queue',
       { code: 'PERMISSION_DENIED' }, channel);
   }
   assert.equal(Object.keys(bindings).sort().join(), entries.map(entry => entry.channel).sort().join());
+});
+
+test('companion clear boundary advances monotonically, preserves later session state on repeat, and clearSession notifies companion sync', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'companion-clear';
+  await f.session(id, ['queued-before-clear']);
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ? WHERE id = ?')
+    .run('sdk-old', 'old preview', id);
+
+  await assert.rejects(
+    () => f.queue.applyCompanionClearBoundary(id, 5_000, () => { throw new Error('HOME_LOST'); }),
+    /HOME_LOST/,
+  );
+  assert.equal(f.clearedAt(id), null);
+
+  const first = await f.queue.applyCompanionClearBoundary(id, 5_000, () => {});
+  assert.equal(first, true);
+  assert.equal(f.clearedAt(id), 5_000);
+  assert.deepEqual(await f.stored(id), []);
+  const afterFirst = f.opened.db.prepare('SELECT sdk_session_id, list_preview FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null };
+  assert.equal(afterFirst.sdk_session_id, null);
+  assert.equal(afterFirst.list_preview, null);
+
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ? WHERE id = ?')
+    .run('sdk-new', 'post-clear preview', id);
+  const repeated = await f.queue.applyCompanionClearBoundary(id, 5_000, () => {});
+  assert.equal(repeated, false);
+  const older = await f.queue.applyCompanionClearBoundary(id, 3_000, () => {});
+  assert.equal(older, false);
+  const preserved = f.opened.db.prepare('SELECT sdk_session_id, list_preview FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null };
+  assert.equal(preserved.sdk_session_id, 'sdk-new');
+  assert.equal(preserved.list_preview, 'post-clear preview');
+
+  const win = await f.window('main');
+  const nextAt = new Date(10_000).toISOString();
+  ok(await win.call('maker:input:clear-session', id, nextAt));
+  assert.equal(f.clearedAt(id), 10_000);
+  assert.deepEqual(f.clearedNotifications, [{ id, boundary: 10_000 }]);
 });

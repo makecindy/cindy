@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewProps } from 'react-native-webview';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import type { ShouldStartLoadRequest, WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 
 import { sanitizeDiagnosticText } from '@/debug/fileDiagnostics';
@@ -88,8 +89,9 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
   /> : null}{(!preview || paintedPreview !== preview) && loading ? <View key="loading" style={StyleSheet.absoluteFill} pointerEvents="none">{loading}</View> : null}</View></View>;
 }
 
-export function HtmlFileReader({ html, testID, javaScriptEnabled = true }: { html: string; testID?: string; javaScriptEnabled?: boolean }) {
+export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailure }: { html: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
   const guardedHtml = useMemo(() => withHtmlPreviewCsp(html), [html]);
+  const renderer = useWebViewLifetime(guardedHtml);
   const documentSettledRef = useRef(false);
   const lastHtmlRef = useRef(guardedHtml);
   if (lastHtmlRef.current !== guardedHtml) {
@@ -105,7 +107,8 @@ export function HtmlFileReader({ html, testID, javaScriptEnabled = true }: { htm
       <WebView
         javaScriptEnabled={javaScriptEnabled}
         onShouldStartLoadWithRequest={interceptNavigation}
-        onLoadEnd={() => { documentSettledRef.current = true; }}
+        onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}
+        onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
         originWhitelist={['*']}
         scrollEnabled
         setSupportMultipleWindows={false}

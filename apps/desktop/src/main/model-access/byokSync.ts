@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   BYOK_CREDENTIALS_PATH,
   BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATHS,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
@@ -45,6 +46,7 @@ export interface ByokSyncDependencies {
 }
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
 
+const DIRECTORY_V3_CAPABILITIES = [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY] as const;
 const TIMEOUT_MS = 20_000;
 export const PENDING_RETRY_DELAY_MS = 30_000;
 export const PENDING_RETRY_LIMIT = 3;
@@ -112,7 +114,10 @@ function preserveBindingProjection(
     const projection = { ...(prior.pluginEngine ? { pluginEngine: prior.pluginEngine } : {}),
       ...(prior.invalidPluginEngine ? { invalidPluginEngine: prior.invalidPluginEngine } : {}), models };
     if (target) Object.assign(target, projection);
-    else out.push({ ...prior, ...projection, imageBinding: undefined });
+    else {
+      const { upstreamGuide: _guide, ...previousProvider } = prior;
+      out.push({ ...previousProvider, ...projection, imageBinding: undefined });
+    }
   }
   return out.filter(provider => provider.models.length || provider.invalidPluginEngine || provider.pluginEngine);
 }
@@ -298,7 +303,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
         if (!stillActive()) return false;
         try {
           raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, version === 0
-            ? { ...options, headers: { "X-Cindy-Model-Capabilities": BYOK_PLUGIN_ENGINES_CAPABILITY } } : options),
+            ? { ...options, headers: { "X-Cindy-Model-Capabilities": DIRECTORY_V3_CAPABILITIES.join(",") } } : options),
             controller.signal);
           break;
         } catch (error) {
@@ -317,7 +322,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       }
       failIfFenceLost();
       if (!stillActive()) return false;
-      const capabilities = version === 0 ? [BYOK_PLUGIN_ENGINES_CAPABILITY] : [];
+      const capabilities = version === 0 ? DIRECTORY_V3_CAPABILITIES : [];
       const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
@@ -371,6 +376,8 @@ export function createByokSync(deps: ByokSyncDependencies) {
       if (!stillActive()) return false;
       if (owner && (authoritativeDirectory || retainedBindings.length === 0)) {
         deps.cache?.save(owner, catalog, connections, directoryCapabilities);
+      } else if (owner) {
+        deps.cache?.clearGuideCopy(owner);
       }
       if (catalog.providers.length === 0) {
         failIfFenceLost();

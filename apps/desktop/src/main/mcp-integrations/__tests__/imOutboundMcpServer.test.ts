@@ -837,6 +837,25 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
   });
 
+  it('preserves the source media type across renames and filename truncation', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'clip.mp4');
+    await fs.writeFile(file, 'video');
+    const h = await createHarness({ workingDir: root });
+    for (const name of ['年度回顾', 'x'.repeat(230), '视频'.repeat(110)]) {
+      const result = await h.call('send_file', {
+        target_id: 'official:telegram:bind-1:group:-100888', path: file, display_name: name,
+      });
+      expect(result.isError).toBe(false);
+      const sent = vi.mocked(h.adapter.sendFile).mock.calls.at(-1)![1];
+      expect(sent.mimeType).toBe('video/mp4');
+      expect(sent.fileName.endsWith('.mp4')).toBe(true);
+      expect(sent.fileName.length).toBeLessThanOrEqual(200);
+      expect(Buffer.byteLength(sent.fileName)).toBeLessThanOrEqual(255);
+    }
+  });
+
   it('enforces local path security and forwards v2 send_file options', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-files-'));
     cleanups.push(() => fs.rm(root, { recursive: true, force: true }));

@@ -3947,7 +3947,7 @@ export class AgentInputCoordinator {
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
       usageLimitWait?: { token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group' };
-      networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage; remoteRun?: RemoteRunResumePin };
+      networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage; remoteRun?: RemoteRunResumePin; canClaim?: () => boolean };
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
@@ -4226,6 +4226,12 @@ export class AgentInputCoordinator {
       const refreshedAdmittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
         : continuation ?? this.getState(sessionId).pendingQueue.find(item => item.clientId === recovery.clientId);
       if (refreshedAdmittedRetry) this.deps.assertQueuedInputAdmissible?.(refreshedAdmittedRetry);
+    }
+    if (networkWait?.canClaim) {
+      if (this.getState(sessionId).recovery !== recovery || usageWaitSuperseded()) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      if (!networkWait.canClaim()) return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     if (continuation) {
       const replaced = queueRowAtFront(state.pendingQueue, continuation.clientId)!;
@@ -10625,17 +10631,34 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
+  continueAfterNetworkRecovery(
+    sessionId: string, token: number, info: AutoResumeInfo,
+    scheduledContinuation?: AgentInputQueuedMessage, remoteRun?: RemoteRunResumePin,
+  ): Promise<AutoRetryOutcome>;
+  continueAfterNetworkRecovery(
+    sessionId: string, token: number, info: AutoResumeInfo,
+    scheduledContinuation: AgentInputQueuedMessage | undefined, remoteRun: RemoteRunResumePin | undefined,
+    canClaim: (() => boolean) | undefined,
+  ): Promise<AutoRetryOutcome | 'capacity-wait'>;
   async continueAfterNetworkRecovery(
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
     scheduledContinuation?: AgentInputQueuedMessage,
     remoteRun?: RemoteRunResumePin,
-  ): Promise<AutoRetryOutcome> {
+    canClaim?: () => boolean,
+  ): Promise<AutoRetryOutcome | 'capacity-wait'> {
+    let deferred = false;
     const { outcome } = await this.performRetryLastError(sessionId, {
-      networkRecoveryWait: { token, info, scheduledContinuation, remoteRun },
+      networkRecoveryWait: {
+        token, info, scheduledContinuation, remoteRun,
+        canClaim: canClaim && (() => {
+          deferred = !canClaim();
+          return !deferred;
+        }),
+      },
     });
-    return outcome;
+    return deferred ? 'capacity-wait' : outcome;
   }
 
   listPendingAutoResumeSnapshots(): Array<{

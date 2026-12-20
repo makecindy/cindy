@@ -754,3 +754,43 @@ test('managed preflight rejects an active writer even if the prior queue was dra
   assert.equal(f.marker(), null);
   assert.deepEqual(f.state.restarts, []);
 });
+
+test('isolated Host scan includes aux reclaimable estimates and excludes uncompactable rich tool results', { timeout: 20000 }, async t => {
+  const f = await fixture(t, false, true);
+  const pad = 'z'.repeat(10 * 1024);
+  const hashA = 'a'.repeat(64);
+  f.db.exec(`
+    ALTER TABLE sessions ADD COLUMN source TEXT;
+    ALTER TABLE messages ADD COLUMN created_at INTEGER;
+    UPDATE sessions SET source = 'user';
+    UPDATE messages SET created_at = 100;
+    CREATE TABLE chat_cache_messages (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+    CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, ended_at INTEGER, updated_at INTEGER);
+    CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL, entry TEXT NOT NULL);
+    INSERT INTO sessions (id, status, updated_at, source) VALUES ('bot-aux', 'active', 9000000000000, 'bot');
+    INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+    VALUES ('ctx-aux', 'bot-aux', 'ctx-aux', 'context_rebuild', '{}', 5000);
+    INSERT INTO chat_cache_messages (id, payload) VALUES ('cc-1', '1234567890');
+    INSERT INTO subagent_runs (id, session_id, status, ended_at, updated_at) VALUES ('run-1', 'bot-aux', 'completed', 2000, 2000);
+    INSERT INTO subagent_transcript_entries (sequence, run_id, entry) VALUES (1, 'run-1', 'abcdef');
+  `);
+  const insertTool = f.db.prepare(
+    "INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, 'bot-aux', ?, 'tool_result', ?, ?)",
+  );
+  insertTool.run('tr-plain', 'tr-plain', JSON.stringify({ output: pad }), 1000);
+  insertTool.run('tr-process-media', 'tr-process-media', JSON.stringify({
+    ok: true,
+    cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${hashA}.png` }],
+    log: pad,
+  }), 1100);
+  insertTool.run('tr-file-link', 'tr-file-link', JSON.stringify({
+    ok: true,
+    text: `saved xdt-file:///tmp/out.pdf ${pad}`,
+  }), 1200);
+
+  const reply = await f.a.scan(defaults);
+  assert.equal(reply.status, 200);
+  const scan = reply.body.result;
+  assert.equal(scan.auxReclaimableCount, 3);
+  assert.ok(scan.auxReclaimableBytes > 9 * 1024 && scan.auxReclaimableBytes < 11 * 1024);
+});
