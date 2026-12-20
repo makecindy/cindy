@@ -190,3 +190,55 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
   const logNames = (await fs.readdir(logDir)).filter(name => name.endsWith('.log'));
   for (const name of logNames) assert.equal((await fs.readFile(path.join(logDir, name), 'utf8')).includes(appSecret), false);
 });
+
+test('createHostFeishu wires requestGuard to reject paused, held, and closed runs and aborts on close', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-guard-'));
+  const ownerId = 'synthetic-feishu-guard';
+  const ownerRoot = path.join(profile, 'owners', dataOwnerStorageKey(ownerId));
+  const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 42)) });
+  let current = true;
+  let writable = true;
+  let capturedOpts;
+  const runtime = createHostFeishu({
+    profileDir: profile, ownerRoot, ownerId, credentials,
+    isCurrent: () => current,
+    assertWritable() { if (!writable) throw new Error('HELD'); },
+    media: {}, files: {},
+    attach: () => ({ async drain() {}, unregister() {} }),
+    createIm(_host, opts) {
+      capturedOpts = opts;
+      return {
+        async init() {},
+        async reconnect() { return { verdict: 'connected' }; },
+        async pause() {},
+        async dispose() {},
+        getStatus: () => ({ kind: 'idle' }),
+        getBotAppId: () => null,
+        getOwnerOpenId: () => null,
+      };
+    },
+  });
+  t.after(async () => {
+    await runtime.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  assert.ok(capturedOpts?.requestGuard);
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Feishu is paused/);
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), false);
+  runtime.start();
+  assert.doesNotThrow(() => capturedOpts.requestGuard.assertCurrent());
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), true);
+  writable = false;
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /HELD/);
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), false);
+  writable = true;
+  await runtime.pause();
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Feishu is paused/);
+  assert.equal(capturedOpts.requestGuard.signal.aborted, false);
+  runtime.start();
+  assert.doesNotThrow(() => capturedOpts.requestGuard.assertCurrent());
+  current = false;
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Account changed/);
+  await runtime.close();
+  assert.equal(capturedOpts.requestGuard.signal.aborted, true);
+});

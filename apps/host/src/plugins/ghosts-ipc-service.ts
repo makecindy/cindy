@@ -168,6 +168,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     if (generation <= focusGeneration(document)) return;
     focus.delete(document);
     clearedFocusGenerations.set(document, generation);
+    deps.getPlugins()?.noteDocumentFocus?.(document, null);
   }
 
   function resetFocusTracker(): void {
@@ -744,6 +745,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         }
         if (request.generation <= focusGeneration(document)) return;
       }
+      runtime.noteDocumentFocus?.(document, normalized);
       const state = ensureFocusTracker(runtime, owner, document, request ? focus : legacyFocus);
       const generation = state.generation = request?.generation ?? state.generation + 1;
       if (request) clearedFocusGenerations.delete(document);

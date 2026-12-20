@@ -123,12 +123,28 @@ function settleSummaries(history: Receipt[], landed: string | null) {
   }
 }
 
+export type SetupExecutionMark = { stamp: string; backup: string | null; run: string | null; quiet: boolean; settled: string | null };
+
+export function readSetupExecutionMark(root: string): SetupExecutionMark {
+  const [main, backup] = read(path.join(root, 'setup-migration-apply.json'));
+  const current = main?.runs[0];
+  const summarized = !!current?.settled && !current.effects.some(entry => entry.result === 'pending') &&
+    current.effects.some(entry => entry.key === SUMMARY && entry.result === 'returned' && entry.target === digest(current.run));
+  return {
+    stamp: (main?.stamp ?? '') + ':' + (backup?.stamp ?? ''),
+    backup: backup?.stamp ?? null,
+    run: current?.run ?? null,
+    quiet: !!current && !current.effects.length,
+    settled: summarized ? current.run : null,
+  };
+}
+
 function blocked(): never {
   throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
 }
 
 export async function captureSetupExecution(root: () => string, current: () => void,
-  readSummaryReceipt?: () => string | null) {
+  readSummaryReceipt?: () => string | null, writer?: () => void) {
   current();
   const directory = root();
   const file = path.join(directory, 'setup-migration-apply.json');
@@ -146,6 +162,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
     file + '.lock', { label: 'setup-apply', beforeAttempt: guard, waitMs: 0 }, async lock => {
       guard();
       if (!lock.held) throw createIpcError('PRECONDITION_FAILED', 'Migration is in progress');
+      writer?.();
       return run();
     });
   guard();
@@ -202,6 +219,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
         if (invalid) stale();
         try {
           unchanged();
+          writer?.();
           const [interrupted, ...rest] = history.filter(old => old.effects.length);
           const ledger: Ledger = { current: run, interrupted, outstanding: rest.length ? rest : undefined };
           const bytes = JSON.stringify(ledger);
