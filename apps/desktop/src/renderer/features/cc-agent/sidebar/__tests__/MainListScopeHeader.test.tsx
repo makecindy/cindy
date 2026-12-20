@@ -5,6 +5,8 @@ import { ChevronsUpDown } from 'lucide-react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceViewChoice } from '../DeviceViewChoice';
+import { DeviceChipStrip } from '../DeviceChipStrip';
+import { DeviceLampsContext } from '../deviceLampsContext';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import { resetSidebarDeviceViewForTest } from '../deviceViewPrefs';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
@@ -166,6 +168,46 @@ const byDevice = () => screen.getByRole('radio', { name: 'bar-shown' });
 const oneList = () => screen.getByRole('radio', { name: 'bar-hidden' });
 
 describe('MainListScopeHeader device view', () => {
+  it('describes the visible device lamp and keeps the device focused as results are read', async () => {
+    mocks.devices = ['studio', 'waiting', 'idle', 'failed', 'offline', 'revoked'].map((id) =>
+      device(id, { online: id !== 'offline', status: id === 'revoked' ? 'rejected' : 'connected' }),
+    );
+    const strip = (unread: boolean) => (
+      <MemoryRouter>
+        <DeviceLampsContext.Provider value={new Map([
+          ['local', { running: true, dotTone: null }],
+          ['studio', { running: false, dotTone: unread ? 'done' : null }],
+          ['waiting', { running: true, dotTone: 'awaiting' }],
+          ['failed', { running: false, dotTone: 'error' }],
+          ['offline', { running: false, dotTone: 'done' }],
+          ['revoked', { running: false, dotTone: 'done' }],
+        ])}>
+          <DeviceChipStrip />
+        </DeviceLampsContext.Provider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(strip(true));
+    const expectHint = (item: HTMLElement, label: string) => {
+      expect(item.getAttribute('aria-description')).toBe(label);
+      expect(item.querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(label);
+    };
+    const studio = screen.getByRole('button', { name: 'studio' });
+    expectHint(studio, 'agentIsland.native.summaryUnread');
+    expectHint(screen.getByRole('button', { name: 'waiting' }), 'ccAgent.sidebar.status.needsAttention');
+    expectHint(screen.getByRole('button', { name: 'ccAgent.sidebar.machineSwitcher.localMachine' }), 'ccAgent.sidebar.status.running');
+    expect(screen.getByRole('button', { name: 'idle' }).getAttribute('aria-description')).toBeNull();
+    studio.focus();
+    rerender(strip(false));
+    expect(document.activeElement).toBe(studio);
+    expect(studio.getAttribute('aria-description')).toBeNull();
+    expect(studio.querySelector('[data-tip]')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.deviceView.moreDevices' }), { key: 'Enter' });
+    const menu = within(await screen.findByRole('menu'));
+    expectHint(menu.getByRole('menuitem', { name: 'failed' }), 'agentIsland.native.error');
+    expect(menu.getByRole('menuitem', { name: /offline/ }).querySelector('[data-tip]')).toBeNull();
+    expect(menu.getByRole('menuitem', { name: 'revoked' }).getAttribute('aria-description')).toBeNull();
+  });
+
   it('keeps the header unchanged with only this computer, even after choosing the device view', () => {
     mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
     renderScopeHeader();
@@ -232,7 +274,7 @@ describe('MainListScopeHeader device view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'revoked' }));
     expect(mocks.toastWarning).toHaveBeenCalledWith('settings.remoteControl.accessRevokedByPeer');
     expect(mocks.select).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'nas' }).closest('[data-tip]')?.getAttribute('data-tip')).toBe(
+    expect(screen.getByRole('button', { name: 'nas' }).querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(
       'ccAgent.sidebar.deviceGroup.offline',
     );
   });

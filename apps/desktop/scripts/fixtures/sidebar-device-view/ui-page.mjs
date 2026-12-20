@@ -137,6 +137,12 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
         'Mac Studio',
         'Home PC',
       ]);
+      const studio = labels.getByRole('button', { name: 'Mac Studio' });
+      const unread = await ui.t('agentIsland.native.summaryUnread');
+      assert.equal(await studio.getAttribute('aria-description'), unread);
+      await studio.hover();
+      await page.getByRole('tooltip').filter({ hasText: unread }).waitFor();
+      await ui.capture('unread-result');
       await labels.getByRole('button', { name: local }).click();
       assert.equal(
         await labels.getByRole('button', { name: local }).getAttribute('aria-pressed'),
@@ -169,5 +175,11 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     );
     assert.equal(await menu.getByRole('menuitem').count(), 5);
     await ui.capture('more-devices');
+    const imac = menu.getByRole('menuitem', { name: 'iMac' });
+    const error = await ui.t('agentIsland.native.error');
+    assert.equal(await imac.getAttribute('aria-description'), error);
+    await imac.hover();
+    await page.getByRole('tooltip').filter({ hasText: error }).waitFor();
+    await ui.capture('error-in-menu');
   },
 };
