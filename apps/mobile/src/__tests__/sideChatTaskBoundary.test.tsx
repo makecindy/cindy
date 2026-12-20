@@ -32,7 +32,9 @@ const state = vi.hoisted(() => ({
   focused: true,
   persistent: true,
   back: vi.fn(),
+  dismiss: vi.fn(),
   canGoBack: true,
+  navigationState: undefined as { index: number; routes: { name: string }[] } | undefined,
   replace: vi.fn(),
   setParams: vi.fn(),
   dismissKeyboard: vi.fn(),
@@ -47,7 +49,9 @@ const state = vi.hoisted(() => ({
   canonicalDeviceMap: {} as Record<string, string>,
   sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
-  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void }>,
+  resolverCalls: [] as Array<{
+    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void; onBack: () => void;
+  }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -74,9 +78,11 @@ vi.mock('expo-router', () => ({
   useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.route,
   usePathname: () => `/sessions/${state.route.sessionId}`,
-  useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
+  useNavigation: () => ({
+    replaceParams: state.replaceParams, isFocused: () => state.focused, getState: () => state.navigationState,
+  }),
   useRouter: () => ({
-    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
+    back: state.back, dismiss: state.dismiss, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
   }),
 }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
@@ -104,9 +110,7 @@ vi.mock('../session/CindyMakeSessionGate', () => ({
     state.gateCalls.push({ sessionId, deviceId });
     return state.blockGate ? null : children;
   },
-  CompanionHomeEntryResolver: (props: {
-    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
-  }) => {
+  CompanionHomeEntryResolver: (props: typeof state.resolverCalls[number]) => {
     state.resolverCalls.push(props);
     return null;
   },
@@ -148,7 +152,9 @@ describe('side chat task lifecycle', () => {
     state.focused = true;
     state.persistent = true;
     state.back.mockClear();
+    state.dismiss.mockClear();
     state.canGoBack = true;
+    state.navigationState = undefined;
     state.replace.mockClear();
     state.setParams.mockClear();
     state.dismissKeyboard.mockClear();
@@ -781,6 +787,26 @@ describe('side chat task lifecycle', () => {
       resourceKind: 'bot',
       resourceId: 'bot-1',
     });
+  });
+
+  it.each([
+    { sessionEntry: 'drillDown', backCalls: 1, dismissCalls: [] },
+    { sessionEntry: 'taskList', backCalls: 0, dismissCalls: [[2]] },
+  ])('honors $sessionEntry return while locating a moved companion', ({ sessionEntry, backCalls, dismissCalls }) => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', botId: 'bot-1' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', sessionEntry };
+    state.navigationState = {
+      index: 2,
+      routes: [{ name: 'index' }, { name: 'sessions/[sessionId]' }, { name: 'sessions/[sessionId]' }],
+    };
+    act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
+    expect(state.resolverCalls).toHaveLength(1);
+
+    act(() => state.resolverCalls[0]!.onBack());
+
+    expect(state.back).toHaveBeenCalledTimes(backCalls);
+    expect(state.dismiss.mock.calls).toEqual(dismissCalls);
   });
 
   it('does not revert a live canonical redirect back to a stale cached session id on the same home device', () => {

@@ -204,6 +204,13 @@ func confineFrame(_ c: HandoffConfine) -> CGRect? {
     let bounds = CGRect(dictionaryRepresentation: raw), bounds.width >= 1, bounds.height >= 1 else { return nil }
   return bounds
 }
+func confineHit(_ c: HandoffConfine, _ point: CGPoint,
+                primaryHeight: CGFloat = CGDisplayBounds(CGMainDisplayID()).height,
+                hitTest: (CGPoint) -> Int = { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }) -> Bool {
+  guard primaryHeight > 0 else { return false }
+  let cocoaPoint = CGPoint(x: point.x, y: primaryHeight - point.y)
+  return hitTest(cocoaPoint) == Int(c.window)
+}
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
@@ -225,6 +232,9 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   switch event["kind"] as? String {
   case "move", "button":
     let up = event["kind"] as? String == "button" && event["down"] as? Bool == false
+    if up {
+      guard let button = event["button"] as? Int, buttons.contains(button) else { return nil }
+    }
     guard let frame = confineFrame(c) else {
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
@@ -232,8 +242,8 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
                         y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
     let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
-    if up || !buttons.isEmpty { return result }
-    return handoffOwnsPoint(c.pid, point) ? result : nil
+    if up || (event["kind"] as? String == "move" && !buttons.isEmpty) { return result }
+    return confineHit(c, point) ? result : nil
   case "key":
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
@@ -244,7 +254,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   case "text":
     return confineFocusedWindow(c) ? event : nil
   case "scroll":
-    guard let frame = confineFrame(c), frame.contains(location), handoffOwnsPoint(c.pid, location) else { return nil }
+    guard let frame = confineFrame(c), frame.contains(location), confineHit(c, location) else { return nil }
     return event
   default:
     return nil
@@ -2050,6 +2060,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
 if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--window" {
   guard let window = UInt32(CommandLine.arguments[2]), window > 0,
     let pid = Int32(CommandLine.arguments[3]), pid > 0 else { exit(2) }
+  NSApplication.shared.setActivationPolicy(.prohibited)
   confine = HandoffConfine(window: window, pid: pid)
 }
 guard CGPreflightPostEventAccess() || (confine.map { selectInputTarget($0.pid) } == true && inputTargetPid != nil) else {

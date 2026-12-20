@@ -1,4 +1,7 @@
 import { sameLibraryFilesystemEntry } from '../cindy-brain/libraryFilesystemIdentity.js';
+import { isFeishuAppId } from '../../shared/feishuAppId.js';
+import type { FeishuGroupContext } from '@cindy/slack-hook-protocol';
+import { feishuGroupListKey, isFeishuGroupChatId, parseFeishuGroupSettings, type FeishuGroupSettings, type FeishuMentionedGroup } from '../../shared/feishuGroupSettings.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -24,6 +27,8 @@ export interface ProviderBindingCacheEntry {
 }
 
 export interface SlackHookConfigState {
+  feishuMentionedGroups?: Record<string, FeishuMentionedGroup[]>;
+  feishuGroupSettings?: Record<string, FeishuGroupSettings>;
   feishuCardGeneration?: number;
   enabled: boolean;
   telegramEnabled: boolean;
@@ -144,6 +149,11 @@ export interface SlackHookStore {
   commitPreferences?(patch: Partial<Pick<SlackHookConfigState, 'lifecycleAnnouncementOverride' | 'telegramDefaultWorkspace' | 'xDefaultWorkspace'>>): SlackHookConfigState;
   get(): SlackHookConfigState;
   effectiveUrl(): string;
+  observeFeishuGroup?(appId: string, openId: string, context: FeishuGroupContext, name?: string | null): void;
+  removeFeishuMentionedGroups?(
+    appId: string, openId: string, chatIds: readonly string[], activePrincipalIds?: readonly string[],
+  ): boolean;
+  setFeishuGroupSettings?(appId: string, settings: FeishuGroupSettings): SlackHookConfigState;
   setEnabled(enabled: boolean): SlackHookConfigState;
   setProviderEnabled(
     provider: 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
@@ -202,6 +212,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     };
     feishu: {
       cardGeneration?: number;
+      mentionedGroups?: Record<string, FeishuMentionedGroup[]>;
+      groupSettings?: Record<string, FeishuGroupSettings>;
       enabled: boolean;
       companionBotId?: string | null;
       bindingCache: ProviderBindingCacheEntry | null;
@@ -450,6 +462,20 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       },
       feishu: {
         enabled: feishu.enabled === true,
+        ...(isSettingsRecord(feishu.mentionedGroups) ? { mentionedGroups: Object.fromEntries(
+          Object.entries(feishu.mentionedGroups).flatMap(([key, raw]) => {
+            if (!Array.isArray(raw)) return [];
+            const groups = raw.filter((group): group is FeishuMentionedGroup =>
+              isSettingsRecord(group) && isFeishuGroupChatId(group.chatId) && typeof group.name === 'string' && !!group.name.trim());
+            return [[key, groups]];
+          }),
+        ) } : {}),
+        ...(isSettingsRecord(feishu.groupSettings) ? { groupSettings: Object.fromEntries(
+          Object.entries(feishu.groupSettings).flatMap(([appId, raw]) => {
+            const settings = parseFeishuGroupSettings(raw);
+            return isFeishuAppId(appId) && settings ? [[appId, settings]] : [];
+          }),
+        ) } : {}),
         ...(typeof feishu.cardGeneration === 'number' && Number.isSafeInteger(feishu.cardGeneration) ? { cardGeneration: feishu.cardGeneration } : {}),
         companionBotId: typeof feishu.companionBotId === 'string' && feishu.companionBotId.length <= 200 ? feishu.companionBotId : null,
         bindingCache: parseProviderBindingCache(feishu.bindingCache),
@@ -665,6 +691,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       telegramEnabled: account.telegram.enabled,
       xEnabled: account.x.enabled,
       feishuEnabled: account.feishu.enabled,
+      ...(account.feishu.mentionedGroups ? { feishuMentionedGroups: account.feishu.mentionedGroups } : {}),
+      ...(account.feishu.groupSettings ? { feishuGroupSettings: account.feishu.groupSettings } : {}),
       ...(account.feishu.cardGeneration ? { feishuCardGeneration: account.feishu.cardGeneration } : {}),
       discordEnabled: account.discord.enabled,
       wecomEnabled: account.wecom.enabled,
@@ -872,6 +900,52 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     setLifecycleAnnouncementOverride(enabled) {
       return mutateAccount((account) => {
         account.slack.lifecycleAnnouncementOverride = enabled;
+      });
+    },
+    observeFeishuGroup(appId, openId, context, channelName) {
+      const { chatId, chatMode, mentioned } = context;
+      if (!isFeishuGroupChatId(chatId) || chatMode === null) return;
+      const key = feishuGroupListKey(appId, openId);
+      const groups = read().feishuMentionedGroups?.[key] ?? [];
+      const previous = groups.find(group => group.chatId === chatId);
+      const name = channelName?.trim() || previous?.name || chatId;
+      if (chatMode === 'group' ? (!mentioned && !previous) || previous?.name === name : !previous) return;
+      const others = groups.filter(group => group.chatId !== chatId);
+      const next = chatMode === 'group' ? [{ chatId, name }, ...others].slice(0, 500) : others;
+      mutateAccount(account => {
+        account.feishu.mentionedGroups = { ...account.feishu.mentionedGroups, [key]: next };
+      });
+    },
+    removeFeishuMentionedGroups(appId, openId, chatIds, activePrincipalIds) {
+      const key = feishuGroupListKey(appId, openId);
+      const state = read();
+      const groups = state.feishuMentionedGroups?.[key] ?? [];
+      const removed = new Set(groups.filter(group => chatIds.includes(group.chatId)).map(group => group.chatId));
+      if (removed.size === 0) return false;
+      const stillObserved = new Set<string>();
+      for (const principalId of activePrincipalIds ?? []) {
+        if (principalId === openId) continue;
+        for (const group of state.feishuMentionedGroups?.[feishuGroupListKey(appId, principalId)] ?? []) {
+          stillObserved.add(group.chatId);
+        }
+      }
+      const settings = state.feishuGroupSettings?.[appId];
+      const overrides = Object.entries(settings?.overrides ?? {});
+      const kept = overrides.filter(([id]) => !removed.has(id) || stillObserved.has(id));
+      const changed = overrides.length !== kept.length;
+      mutateAccount(account => {
+        account.feishu.mentionedGroups = {
+          ...account.feishu.mentionedGroups, [key]: groups.filter(group => !removed.has(group.chatId)),
+        };
+        if (settings && changed) account.feishu.groupSettings = {
+          ...account.feishu.groupSettings, [appId]: { ...settings, overrides: Object.fromEntries(kept) },
+        };
+      });
+      return changed;
+    },
+    setFeishuGroupSettings(appId, settings) {
+      return mutateAccount(account => {
+        account.feishu.groupSettings = { ...account.feishu.groupSettings, [appId]: settings };
       });
     },
     setFeishuBindingsCache(entries) {

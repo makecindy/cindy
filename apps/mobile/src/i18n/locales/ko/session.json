@@ -796,6 +796,7 @@
     "dismissNotice": "알림 닫기",
     "ignore": "무시",
     "executionResultUnavailable": "실행 결과를 가져오지 못해 자동 계속 진행을 중단했습니다. 어시스턴트에게 기존 실행 결과를 확인하도록 요청하세요.",
+    "worktreeReservationConflict": "다른 파일이나 폴더가 있어 체크아웃하지 못했습니다. 모두 그대로 두었습니다. 이 작업의 폴더가 아직 체크아웃 전인 경우에만 실행 컴퓨터에서 숨겨진 항목도 확인하세요. .git은 그대로 두고 추가된 항목만 확인 후 옮긴 다음 다시 시도하세요.",
     "unexecutedToolMarkup": "모델이 도구 호출을 텍스트로 출력했습니다. 실행 결과를 확인할 수 없어 이번 턴이 완료되지 않았습니다.",
     "codexReconnectStalled": "2분 동안 모델에 다시 연결하지 못했습니다.",
     "reconnectAutoResumeDisabled": "자동 이어서 실행이 꺼져 있습니다.",
