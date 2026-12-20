@@ -1,4 +1,5 @@
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   ANTIGRAVITY_HARNESS_NAME,
   GOOGLE_GEMINI_PROVIDER_NAME,
@@ -39,7 +40,6 @@ import {
 } from './collect.js';
 import type { MenubarRemoteDevice, MenubarSubscriptionInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
 const DEVICE_FANOUT = 3;
 export const REMOTE_RETAIN_MS = 3 * 24 * 60 * 60_000;
 
@@ -54,7 +54,7 @@ export interface RemoteSubscriptionDeps {
 
 export function isComputerPeer(device: DeviceLinkDeviceView): boolean {
   return !device.isSelf && !isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)
-    && !MOBILE_PLATFORMS.has(device.platform ?? '');
+    && !isMobilePlatform(device.platform);
 }
 
 function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
