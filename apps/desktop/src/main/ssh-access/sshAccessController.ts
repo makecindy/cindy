@@ -53,7 +53,7 @@ export type DeviceHostRenameOutcome = 'renamed' | 'missing' | 'alias-taken' | 'i
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
 export interface SshAccessControllerPorts {
-  ownerScope(): string | null;
+  ownerScope(phase?: 'capture'): string | null;
   recordPath(): string | null;
   keyDir(): string | null;
   selfDeviceId(): string | null;
@@ -154,7 +154,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   }
 
   function adoptScope(): string | null {
-    const next = ports.ownerScope();
+    const next = ports.ownerScope('capture');
     if (next === scope) return scope;
     scope = next;
     generation += 1;
@@ -374,6 +374,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
 
   function restoreTunnels(): void {
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
+      if (ports.peer(deviceId)?.desktop && ports.controlDisabled(deviceId)) {
+        if (!controlOff.has(deviceId)) { controlOff.add(deviceId); changed(); }
+        continue;
+      }
       if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !running.has(deviceId)
         && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
         schedule(deviceId, { kind: 'refresh' });
@@ -729,10 +733,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       if (!active) return;
       for (const deviceId of [...controlOff]) {
         if (ports.controlDisabled(deviceId)) continue;
-        controlOff.delete(deviceId);
-        changed();
         const announce = lastAnnounce.get(deviceId);
         schedule(deviceId, announce ? { kind: 'announce', announce } : { kind: 'refresh' });
+        controlOff.delete(deviceId);
+        changed();
       }
       syncTunnels();
       restoreTunnels();

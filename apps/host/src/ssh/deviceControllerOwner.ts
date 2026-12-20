@@ -116,12 +116,15 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     hostAliases: () => instance.hostAliases(),
     hostIdentityFile: alias => instance.hostIdentityFile(alias),
     keyFileExists: file => instance.keyFileExists(file),
-    ownerScope() {
+    ownerScope(phase) {
       try {
         if (writers.getStore()?.refreshing) write();
         else identity();
         return ownerScope;
-      } catch { return null; }
+      } catch (error) {
+        if (phase === 'capture') throw error;
+        return null;
+      }
     },
     recordPath() { if (!starting) write(); return record; },
     keyDir() { if (!writers.getStore()) return null; write(); return keys; },

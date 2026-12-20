@@ -647,3 +647,75 @@ test('saved tunnel keeps peer presence arriving during a refused flush', async t
   }, { timeout: 10_000 });
   assert.deepEqual(f.effects.requests, ['status', 'enroll']);
 });
+
+for (const atStartup of [true, false]) {
+  test('saved tunnel records control-off ' + (atStartup ? 'at startup' : 'on settings change') + ' and recovers on enable', async t => {
+    const f = await savedTunnel(t);
+    let disabled = atStartup;
+    f.instance.controlDisabled = () => disabled;
+    if (!atStartup) {
+      assert.equal((await f.one.call(read)).result?.[0].state, 'ready');
+      assert.equal(f.state.tunnel, 42700);
+      disabled = true;
+      await f.notify();
+    }
+    assert.equal((await f.one.call(read)).result?.[0].state, 'control-off');
+    assert.equal(f.state.tunnel, null);
+    const previous = atStartup ? 0 : 1;
+    assert.equal(f.effects.writes.length, previous);
+    assert.equal(f.effects.requests.length, previous * 2);
+    disabled = false;
+    await f.notify();
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+    assert.equal(f.state.tunnel, 42700);
+    assert.equal(f.effects.writes.length, previous + 1);
+  });
+}
+
+test('saved tunnel direct host records control-off and rechecks on enable', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  saved.targets.desktop.endpoint = { ...saved.targets.desktop.endpoint, transport: 'direct', hostname: '192.0.2.1', port: 22 };
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  let disabled = false;
+  f.instance.controlDisabled = () => disabled;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'ready');
+  disabled = true;
+  await f.notify();
+  assert.equal((await f.one.call(read)).result?.[0].state, 'control-off');
+  assert.deepEqual(f.effects.requests, []);
+  disabled = false;
+  await f.notify();
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+});
+
+for (const verify of ['read', 'refresh']) {
+  test('saved tunnel recovers ' + verify + ' after transient identity failure at scheduling', async t => {
+    const f = await savedTunnel(t);
+    let arm = true, fail = false, failures = 0;
+    f.instance.controlDisabled = () => {
+      if (arm) { arm = false; fail = true; }
+      return false;
+    };
+    f.instance.selfDeviceId = () => {
+      if (!fail) return 'self';
+      fail = false;
+      failures++;
+      return null;
+    };
+    f.state.peer = false;
+    assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+    f.state.peer = true;
+    await f.notify();
+    assert.equal(failures, 1);
+    if (verify === 'read') {
+      const response = await f.two.call(read);
+      assert.equal(response.ok, true);
+      assert.equal(response.result?.[0].deviceId, 'desktop');
+    } else {
+      await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+      assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+    }
+  });
+}
