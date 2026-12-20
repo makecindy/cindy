@@ -1,17 +1,22 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type SliderEvents = {
   onLayout(event: { nativeEvent: { layout: { width: number } } }): void;
+  onResponderGrant(event: { nativeEvent: { locationX: number } }): void;
+  onResponderRelease(event: { nativeEvent: { locationX: number } }): void;
   onResponderMove(event: { nativeEvent: { locationX: number } }): void;
 };
-const h = vi.hoisted(() => ({ os: 'android', slider: undefined as SliderEvents | undefined, showAdjustment: false, mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
+const h = vi.hoisted(() => ({ os: 'android', rtl: false, setAppearance: vi.fn(), slider: undefined as SliderEvents | undefined, showAdjustment: false, mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
 
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   return {
+    I18nManager: { get isRTL() { return h.rtl; } },
     Platform: { get OS() { return h.os; }, select: (p: any) => p.android ?? p.default },
     Pressable: ({ children, testID }: any) => el('button', { 'data-testid': testID }, children),
     StyleSheet: { create: (styles: unknown) => styles },
@@ -20,7 +25,9 @@ vi.mock('react-native', async () => {
       const flat = Object.assign({}, ...[style].flat());
       return el('div', { 'data-testid': testID, 'data-fill': flat.backgroundColor, 'data-padding-left': flat.paddingLeft }, children);
     },
-    ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+    ScrollView: ({ children, testID, style }: any) => el('div', {
+      'data-testid': testID, 'data-width': style?.width, 'data-align': style?.alignSelf,
+    }, children),
   };
 });
 vi.mock('react-native-safe-area-context', async () => {
@@ -64,7 +71,7 @@ vi.mock('@/theme/WallpaperBackdrop', async () => {
 });
 vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(),
-  useAppWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+  useAppWallpaper: () => ({ selected: h.selected, setAppearance: h.setAppearance, appearance: { visibility: 100, blur: 0 } }),
 }));
 vi.mock('@/theme/useFocusedCompanionWallpaper', () => ({ useFocusedCompanionWallpaper: () => {} }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
@@ -87,6 +94,7 @@ const byTestID = (id: string) => host.querySelector(`[data-testid="${id}"]`);
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  h.rtl = false; h.setAppearance.mockClear();
   h.os = 'android'; h.nativeHeaders = []; h.selected = 'none'; h.slider = undefined; h.showAdjustment = false;
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -187,6 +195,59 @@ describe('SettingsSubpage', () => {
       const local = byTestID('screen.backButton')!.parentElement?.getAttribute('data-fill');
       expect(local).toBe(visibility ? wallpaperReadingFill(palettes[mode].surface, mode, { visibility, blur: 0 }) : null);
     }
+  });
+
+  async function saveMidpoint(width: number) {
+    act(() => h.slider!.onLayout({ nativeEvent: { layout: { width } } }));
+    const midpoint = { nativeEvent: { locationX: width / 2 } };
+    act(() => h.slider!.onResponderGrant(midpoint));
+    expect(byTestID('wallpaper')?.getAttribute('data-visibility')).toBe('50');
+    await act(async () => { h.slider!.onResponderRelease(midpoint); });
+    expect(h.setAppearance).toHaveBeenCalledExactlyOnceWith({ visibility: 50 });
+  }
+
+  it.each([false, true])('keeps wallpaper controls on one Android pane as the hinge moves (RTL: %s)', async rtl => {
+    const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
+    h.rtl = rtl; h.selected = 'custom'; h.showAdjustment = true;
+    const show = (x: number | null) => {
+      const window: WindowGeometry = {
+        width: 1024, height: 800, insets: { left: 12, right: 12, top: 24, bottom: 0 },
+        regularWidth: true, regularHeight: true, barEdge: 'none', reservedRegionsSupported: true,
+        regions: x === null ? [] : [{ kind: 'division', x, y: 0, width: 24, height: 800 }],
+      };
+      act(() => root.render(<GeometryContext.Provider value={window}><WallpaperSettings /></GeometryContext.Provider>));
+      return byTestID('settings.wallpaper.screen')!;
+    };
+    const controls = show(500);
+    expect(controls.getAttribute('data-width')).toBe('488');
+    expect(controls.getAttribute('data-align')).toBe(rtl ? 'flex-start' : 'flex-end');
+    expect(controls.contains(byTestID('settings.wallpaper.visibility'))).toBe(true);
+    expect(controls.contains(byTestID('settings.wallpaper.blur'))).toBe(true);
+    expect(byTestID('wallpaper')).not.toBeNull();
+    expect(controls.contains(byTestID('wallpaper'))).toBe(false);
+    await saveMidpoint(424);
+    expect(show(670)).toBe(controls);
+    expect(controls.getAttribute('data-width')).toBe('658');
+    expect(controls.getAttribute('data-align')).toBe(rtl ? 'flex-end' : 'flex-start');
+    expect(show(null).getAttribute('data-width')).toBeNull();
+    expect(controls.getAttribute('data-align')).toBeNull();
+  });
+
+  it.each([
+    { device: 'phone', os: 'android', width: 390, regions: [] },
+    { device: 'horizontal fold', os: 'android', width: 900, regions: [{ kind: 'division' as const, x: 0, y: 410, width: 900, height: 20 }] },
+    { device: 'iPad', os: 'ios', width: 900, regions: [{ kind: 'division' as const, x: 440, y: 0, width: 20, height: 840 }] },
+  ])('keeps the full $device picker and saves the touched midpoint', async ({ os, width, regions }) => {
+    const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
+    h.selected = 'custom'; h.showAdjustment = true;
+    h.os = os;
+    const geometry: WindowGeometry = {
+      width, height: 840, insets: { left: 0, right: 0, top: 24, bottom: 16 },
+      regularWidth: width >= 600, regularHeight: true, barEdge: 'none', reservedRegionsSupported: regions.length > 0, regions,
+    };
+    act(() => root.render(<GeometryContext.Provider value={geometry}><WallpaperSettings /></GeometryContext.Provider>));
+    expect(byTestID('settings.wallpaper.screen')!.getAttribute('data-width')).toBeNull();
+    await saveMidpoint(320);
   });
 
   it('renders a full page with the native header and its own wallpaper', () => {
