@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core';
 
+import { readProjectSnapshot } from '../worktree/projectSnapshotCore';
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
 import { awaitBackgroundCheckout, createWorktree, createWorktreeForHandoff, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
@@ -105,6 +106,33 @@ beforeEach(() => {
   }
   vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+});
+
+it('distinguishes a multi-repo directory inside an outer checkout from its nested repositories', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-nested-repos-'));
+  const outer = await fs.realpath(fixture);
+  const workspace = path.join(outer, 'src', 'search-workspace');
+  const tracked = path.join(outer, 'packages');
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  const init = async (cwd: string, file: string) => {
+    await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+    await git(cwd, 'init', '--initial-branch=main');
+    await fs.writeFile(path.join(cwd, file), 'fixture');
+    await git(cwd, 'add', file);
+    await git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  };
+  await init(outer, 'packages/tracked.ts');
+  for (const name of ['api', 'web']) {
+    const nested = path.join(workspace, name);
+    await init(nested, 'index.ts');
+    expect((await detectCwd(nested)).repoRoot).toBe(nested);
+  }
+  expect((await detectCwd(tracked)).repoRoot).toBe(outer);
+  expect((await detectCwd(workspace)).repoRoot).toBe(outer);
+  const commit = await git(outer, 'rev-parse', 'HEAD');
+  const snapshot = JSON.parse(await readProjectSnapshot(outer, commit, 'snapshot_list', {}));
+  expect(snapshot.items).toEqual([{ path: 'packages', kind: 'directory' }]);
 });
 
 it('preserves real Git snapshots for attached, detached, unborn, missing and nested directories', async () => {

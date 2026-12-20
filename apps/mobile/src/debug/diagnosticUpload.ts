@@ -80,6 +80,7 @@ export async function uploadDiagnosticSnapshot(
     }
     if (code.length !== 8) return { kind: "failed" };
     const uploadCode = `${target.region.toUpperCase()}-${code.slice(0, 4)}-${code.slice(4)}`;
+    const reportMs = Date.now();
     const body = JSON.stringify({
       __topic__: "cindy-client-log",
       __source__: "mobile",
@@ -96,7 +97,7 @@ export async function uploadDiagnosticSnapshot(
         level: "info",
         src: "mobile",
         scope: "mobile-diagnostics",
-        msg: JSON.stringify({ event: event.event, ...event.fields }),
+        msg: JSON.stringify({ event: event.event, ...event.fields, ...(event.event === "native crash" ? { reportMs } : {}) }),
         uploadCode,
       })),
     });

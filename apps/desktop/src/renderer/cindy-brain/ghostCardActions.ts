@@ -76,7 +76,9 @@ interface Lease {
 const leaseIdle = (lease: Lease) => Date.now() - lease.lastRemoteTouchAt >= LEASE_IDLE_MS;
 
 const leases = new Map<string, Promise<Lease>>();
-const leaseKey = (remote: GhostRemoteCardSource, pluginId: string) =>
+type RemoteCardTarget = Pick<GhostRemoteCardSource, 'deviceId' | 'sessionId' | 'revision'>;
+
+const leaseKey = (remote: RemoteCardTarget, pluginId: string) =>
   JSON.stringify([remote.deviceId, pluginId, remote.sessionId]);
 
 async function invokePlugin<T>(deviceId: string, pluginId: string, actionId: string, input: Record<string, unknown> = {}): Promise<T> {
@@ -97,7 +99,7 @@ function dropLease(key: string, lease?: Lease): void {
     void invokePlugin(lease.deviceId, lease.pluginId, 'close', { pageId: lease.pageId }).catch(() => {});
 }
 
-async function acquireLease(key: string, remote: GhostRemoteCardSource, pluginId: string): Promise<Lease> {
+async function acquireLease(key: string, remote: RemoteCardTarget, pluginId: string): Promise<Lease> {
   const { deviceId, sessionId } = remote;
   const owner = getDataOwnerGeneration();
   for (const [otherKey, pending] of leases) {
@@ -129,18 +131,31 @@ async function acquireLease(key: string, remote: GhostRemoteCardSource, pluginId
   return opening;
 }
 
+export async function dispatchRemoteTaskShortcut(
+  shortcut: RemoteCardTarget & { callId: string; pluginId: string; actionId: string },
+  isCurrent: () => boolean,
+): Promise<{ ok: boolean }> {
+  if (!isCurrent()) return { ok: false };
+  try {
+    return await dispatchRemote(shortcut.callId, shortcut.pluginId, '', shortcut, shortcut.actionId, {}, isCurrent);
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function dispatchRemote(
   callId: string,
   pluginId: string,
   html: string,
-  remote: GhostRemoteCardSource,
+  remote: RemoteCardTarget,
   actionId: string,
   input: GhostCardActionInput,
+  isCurrent?: () => boolean,
 ): Promise<{ ok: boolean }> {
   const modelSelection = input.modelSelection;
   const key = leaseKey(remote, pluginId);
   const lease = await acquireLease(key, remote, pluginId);
-  if (!lease.isCurrent()) return { ok: false };
+  if (!lease.isCurrent() || (isCurrent && !isCurrent())) return { ok: false };
   const formKey = input.formValues && !input.formChange ? readGhostCardFormChange(html) : null;
   const requestedAt = Date.now();
   try {

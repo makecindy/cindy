@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { MacStandbyRecovery } from './macStandby.js';
+import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
 import {
   computeDirectorySha256,
@@ -34,7 +34,7 @@ export type ServiceCommandRunner = (
   args: string[],
 ) => Promise<{ stdout: string; stderr: string }>;
 
-const defaultRunner: ServiceCommandRunner = async (file, args) => {
+export const runServiceCommand: ServiceCommandRunner = async (file, args) => {
   const { stdout, stderr } = await execFileAsync(file, args, {
     windowsHide: true,
     timeout: 15_000,
@@ -144,7 +144,7 @@ export async function migrateWindowsDaemonTask(options: {
   try {
     await fs.writeFile(temporary, spec.content, { flag: 'wx' });
     if (!options.authorized()) return;
-    const migrate = () => (options.runCommand ?? defaultRunner)('powershell.exe', [
+    const migrate = () => (options.runCommand ?? runServiceCommand)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
     try {
@@ -178,19 +178,22 @@ export async function installPlatformService(
 ): Promise<InstallServiceResult> {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
-  const runCommand = options.runCommand ?? defaultRunner;
+  const runCommand = options.runCommand ?? runServiceCommand;
   const store = new VersionedDaemonStore(options.daemonRoot);
   await store.ensureLayout();
 
   const existingActiveVersion = await store.readActiveVersion();
   const alreadyInstalled = existingActiveVersion !== null;
   let installedVersion = existingActiveVersion;
+  const macApp = platform === 'darwin' && options.appBundleExecutable && options.macStandby
+    ? macSupervisorExecutable(store.paths) : undefined;
   const serviceSpec = (nodeExecutable: string) => buildPlatformServiceSpec({
     platform,
     homeDir,
     daemonRoot: options.daemonRoot,
     nodeExecutable,
     appBundleExecutable: options.appBundleExecutable,
+    macSupervisorExecutable: macApp,
     brandSlug: options.brandSlug,
   });
 
@@ -199,7 +202,7 @@ export async function installPlatformService(
   const domain = platform === 'darwin' ? `gui/${options.getUid?.() ?? process.getuid?.() ?? 501}` : '';
   const macNode = options.nodeExecutable ?? path.join(store.paths.stateDir, 'node');
   const job = standby && {
-    spec: serviceSpec(macNode), nodeExecutable: macNode, runCommand, domain,
+    spec: serviceSpec(macNode), executable: macApp ?? macNode, legacyExecutable: macApp ? macNode : undefined, runCommand, domain,
     version: installedVersion ?? options.release?.version ?? null,
   };
   const plan = standby && job && await standby.recovery.plan(job);
@@ -208,7 +211,8 @@ export async function installPlatformService(
     if (!authorized() || plan === 'cooldown') return { spec: job.spec, installedVersion, registered: false, deferred: true };
     if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
       if (plan !== 'observe' && installedVersion && recovery.shouldCheckFiles(installedVersion)) {
-        await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
+        if (macApp && !recovery.needsNodeRuntime) await installMacSupervisor(store.paths, authorized, runCommand);
+        else await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
       }
       return { spec: job.spec, installedVersion, registered: true, deferred: plan === 'scheduled' || !authorized() };
     }
@@ -227,9 +231,10 @@ export async function installPlatformService(
     installedVersion = options.release.version;
   }
 
-  await installDaemonSupervisor(store);
+  if (macApp) await installMacSupervisor(store.paths, options.macStandby!.authorized, runCommand);
+  else await installDaemonSupervisor(store);
 
-  const nodeExecutable = options.nodeExecutable ?? await installSupervisorRuntime(store);
+  const nodeExecutable = macApp ? macNode : options.nodeExecutable ?? await installSupervisorRuntime(store);
   const spec = job?.spec ?? serviceSpec(nodeExecutable);
 
   if (platform === 'win32') await installWindowsLauncher(store, alreadyInstalled ? options.release : undefined);
@@ -286,7 +291,7 @@ export async function uninstallPlatformService(options: {
 }): Promise<PlatformServiceSpec> {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
-  const runCommand = options.runCommand ?? defaultRunner;
+  const runCommand = options.runCommand ?? runServiceCommand;
   const spec = buildPlatformServiceSpec({
     platform,
     homeDir,

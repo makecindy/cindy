@@ -21,15 +21,23 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/PreviewChrome.tsx"
+  - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
+  - "apps/mobile/src/device-link/videoRangeCache.ts"
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
+  - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-17
-verifiedRevision: af938d86577a269ce9c0b439277808a9d8918e87
+verified: 2026-12-18
+verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -55,7 +63,21 @@ If the task has linked pull requests (PRs), tap the rings above the message fiel
 
 Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
 
-Tap **⋮** on the right edge to open the menu. After editing the game on your computer, tap the circular arrow to reload it. Tap **×** to return to the card. If loading fails, check that Cindy is still running on your computer and tap **Reload webpage**. On older versions without a reload button, return to the card and tap **Play on phone** again.
+Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
+
+Tap **×** at the top left to return to the Cindy card. After changing the code on your computer, tap the game title during the demo to open the details, then tap **Reload webpage**.
+
+The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.
+
+## Browse photos, videos, and documents
+
+Tap an attachment in a message or in the message field. For a video playing in a message, tap **Open preview** below it. When you see a page count at the top, swipe left for the next item or right for the previous one. You can also tap the arrows beside the filename. Tap the image or video to bring the controls back.
+
+When you zoom in, dragging pans the image. Zoom back out or finish annotating before swiping to another item. For PDFs and 3D models, swipe across the filename at the top so you can still drag the document or model.
+
+When you play a video from your Mac in a message on iPhone over a slow connection, Cindy may play a smaller copy of the MP4 first. Tap **Preview · Play original** below the video to load the original from the beginning. This can take longer. To save the original, tap **Download video** without switching quality first.
+
+Rotating your phone during a video preview keeps your playback position. When you reopen a video from your computer, the phone reuses cached sections when possible. Keep the computer online so the phone can check the file version and load any missing sections.
 
 ## Save a group chat attachment on your phone
 

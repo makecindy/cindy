@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import {
   getSchedulerTargetLiveSession,
@@ -7,8 +8,7 @@ import {
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
 } from '../maker-ipc/register.js';
-import { isWorktreeDirty } from '../worktree/dirty.js';
-import { createQuietRunArchive } from './quietRunArchiveCore.js';
+import { createQuietRunArchive, shouldKeepSilentDispatchOpen, type QuietRunArchivePorts } from './quietRunArchiveCore.js';
 
 let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
 
@@ -21,16 +21,16 @@ export function setInflightScheduledRunProbe(
 const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
   inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
 
-const quietArchivePorts = {
-  getLiveSession: (id: string) => getSchedulerTargetLiveSession(id),
+const quietArchivePorts: QuietRunArchivePorts = {
+  getLiveSession: id => getSchedulerTargetLiveSession(id),
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
   hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightScheduledRun(id, excludeRunId),
-  async waitForSettlement(id: string, since: number, excludeRunId?: string) {
+  async waitForSettlement(id: string, isUnattended: () => boolean, excludeRunId?: string) {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (
-        (getSessionLastUserActionAt(id) ?? 0) >= since ||
+        !isUnattended() ||
         hasInflightScheduledRun(id, excludeRunId) ||
         (!isSchedulerTargetSessionBusy(id) && !hasPendingSchedulerTargetInput(id))
       ) return;
@@ -38,10 +38,10 @@ const quietArchivePorts = {
     }
   },
   flushQueueSnapshots: (id: string) => awaitAgentInputQueueSnapshotPersistence(id).catch(() => undefined),
-  async writeArchive(id: string, { beforeWrite, archivedAt }: { beforeWrite(): void; archivedAt: number | null }) {
-    await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, archivedAt });
+  async writeArchive(id, { beforeWrite, beforeCleanup, archivedAt }) {
+    await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, beforeCleanup, archivedAt });
   },
-  async writeDeleteUnused(id: string, { beforeWrite }: { beforeWrite(): void }) {
+  async writeDeleteUnused(id, { beforeWrite }) {
     await patchSessionMetaInDb(id, { status: 'deleted' }, { routeLockHeld: true, beforeWrite, unusedOnly: true });
   },
 };
@@ -51,12 +51,17 @@ export const {
   deleteUnusedIfUntouched: deleteUnusedScheduledTask,
 } = createQuietRunArchive(quietArchivePorts);
 
-export const {
-  archiveIfUntouched: archiveQuietSilentTask,
-} = createQuietRunArchive({
-  ...quietArchivePorts,
-  async shouldKeepOpen(row) {
-    if (!row.worktreePath) return false;
-    return await isWorktreeDirty(row.worktreePath).catch(() => true);
-  },
-});
+export async function archiveQuietSilentTask(
+  ...args: Parameters<typeof archiveQuietScheduledTarget>
+): Promise<void> {
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return;
+  const { archiveIfUntouched } = createQuietRunArchive({
+    ...quietArchivePorts,
+    assertOwner() {
+      if (getCurrentDbClientSnapshot() !== owner) throw new Error('Task owner changed during quiet archive');
+    },
+    shouldKeepOpen: shouldKeepSilentDispatchOpen,
+  });
+  await archiveIfUntouched(...args);
+}

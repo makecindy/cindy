@@ -3,7 +3,7 @@ import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDis
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import type { ChatMessage } from './chatServerClient';
 
-export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string }
+export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string; clearedAtMs?: number | null }
 const namespace = 'cloud-companion';
 const SHRINK_CLOUD_MESSAGE_COUNTS = [100, 50, 20, 10, 5, 1] as const;
 
@@ -13,6 +13,8 @@ function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCl
     messages: page.messages,
     before: page.before,
     ...(page.historyRevision !== undefined ? { historyRevision: page.historyRevision } : {}),
+    ...(typeof page.clearedAtMs === 'number' && Number.isSafeInteger(page.clearedAtMs) && page.clearedAtMs > 0
+      ? { clearedAtMs: page.clearedAtMs } : {}),
   };
   if (historyValueBytes(lean, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return lean;
   for (const keep of SHRINK_CLOUD_MESSAGE_COUNTS) {
@@ -129,6 +131,8 @@ export async function readCloudConversation(actorId: string) {
     const saved = await readConversationDisk(authority, (value): value is CachedCloudConversation => {
       const page = value as CachedCloudConversation | null;
       return !!page && typeof page.roomId === 'string' && (page.before === null || typeof page.before === 'string')
+        && (page.clearedAtMs === undefined || page.clearedAtMs === null
+          || (typeof page.clearedAtMs === 'number' && Number.isSafeInteger(page.clearedAtMs) && page.clearedAtMs > 0))
         && Array.isArray(page.messages) && page.messages.every(message => message && typeof message.id === 'string'
           && /^\d{1,30}$/.test(message.seq) && typeof message.authorId === 'string' && !!message.author
           && typeof message.author.name === 'string' && Array.isArray(message.content));

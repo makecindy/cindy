@@ -8,6 +8,10 @@ import type { ProviderUsageDayView } from './providerShare';
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
 export const MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS = 512;
 
+export function isOpenAiQuotaShare(providerId: string): boolean {
+  return providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(providerId);
+}
+
 export interface ProviderShareVisibility {
   quota: boolean;
   usage: boolean;

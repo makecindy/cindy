@@ -26,6 +26,7 @@ import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
@@ -52,9 +53,8 @@ import {
   handleStructuredListBackspace,
   handleComposerListEnter,
   handleComposerListTab,
+  handleComposerTextPaste,
   hasTrailingPlainListParagraph,
-  isTopLevelBlockSelection,
-  isTrailingEmptyTopLevelParagraph,
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
@@ -423,10 +423,10 @@ import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
   serializeEditorSlice,
+  transformComposerCopiedSlice,
   type SerializedComposerContent,
 } from './composerContentSerialization';
 import {
-  composerDocumentContainsList,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
@@ -676,6 +676,7 @@ interface ChatInputProps {
   voiceConversationActive?: boolean;
   pendingQueue?: QueuedMessage[];
   queuePaused?: boolean;
+  queueHoldPerMessage?: boolean;
   queueEditingClientId?: string | null;
   onQueueEditSubmit?: (
     clientId: string,
@@ -1000,6 +1001,7 @@ export function ChatInput({
   voiceConversationActive = false,
   pendingQueue,
   queuePaused = false,
+  queueHoldPerMessage = false,
   queueEditingClientId = null,
   onQueueEditSubmit,
   onQueueEditCancel,
@@ -1255,8 +1257,12 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
-  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
+  const visibleQueue = pendingQueue?.filter((item) => !isHiddenPendingQueueClientId(item.clientId)) ?? [];
+  const visibleQueueHead = visibleQueue[0];
+  const visibleQueueHeld = queueHoldPerMessage
+    ? visibleQueue.every((item) => item.held === true)
+    : visibleQueueHead?.held === true;
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHeld));
   const hasPausedQueueRef = useRef(hasPausedQueue);
   hasPausedQueueRef.current = hasPausedQueue;
   const deliveryChoiceContext = showStopButton || hasPausedQueue;
@@ -1717,9 +1723,19 @@ export function ChatInput({
   >(() => {});
 
   const planModeSupported = !pluginEngineActive && activeAgentCapabilities?.planMode?.supported === true;
+  const requestPlanModeChange = useCallback(
+    (next: boolean) => {
+      void Promise.resolve(onPlanModeChange?.(next)).catch((err: unknown) => {
+        const fallback = t(mapIpcErrorToI18nKey(err, { fallback: 'ipcError.INTERNAL' }));
+        const remoteCode = parseAgentErrorCode(err instanceof Error ? err.message : String(err))?.code;
+        toast.error(remoteCode ? t(`chat.remoteError.${remoteCode}`, { defaultValue: fallback }) : fallback);
+      });
+    },
+    [onPlanModeChange, t],
+  );
   const planModeEntry =
     !sharedGuest && !settingsLocked && planModeSupported && onPlanModeChange
-      ? { enabled: planModeEnabled, onToggle: (next: boolean) => void onPlanModeChange(next) }
+      ? { enabled: planModeEnabled, onToggle: requestPlanModeChange }
       : undefined;
   const currentModelAgentKind: AgentKind | null = useMemo(() => {
     if (pluginEngineActive && !agentSwitchIntent) return null;
@@ -2036,6 +2052,7 @@ export function ChatInput({
       ComposerEscapePassthrough,
     ],
     editorProps: {
+      transformCopied: transformComposerCopiedSlice,
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
@@ -2170,38 +2187,6 @@ export function ChatInput({
         const segments = text
           ? segmentPastedContent(text, { workingDir: workingDirRef.current })
           : null;
-        if (text && !segments) {
-          const normalizedPaste = plainTextToComposerDocument(text);
-          const { state } = view;
-          const { $from } = state.selection;
-          const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
-          const pasteIntoBlockSelection = isTopLevelBlockSelection(view);
-
-          if (
-            composerDocumentContainsList(normalizedPaste) &&
-            (pasteIntoTrailingEmptyLine || pasteIntoBlockSelection)
-          ) {
-            event.preventDefault();
-            const paragraphPosition = $from.before(1);
-            const replacement = (normalizedPaste.content ?? []).map((node) =>
-              state.schema.nodeFromJSON(node),
-            );
-            if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
-              replacement.unshift(state.schema.nodes.paragraph.create());
-            }
-            const fragment = Fragment.from(replacement);
-            const tr = pasteIntoTrailingEmptyLine
-              ? state.tr.replaceWith(
-                  paragraphPosition,
-                  paragraphPosition + $from.parent.nodeSize,
-                  fragment,
-                )
-              : state.tr.replaceSelection(new Slice(fragment, 0, 0));
-            if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
-            view.dispatch(tr.scrollIntoView());
-            return true;
-          }
-        }
         if (segments) {
           event.preventDefault();
           const { state } = view;
@@ -2264,12 +2249,7 @@ export function ChatInput({
           }
           return true;
         }
-        if (html && text) {
-          event.preventDefault();
-          view.dispatch(view.state.tr.insertText(text));
-          return true;
-        }
-        return false;
+        return text ? handleComposerTextPaste(view, text, html, slice) : false;
       },
       handleDrop(_view, event) {
         if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {
@@ -8735,7 +8715,7 @@ export function ChatInput({
       {planModeEntry && planModeEnabled && (
         <div className="-mb-2 w-full">
           <PlanModeIndicator
-            onExit={() => void onPlanModeChange?.(false)}
+            onExit={() => requestPlanModeChange(false)}
             disabled={planModeIndicatorDisabled}
           />
         </div>

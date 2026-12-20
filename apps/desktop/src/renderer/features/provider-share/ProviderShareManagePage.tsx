@@ -38,7 +38,15 @@ import { ProviderShareLinkDialog } from './ProviderShareLinkDialog';
 import { ProviderShareMemberNoteDialog } from './ProviderShareMemberNoteDialog';
 import { ProviderShareMemberTokenLimitDialog } from './ProviderShareMemberTokenLimitDialog';
 import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
-import { pendingResharesFromOwned, sharesClaudeLoginEmail, type ProviderShareGate, type ProviderSharePendingRequest } from './providerShareFormat';
+import {
+  formatShareExpiry,
+  pendingResharesFromOwned,
+  shareLinkRemainingMs,
+  sharesClaudeLoginEmail,
+  unusedLinksFromOwned,
+  type ProviderShareGate,
+  type ProviderSharePendingRequest,
+} from './providerShareFormat';
 import { ProviderUsageSection, type ProviderUsageStatus } from './ProviderUsageSection';
 import { presentProviderShareApproval, publishProviderShareOwnerState, removeProviderSharePendingRequest } from './providerShareStore';
 import { ShareAvatar } from './ShareAvatar';
@@ -101,6 +109,7 @@ export function ProviderShareManagePage({
   const [approvalRequestId, setApprovalRequestId] = useState<string | null>(null);
   const approvalTriggerRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
   const loadSeq = useRef(0);
   const remoteLoading = useRef(false);
   const historySeq = useRef(0);
@@ -188,7 +197,7 @@ export function ProviderShareManagePage({
     return () => window.clearInterval(timer);
   }, [loadHistory]);
 
-  const { members, requests, reshares } = useMemo(() => {
+  const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
     const shares = state?.ready ? state.shares.filter((share) => share.providerId === providerId) : [];
     const pending: ProviderSharePendingRequest[] = [];
     for (const share of shares) {
@@ -201,12 +210,22 @@ export function ProviderShareManagePage({
       }
     }
     pending.sort((a, b) => Date.parse(a.request.createdAt) - Date.parse(b.request.createdAt));
+    const links = unusedLinksFromOwned(shares, now);
     return {
       members: shares.flatMap((share) => share.members),
       requests: pending,
       reshares: pendingResharesFromOwned(shares),
+      unusedLinks: links.links,
+      linksSupported: links.supported,
     };
-  }, [deviceId, providerId, state]);
+  }, [deviceId, now, providerId, state]);
+
+  useEffect(() => {
+    if (unusedLinks.length === 0) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [unusedLinks.length]);
 
   const approvalItem = requests.find((item) => item.request.requestId === approvalRequestId);
   const closeApproval = useCallback(() => {
@@ -274,6 +293,20 @@ export function ProviderShareManagePage({
         void load();
       }),
     [load, deviceId, t, withBusy],
+  );
+
+  const revokeLink = useCallback(
+    (linkId: string) =>
+      withBusy(linkId, async () => {
+        try {
+          await providerShareManagementCommand({ action: 'revoke-link', linkId }, deviceId);
+          toast.success(t('providerShare.toast.linkRevoked'));
+        } catch (error) {
+          toast.error(t(providerManagementErrorKey(error, Boolean(deviceId))));
+        }
+        void load();
+      }),
+    [deviceId, load, t, withBusy],
   );
 
   const decideReshare = useCallback(
@@ -522,6 +555,49 @@ export function ProviderShareManagePage({
         </SettingsSection>
       )}
 
+      {unusedLinks.length > 0 && (
+        <SettingsSection
+          className="mt-6 shrink-0"
+          aria-labelledby="provider-share-unused-links-title"
+          headingLevel={3}
+          titleId="provider-share-unused-links-title"
+          title={t('providerShare.manage.unusedLinks.title')}
+        >
+          <SettingsCard>
+            {unusedLinks.map((item, index) => (
+              <div
+                key={item.linkId}
+                data-testid="provider-share-unused-link-row"
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-3 px-4 py-3',
+                  index > 0 && 'border-t border-[var(--settings-theme-card-border)]',
+                )}
+              >
+                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                  <span className="text-13 font-medium text-[var(--text-primary)]">
+                    {t('providerShare.manage.unusedLinks.createdAt', { time: time.relative(Date.parse(item.createdAt)) })}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 text-12 text-[var(--text-secondary)] [font-variant-numeric:tabular-nums]">
+                    <span>{t('providerShare.link.oneTime')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatShareExpiry(shareLinkRemainingMs(item.expiresAt, now), t)}</span>
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  disabled={loadFailed || busy.has(item.linkId)}
+                  onClick={() => void revokeLink(item.linkId)}
+                >
+                  {t('providerShare.manage.unusedLinks.revoke')}
+                </Button>
+              </div>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+
       {!isPluginEngine && deviceId && providerForApproval?.subscriptionFastPolicy && (
         <div className="mt-6 shrink-0">
           <SubscriptionFastSetting provider={providerForApproval} deviceId={deviceId} />
@@ -565,6 +641,12 @@ export function ProviderShareManagePage({
           deviceId={deviceId}
           providerId={providerId}
           providerLabel={providerName}
+          unusedLinks={linksSupported ? unusedLinks : undefined}
+          onLinksChanged={() => {
+            loadSeq.current += 1;
+            remoteLoading.current = false;
+            void load();
+          }}
           onClose={() => setLinkOpen(false)}
         />
       )}

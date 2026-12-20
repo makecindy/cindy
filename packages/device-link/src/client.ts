@@ -196,6 +196,8 @@ const RELIABLE_ACK_BATCH_BYTES = 256 * 1024;
 const RECOVERY_TRACE_WINDOW_MS = 30_000;
 const RELIABLE_RETRY_BYTES_PER_INTERVAL = 16 * 1024;
 const RELIABLE_UNDERLAY_ACK_PATIENCE_MS = 120_000;
+const DIRECT_ACK_STALL_MS = 4_000;
+const DIRECT_ACK_PROBE_COOLDOWN_MS = 10_000;
 const RELIABLE_UNDERLAY_ALIVE_WINDOW_MS = 10_000;
 const RELIABLE_RETRY_MAX_SIZE_INTERVALS = 60;
 const SHORT_LIVED_STREAK_LIMIT = 3;
@@ -249,6 +251,8 @@ export interface TransportCloseReceipt {
 }
 
 export interface WsLike extends Partial<TransportCloseReceipt> {
+  pathTo?(deviceId: string): 'direct' | 'relay' | null;
+  directStalled?(deviceId: string): void;
   send(data: string): void;
   sendGuarded?(data: string, wireGuard: WsWireGuard): void;
   scrubUnauthorizedPending?(): void;
@@ -343,6 +347,7 @@ export interface DeviceLinkClientOptions {
   reliablePeerTransport?: () => boolean;
   peerResetReadRetry?: boolean;
   backoffOfflineLinkOpen?: boolean;
+  coalesceControllerOpens?: boolean;
   shouldCloseRevokedLinkAccept?(accepted: LinkAcceptPayload | undefined): boolean;
   transferCodec?: DeviceLinkTransferCodec;
   invokeMetrics?: {
@@ -606,6 +611,10 @@ interface PendingReliableMessage {
   enqueuedAt: number;
   relaySigningSession?: object;
   firstSentAt?: number;
+  firstWireAt?: number;
+  totalAttempts?: number;
+  directAckWatch?: { since: number; checkedAt: number; reported: boolean };
+  writtenOnStalledPath?: boolean;
   lastBlockedBy?: 'link' | 'receive-window' | 'recovery-ack' | 'relay-budget' | 'relay-burst' | 'socket' | 'socket-budget' | 'pass-budget'
     | 'direct-buffer';
   path?: DeviceLinkPeerPath;
@@ -650,6 +659,7 @@ interface RecoveryTrace {
 }
 
 interface PeerTransportState {
+  controllerOpen?: { id: string; epoch: number; generation: number; offer: string; response: Promise<Envelope> };
   streamId: string;
   remoteStreamId: string | null;
   remoteBaseSeq: number;
@@ -707,6 +717,7 @@ interface PeerTransportState {
   lastBusinessReceivedAt: number | null;
   lastFrameReceivedAt: number;
   ackPatienceLoggedSeq?: number;
+  directAckProbeAt?: number;
 }
 
 interface PendingInboundLinkOffer {
@@ -1879,13 +1890,25 @@ export class DeviceLinkClient {
       await options.preSendAsync();
       options?.preSend?.();
     }
-    this.getPeerTransport(dst).outboundExplicitlyClosed = false;
+    const peer = this.getPeerTransport(dst);
+    peer.outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
     const linkPayload = this.addLocalCapabilities(dst, payload);
+    const offer = this.opts.coalesceControllerOpens && !isScopedPeer(dst)
+      && !options?.preSend && !options?.preSendAsync && timeoutMs === undefined
+      && isRecord(linkPayload) && typeof linkPayload.controllerName === 'string'
+      ? JSON.stringify(linkPayload) : undefined;
+    const current = peer.controllerOpen;
+    if (offer && current?.offer === offer && current.epoch === this.connEpoch
+      && current.generation === peer.linkGeneration && this.pending.has(current.id)
+      && this.status === 'online' && !this.remoteControlDisabled.has(dst)) {
+      return (await current.response).payload as LinkAcceptPayload;
+    }
+    peer.controllerOpen = undefined;
     const id = createRequestId();
     this.recordOutboundLinkOpen(dst, id);
     const attestation = this.opts.transportAttestation?.(dst, id);
-    const env = await this.request(
+    const response = this.request(
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
       'link-accept',
       timeoutMs,
@@ -1899,7 +1922,14 @@ export class DeviceLinkClient {
           }
         : undefined,
     );
-    return env.payload as LinkAcceptPayload;
+    if (offer && this.pending.has(id)) {
+      peer.controllerOpen = { id, epoch: this.connEpoch, generation: peer.linkGeneration, offer, response };
+    }
+    try {
+      return (await response).payload as LinkAcceptPayload;
+    } finally {
+      if (peer.controllerOpen?.id === id) peer.controllerOpen = undefined;
+    }
   }
 
   closeLink(
@@ -2042,6 +2072,7 @@ export class DeviceLinkClient {
       onRequestWritten?: () => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
+      playbackDemand?: () => boolean;
       cancelWait?: AbortSignal;
       assertScheduledModelCurrent?: () => void;
       skipScheduledModelRetry?: true;
@@ -2270,6 +2301,7 @@ export class DeviceLinkClient {
       dst, priority,
       slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
       options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
+      typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined,
     ))
       .catch(logAdmissionError)
       .finally(() => {
@@ -3992,7 +4024,7 @@ export class DeviceLinkClient {
             this.issueProviderShareDirectLease(env.src);
             const peer = this.getPeerTransport(env.src);
             const acceptedLinkGeneration = this.markPeerRouteOnline(env.src);
-            this.logRecoveryStage(env.src, 'link-accept-received', ` baseSeq=${peer.remoteBaseSeq}`);
+            this.logRecoveryStage(env.src, 'link-accept-received', ` baseSeq=${peer.remoteBaseSeq} acceptedRequest=${diagnosticRef(env.id)}`);
             this.discardOutboundRouteAttemptsBeforeGeneration(
               env.src,
               acceptedLinkGeneration,
@@ -5366,9 +5398,16 @@ export class DeviceLinkClient {
     pending.lastBlockedBy = undefined;
     pending.sent = true;
     pending.path = path;
-    if (pending.attempts === 0) pending.firstSentAt = this.monotonicNow();
+    if (pending.attempts === 0) {
+      pending.firstSentAt = this.monotonicNow();
+      pending.firstWireAt ??= pending.firstSentAt;
+    }
+    pending.totalAttempts = (pending.totalAttempts ?? 0) + 1;
     pending.attempts++;
     pending.lastSentAt = Date.now();
+    if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
+      this.checkDirectAckProgress(pending.envelope.dst!, peer, pending);
+    }
     this.logRecoveryStage(pending.envelope.dst!, 'first-reliable-write', ` seq=${pending.seq} frames=${sent}`);
     if (pending.envelope.kind === 'invoke-result') {
       this.logRecoveryStage(pending.envelope.dst!, 'first-response-write', ` seq=${pending.seq} frames=${sent}`);
@@ -6648,6 +6687,7 @@ export class DeviceLinkClient {
   }
 
   private markPeerLinkDown(peer: PeerTransportState, mode: 'full' | 'crossed-timeout' = 'full'): void {
+    peer.controllerOpen = undefined;
     if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
     let dst: string | undefined;
     for (const [id, state] of this.peerTransport) if (state === peer) {
@@ -6973,7 +7013,8 @@ export class DeviceLinkClient {
     if (direct) {
       try {
         direct.send(JSON.stringify(ack));
-        this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`, false);
+        this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`
+        + (effectiveLinkRequestId ? ` confirmedRequest=${diagnosticRef(effectiveLinkRequestId)}` : ''), false);
         settleDelayed();
         return true;
       } catch (err) {
@@ -6983,7 +7024,8 @@ export class DeviceLinkClient {
     }
     try {
       this.sendBestEffortRoutedEnvelope(ack);
-      this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`, false);
+      this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`
+        + (effectiveLinkRequestId ? ` confirmedRequest=${diagnosticRef(effectiveLinkRequestId)}` : ''), false);
       settleDelayed();
       return true;
     } catch (err) {
@@ -7096,10 +7138,11 @@ export class DeviceLinkClient {
       if (pending.envelope.id) {
         this.discardOutboundRouteAttemptsForId(src, pending.envelope.id);
       }
-      if (!delayed && pending.firstSentAt !== undefined && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
+      if (!delayed && !pending.writtenOnStalledPath && pending.firstSentAt !== undefined
+        && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
         rttSample = this.monotonicNow() - pending.firstSentAt;
       }
-      if (pending.firstSentAt !== undefined && pending.attempts >= 1) {
+      if (!pending.writtenOnStalledPath && pending.firstSentAt !== undefined && pending.attempts >= 1) {
         deliveryStartedAt = Math.min(deliveryStartedAt, pending.firstSentAt);
         deliveryBytes += pending.bytes;
         deliveryMaxAttempts = Math.max(deliveryMaxAttempts, pending.attempts);
@@ -7110,6 +7153,9 @@ export class DeviceLinkClient {
         this.stallDiagnostics.record('send', { outcome: 'acked', request: diagnosticRef(pending.envelope.id), dst: diagnosticRef(src),
           channel: pending.diagChannel, seq, bytes: pending.bytes, path: pending.path ?? 'unsent', attempts: pending.attempts,
           queueToAckMs: Math.round(acknowledgedAt - pending.enqueuedAt),
+          totalAttempts: pending.totalAttempts ?? 0,
+          queueToFirstWriteMs: pending.firstWireAt === undefined ? null : Math.round(pending.firstWireAt - pending.enqueuedAt),
+          firstWriteToAckMs: pending.firstWireAt === undefined ? null : Math.round(acknowledgedAt - pending.firstWireAt),
           currentAttemptToAckMs: pending.firstSentAt === undefined ? null : Math.round(acknowledgedAt - pending.firstSentAt) });
       }
       peer.pending.delete(seq);
@@ -7338,6 +7384,52 @@ export class DeviceLinkClient {
     );
   }
 
+  private checkDirectAckProgress(dst: string, peer: PeerTransportState, head: PendingReliableMessage): void {
+    const socket = this.ws;
+    if (!socket?.directStalled || !socket.pathTo || !head.sent || head.path !== 'relay'
+      || head.bytes > RELIABLE_RETRY_BYTES_PER_INTERVAL || head.directAckWatch?.reported
+      || !this.opts.reliablePeerTransport?.() || isScopedPeer(dst) || peer.explicitlyClosed
+      || this.status !== 'online' || this.opts.transportAllowed?.() === false) return;
+    const now = this.monotonicNow();
+    const interval = this.timing.transportRetryIntervalMs;
+    const threshold = Math.max(DIRECT_ACK_STALL_MS, 2 * retransmitBaseMs(peer.rtt, interval));
+    try {
+      if (socket.pathTo(dst) !== 'direct') {
+        head.directAckWatch = undefined;
+        return;
+      }
+      const watch = head.directAckWatch;
+      if (!watch || now - watch.checkedAt >= threshold + interval) {
+        head.directAckWatch = { since: now, checkedAt: now, reported: false };
+        return;
+      }
+      watch.checkedAt = now;
+      if (now - watch.since < threshold || head.attempts < 2
+        || now - (peer.directAckProbeAt ?? -Infinity) < DIRECT_ACK_PROBE_COOLDOWN_MS) return;
+      let waiting = false;
+      for (const pending of peer.pending.values()) {
+        if (pending.bytes > RELIABLE_RETRY_BYTES_PER_INTERVAL) break;
+        if ((pending.envelope.kind === 'invoke' || pending.envelope.kind === 'invoke-result')
+          && !isTransportSkipPayload(pending.envelope.payload)
+          && (pending.expiresAt === undefined || pending.expiresAt > now)) {
+          waiting = true;
+          break;
+        }
+      }
+      if (!waiting) return;
+      watch.reported = true;
+      peer.directAckProbeAt = now;
+      for (const pending of peer.pending.values()) {
+        if (pending.sent) pending.writtenOnStalledPath = true;
+      }
+      this.stallDiagnostics.record('send', { outcome: 'direct-ack-stall', dst: diagnosticRef(dst),
+        seq: head.seq, attempts: head.attempts, idleMs: Math.round(now - watch.since), pending: peer.pending.size });
+      socket.directStalled(dst);
+    } catch (error) {
+      this.log.debug('direct path stall check failed', error);
+    }
+  }
+
   private retryPending(
     dst: string,
     opts: { ignoreInterval: boolean; onlyUnsent?: boolean; verifiedSeq?: number },
@@ -7356,6 +7448,7 @@ export class DeviceLinkClient {
     const budget = this.recoveryPassBudget();
     let framesSpent = 0;
     const head = peer.pending.values().next().value;
+    if (head && !opts.onlyUnsent && !opts.ignoreInterval) this.checkDirectAckProgress(dst, peer, head);
     const guardedRelayHeadPending = head?.sent && head.path === 'relay' && head.sendGuard !== undefined;
     const headCoolingOnOrderedRelay = Boolean(
       !opts.ignoreInterval
@@ -8299,6 +8392,8 @@ function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.attempts = 0;
   pending.lastSentAt = 0;
   pending.firstSentAt = undefined;
+  pending.directAckWatch = undefined;
+  pending.writtenOnStalledPath = undefined;
 }
 
 function isReliableKind(kind: Envelope['kind']): kind is 'invoke' | 'invoke-result' | 'push' {

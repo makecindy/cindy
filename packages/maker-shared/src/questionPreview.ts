@@ -14,6 +14,7 @@ export function isOwnImSender(origin?: { sender?: { isOwner: boolean } }): boole
 
 export function parseOrcaCommunicationContent(content: string): OrcaCommunicationContent | null {
   try {
+    if (typeof content === 'string' && !content.trimStart().startsWith('{')) return null;
     const parsed = JSON.parse(content) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;

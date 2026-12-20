@@ -132,6 +132,21 @@ describe('SvgFenceBlock', () => {
     expect(byId('message.svgViewOriginal')).not.toBeNull();
   });
 
+  it('closes the original after a second renderer loss and allows reopening', async () => {
+    await render(drawable);
+    await press('message.svgDrawing');
+    const first = webViews.at(-1)!;
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+    const second = webViews.at(-1)!;
+    expect(second).not.toBe(first);
+    act(() => first.onRenderProcessGone());
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
+    act(() => second.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
+    expect(byId('message.svgOriginalWebView')).toBeNull();
+    await press('message.svgDrawing');
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
+  });
+
   it('creates the locked-down viewer only while open', async () => {
     await render(drawable);
     expect(byId('message.svgOriginalWebView')).toBeNull();

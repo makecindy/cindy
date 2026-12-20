@@ -7,13 +7,25 @@ const mockState = vi.hoisted(() => ({
   providers: [] as Array<Record<string, unknown>>,
   engines: [] as Array<Record<string, unknown>>,
   pools: new Map<string, unknown>(),
+  remotePools: new Map<string, unknown>(),
+  catalogs: new Map<string, { providers: ProviderView[]; retained?: boolean }>(),
+  devices: [] as { deviceId: string; name: string }[],
+  selfDeviceId: null as string | null,
+  remotePoolReads: vi.fn(),
 }));
 
+vi.mock('@/lib/authDeviceIdStore', () => ({ useCurrentAuthDeviceId: () => mockState.selfDeviceId }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: mockState.devices }) }));
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: (ids: string[]) => new Map(ids.flatMap(id =>
+    mockState.catalogs.has(id) ? [[id, mockState.catalogs.get(id)]] : [])),
+}));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 const i18nMock = { t: (key: string) => key, i18n: { language: 'en' } };
 vi.mock('react-i18next', () => ({ useTranslation: () => i18nMock }));
 vi.mock('@/features/model-groups/modelGroupsClient', () => ({
-  useModelGroupCandidateNames: () => (candidate: { model: string; providerId: string }) => ({
+  useModelGroupCandidateNames: () => (candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    remoteCatalog: mockState.catalogs.get(candidate.agentDeviceId ?? ''),
     modelName: candidate.model,
     sourceName: candidate.providerId === 'anthropic' ? 'Anthropic' : candidate.providerId === 'acp-plugin:antigravity:agy' ? 'Antigravity' : candidate.providerId,
     sourceLabel: candidate.providerId === 'anthropic' ? 'Anthropic' : candidate.providerId === 'acp-plugin:antigravity:agy' ? 'Antigravity' : candidate.providerId,
@@ -31,7 +43,13 @@ vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) =
     ...actual,
     useProviderAccountPools: (ids: readonly string[]) =>
       new Map(ids.flatMap((id) => (mockState.pools.has(id) ? [[id, mockState.pools.get(id)]] : []))),
-    useRemoteProviderAccountPools: () => new Map(),
+    useRemoteProviderAccountPools: (targets: Parameters<typeof actual.useRemoteProviderAccountPools>[0]) => {
+      mockState.remotePoolReads(targets);
+      return new Map(targets.flatMap((target) => {
+        const key = actual.remoteAccountPoolKey(target);
+        return mockState.remotePools.has(key) ? [[key, mockState.remotePools.get(key)]] : [];
+      }));
+    },
     useShareQuotaAccounts: () => new Map(),
   };
 });
@@ -42,9 +60,9 @@ import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
 import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
 
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { modelGroupSourceKey, type ModelGroupRoute, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
+import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupRoute, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
-import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPools';
+import { accountResetSoon, remoteAccountPoolKey, shareAccountLeftPercent } from '../providerAccountPools';
 import {
   buildRelationGraph,
   createRelationGraphTraversal,
@@ -65,6 +83,11 @@ beforeEach(() => {
   mockState.providers = [];
   mockState.engines = [];
   mockState.pools = new Map();
+  mockState.remotePools = new Map();
+  mockState.catalogs = new Map();
+  mockState.devices = [];
+  mockState.selfDeviceId = null;
+  mockState.remotePoolReads.mockClear();
 });
 
 const HOUR = 3_600;
@@ -117,6 +140,128 @@ it('loads the single local subscription used by the overview', () => {
   expect(result.current.pools.get(providerId)).toBe(single);
 });
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
+
+const remoteComputerGroup = { agentKind: 'codex', providerId: 'demo-group', agentDeviceId: 'host-pc', model: 'gpt-5.3-codex-spark' } as const;
+const groupRoute = { id: 'computer-route', name: 'Demo route', strategy: 'weighted', candidates: [remoteComputerGroup] } satisfies ModelGroupRoute;
+const computer = (deviceId: string) => ({ deviceId, providerId: 'openai' });
+const computerKey = (deviceId: string) => remoteAccountPoolKey(computer(deviceId));
+
+it('only requests usable same-account members of a remote computer group and reads its self member locally', () => {
+  const subscription = { id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' } } as ProviderView;
+  const groupMember = (kind: string, agentDeviceId: string | null, paused = false) => ({
+    kind, agentDeviceId, providerId: 'openai', paused, weight: 1, limit: 4,
+  });
+  const group = { ...subscription, group: {
+    strategy: 'weighted', autoSwitch: true, members: [
+      groupMember('local', null), groupMember('device', 'host-pc'), groupMember('device', 'other-pc'), groupMember('device', 'this-pc'),
+      groupMember('device', 'offline-pc'), groupMember('device', 'retained-pc'), groupMember('device', 'paused-pc', true),
+      groupMember('device', 'api-pc'), groupMember('device', 'disconnected-pc'), groupMember('share', 'share:example'),
+    ],
+  } } as unknown as ProviderView;
+  const catalog = (providers: ProviderView[], retained = false) => ({ providers, retained });
+  mockState.selfDeviceId = 'this-pc';
+  mockState.providers = [subscription as unknown as Record<string, unknown>];
+  mockState.pools.set('openai', { providerId: 'openai', accounts: [] });
+  mockState.devices = ['host-pc', 'other-pc', 'retained-pc', 'paused-pc', 'api-pc', 'disconnected-pc', 'share:example']
+    .map(deviceId => ({ deviceId, name: deviceId }));
+  mockState.catalogs = new Map([
+    ['host-pc', catalog([group])],
+    ['other-pc', catalog([subscription])],
+    ['offline-pc', catalog([subscription])],
+    ['retained-pc', catalog([subscription], true)],
+    ['paused-pc', catalog([subscription])],
+    ['api-pc', catalog([{ ...subscription, auth: { method: 'apiKey' } }])],
+    ['disconnected-pc', catalog([{ ...subscription, connected: false }])],
+    ['share:example', catalog([subscription])],
+  ]);
+  const route = { ...groupRoute, candidates: [{ ...remoteComputerGroup, providerId: 'openai' }] };
+  const config = { routes: [route, { ...route, id: 'sibling-route' }] };
+  const { result } = renderHook(() => useRelationGraphData(config, [], { onlyProviders: ['unrelated'] }));
+  expect(result.current.pools.get('openai')).toBe(mockState.pools.get('openai'));
+  expect(result.current.remoteGroupQuotaMembers.get(computerKey('host-pc')))
+    .toEqual([computer('host-pc'), computer('other-pc'), { deviceId: null, providerId: 'openai' }]);
+  expect(mockState.remotePoolReads).toHaveBeenLastCalledWith([computer('host-pc'), computer('other-pc')]);
+});
+
+it('keeps a remote group compact, deduplicates a sibling login and shows only readable scoped quota', () => {
+  const reset = nowSec() + HOUR;
+  const reading = (id: string, accountKey: string, genericUsed: number, scopedUsed: number, plan: string): SubscriptionAccountView => ({
+    ...account(id, 0, HOUR), accountKey, plan,
+    usage: { codex: { credits: { hasCredits: true, unlimited: false, balance: '50' }, buckets: {
+      codex: { limitId: 'codex', limitName: null, updatedAt: reset, primary: { usedPercent: genericUsed, windowMinutes: 300, resetsAt: reset }, secondary: null },
+      spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', updatedAt: reset, primary: { usedPercent: scopedUsed, windowMinutes: 10_080, resetsAt: reset }, secondary: null },
+    } } },
+  });
+  const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({
+    providerId: 'openai', configured: true, strategy: 'weighted', accounts,
+  });
+  const open = vi.fn();
+  const providerOpener = vi.fn(() => open);
+  const companion = { ...remoteComputerGroup, providerId: 'openai', agentDeviceId: 'other-pc' };
+  const route = { ...groupRoute, candidates: [remoteComputerGroup, companion] };
+  const remotePools = new Map([
+    [computerKey('host-pc'), pool(
+      reading('host', 'host-login', 60, 20, 'Team'),
+      { ...reading('signed-out', 'old-login', 0, 0, 'Plus'), status: 'signed-out' },
+      { ...reading('paused', 'paused-login', 0, 0, 'Plus'), paused: true },
+    )],
+    [computerKey('other-pc'), pool(reading('other', 'other-login', 80, 60, 'Plus'))],
+  ]);
+  const key = remoteAccountPoolKey({ deviceId: remoteComputerGroup.agentDeviceId, providerId: remoteComputerGroup.providerId });
+  const input: RelationGraphInput = {
+    userRoutes: [route], providerRoutes: [], standalone: [],
+    pools: new Map(), remotePools, remoteGroupQuotaMembers: new Map([[key, [computer('host-pc'), computer('other-pc')]]]),
+    shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map([[modelGroupCandidateKey(remoteComputerGroup), {
+      usedPercent: 100, resetAtMs: reset * 1000, windowMs: 300 * 60_000,
+    }]]), liveNames: new Map(), onOpenRoute: () => {}, providerOpener,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: candidate.providerId,
+      sourceLabel: candidate.providerId, known: true, connected: true }), t, locale: 'en',
+  };
+  const graph = buildRelationGraph(input);
+  const grouped = graph.groups[0]?.sources.find(node => node.candidate?.providerId === remoteComputerGroup.providerId);
+  expect(grouped?.left).toBe(67);
+  expect(grouped?.usageCard?.windows.map(row => row.title)).toEqual(['host@example.com', 'other@example.com']);
+  expect(grouped?.poolSummary?.hasBackup).toBe(false);
+  expect(grouped?.scopedResetSoon).toHaveLength(2);
+  expect(grouped?.remoteCredits).toBeUndefined();
+  expect(graph.edges.some(edge => edge.from === grouped?.id)).toBe(false);
+  expect(graph.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
+  expect(graph.groups[0]?.routes[0]?.left).toBe(67);
+  expect(providerOpener).toHaveBeenCalledWith({ providerId: remoteComputerGroup.providerId, agentDeviceId: 'host-pc' });
+  grouped?.open?.();
+  expect(open).toHaveBeenCalledTimes(1);
+
+  const withSelf = buildRelationGraph({
+    ...input,
+    pools: new Map([['openai', pool(reading('self', 'self-login', 100, 100, 'Plus'))]]),
+    remoteGroupQuotaMembers: new Map([[key, [computer('host-pc'), computer('other-pc'), { deviceId: null, providerId: 'openai' }]]]),
+  });
+  expect(withSelf.groups[0]?.sources.find(node => node.id === grouped?.id)?.left).toBe(50);
+
+  const unloaded = buildRelationGraph({ ...input, remotePools: new Map() });
+  const loadingNode = unloaded.groups[0]?.sources.find(node => node.id === grouped?.id);
+  expect(loadingNode?.left).toBeNull();
+  expect(loadingNode?.usageCard?.windows).toEqual([]);
+  expect(loadingNode?.remoteCredits).toBeUndefined();
+
+  const totalRoute = { id: 'total', name: 'Total route', strategy: 'weighted', sources: [remoteComputerGroup] } satisfies ModelGroupSourceRoute;
+  const total = { ...input, userRoutes: [], providerRoutes: [{ route: totalRoute, children: [route] }] };
+  const totalGraph = buildRelationGraph(total);
+  expect(totalGraph.groups[0]?.routes[0]?.left).toBe(33);
+  const scoped = buildRelationGraph({ ...total, scopedModel: { id: remoteComputerGroup.model } });
+  expect(scoped.groups[0]?.routes[0]?.left).toBe(67);
+
+  const scopedChild = { ...groupRoute, parent: { id: totalRoute.id, name: totalRoute.name, model: remoteComputerGroup.model } };
+  const reference = { ...remoteComputerGroup, merged: { id: totalRoute.id, model: remoteComputerGroup.model } };
+  const merged = buildRelationGraph({
+    ...input,
+    userRoutes: [{ ...route, candidates: [reference, companion] }],
+    providerRoutes: [{ route: totalRoute, children: [scopedChild] }],
+  });
+  expect(merged.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
+  expect(merged.groups[0]?.routes[0]?.left).toBe(67);
+});
 
 it.each([
   { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 65 },
@@ -1669,6 +1814,9 @@ it.each([
   });
   const accountIds = new Set(routeGraph.accounts.map((node) => node.id));
   expect(accountIds.size).toBe(12);
+  const summary = routeGraph.groups.flatMap((group) => group.routes)[0]!;
+  expect(summary.poolSummary?.members).toHaveLength(14);
+  expect(summary.left).toBe(Math.round(remaining / 14));
   const parentEdge = routeGraph.edges.find((edge) => !accountIds.has(edge.to))!;
   expect(parentEdge).toBeDefined();
   expect(parentEdge.unavailable).toBe(remaining > 0 || partial ? undefined : quotaResetText(early, t, routeGraph.nowMs, 'en'));

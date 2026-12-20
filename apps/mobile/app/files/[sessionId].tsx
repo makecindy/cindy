@@ -46,11 +46,13 @@ import { navigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth'
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { FileBrowserGridList } from '@/session/FileBrowserGridList';
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -390,10 +392,10 @@ function RemoteFileBrowserContent() {
     [absolutePathOf, items],
   );
 
-  const openImageLightbox = useCallback((item: FileBrowserGridItem) => {
+  const openImageLightbox = useCallback((item: FileBrowserGridItem, gallery = galleryImages) => {
     const url = remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs);
-    const images = galleryImages.some((image) => image.url === url)
-      ? galleryImages
+    const images = gallery.some((image) => image.url === url)
+      ? gallery
       : buildFileBrowserGalleryImages([item], absolutePathOf);
     if (images.length === 0) return;
     setLightbox({ images, initialUrl: url });
@@ -438,12 +440,15 @@ function RemoteFileBrowserContent() {
     void (async () => {
       let mtimeMs = Date.now();
       let sizeBytes = 0;
+      let gallery: MobileMessageGalleryImage[] | undefined;
       try {
         const raw = await withTransientRemoteRetry(async () => {
           await openLink(deviceId);
           return maker.fileBrowser.listDir(workdir, parentRelPath(match.relPath) ?? '');
         });
-        const entry = normalizeRemoteOpDirEntries(raw).find((item) => item.relPath === match.relPath);
+        const entries = normalizeRemoteOpDirEntries(raw);
+        gallery = buildFileBrowserGalleryImages(buildFileBrowserGridItems(entries, sortMode, Date.now()), absolutePathOf);
+        const entry = entries.find((item) => item.relPath === match.relPath);
         if (entry) {
           mtimeMs = entry.mtimeMs;
           sizeBytes = entry.size;
@@ -459,9 +464,9 @@ function RemoteFileBrowserContent() {
         metaLabel: '',
         sizeBytes,
         mtimeMs,
-      });
+      }, gallery);
     })();
-  }, [deviceId, maker, openImageLightbox, openLink, openPreview, workdir]);
+  }, [absolutePathOf, deviceId, maker, openImageLightbox, openLink, openPreview, sortMode, workdir]);
 
   const copyItemPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -599,7 +604,7 @@ function RemoteFileBrowserContent() {
           name: image.title,
           relPath: rel,
           kind: 'file',
-          thumb: 'image',
+          thumb: fileThumbKind(image.title),
           metaLabel: '',
           sizeBytes: 0,
           mtimeMs: 0,
@@ -750,7 +755,6 @@ function RemoteFileBrowserContent() {
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
-  const cellWidth = Math.floor((screenWidth - spacing.lg * 2 - spacing.md * (gridColumns - 1)) / gridColumns);
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
@@ -759,10 +763,9 @@ function RemoteFileBrowserContent() {
       maker={maker}
       onContext={setContextItem}
       onOpen={openItem}
-      width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir, screenFocused]);
+  ), [maker, openItem, workdir, screenFocused]);
 
   const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
@@ -957,23 +960,23 @@ function RemoteFileBrowserContent() {
           {t('files.browser.noWorkdir')}
         </Text>
       ) : viewMode === 'grid' ? (
-        <FlatList
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          data={items}
-          key={`grid-${gridColumns}`}
-          keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
-          numColumns={gridColumns}
-          refreshControl={
-            <RefreshControl
-              onRefresh={() => void loadDirectory({ refreshing: true })}
-              refreshing={refreshing}
-              tintColor={colors.textTertiary}
-            />
-          }
-          renderItem={renderGridItem}
-        />
+        <View style={styles.gridFrame}>
+          <FileBrowserGridList
+            contentContainerStyle={styles.gridContent}
+            data={items}
+            directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
+            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
+            numColumns={gridColumns}
+            refreshControl={
+              <RefreshControl
+                onRefresh={() => void loadDirectory({ refreshing: true })}
+                refreshing={refreshing}
+                tintColor={colors.textTertiary}
+              />
+            }
+            renderItem={renderGridItem}
+          />
+        </View>
       ) : (
         <FlatList
           contentContainerStyle={styles.listContent}
@@ -981,7 +984,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}
@@ -1068,7 +1071,6 @@ const GridCell = memo(function GridCell({
   maker,
   onContext,
   onOpen,
-  width,
   workdir,
 }: {
   item: FileBrowserGridItem;
@@ -1076,7 +1078,6 @@ const GridCell = memo(function GridCell({
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
-  width: number;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1086,7 +1087,7 @@ const GridCell = memo(function GridCell({
       accessibilityLabel={t(item.kind === 'dir' ? 'files.browser.a11yOpenFolder' : 'files.browser.a11yPreviewFile', { name: item.name })}
       onLongPress={() => onContext(item)}
       onPress={() => onOpen(item)}
-      style={({ pressed }) => [styles.gridCell, { width }, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.gridCell, pressed && styles.pressed]}
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
@@ -1615,9 +1616,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
   },
   list: { flex: 1 },
-  gridContent: { paddingBottom: spacing.xl, paddingHorizontal: spacing.lg },
-  gridRow: { gap: spacing.md, marginBottom: spacing.lg },
-  gridCell: { alignItems: 'center', gap: spacing.sm },
+  gridFrame: { flex: 1, marginHorizontal: spacing.lg - spacing.md / 2 },
+  gridContent: { paddingBottom: spacing.xl },
+  gridCell: { alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.md / 2, marginBottom: spacing.lg },
   thumbZone: { alignItems: 'center', height: 112, justifyContent: 'center', width: '100%' },
   docThumb: {
     backgroundColor: colors.surfaceElevated,

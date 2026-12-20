@@ -222,7 +222,9 @@ describe('mobile message media thumbnail wiring', () => {
     expect(rendererSource.includes('p.payload.galleryImageSlot === n.payload.galleryImageSlot')).toBe(true);
     expect(rendererSource).toContain('lightboxImagesRef');
     expect(rendererSource).toContain('onClose={closePayload}');
-    expect(lightboxSource).toContain('scrollToOffset');
+    expect(lightboxSource).toContain('usePreviewPager(listRef, activeIndex, width, true)');
+    expect(lightboxSource).toContain('onContentSizeChange={pager.onContentSizeChange}');
+    expect(lightboxSource).toContain('pager.accepts(event.nativeEvent)');
     expect(cachedQueueSource).toContain('pendingDiskStores.get(media.ossKey)');
     expect(cachedQueueSource).toContain('const deleteObject');
     const queueSource = readTextLf(resolve(process.cwd(), 'src/session/remoteMediaResolveQueue.ts'), 'utf8');

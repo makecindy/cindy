@@ -7,7 +7,7 @@ import {
   translateSdkMessage,
   type TurnState,
 } from '../translator.js';
-import type { AgentEvent } from '../../../types/events.js';
+import { isTerminalAgentErrorEvent, type AgentEvent } from '../../../types/events.js';
 
 function createTurnState(): TurnState {
   return {
@@ -108,6 +108,135 @@ describe('Claude session sign-in refusal', () => {
       expect.objectContaining({ sdkError: 'rate_limit' }),
     ]);
     expect(JSON.stringify(events)).not.toContain('claude-session-login-mismatch');
+  });
+});
+
+describe('Claude Code refusal fallback', () => {
+  const fallback = {
+    type: 'system', subtype: 'model_refusal_fallback', trigger: 'refusal', direction: 'retry',
+    scope: 'session', original_model: 'claude-sonnet-5-5', fallback_model: 'claude-sonnet-5',
+    api_refusal_category: 'frontier_llm', api_refusal_explanation: 'private-explanation',
+  };
+  const missing = {
+    type: 'assistant', error: 'model_not_found', parent_tool_use_id: null,
+    message: {
+      model: '<synthetic>', stop_reason: 'stop_sequence',
+      content: [{ type: 'text', text: "There's an issue with the selected model (claude-sonnet-5). It may not exist or you may not have access to it." }],
+    },
+  };
+  const failure = { type: 'result', is_error: true, result: 'HTTP 404 model_not_found' };
+  const success = { type: 'result', is_error: false, result: 'Recovered' };
+
+  async function replay(...messages: unknown[]) {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    for (const message of messages) translateSdkMessage(message, queue, ctx);
+    return drain(queue);
+  }
+
+  it.each(['session', undefined])('attributes the CLI synthetic error only at settlement (scope %s)', async scope => {
+    const events = await replay({ ...fallback, scope }, missing, failure);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([expect.objectContaining({
+      reason: 'provider-safety-refusal', isTerminal: true, refusalCategory: 'frontier_llm',
+      message: expect.stringMatching(/safety policy.*fallback model.*model_not_found/i),
+      sdkError: 'model_not_found', errorStatus: 404,
+    })]);
+    expect(events.filter(e => e.type === 'done')).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain('private-explanation');
+  });
+
+  it('retains retry diagnostics and omits untrusted refusal details and provider prose', async () => {
+    const events = await replay(
+      { ...fallback, api_refusal_category: 'private-category with sensitive text' },
+      { type: 'system', subtype: 'api_retry', error: 'model_not_found', error_status: 404, attempt: 1, max_retries: 2 },
+      { ...missing, message: { model: fallback.fallback_model, content: [{ type: 'text', text: 'private-error' }] } },
+      { ...failure, result: 'private-error', errors: ['private-error'] },
+    );
+    const terminal = events.filter(isTerminalAgentErrorEvent);
+    expect(terminal.map(e => e.data)).toEqual([expect.objectContaining({
+      reason: 'provider-safety-refusal', sdkError: 'model_not_found', errorStatus: 404, retryAttempt: 1, maxRetries: 2,
+    })]);
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it.each([
+    ['ordinary 404', []],
+    ['local fallback', [{ ...fallback, scope: 'local' }]],
+    ['child fallback', [{ ...fallback, parent_tool_use_id: 'child' }]],
+    ['reverted fallback', [fallback, { ...fallback, direction: 'revert' }]],
+    ['other trigger', [{ ...fallback, trigger: 'capacity' }]],
+    ['different target', [{ ...fallback, fallback_model: 'claude-opus-5' }]],
+    ['successful assistant', [fallback, { type: 'assistant', message: { content: [] } }]],
+    ['new turn', [fallback, success]],
+  ] as const)('leaves a model error alone after %s', async (_, prefix) => {
+    const events = await replay(...prefix, missing, failure);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([{
+      isTerminal: true, sdkError: 'model_not_found', errorStatus: 404, message: missing.message.content[0].text,
+    }]);
+  });
+
+  it('ignores a child error and does not attribute an unrelated main error to the refusal', async () => {
+    const child = { ...missing, parent_tool_use_id: 'child' };
+    const limit = { type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text', text: 'HTTP 429' }] } };
+    for (const sequence of [[fallback, child], [fallback, missing], [fallback]]) {
+      const events = await replay(...sequence, limit, { ...failure, result: 'HTTP 429' });
+      expect(events.find(e => e.type === 'error')?.data).toEqual({
+        isTerminal: true, errorStatus: 429, sdkError: 'rate_limit', message: 'HTTP 429',
+      });
+    }
+    const events = await replay(fallback, child, missing, failure);
+    expect(events.find(e => e.type === 'error')?.data).toMatchObject({ reason: 'provider-safety-refusal' });
+  });
+
+  it('preserves a matched main failure across concurrent child activity', async () => {
+    const child = { parent_tool_use_id: 'child' };
+    const events = await replay(
+      fallback, missing,
+      { ...fallback, scope: 'local' },
+      { type: 'assistant', ...child, message: { content: [] } },
+      { type: 'system', subtype: 'api_retry', ...child, error_status: 429 },
+      { type: 'assistant', ...child, error: 'rate_limit' },
+      failure,
+    );
+    expect(events.filter(isTerminalAgentErrorEvent).map(e => e.data)).toEqual([expect.objectContaining({
+      reason: 'provider-safety-refusal', sdkError: 'model_not_found', errorStatus: 404, refusalCategory: 'frontier_llm',
+    })]);
+  });
+
+  it('allows a successful fallback even after a refusal stop or provisional model error', async () => {
+    const refused = { type: 'assistant', message: { stop_reason: 'refusal', content: [] } };
+    for (const sequence of [[refused, fallback], [fallback, missing]]) {
+      const events = await replay(...sequence, success);
+      expect(events.some(e => e.type === 'error')).toBe(false);
+      expect(events.find(e => e.type === 'text')?.data).toMatchObject({ text: 'Recovered' });
+    }
+  });
+
+  it('does not publish a repeated fallback error as a successful reply', async () => {
+    const events = await replay(
+      fallback, missing,
+      { type: 'system', subtype: 'api_retry', error: 'model_not_found', error_status: 404 },
+      { ...success, stop_reason: 'end_turn', result: missing.message.content[0].text },
+    );
+    expect(events.filter(isTerminalAgentErrorEvent).map(e => e.data)).toEqual([expect.objectContaining({
+      reason: 'provider-safety-refusal', refusalCategory: 'frontier_llm', sdkError: 'model_not_found', errorStatus: 404,
+      message: expect.stringMatching(/safety policy.*fallback model/i),
+    })]);
+    expect(events.some(e => e.type === 'text')).toBe(false);
+    expect(events.find(e => e.type === 'done')?.data).toMatchObject({ result: '' });
+  });
+
+  it('drops a cancelled fallback before processing the next turn', async () => {
+    const ctx = createCtx(new UsageTracker());
+    const queue = createAsyncQueue<AgentEvent>();
+    translateSdkMessage(fallback, queue, ctx);
+    ctx.turn.interruptRequested = true;
+    translateSdkMessage(failure, queue, ctx);
+    translateSdkMessage(missing, queue, ctx);
+    translateSdkMessage(failure, queue, ctx);
+    const errors = (await drain(queue)).filter(e => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).not.toHaveProperty('reason');
   });
 });
 
