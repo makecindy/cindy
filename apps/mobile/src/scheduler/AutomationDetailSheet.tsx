@@ -99,6 +99,7 @@ function runDotColor(status: RemoteScheduleRun['status'], colors: ThemeColors): 
 
 export interface AutomationDetailProps {
   item: HostedAutomationItem;
+  nowMs?: number;
   detailLoading?: boolean;
   detailError?: string | null;
   runs: readonly RemoteScheduleRun[];
@@ -123,6 +124,7 @@ export interface AutomationDetailProps {
 
 interface AutomationRunRowProps {
   run: RemoteScheduleRun;
+  nowBucket: number;
   isFirst: boolean;
   isLast: boolean;
   online: boolean;
@@ -135,6 +137,7 @@ interface AutomationRunRowProps {
 
 const AutomationRunRow = memo(function AutomationRunRow({
   run,
+  nowBucket,
   isFirst,
   isLast,
   online,
@@ -148,8 +151,8 @@ const AutomationRunRow = memo(function AutomationRunRow({
   const styles = useThemedStyles(makeStyles);
   const swipeRef = useRef<ClassicSwipeableMethods | null>(null);
   const runSummary = useMemo(
-    () => summarizeRun(run, Date.now(), automationsPresentationLocalizer),
-    [run],
+    () => summarizeRun(run, Math.max(nowBucket * 60_000, Date.now()), automationsPresentationLocalizer),
+    [run, nowBucket],
   );
   const canOpen = Boolean(run.sessionId);
   const canDelete = runSummary.canDelete && online;
@@ -239,6 +242,7 @@ type DetailScrollContainerProps = Pick<
 
 function AutomationDetailList({
   item,
+  nowMs,
   detailLoading = false,
   detailError = null,
   runs,
@@ -293,9 +297,11 @@ function AutomationDetailList({
   const visibleRuns = useMemo(() => displayRunsForMobile(runs), [runs]);
   const unreadCount = useMemo(() => countUnreadRuns(runs), [runs]);
   const isRunning = runs.some((run) => run.status === 'running');
+  const detailNowMs = nowMs ?? Date.now();
+  const nowBucket = Math.floor(detailNowMs / 60_000);
   const summary = useMemo(
-    () => summarizeSchedule(schedule, runs, Date.now(), automationsPresentationLocalizer),
-    [schedule, runs],
+    () => summarizeSchedule(schedule, runs, detailNowMs, automationsPresentationLocalizer),
+    [schedule, runs, detailNowMs],
   );
   const tone = automationStatusTone(schedule.status, isRunning);
   const isProjectManaged = schedule.source === 'project';
@@ -333,6 +339,7 @@ function AutomationDetailList({
     ({ item: run, index }: ListRenderItemInfo<RemoteScheduleRun>) => (
       <AutomationRunRow
         run={run}
+        nowBucket={nowBucket}
         isFirst={index === 0}
         isLast={index === visibleRuns.length - 1 && !hasFooterSlice}
         online={online}
@@ -347,6 +354,7 @@ function AutomationDetailList({
       deleteFallbackLabel,
       handleWillOpenRunSwipe,
       hasFooterSlice,
+      nowBucket,
       onDeleteRun,
       onOpenSession,
       online,

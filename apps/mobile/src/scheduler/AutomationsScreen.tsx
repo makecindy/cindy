@@ -652,6 +652,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
             {selectedItem ? (
               <AutomationDetailPane
                 item={selectedItem}
+                nowMs={nowMs}
                 detailLoading={selectedDetailState?.loading ?? false}
                 detailError={selectedDetailState?.error ?? null}
                 runNotice={runNotice}
@@ -690,6 +691,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
           onClose={() => setSelectedKey(null)}
           onClosed={handleDetailClosed}
           item={activeModalItem}
+          nowMs={nowMs}
           detailLoading={activeModalDetailState?.loading ?? false}
           detailError={activeModalDetailState?.error ?? null}
           runNotice={runNotice}

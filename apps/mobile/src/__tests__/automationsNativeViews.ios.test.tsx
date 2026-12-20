@@ -291,6 +291,7 @@ describe('iOS native automations views', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await act(async () => root.unmount());
     container.remove();
   });
@@ -508,6 +509,112 @@ describe('iOS native automations views', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
     h.props.get('automations.run.delete.run-1').onPress();
     expect(onDeleteRun).toHaveBeenCalledWith('run-1');
+  });
+
+  it('ages native detail summary when the nowMs prop advances', async () => {
+    const base = Date.now();
+    const tickItem: HostedAutomationItem = {
+      key: 'mac-1:sched-tick',
+      deviceId: 'mac-1',
+      deviceName: 'MacBook',
+      online: true,
+      schedule: {
+        id: 'sched-tick',
+        name: 'Tick Watch',
+        kind: 'cron',
+        cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'active',
+        lastFiredAt: base - 5.5 * 60_000,
+        nextFireAt: base + 65 * 60_000,
+      },
+    };
+    const detailProps = {
+      visible: true,
+      snap: 'half' as const,
+      onSnapChange: vi.fn(),
+      onClose: vi.fn(),
+      item: tickItem,
+      runs: [] as RemoteScheduleRun[],
+      runsLoading: false,
+      runsError: null,
+      busy: false,
+      onRunNow: vi.fn(),
+      onToggleStatus: vi.fn(),
+      onEdit: vi.fn(),
+      onDelete: vi.fn(),
+      onOpenSession: vi.fn(),
+      onMarkAllRead: vi.fn(),
+      onDeleteRun: vi.fn(),
+      onRetryRuns: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<AutomationDetailModal {...detailProps} nowMs={base} />);
+    });
+    expect(container.querySelector('[data-testid="automations.detail"]')?.textContent).toContain(
+      '上次 5 分钟前 · 1 小时后',
+    );
+
+    await act(async () => {
+      root.render(<AutomationDetailModal {...detailProps} nowMs={base + 30 * 60_000} />);
+    });
+    expect(container.querySelector('[data-testid="automations.detail"]')?.textContent).toContain(
+      '上次 35 分钟前 · 35 分钟后',
+    );
+    expect(container.querySelector('[data-testid="automations.detail"]')?.textContent).not.toContain(
+      '1 小时后',
+    );
+  });
+
+  it('keeps a run fired within the current minute unread in the native detail rows', async () => {
+    const base = Date.parse('2026-12-20T02:00:45.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(base);
+    const onOpenSession = vi.fn();
+    const freshItem: HostedAutomationItem = {
+      ...sampleItem,
+      schedule: { ...sampleItem.schedule, lastFiredAt: base - 35_000 },
+    };
+    const runs: RemoteScheduleRun[] = [
+      {
+        id: 'run-1',
+        scheduleId: 'sched-1',
+        sessionId: 'sess-1',
+        status: 'success',
+        firedAt: base - 35_000,
+        finishedAt: base - 30_000,
+        resultText: 'Done',
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <AutomationDetailModal
+          visible
+          snap="half"
+          onSnapChange={vi.fn()}
+          onClose={vi.fn()}
+          item={freshItem}
+          runs={runs}
+          runsLoading={false}
+          runsError={null}
+          busy={false}
+          onRunNow={vi.fn()}
+          onToggleStatus={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onOpenSession={onOpenSession}
+          onMarkAllRead={vi.fn()}
+          onDeleteRun={vi.fn()}
+          onRetryRuns={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="automations.run.run-1"]')?.textContent).toContain('automations.detail.unread');
+    h.props.get('automations.run.run-1').onPress();
+    expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
   });
 
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
