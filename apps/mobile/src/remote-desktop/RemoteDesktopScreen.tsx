@@ -244,6 +244,8 @@ const LABELS: Record<string, string> = {
   ArrowDown: "↓",
 };
 
+const closingViewers = new Map<string, Promise<void>>();
+
 export default function RemoteDesktopScreen() {
   const {
     deviceId: rawId,
@@ -1271,9 +1273,17 @@ export function RemoteDesktopSession({
   stopRef.current = stop;
   useEffect(
     () => () => {
-      void stopRef.current(false, true);
+      const previous = closingViewers.get(deviceId);
+      const stopViewer = stopRef.current(false, true);
+      const closing = previous
+        ? Promise.all([previous, stopViewer]).then(() => {})
+        : stopViewer;
+      closingViewers.set(deviceId, closing);
+      void closing.finally(() => {
+        if (closingViewers.get(deviceId) === closing) closingViewers.delete(deviceId);
+      });
     },
-    [],
+    [deviceId],
   );
   const fail = useCallback(
     (cause: unknown) => {
@@ -1545,7 +1555,9 @@ export function RemoteDesktopSession({
       setStatus(recovery.current.at ? "reconnecting" : "connecting");
       try {
         await linkRef.current.openLink(deviceId);
-        if (current !== generation.current) return;
+        const closing = closingViewers.get(deviceId);
+        if (closing) await closing;
+        if (current !== generation.current || !focusedRef.current || !alive.current) return;
         mark("link-ready");
         const resuming = displayId ? false : recovery.current.resuming;
         const targetDisplayId = recovery.current.pendingDisplayId;
