@@ -45,6 +45,9 @@ function fixture() {
     lastAutoLoadEarlierKeyRef: { current: null as string | null },
     listRef: { current: { getState: () => ({ isAtEnd: true, isAtStart: true, isNearStart: true }) } },
     loadEarlierAction: { visible: true, disabled: false },
+    reopeningAnchorRef: { current: null as { source?: string } | null },
+    programmaticScrollInFlightRef: { current: false },
+    focusedItemKeyRef: { current: null as string | null },
     shouldAutoLoadEarlier,
     requestLoadEarlier,
   };
@@ -77,6 +80,24 @@ describe('history autofill production callback', () => {
     expect(requestLoadEarlier).not.toHaveBeenCalled();
     expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
     bindings.userScrollForOlderRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledOnce();
+  });
+
+  it('defers automatic load-earlier while a focus jump or focus anchor calibration is active', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.userScrollForOlderRef.current = true;
+    bindings.reopeningAnchorRef.current = { source: 'focus' };
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+
+    bindings.reopeningAnchorRef.current = null;
+    bindings.programmaticScrollInFlightRef.current = true;
+    bindings.focusedItemKeyRef.current = 'target-q';
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+
+    bindings.programmaticScrollInFlightRef.current = false;
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledOnce();
   });

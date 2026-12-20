@@ -462,6 +462,7 @@ import { logUnhandledRenderItem } from '@/session/assertNever';
 import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab';
 import {
   buildMessageLoadEarlierAction,
+  computeMobileFocusViewportOffset,
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
@@ -486,6 +487,7 @@ import {
   mobileMessageListEffectiveContentHeight,
   parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
+  shouldAnimateMobileFocusScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
   shouldPreserveMobileHistoryBrowseIntent,
@@ -1041,7 +1043,10 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
       anchoredTurnTopTargetIndexRef.current = null;
     }
-    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+    if (
+      typeof reopeningAnchorRef !== 'undefined'
+      && (reopeningAnchorRef.current?.source === 'turn-top' || reopeningAnchorRef.current?.source === 'focus')
+    ) {
       reopeningAnchorRef.current = null;
     }
   }, []);
@@ -1106,7 +1111,7 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
-    if (reopeningAnchorRef.current?.source === 'turn-top') {
+    if (reopeningAnchorRef.current?.source === 'turn-top' || reopeningAnchorRef.current?.source === 'focus') {
       reopeningAnchorRef.current = null;
     }
     setIsAwayFromBottom(true);
@@ -1127,7 +1132,7 @@ export function MessageRenderer({
     processViewport.inspect(shrinkingBy);
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
-  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top';
+  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1510,10 +1515,15 @@ export function MessageRenderer({
         ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
         : pending.anchor.key;
       const index = state.data.findIndex((item) => item.key === key);
-      if (index < 0 || !Number.isFinite(state.sizeAtIndex(index))) return;
-      const target = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
+      if (index < 0) return;
+      if (pending.source !== 'focus' && !Number.isFinite(state.sizeAtIndex(index))) return;
+      const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
-      if (target === null || Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+      if (resolvedTarget === null) return;
+      const target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+        ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
+        : resolvedTarget;
+      if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
@@ -2247,6 +2257,9 @@ export function MessageRenderer({
   const scrollToBottom = useCallback((animated = true) => {
     entryBookmarkRef.current = null;
     focusedItemKeyRef.current = null;
+    if (typeof reopeningAnchorRef !== 'undefined') {
+      reopeningAnchorRef.current = null;
+    }
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
@@ -2707,6 +2720,13 @@ export function MessageRenderer({
   const attemptAutoLoadEarlier = useCallback((nativeMetrics?: MessageScrollMetrics) => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
     if (readingOlderRef.current || queuedLoadEarlierRef.current) return;
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'focus') return;
+    if (
+      typeof programmaticScrollInFlightRef !== 'undefined'
+      && programmaticScrollInFlightRef.current
+      && typeof focusedItemKeyRef !== 'undefined'
+      && focusedItemKeyRef.current
+    ) return;
     const userScrolledForOlder = userScrollForOlderRef.current;
     const initialAutoFillAllowed = listRevealed
       && !detachedReading
@@ -2914,11 +2934,26 @@ export function MessageRenderer({
     const reopening = reopeningAnchorRef.current;
     if (reopening) {
       const state = listRef.current?.getState();
-      const target = state ? resolveMobileMessageHistoryAnchorOffset(reopening.anchor,
+      const resolvedTarget = state ? resolveMobileMessageHistoryAnchorOffset(reopening.anchor,
         state, getCurrentHistoryTopOffsetAdjustment()) : null;
+      const target = resolvedTarget !== null && state
+        && typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+        ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
+        : resolvedTarget;
       if (target !== null && Math.abs(metrics.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        reopeningAnchorRef.current = null;
+        if (reopening.source !== 'focus') {
+          reopeningAnchorRef.current = null;
+        }
         revealPositionedHistory();
+      } else if (
+        reopening.source === 'focus'
+        && target !== null
+        && !isDragSample
+        && !isMomentumScrollingRef.current
+        && historyTouchStartYRef.current === null
+        && !programmaticAnimatedScrollInFlightRef.current
+      ) {
+        reconcileReopeningAnchor();
       }
     }
     if (!historyActiveRef.current) return;
@@ -3057,6 +3092,7 @@ export function MessageRenderer({
     captureCurrentHistoryAnchor,
     saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
+    reconcileReopeningAnchor,
     revealPositionedHistory,
     readingPosition,
     takeOverEntryPosition,
@@ -3727,6 +3763,7 @@ export function MessageRenderer({
     if (lastAppliedFocusKeyRef.current === focusRunKey) return;
     const index = listData.findIndex((item) => item.key === focusedItemKey);
     if (index < 0) return;
+    const targetItem = listData[index];
     lastAppliedFocusKeyRef.current = focusRunKey;
     reopeningAnchorRef.current = null;
     userScrollForOlderRef.current = true;
@@ -3736,9 +3773,61 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
+    const listState = listRef.current?.getState();
+    const viewportHeight = scrollMetricsRef.current.viewportHeight || listState?.scrollLength || 0;
+    const desiredViewportOffset = computeMobileFocusViewportOffset({
+      topOverlayHeight: topOverlayHeightRef.current ?? 0,
+      bottomOverlayHeight: bottomOverlayHeightRef.current ?? 0,
+      viewportHeight,
+    });
+    const identityKey = typeof mobileMessageHistoryAnchorIdentity === 'function'
+      ? mobileMessageHistoryAnchorIdentity(targetItem)
+      : undefined;
+    const focusAnchor: MobileHistoryAnchor = {
+      key: targetItem.key,
+      ...(identityKey && identityKey !== targetItem.key ? { identityKey } : {}),
+      viewportOffset: desiredViewportOffset,
+    };
+    const estimatedTargetOffset = listState
+      ? resolveMobileMessageHistoryAnchorOffset(focusAnchor, listState, getCurrentHistoryTopOffsetAdjustment())
+      : null;
+    const targetMeasured = Boolean(listState && Number.isFinite(listState.sizeAtIndex(index)));
+    const animated = shouldAnimateMobileFocusScroll({
+      listRevealed,
+      initialRevealAnimating: Boolean(initialRevealAnimationRef.current),
+      targetMeasured,
+      currentOffset: listState?.scroll ?? scrollMetricsRef.current.offsetY,
+      estimatedTargetOffset,
+      viewportHeight,
+    });
+    const armFocusAnchor = () => {
+      reopeningAnchorRef.current = {
+        anchor: focusAnchor,
+        expires: Date.now() + 1800,
+        corrections: 0,
+        source: 'focus',
+      };
+      reconcileReopeningAnchor();
+    };
     const generation = initialRevealGenerationRef.current;
-    void Promise.resolve(scrollToIndexProgrammatically(index, 0.45, listRevealed && !initialRevealAnimationRef.current)).then(() => {
+    const scrollPromise = scrollToIndexProgrammatically(index, 0, animated, desiredViewportOffset);
+    const scrollGeneration = programmaticScrollGenerationRef.current;
+    if (!animated) {
+      armFocusAnchor();
+    }
+    void Promise.resolve(scrollPromise).then(() => {
       if (initialRevealGenerationRef.current === generation && lastAppliedFocusKeyRef.current === focusRunKey) {
+        if (
+          animated
+          && programmaticScrollGenerationRef.current === scrollGeneration
+          && !isDraggingRef.current
+          && !isMomentumScrollingRef.current
+          && historyTouchStartYRef.current === null
+        ) {
+          armFocusAnchor();
+        } else if (!animated && reopeningAnchorRef.current?.source === 'focus') {
+          reconcileReopeningAnchor();
+        }
         revealPositionedHistory();
       }
     }, () => { });
@@ -3746,8 +3835,10 @@ export function MessageRenderer({
     historyPositioning,
     focusRunKey,
     focusedItemKey,
+    getCurrentHistoryTopOffsetAdjustment,
     listData,
     listRevealed,
+    reconcileReopeningAnchor,
     revealPositionedHistory,
     scrollToIndexProgrammatically,
   ]);
