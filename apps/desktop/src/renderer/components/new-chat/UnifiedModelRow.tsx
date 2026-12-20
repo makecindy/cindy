@@ -1,6 +1,6 @@
 import { ByokGroupQuota } from './ByokGroupQuota';
 import type { ComponentProps } from 'react';
-import { UpstreamApplicationGuide } from './UpstreamApplicationGuide';
+import { UpstreamApplicationGuide, type UpstreamApplication } from './UpstreamApplicationGuide';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { Lock, SlidersHorizontal, Star } from 'lucide-react';
@@ -123,7 +123,7 @@ export function UnifiedModelRow({
   groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
-  upstreamApplication?: { access: NonNullable<UnifiedModelEntry['upstreamAccess']>; grouped: boolean };
+  upstreamApplication?: { access: UpstreamApplication; grouped: boolean };
   paymentRequired?: boolean;
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
@@ -179,6 +179,7 @@ export function UnifiedModelRow({
         .join(' · ')
     : undefined;
 
+  const lockedFavorite = !!upstreamApplication && isFavoriteRow;
   const rowRootProps = measurementOnly ? {} : {
     role: 'option' as const,
     'aria-selected': selected,
@@ -198,9 +199,12 @@ export function UnifiedModelRow({
       openConfig(event.currentTarget);
     },
     onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (interactionDisabled || selectionUnavailable) return;
-      if (paymentRequired) onPaymentRequired?.();
-      else onSelect(event.currentTarget);
+      if (interactionDisabled) return;
+      if (paymentRequired) {
+        if (!selectionUnavailable || lockedFavorite) onPaymentRequired?.();
+      } else if (!selectionUnavailable) {
+        onSelect(event.currentTarget);
+      }
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
@@ -228,7 +232,7 @@ export function UnifiedModelRow({
     <button
       type="button"
       tabIndex={tabIndex}
-      disabled={interactionDisabled || paymentRequired}
+      disabled={interactionDisabled || (paymentRequired && !lockedFavorite)}
       onClick={(event) => {
         event.stopPropagation();
         onStar();
@@ -413,6 +417,7 @@ export function UnifiedModelRow({
           </span>
           <span title={displayName} className="min-w-0 flex-1 truncate font-medium leading-5 text-[var(--text-secondary)]">{displayName}</span>
           <Lock size={12} className="shrink-0" aria-hidden />
+          {lockedFavorite && starButton}
         </div>
         {!upstreamApplication.grouped && <UpstreamApplicationGuide access={upstreamApplication.access}
           className="pl-[26px]" disabled={interactionDisabled || measurementOnly} />}

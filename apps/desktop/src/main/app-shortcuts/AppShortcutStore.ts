@@ -226,7 +226,7 @@ export class AppShortcutStore {
         }
         return out;
       },
-      applyPatch: async (select) => {
+      applyPatch: async (select, assertWritable, publishLocked) => {
         let writtenOverrides: AppShortcutOverrides | null = null;
         await this.hostFile().updateAtomic((state) => {
           const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
@@ -246,7 +246,7 @@ export class AppShortcutStore {
           if (!changed) return null;
           writtenOverrides = next;
           return { version: 1, overrides: next };
-        }, { preserveDefaults: true });
+        }, { preserveDefaults: true, assertWritable, publishLocked });
         if (!writtenOverrides) return false;
         this.overrides = writtenOverrides;
         const snapshot = { ...(writtenOverrides as AppShortcutOverrides) };

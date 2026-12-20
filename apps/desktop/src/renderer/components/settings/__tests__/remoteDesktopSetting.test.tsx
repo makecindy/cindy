@@ -259,3 +259,24 @@ it('keeps a rejected deletion retryable even when the stopped service reports mi
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
 });
+
+it('stops probing the service while the native window is hidden and refreshes on return', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn(async () => ({ enabled: false }));
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state } } });
+  const root = document.documentElement;
+  try {
+    render(<RemoteDesktopSetting />);
+    await act(async () => {});
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.setAttribute('data-app-hidden', ''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.removeAttribute('data-app-hidden'); });
+    expect(state).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(state).toHaveBeenCalledTimes(3);
+  } finally {
+    root.removeAttribute('data-app-hidden');
+  }
+});

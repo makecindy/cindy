@@ -100,6 +100,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 vi.mock('../semanticExit.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../semanticExit.js')>(),
+  readVoiceCompanionBinding: async () => ({ providerId: 'xd', agentKind: 'codex', model: 'gpt-5' }),
   readVoiceCompanionRoute: async () => ({
     providerId: 'xd',
     agentKind: 'codex' as const,

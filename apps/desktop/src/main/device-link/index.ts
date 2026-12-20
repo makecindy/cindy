@@ -16,6 +16,7 @@ import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import { createTaskActivityPublisher, projectHostTaskActivity } from './taskActivity.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTransport } from './filePeer';
+import { filePeerSessionStream } from './filePeerSessionRoute.js';
 import { bindSharedTaskCommands } from './sharedTaskIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { desktopDirectRuntime, retireDesktopDirectRuntime } from './directLink';
@@ -1718,8 +1719,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     return handlers;
   } });
   setFilePeerStreamTransport(
-    (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
+    filePeerSessionStream(routedClient, sessionLinks),
     (peer) => agentNetPeerRoute(peer).path,
+    (peer) => agentNetPeerRoute(peer).rttMs,
   );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));

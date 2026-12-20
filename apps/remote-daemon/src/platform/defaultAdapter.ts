@@ -41,7 +41,7 @@ import {
 import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
-import { WindowsSessionPrivacy } from './windowsPrivacy.js';
+import { WindowsSessionPrivacy, windowsPrivacyStartEnabled } from './windowsPrivacy.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -147,10 +147,11 @@ async function probeMacDisplays(executable: string | null): Promise<NativeInputD
   }
 }
 
-async function readMacSnapshot(executable: string | null, displayId: string): Promise<string | null> {
+async function readMacSnapshot(executable: string | null, displayId: string, signal?: AbortSignal): Promise<string | null> {
   if (!executable || !/^[1-9][0-9]{0,9}$/.test(displayId) || Number(displayId) > 0xffff_ffff) return null;
   try {
     const { stdout: jpeg } = await execFileAsync(executable, ['--snapshot', displayId], {
+      signal,
       encoding: 'buffer',
       timeout: 4000,
       maxBuffer: REMOTE_DESKTOP_MAX_FRAME_BYTES,
@@ -185,8 +186,6 @@ export function buildMacOsH264CaptureArgs(
   }
   return args;
 }
-
-const WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED = false;
 
 export interface DefaultPlatformAdapterOptions {
   platform?: NodeJS.Platform;
@@ -313,7 +312,7 @@ export function createDefaultPlatformAdapter(
           ),
         }
       : {}),
-    ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
+    ...(platform === 'win32' && !options.onInput && windowsPrivacyStartEnabled(env)
       ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
       : {}),
     ...(clipboardBinary ? {
@@ -366,8 +365,8 @@ export function createDefaultPlatformAdapter(
     async canControl() {
       return nativeInput.canControl();
     },
-    async readFrame(displayId, cursorOverlay = false) {
-      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId);
+    async readFrame(displayId, cursorOverlay = false, signal) {
+      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId, signal);
       if (platform === 'win32') {
         const displays =
           lastWindowsDisplays.length > 0

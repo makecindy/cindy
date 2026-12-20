@@ -204,6 +204,13 @@ func confineFrame(_ c: HandoffConfine) -> CGRect? {
     let bounds = CGRect(dictionaryRepresentation: raw), bounds.width >= 1, bounds.height >= 1 else { return nil }
   return bounds
 }
+func confineHit(_ c: HandoffConfine, _ point: CGPoint,
+                primaryHeight: CGFloat = CGDisplayBounds(CGMainDisplayID()).height,
+                hitTest: (CGPoint) -> Int = { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }) -> Bool {
+  guard primaryHeight > 0 else { return false }
+  let cocoaPoint = CGPoint(x: point.x, y: primaryHeight - point.y)
+  return hitTest(cocoaPoint) == Int(c.window)
+}
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
@@ -225,6 +232,9 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   switch event["kind"] as? String {
   case "move", "button":
     let up = event["kind"] as? String == "button" && event["down"] as? Bool == false
+    if up {
+      guard let button = event["button"] as? Int, buttons.contains(button) else { return nil }
+    }
     guard let frame = confineFrame(c) else {
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
@@ -232,8 +242,8 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
                         y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
     let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
-    if up || !buttons.isEmpty { return result }
-    return handoffOwnsPoint(c.pid, point) ? result : nil
+    if up || (event["kind"] as? String == "move" && !buttons.isEmpty) { return result }
+    return confineHit(c, point) ? result : nil
   case "key":
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
@@ -244,7 +254,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   case "text":
     return confineFocusedWindow(c) ? event : nil
   case "scroll":
-    guard let frame = confineFrame(c), frame.contains(location), handoffOwnsPoint(c.pid, location) else { return nil }
+    guard let frame = confineFrame(c), frame.contains(location), confineHit(c, location) else { return nil }
     return event
   default:
     return nil
@@ -771,6 +781,21 @@ struct PrivacyInputGate {
       return (true, false)
     }
     return (false, false)
+  }
+}
+
+struct AwayGuardHealth {
+  static let timeout: TimeInterval = 30
+  static let retryInterval: TimeInterval = 5
+  var lastPing: TimeInterval
+
+  func lockReason(now: TimeInterval, callerAlive: Bool) -> String? {
+    if !callerAlive { return "main-gone" }
+    return now - lastPing >= Self.timeout ? "main-timeout" : nil
+  }
+
+  func needsRetry(now: TimeInterval, callerAlive: Bool) -> Bool {
+    callerAlive && now - lastPing >= Self.retryInterval
   }
 }
 
@@ -1545,6 +1570,7 @@ func systemLockScreen() -> (@convention(c) () -> Int32)? {
     let symbol = dlsym(handle, "SACLockScreenImmediate") else { return nil }
   return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)
 }
+let lockShortcutGate = NSLock()
 func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
   func awaitLock(_ seconds: TimeInterval) -> SessionLockFailure? {
     let deadline = Date().addingTimeInterval(seconds)
@@ -1565,8 +1591,10 @@ func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
     if failure != .timeout { return failure }
   }
   guard AXIsProcessTrusted() else { return system == nil ? .permission : .timeout }
-  key(59, true); key(55, true); key(12, true)
-  key(12, false); key(55, false); key(59, false)
+  lockShortcutGate.withLock {
+    key(59, true); key(55, true); key(12, true)
+    key(12, false); key(55, false); key(59, false)
+  }
   return awaitLock(3)
 }
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
@@ -1830,25 +1858,59 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
 final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
+  var health = AwayGuardHealth(lastPing: ProcessInfo.processInfo.systemUptime)
   var pointer = PointerNotice()
   var remoteMatcher = ExternalRemoteDesktopMatcher()
   private(set) var ended = false
   private let lockSession: () -> SessionLockFailure?
-  init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
-  func finish(lock: Bool, reason: String) {
-    if ended { return }
-    ended = true
-    if lock { print("reason \(reason)"); fflush(stdout) }
-    DispatchQueue.global().async { [self] in
-      if !lock { print("released"); fflush(stdout); exit(0) }
-      if let failure = lockSession() { print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3) }
-      DispatchQueue.main.sync { if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) } }
+  let callerAlive: () -> Bool
+  init(lockSession: @escaping () -> SessionLockFailure?, callerAlive: @escaping () -> Bool) {
+    self.lockSession = lockSession
+    self.callerAlive = callerAlive
+  }
+  func releaseUnderLock() -> Never {
+    lockShortcutGate.withLock {
+      if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+      if CommandLine.arguments.last == "--lock-signal" {
+        var confirmed: UInt8 = 1
+        while write(3, &confirmed, 1) < 0 && errno == EINTR {}
+      }
       print("locked"); fflush(stdout); exit(0)
     }
   }
+  func finish(lock: Bool, reason: String) {
+    if ended { return }
+    ended = true
+    if !lock { print("released"); fflush(stdout); exit(0) }
+    print("reason \(reason)"); fflush(stdout)
+    attemptLock()
+  }
+  private func needsRetry() -> Bool {
+    health.needsRetry(now: ProcessInfo.processInfo.systemUptime, callerAlive: callerAlive())
+  }
+  private func reportFailure(_ failure: SessionLockFailure) -> Never {
+    print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3)
+  }
+  private func attemptLock() {
+    DispatchQueue.global().async { [self] in
+      let failure = lockSession()
+      DispatchQueue.main.async { [self] in
+        guard let failure = failure else { releaseUnderLock() }
+        if !needsRetry() { reportFailure(failure) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + AwayGuardHealth.retryInterval) { [self] in
+          if !needsRetry() { reportFailure(failure) }
+          attemptLock()
+        }
+      }
+    }
+  }
 }
-if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
-  let away = AwayGuard(lockSession: { lockOwnedSession(requireCaller: false) })
+if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] ||
+  CommandLine.arguments == [CommandLine.arguments[0], "--away-guard", "--lock-signal"] {
+  let away = AwayGuard(
+    lockSession: { lockOwnedSession(requireCaller: false) },
+    callerAlive: { inputCaller.code() != nil }
+  )
   signal(SIGPIPE, SIG_IGN)
   var terminations: [DispatchSourceSignal] = []
   for number in [SIGTERM, SIGHUP, SIGINT] {
@@ -1921,7 +1983,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     while let command = readLine() {
       DispatchQueue.main.async {
         switch command {
-        case "ping": break
+        case "ping": away.health.lastPing = ProcessInfo.processInfo.systemUptime
         case "release": away.finish(lock: false, reason: "")
         case "lock": away.finish(lock: true, reason: "requested")
         default: away.finish(lock: true, reason: "command")
@@ -1933,7 +1995,15 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
+    if ownedConsoleSession()?["CGSSessionScreenIsLocked"] as? Bool == true {
+      away.releaseUnderLock()
+    }
+    if away.ended { return }
+    if let reason = away.health.lockReason(
+      now: ProcessInfo.processInfo.systemUptime, callerAlive: away.callerAlive()
+    ) {
+      away.finish(lock: true, reason: reason)
+    }
   }
   timer.resume()
   CFRunLoopRun()
@@ -2050,6 +2120,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
 if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--window" {
   guard let window = UInt32(CommandLine.arguments[2]), window > 0,
     let pid = Int32(CommandLine.arguments[3]), pid > 0 else { exit(2) }
+  NSApplication.shared.setActivationPolicy(.prohibited)
   confine = HandoffConfine(window: window, pid: pid)
 }
 guard CGPreflightPostEventAccess() || (confine.map { selectInputTarget($0.pid) } == true && inputTargetPid != nil) else {

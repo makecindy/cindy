@@ -1,7 +1,9 @@
+import { parseProviderYears, type ProviderYears } from '@cindy/maker-shared/recap-connections';
 import { randomUUID } from 'node:crypto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 
+import { providerYears } from './recapProviderYears.js';
 import { normalizeRegionalMoney, type RegionalMoney } from '../../shared/regionalMoney.js';
 import type { DailyModelUsageRow } from '../localDb/dailyModelUsage.js';
 import type { DailySessionUsageRow, UsageTaskMeta } from '../localDb/dailySessionUsage.js';
@@ -20,6 +22,7 @@ export interface UsageSpendDayRow {
 }
 
 export interface UsageDeviceRows {
+  providerYears?: ProviderYears;
   spendDays: UsageSpendDayRow[];
   modelRows: DailyModelUsageRow[];
   sessionRows: DailySessionUsageRow[];
@@ -54,6 +57,7 @@ export type UsageDeviceRowsResponse =
   | { format: typeof USAGE_DEVICE_ROWS_FORMAT; oversize: true };
 
 export interface UsageDeviceRowsReaderDeps {
+  getProviderYears?(): ProviderYears | undefined;
   getAllSpendDays(): Promise<UsageSpendDayRow[]>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
   getSessionUsageSince(
@@ -152,6 +156,7 @@ export async function readUsageDeviceRows(
   request: UsageDeviceRowsRequest,
 ): Promise<UsageDeviceRowsResponse> {
   const todayKey = deps.todayKey();
+  const recorded = deps.getProviderYears?.();
   const sinceDay = request.sinceDay;
   const [spendDays, modelRows, sessionUsage] = await Promise.all([
     request.modelsOnly ? [] : deps.getAllSpendDays(),
@@ -176,8 +181,15 @@ export async function readUsageDeviceRows(
     sessionRows: sessionUsage.rows.filter((row) => visible.has(row.sessionId)),
     tasks: encodedTasks.tasks,
   };
-  const rowsGz = (await gzipAsync(Buffer.from(JSON.stringify(rows), 'utf8'))).toString('base64');
-  if (Buffer.byteLength(rowsGz, 'utf8') > MAX_ROWS_GZ_BASE64_BYTES) {
+  const years = parseProviderYears(request.modelsOnly ? providerYears(modelRows, todayKey, recorded) : recorded);
+  const encode = async (summary?: ProviderYears) => {
+    const json = Buffer.from(JSON.stringify({ ...rows, providerYears: summary }), 'utf8');
+    if (json.length > MAX_ROWS_JSON_BYTES) return null;
+    const compressed = (await gzipAsync(json)).toString('base64');
+    return compressed.length <= MAX_ROWS_GZ_BASE64_BYTES ? compressed : null;
+  };
+  const rowsGz = (years ? await encode(years) : null) ?? await encode();
+  if (!rowsGz) {
     return { format: USAGE_DEVICE_ROWS_FORMAT, oversize: true };
   }
   return {
@@ -214,6 +226,7 @@ function isAgentKind(value: unknown): value is DailyModelUsageRow['agentKind'] {
 export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as {
+    providerYears?: unknown;
     spendDays?: unknown;
     modelRows?: unknown;
     sessionRows?: unknown;
@@ -276,7 +289,8 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
       lastActiveAt: isUnixMs(task.lastActiveAt) ? task.lastActiveAt : 0,
     });
   }
-  return { spendDays, modelRows, sessionRows, tasks };
+  const providerYears = parseProviderYears(raw.providerYears);
+  return { spendDays, modelRows, sessionRows, tasks, ...(providerYears ? { providerYears } : {}) };
 }
 
 function isShortString(value: unknown): value is string {
