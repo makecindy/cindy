@@ -784,6 +784,21 @@ struct PrivacyInputGate {
   }
 }
 
+struct AwayGuardHealth {
+  static let timeout: TimeInterval = 30
+  static let retryInterval: TimeInterval = 5
+  var lastPing: TimeInterval
+
+  func lockReason(now: TimeInterval, callerAlive: Bool) -> String? {
+    if !callerAlive { return "main-gone" }
+    return now - lastPing >= Self.timeout ? "main-timeout" : nil
+  }
+
+  func needsRetry(now: TimeInterval, callerAlive: Bool) -> Bool {
+    callerAlive && now - lastPing >= Self.retryInterval
+  }
+}
+
 struct AwayInputGate {
   static let scrollPoints = 30.0
   static let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
@@ -1840,25 +1855,52 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
 final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
+  var health = AwayGuardHealth(lastPing: ProcessInfo.processInfo.systemUptime)
   var pointer = PointerNotice()
   var remoteMatcher = ExternalRemoteDesktopMatcher()
   private(set) var ended = false
   private let lockSession: () -> SessionLockFailure?
-  init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
+  let callerAlive: () -> Bool
+  init(lockSession: @escaping () -> SessionLockFailure?, callerAlive: @escaping () -> Bool) {
+    self.lockSession = lockSession
+    self.callerAlive = callerAlive
+  }
+  func releaseUnderLock() -> Never {
+    if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+    print("locked"); fflush(stdout); exit(0)
+  }
   func finish(lock: Bool, reason: String) {
     if ended { return }
     ended = true
-    if lock { print("reason \(reason)"); fflush(stdout) }
+    if !lock { print("released"); fflush(stdout); exit(0) }
+    print("reason \(reason)"); fflush(stdout)
+    attemptLock()
+  }
+  private func needsRetry() -> Bool {
+    health.needsRetry(now: ProcessInfo.processInfo.systemUptime, callerAlive: callerAlive())
+  }
+  private func reportFailure(_ failure: SessionLockFailure) -> Never {
+    print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3)
+  }
+  private func attemptLock() {
     DispatchQueue.global().async { [self] in
-      if !lock { print("released"); fflush(stdout); exit(0) }
-      if let failure = lockSession() { print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3) }
-      DispatchQueue.main.sync { if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) } }
-      print("locked"); fflush(stdout); exit(0)
+      let failure = lockSession()
+      DispatchQueue.main.async { [self] in
+        guard let failure = failure else { releaseUnderLock() }
+        if !needsRetry() { reportFailure(failure) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + AwayGuardHealth.retryInterval) { [self] in
+          if !needsRetry() { reportFailure(failure) }
+          attemptLock()
+        }
+      }
     }
   }
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
-  let away = AwayGuard(lockSession: { lockOwnedSession(requireCaller: false) })
+  let away = AwayGuard(
+    lockSession: { lockOwnedSession(requireCaller: false) },
+    callerAlive: { inputCaller.code() != nil }
+  )
   signal(SIGPIPE, SIG_IGN)
   var terminations: [DispatchSourceSignal] = []
   for number in [SIGTERM, SIGHUP, SIGINT] {
@@ -1931,7 +1973,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     while let command = readLine() {
       DispatchQueue.main.async {
         switch command {
-        case "ping": break
+        case "ping": away.health.lastPing = ProcessInfo.processInfo.systemUptime
         case "release": away.finish(lock: false, reason: "")
         case "lock": away.finish(lock: true, reason: "requested")
         default: away.finish(lock: true, reason: "command")
@@ -1943,7 +1985,15 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
+    if ownedConsoleSession()?["CGSSessionScreenIsLocked"] as? Bool == true {
+      away.releaseUnderLock()
+    }
+    if away.ended { return }
+    if let reason = away.health.lockReason(
+      now: ProcessInfo.processInfo.systemUptime, callerAlive: away.callerAlive()
+    ) {
+      away.finish(lock: true, reason: reason)
+    }
   }
   timer.resume()
   CFRunLoopRun()

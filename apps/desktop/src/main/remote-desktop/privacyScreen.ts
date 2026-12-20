@@ -399,7 +399,12 @@ export class PrivacyScreen {
     if (!target) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     window.showInactive();
     window.setBounds(target, false);
-    configureMacPrivacyMask(window, this.lowered);
+    if (process.platform === 'darwin' && this.options.nonActivating) {
+      if (!configureMacPrivacyMask(window, this.lowered, true))
+        log.warn('Away mask native lock observation unavailable');
+    } else {
+      configureMacPrivacyMask(window, this.lowered);
+    }
     if (taskbar) window.setOpacity(1);
     if (windowsShell && !windowsShell.excludePrivacyMaskFromCapture(window.getNativeWindowHandle()))
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');

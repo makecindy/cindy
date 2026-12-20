@@ -19,7 +19,7 @@ interface NativeDesktopBlur {
   setSidebar(handle: Buffer, width: number, dark: boolean): boolean;
   watchOcclusion?(handle: Buffer, callback: (occluded: boolean) => void): (() => void) | null;
   inspectFullscreen?(handle: Buffer): MacWindowFullscreenInspection | null;
-  configurePrivacyMask?(handle: Buffer, lowered: boolean): boolean;
+  configurePrivacyMask?(handle: Buffer, lowered: boolean, releaseOnLock: boolean): boolean;
 }
 const log = createLogger('macosDesktopBlur');
 const requireNative = createRequire(__filename);
@@ -75,6 +75,7 @@ export function inspectMacWindowFullscreen(
 export function configureMacPrivacyMask(
   win: BrowserWindow,
   lowered: boolean,
+  releaseOnLock = false,
   getNative: () => NativeDesktopBlur | null = loadRawAddon,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
@@ -82,7 +83,7 @@ export function configureMacPrivacyMask(
   try {
     const configure = getNative()?.configurePrivacyMask;
     if (typeof configure !== 'function') return false;
-    return configure(win.getNativeWindowHandle(), lowered) === true;
+    return configure(win.getNativeWindowHandle(), lowered, releaseOnLock) === true;
   } catch {
     return false;
   }

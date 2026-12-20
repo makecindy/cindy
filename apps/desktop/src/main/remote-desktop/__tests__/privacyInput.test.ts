@@ -255,6 +255,33 @@ it.each(['locked', 'lock-failed', 'lock-failed timeout', 'released', ''])(
   },
 );
 
+it('accepts a macOS watchdog lock after a stall and stops pinging without restarting the tap', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  Object.assign(f.child.stdin, { writable: true });
+  const ended = vi.fn();
+  const reason = vi.fn();
+  const starting = watchAwayGuardInput(ended, reason, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  const monitor = await starting;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.child.stdin.write).toHaveBeenCalledTimes(2);
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('ping\n');
+  f.line('reason main-timeout\n');
+  expect(reason).toHaveBeenCalledWith('main-timeout');
+  expect(ended).not.toHaveBeenCalled();
+  f.line('locked\n');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.child.stdin.write).toHaveBeenCalledTimes(2);
+  await monitor.stop();
+  f.child.emit('close');
+  await Promise.resolve();
+  expect(ended).toHaveBeenCalledExactlyOnceWith(true);
+  expect(isSystemLockShortcutHeld()).toBe(false);
+});
+
 it('keeps the macOS permission denial when the away helper closes before ready', async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   const f = fixture();

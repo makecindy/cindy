@@ -252,6 +252,28 @@ it.each(['hidden', 'lowered', 'bounds', 'replaced'] as const)(
   },
 );
 
+it('arms independent lock cleanup for each macOS away mask including added displays only', async () => {
+  usePlatform('darwin');
+  configureMacMask.mockClear();
+  const monitor = { confirm: vi.fn(), resume: vi.fn(), stop: vi.fn(async () => {}) };
+  const masks = new PrivacyScreen(vi.fn(), vi.fn(), async () => async () => {},
+    async () => monitor, { nonActivating: true });
+  const remote = fixture();
+  try {
+    await masks.set(true, () => true);
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    await masks.extend();
+    for (const win of state.windows) expect(configureMacMask).toHaveBeenCalledWith(win, false, true);
+    expect(state.windows).toHaveLength(2);
+    configureMacMask.mockClear();
+    await remote.masks.set(true, () => true);
+    expect(configureMacMask).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
+  } finally {
+    remote.masks.stop();
+    masks.stop();
+  }
+});
+
 it('keeps the Windows away guard on its dedicated input monitor', async () => {
   usePlatform('win32');
   const monitor = { confirm: vi.fn(), resume: vi.fn(), stop: vi.fn(async () => {}) };

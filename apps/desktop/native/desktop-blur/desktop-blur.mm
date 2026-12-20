@@ -11,6 +11,7 @@
 #include <algorithm>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "away-mask.h"
 
 using Connection = uint32_t (*)(void);
 using SetBlur = int32_t (*)(uint32_t, uint32_t, uint32_t);
@@ -331,14 +332,15 @@ static napi_value InspectFullscreen(napi_env env, napi_callback_info info) {
 // drops to popUpMenu + 1 so the system Touch ID / password sheet shows above
 // the cover while the Dock and menu bar stay covered.
 static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
-  size_t argc = 2, length = 0;
-  napi_value args[2], result;
+  size_t argc = 3, length = 0;
+  napi_value args[3], result;
   void *bytes = nullptr;
-  bool isBuffer = false, lowered = false;
+  bool isBuffer = false, lowered = false, away = false;
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc != 2 || napi_is_buffer(env, args[0], &isBuffer) != napi_ok || !isBuffer ||
+  if (argc < 2 || napi_is_buffer(env, args[0], &isBuffer) != napi_ok || !isBuffer ||
       napi_get_buffer_info(env, args[0], &bytes, &length) != napi_ok || length != sizeof(void *) ||
-      napi_get_value_bool(env, args[1], &lowered) != napi_ok) {
+      napi_get_value_bool(env, args[1], &lowered) != napi_ok ||
+      (argc == 3 && napi_get_value_bool(env, args[2], &away) != napi_ok)) {
     napi_throw_type_error(env, nullptr, "Invalid privacy mask handle or lowered flag");
     return nullptr;
   }
@@ -360,7 +362,9 @@ static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
       window.level = lowered
         ? (NSInteger)CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) + 1
         : (NSInteger)CGShieldingWindowLevel();
-      applied = true;
+      applied = !away || WatchAwayMask(window, ^NSDictionary *{
+        return CFBridgingRelease(CGSessionCopyCurrentDictionary());
+      });
     }
   }
   napi_get_boolean(env, applied, &result);
