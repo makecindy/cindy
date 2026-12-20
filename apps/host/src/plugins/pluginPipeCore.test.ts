@@ -32,9 +32,17 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
+import { hostMediaIngest } from '../media-store.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
+const MEDIA_TABLES = `
+  CREATE TABLE media_blobs (hash TEXT PRIMARY KEY NOT NULL, ext TEXT NOT NULL, mime_type TEXT NOT NULL,
+    bytes INTEGER NOT NULL, is_cache INTEGER DEFAULT 0 NOT NULL, created_at INTEGER NOT NULL, last_access_at INTEGER NOT NULL);
+  CREATE TABLE media_refs (id TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL REFERENCES media_blobs(hash) ON DELETE CASCADE,
+    ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT,
+    created_at INTEGER NOT NULL);
+`;
 const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: pipe fixture hold';
 const silentLog = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
@@ -130,6 +138,7 @@ async function createRuntimeFixture(
     assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
     windowOpens?: boolean;
+    media?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -164,6 +173,7 @@ async function createRuntimeFixture(
              ('sess-archived', 'archived', 'desktop', NULL),
              ('sess-worker', 'active', 'desktop', 'worker');
   `);
+  if (opts.media) db.exec(MEDIA_TABLES);
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, ownerId);
   cleanup.after(() => { clearCurrentDbClient(dbClient); db.close(); });
@@ -187,6 +197,7 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(opts.media ? { cindy: { media: ['deposit'] } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
@@ -1460,12 +1471,125 @@ test('plugin window opens fail closed without the original main window, under a 
   f.runtime.noteDocumentFocus('doc-main-2', 'sess-active');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
 
-  beginAppSessionBoundary();
-  const switching = await bridge.api.taskView().then(value => value, error => error);
-  assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const switching = await bridge.api.taskView().then(value => value, error => error);
+    assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  } finally {
+    releaseBoundary();
+  }
   reopened.retire();
 
   assert.deepEqual(f.windowPushes.map(push => `${push.document}:${push.channel}`), ['doc-main-2:ghosts:task-view-open'],
     'only the request with a live original main window reached a window, exactly once');
   assertSlowFsObserved(t);
+});
+
+const pngBytes = (seed: number) => Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from(`plugin deposit ${seed}`),
+]);
+const depositRefs = (db: Database.Database) => db.prepare(
+  "SELECT hash, ref_id AS refId, label FROM media_refs WHERE ref_kind = 'ghost-deposit' ORDER BY created_at",
+).all() as Array<{ hash: string; refId: string; label: string | null }>;
+
+test('plugin media deposits land once in this account library and release only the plugin copy', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { media: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const deposit = (seed: number, extra: Record<string, unknown> = {}) => page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: pngBytes(seed).toString('base64'), ...extra,
+  }) as Promise<Record<string, unknown>>;
+
+  const first = await deposit(1, { label: 'cover' });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.deduplicated, false);
+  assert.equal(first.bytes, pngBytes(1).byteLength);
+  assert.equal(first.quotaUsedBytes, pngBytes(1).byteLength);
+  assert.match(String(first.url), /^cindy-media:\/\/blobs\/[a-f0-9]{64}\.png$/);
+  assert.deepEqual(depositRefs(f.db), [{ hash: first.hash, refId: f.id, label: 'cover' }]);
+
+  const again = await page.send('send', {
+    type: 'model-request', kind: 'deposit_media', data: pngBytes(1).toString('base64'),
+  }) as Record<string, unknown>;
+  assert.equal(again.ok, true);
+  assert.equal(again.hash, first.hash);
+  assert.equal(again.deduplicated, true);
+  assert.equal(again.quotaUsedBytes, pngBytes(1).byteLength, 'the same bytes count once against the quota');
+
+  const text = await page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: Buffer.from('not media').toString('base64'),
+  }) as Record<string, unknown>;
+  assert.equal(text.ok, false);
+  assert.equal(depositRefs(f.db).length, 2, 'unrecognised bytes never reach the media library');
+
+  f.db.prepare(`INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('gallery', ?, 'ghost-gallery', ?, 1)`)
+    .run(first.hash, f.id);
+  const released = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
+  assert.deepEqual([released.ok, released.released, released.quotaUsedBytes], [true, true, 0]);
+  assert.deepEqual(depositRefs(f.db), []);
+  assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM media_refs WHERE ref_kind = 'ghost-gallery'").get() as { n: number }).n, 1,
+    'releasing a deposit leaves the plugin gallery copy alone');
+  const twice = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: first.hash }) as Record<string, unknown>;
+  assert.deepEqual([twice.ok, twice.released], [true, false]);
+
+  for (const kind of ['oneshot_text', 'generate_image', 'embed_text', 'query_job', 'media_request']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} stays with Desktop until the Host can serve it`);
+  }
+  assertSlowFsObserved(t);
+});
+
+test('plugin media deposits never write into another account or under a Desktop hold', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { media: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const deposit = (seed: number) => page.send('send', {
+    type: 'cindy-request', kind: 'deposit_media', data: pngBytes(seed).toString('base64'),
+  }) as Promise<Record<string, unknown>>;
+  const kept = await deposit(1);
+  assert.equal(kept.ok, true);
+
+  const other = new Database(':memory:');
+  other.exec(MEDIA_TABLES);
+  const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
+  const original = hostMediaIngest.ingestMedia;
+  t.mock.method(hostMediaIngest, 'ingestMedia', async (...args: Parameters<typeof original>) => {
+    setCurrentDbClient(otherClient, 'someone-else');
+    return original(...args);
+  });
+  const switched = await deposit(2);
+  assert.equal(switched.ok, false, 'an account switch during the write discards the deposit');
+  assert.equal(depositRefs(f.db).length, 1, 'the original account keeps only its earlier deposit');
+  assert.equal(depositRefs(other).length, 0, 'nothing lands in the account that took over');
+  other.prepare("INSERT INTO media_blobs VALUES (?, 'png', 'image/png', 8, 0, 1, 1)").run(kept.hash);
+  other.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('theirs', ?, 'ghost-deposit', ?, 1)")
+    .run(kept.hash, f.id);
+  const release = await page.send('send', { type: 'cindy-request', kind: 'release_media', hash: kept.hash }) as Record<string, unknown>;
+  assert.equal(release.ok, false, 'a release while another account is active is refused');
+  assert.equal(depositRefs(f.db).length, 1);
+  assert.equal(depositRefs(other).length, 1, 'the other account keeps its own deposit of the same bytes');
+  t.mock.restoreAll();
+  setCurrentDbClient(f.dbClient, f.ownerId);
+  other.close();
+
+  f.setHeld(true);
+  await assert.rejects(deposit(3), /HOST_PROFILE_IN_USE_BY_DESKTOP|PLUGIN_PAGE_UNAVAILABLE/);
+  f.setHeld(false);
+  assert.equal(depositRefs(f.db).length, 1);
+
+  t.mock.method(hostMediaIngest, 'ingestMedia', async (...args: Parameters<typeof original>) => {
+    f.setHeld(true);
+    return original(...args);
+  });
+  const heldMidway = await deposit(4);
+  t.mock.restoreAll();
+  f.setHeld(false);
+  assert.equal(heldMidway.ok, false, 'Desktop taking the profile during the write discards the deposit');
+  assert.equal(depositRefs(f.db).length, 1);
+  assert.equal((await deposit(5)).ok, true, 'deposits resume once Desktop hands the profile back');
 });
