@@ -30,6 +30,7 @@ describe('shared provider discovery', () => {
     const chatIds = (rows: NonNullable<typeof provider.models.pi>) =>
       rows.filter(model => isAgentSelectableModel(model, { userProvider: true })).map(model => model.id).sort();
     expect(chatIds(provider.models.pi!)).toEqual(['mixed', 'reader']);
+    expect(chatIds(project('https://OpenRouter.AI:443/api/v1/', models).models.pi!)).toEqual(['mixed', 'reader']);
     expect(projectProviderMediaModels(provider, BUNDLED_CATALOG.modelRegistry).imageModels?.map(model => model.id).sort())
       .toEqual(['mixed', 'pure']);
     expect(provider.models.pi?.find(model => model.id === 'mixed')).toMatchObject({ defaultEnabled: false });

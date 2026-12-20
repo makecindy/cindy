@@ -54,9 +54,17 @@ export function isOpenRouterModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+export function isOpenRouterApiBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://openrouter.ai' && /^\/api(?:\/v1)?\/?$/.test(url.pathname) &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}
+
 export function isOpenRouterChatImageModel(baseUrl: string | undefined, metadata: Pick<ModelMetadata, 'mode' | 'modalities'> | undefined): boolean {
   return metadata?.mode === 'image_generation' && metadata.modalities?.output.includes('text') === true
-    && metadata.modalities.output.includes('image') && /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(baseUrl ?? '');
+    && metadata.modalities.output.includes('image') && baseUrl !== undefined && isOpenRouterApiBaseUrl(baseUrl);
 }
 
 function isNousModelsUrl(value: string): boolean {
