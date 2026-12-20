@@ -127,10 +127,12 @@ export function createChatWorkPolling<E>(deps: {
         transport.failures = 0;
         transport.retryAt = 0;
       }
+      const actorsById = new Map<string, WorkActor>();
+      for (const actor of deps.actors()) if (!actorsById.has(actor.id)) actorsById.set(actor.id, actor);
       for (const item of items) {
-        const actor = deps.actors().find(actor => actor.id === item.botId);
+        const actor = actorsById.get(item.botId);
         const value = state(item.botId);
-        if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
+        if (!actor || !actor.ready || value.revision !== revisions.get(item.botId)) continue;
         if (actor.busy) {
           value.probeFailures = 0; value.probeAfter = 0;
           if (actor.probeWhileBusy && item.enabled && item.pending) deps.unnoticed(actor.id);
