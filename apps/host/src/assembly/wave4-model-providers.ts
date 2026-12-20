@@ -44,7 +44,7 @@ function checkEndpoint(spec: Catalog) {
 const req = 'required', opt = 'optional';
 const okFields = { ok: req } satisfies ResultFields<ProviderModelAutoRefreshResult>;
 const selectedFields = { baseUrl: req, wireProtocol: req } satisfies ResultFields<NonNullable<ProviderConnectionTestResult['selected']>>;
-const catalogFields = { ok: req, models: opt, code: opt, status: opt } satisfies ResultFields<DetectionCatalog>;
+const catalogFields = { ok: req, complete: opt, models: opt, code: opt, status: opt } satisfies ResultFields<DetectionCatalog>;
 const itemFields = {
   importId: req, source: req, name: req, issue: opt, disabled: opt, endpoints: req,
 } satisfies ResultFields<LocalProviderImportItem>;
@@ -57,7 +57,7 @@ function modelFields(path: string) {
   const prices = { input: opt, output: opt, cacheRead: opt, cacheWrite: opt } satisfies ResultFields<Omit<Cost, 'tiers'>>;
   return {
     [path]: {
-      id: req, name: req, opaqueModelId: opt, discoverySnapshotId: opt, discoveredSource: opt,
+      id: req, name: req, opaqueModelId: opt, openRouterTextOnly: opt, discoverySnapshotId: opt, discoveredSource: opt,
       supportsUltrafastMode: opt, contextWindow: opt, discoveredCost: opt, discoveredMetadata: opt,
     } satisfies ResultFields<DiscoveredModel>,
     [path + '.discoveredSource']: {
@@ -110,7 +110,7 @@ export const wave4ModelProvidersFamily = {
     },
     'maker:provider:models-auto-refresh': { result: okFields },
     'maker:provider:models-fetch': {
-      result: { ...catalogFields, complete: opt, glmFlashProbe: opt, listingReceipt: opt, detail: opt } satisfies ResultFields<ProviderModelsFetchResult>,
+      result: { ...catalogFields, glmFlashProbe: opt, listingReceipt: opt, detail: opt } satisfies ResultFields<ProviderModelsFetchResult>,
       ...modelFields('result.models[]'),
     },
     'maker:provider:models-rediscover': {

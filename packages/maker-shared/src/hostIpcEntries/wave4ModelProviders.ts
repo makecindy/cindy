@@ -83,7 +83,7 @@ const preview = object({
 });
 const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
 const model = object({
-  id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
+  id: string, name: string, opaqueModelId: optional(yes), openRouterTextOnly: optional(yes), discoverySnapshotId: optional(string),
   discoveredSource: optional(object({ kind: choice('magpie'), providerId: string, label: optional(string),
     discoveredName: optional(string), snapshotId: optional(string) })),
   supportsUltrafastMode: flag, contextWindow: optional(number),
@@ -102,13 +102,13 @@ const code = optional(choice('AUTH_INVALID', 'AUTH_FORBIDDEN', 'RATE_LIMITED', '
   'ENDPOINT_NOT_FOUND', 'CONTEXT_TOO_LONG', 'WIRE_INCOMPATIBLE', 'INVALID_PROBE_RESPONSE', 'PROBE_NO_OUTPUT',
   'PROBE_REFUSED', 'UPSTREAM_ERROR', 'UPSTREAM_UNREACHABLE', 'TIMEOUT', 'CERT_ERROR', 'UNKNOWN'));
 const status = optional(number);
-const listing = { ok: bool, models: optional(list(model)), code, status };
+const listing = { ok: bool, complete: flag, models: optional(list(model)), code, status };
 const detected = object({
   candidates: list(choice('sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm')),
   reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object(listing)),
 });
 const fetched = object({
-  ...listing, complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
+  ...listing, glmFlashProbe: optional(choice('unknown', 'unavailable')),
   listingReceipt: optional(string), detail: optional(string),
 });
 const decision = choice('success', 'next', 'blocked', 'inconclusive', 'cancelled');

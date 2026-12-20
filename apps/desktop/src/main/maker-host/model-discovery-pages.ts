@@ -121,21 +121,19 @@ export async function collectModelDiscoveryPagesWithStatus(
     current = next;
   }
   if (openRouterIds && !origin.search && !origin.username && !origin.password) {
-    const supplements = await Promise.allSettled((['speech', 'image'] as const).map(async modality => {
+    for (const modality of ['speech', 'image'] as const) {
       const url = new URL(origin);
       url.searchParams.set('output_modalities', modality);
-      const pages = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage);
-      return { modality, ...pages };
-    }));
-    for (const result of supplements) {
-      if (result.status === 'rejected') {
+      let supplement: CollectedModelDiscoveryPages;
+      try {
+        supplement = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage);
+      } catch {
         complete = false;
         continue;
       }
-      const supplement = result.value;
       if (!supplement.complete) complete = false;
       const rows = supplement.models ?? [];
-      if (supplement.modality === 'speech') {
+      if (modality === 'speech') {
         append(rows.filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
       } else {
         for (const model of rows) appendImageOutput(models, model);
