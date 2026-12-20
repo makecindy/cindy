@@ -7899,6 +7899,81 @@ describe("remote desktop controls", () => {
         return result;
       });
     };
+    const prepareHandoff = () => {
+      fixture.nativeMedia = true;
+      fixture.securityAutoUnlock = true;
+      autoControl();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        switch (args[2][0].op) {
+          case "capabilities": return { ...result, handoffWindow: true };
+          case "start": return args[2][0].handoff ? { ...result, window: { app: "Browser" } } : result;
+          default: return result;
+        }
+      });
+    };
+    it("waits for the previous desktop to close before starting Live View", async () => {
+      prepareHandoff();
+      let release!: () => void;
+      const stopping = new Promise<void>((resolve) => { release = resolve; });
+      let busy = true;
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const request = args[2][0];
+        if (request.op === "stop") {
+          await stopping;
+          busy = false;
+        }
+        if (request.op === "start" && request.handoff && busy) throw new Error("DESKTOP_BUSY");
+        return original(...args);
+      });
+      await connect();
+      fixture.post.mockClear();
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await viewerMessage({ type: "ready" });
+      expect(requests().some((r) => r.op === "stop")).toBe(true);
+      await act(async () => release());
+      expect(requests().filter((r) => r.op === "start" && r.handoff)).toEqual([
+        expect.objectContaining({ handoff: "req1", control: true }),
+      ]);
+      expect(fixture.alert).not.toHaveBeenCalled();
+      expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+      expect(host.textContent).not.toContain("remoteDesktop.connectionBusy");
+    });
+    it("never takes over another device's desktop to open a handoff", async () => {
+      prepareHandoff();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        if (args[2][0].op === "start") throw new Error("DESKTOP_BUSY");
+        return original(...args);
+      });
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await viewerMessage({ type: "ready" });
+      expect(host.textContent).toContain("remoteDesktop.connectionBusy");
+      expect(requests().some((r) => r.takeover || r.op === "stop" || r.op === "control")).toBe(false);
+      expect(fixture.alert).not.toHaveBeenCalled();
+    });
+    it("opens an input handoff directly and forwards the first tap", async () => {
+      prepareHandoff();
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await connect();
+      expect(requests().filter((r) => r.op === "start")).toEqual([
+        expect.objectContaining({ handoff: "req1", control: true }),
+      ]);
+      expect(fixture.alert).not.toHaveBeenCalled();
+      expect(fixture.maybeUnlock).not.toHaveBeenCalled();
+      expect(sent().filter((m) => m.type === "mode").at(-1)?.mode).toBe("touch");
+      const events = [true, false].map((down) => ({ kind: "button", button: 0, down, x: 0.5, y: 0.4 }));
+      await viewerMessage({ type: "input", sequence: 1, events });
+      expect(fixture.nativeInput).toHaveBeenCalledWith(expect.objectContaining({ events }));
+    });
     it("enters without a separate control request", async () => {
       autoControl();
       await connect();
