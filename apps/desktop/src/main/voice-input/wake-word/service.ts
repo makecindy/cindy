@@ -105,6 +105,10 @@ class WakeWordService {
   }
 
   captureFailed(message: string): void {
+    if (this.paused.size > 0) {
+      log.info('wake word capture interrupted while paused', { message, paused: [...this.paused] });
+      return;
+    }
     this.fail('microphone', message);
   }
 

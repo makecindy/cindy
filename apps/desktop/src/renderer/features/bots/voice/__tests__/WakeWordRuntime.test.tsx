@@ -9,6 +9,12 @@ import { sendVoiceCallCommand, useVoiceCallSlot } from '../voiceCallStore';
 
 const wake = vi.hoisted(() => ({
   detected: null as ((detection: WakeWordDetection) => void) | null,
+  capture: null as ((command: { enabled: boolean }) => void) | null,
+  engines: [] as Array<{
+    options: { onInterrupted?: () => void };
+    stopped: boolean;
+  }>,
+  reportCaptureError: vi.fn(),
   reportTiming: vi.fn(),
 }));
 
@@ -26,9 +32,17 @@ vi.mock('@/hooks/useVoiceInputSettings', () => ({
 }));
 vi.mock('@/voice-input/WebMicAudioEngine', () => ({
   WebMicAudioEngine: class {
+    options: { onInterrupted?: () => void };
+    stopped = false;
+    constructor(options: { onInterrupted?: () => void }) {
+      this.options = options;
+      wake.engines.push(this);
+    }
     onPcm16k() {}
     async start() {}
-    async stop() {}
+    async stop() {
+      this.stopped = true;
+    }
   },
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn() } }));
@@ -49,6 +63,9 @@ function renderRuntime() {
 
 beforeEach(() => {
   wake.detected = null;
+  wake.capture = null;
+  wake.engines.length = 0;
+  wake.reportCaptureError.mockClear();
   wake.reportTiming.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
   vi.mocked(useVoiceCallSlot).mockReturnValue(null);
@@ -63,13 +80,16 @@ beforeEach(() => {
         error: null,
       }),
       onStatus: () => () => undefined,
-      onCapture: () => () => undefined,
+      onCapture: (callback: (command: { enabled: boolean }) => void) => {
+        wake.capture = callback;
+        return () => { wake.capture = null; };
+      },
       onDetected: (callback: (detection: WakeWordDetection) => void) => {
         wake.detected = callback;
         return () => { wake.detected = null; };
       },
       sendAudio: vi.fn(),
-      reportCaptureError: vi.fn(),
+      reportCaptureError: wake.reportCaptureError,
       reportTiming: wake.reportTiming,
     },
   };
@@ -111,5 +131,24 @@ describe('WakeWordRuntime', () => {
       bot: { id: 'bot-1', name: '小明', kind: 'companion' },
     });
     expect(wake.reportTiming).not.toHaveBeenCalled();
+  });
+
+  it('reports an interruption and restarts capture on the next enable command', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    await act(async () => {
+      wake.engines[0].options.onInterrupted?.();
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.reportCaptureError).toHaveBeenCalledWith('interrupted');
+
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(2);
   });
 });

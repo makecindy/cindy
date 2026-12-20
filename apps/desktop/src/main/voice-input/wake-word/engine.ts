@@ -38,7 +38,7 @@ export class WakeWordEngine {
     try {
       await this.send({ op: 'init', spec, keywordsPath, threshold }, INIT_TIMEOUT_MS);
     } catch (error) {
-      this.stop('init_failed');
+      if (this.worker === worker) this.stop('init_failed');
       throw error;
     }
     if (this.worker !== worker) throw new Error('wake word engine stopped before initialization');

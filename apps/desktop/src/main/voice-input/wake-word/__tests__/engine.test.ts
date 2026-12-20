@@ -1,0 +1,102 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type FakeWorker = {
+  listeners: Map<string, Array<(...args: unknown[]) => void>>;
+  posted: unknown[];
+  pid?: number;
+  on(event: string, listener: (...args: unknown[]) => void): FakeWorker;
+  once(event: string, listener: (...args: unknown[]) => void): FakeWorker;
+  emit(event: string, ...args: unknown[]): void;
+  postMessage(message: unknown): void;
+  kill(): void;
+};
+
+const m = vi.hoisted(() => {
+  const workers: FakeWorker[] = [];
+  const createWorker = (): FakeWorker => {
+    const worker: FakeWorker = {
+      listeners: new Map(),
+      posted: [],
+      on(event, listener) {
+        const list = worker.listeners.get(event) ?? [];
+        list.push(listener);
+        worker.listeners.set(event, list);
+        return worker;
+      },
+      once(event, listener) {
+        const wrapped = (...args: unknown[]) => {
+          worker.listeners.set(event, (worker.listeners.get(event) ?? []).filter((entry) => entry !== wrapped));
+          listener(...args);
+        };
+        return worker.on(event, wrapped);
+      },
+      emit(event, ...args) {
+        for (const listener of [...(worker.listeners.get(event) ?? [])]) listener(...args);
+      },
+      postMessage(message) {
+        worker.posted.push(message);
+      },
+      kill() {},
+    };
+    workers.push(worker);
+    return worker;
+  };
+  return { workers, createWorker };
+});
+
+vi.mock('electron', () => ({
+  utilityProcess: { fork: vi.fn(() => m.createWorker()) },
+}));
+
+import { WakeWordEngine } from '../engine.js';
+import type { WakeWordModelSpec } from '../protocol.js';
+
+const spec: WakeWordModelSpec = {
+  encoder: '/models/encoder.onnx',
+  decoder: '/models/decoder.onnx',
+  joiner: '/models/joiner.onnx',
+  tokens: '/models/tokens.txt',
+  lexicon: '/models/en.phone',
+};
+
+describe('WakeWordEngine', () => {
+  let dir = '';
+
+  beforeEach(() => {
+    m.workers.length = 0;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-word-engine-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not tear down a replacement worker when a superseded start rejects', async () => {
+    const keywordsPath = path.join(dir, 'keywords.txt');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');
+    const engine = new WakeWordEngine(vi.fn(), vi.fn());
+
+    const first = engine.start(spec, keywordsPath, 0.25).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const second = engine.start(spec, keywordsPath, 0.18);
+
+    expect(m.workers).toHaveLength(2);
+    const init = m.workers[1].posted[0] as { id: number };
+    m.workers[1].emit('message', { id: init.id, ok: true });
+
+    await expect(second).resolves.toBeUndefined();
+    const firstError = await first;
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toContain('restart');
+
+    const pcm = new ArrayBuffer(4);
+    engine.feed(pcm);
+    expect(m.workers[1].posted.at(-1)).toEqual(expect.objectContaining({ op: 'audio', pcm }));
+    expect(m.workers[0].posted.at(-1)).toEqual(expect.objectContaining({ op: 'init' }));
+  });
+});

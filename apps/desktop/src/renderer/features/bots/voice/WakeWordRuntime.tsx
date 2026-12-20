@@ -55,7 +55,11 @@ export function WakeWordRuntime() {
         latencyMs: 20,
         keepAlive: false,
         audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        onInterrupted: () => api.reportCaptureError('interrupted'),
+        onInterrupted: () => {
+          if (engineRef.current === engine) engineRef.current = null;
+          void engine.stop().catch(() => undefined);
+          api.reportCaptureError('interrupted');
+        },
         onStateChange: () => undefined,
       });
       engine.onPcm16k((chunk) => api.sendAudio(chunk.pcm16k));
