@@ -111,6 +111,7 @@ window.__cindyPdfCommand=async function(command){
  if(command.type==='find'){
   const epoch=++searchGeneration,query=String(command.value).toLocaleLowerCase();let matches=0,first=0;
   for(let number=1;number<=pdf.numPages;number++){if(epoch!==searchGeneration)return;const page=await pdf.getPage(number);const text=(await page.getTextContent()).items.map(item=>item.str||'').join(' ');if(query&&text.toLocaleLowerCase().includes(query)){matches++;if(!first)first=number;}}
+  if(epoch!==searchGeneration)return;
   if(first)go(first);send({type:'search',matches});
  }
 };
