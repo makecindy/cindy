@@ -2447,7 +2447,8 @@ test('real production factories: attached Desktop drains local writers before Ho
     d => d.channel === 'botImConnection:wecom-registration-status'
       && (d.payload as { status?: string; runId?: number }).status === 'success'
       && (d.payload as { runId?: number }).runId === teamSuccess.runId,
-  ), 8000);
+  // Two real QR polls at WECOM_QR_POLL_INTERVAL_SECONDS (3s) plus slow-fs commit; 8s flaked under machine load.
+  ), 20_000);
   await f.waitBarrier();
   const teamStatusesA = winA.delivered
     .filter(d => d.channel === 'botImConnection:wecom-registration-status')
