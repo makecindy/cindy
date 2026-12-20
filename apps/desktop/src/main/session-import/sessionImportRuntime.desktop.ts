@@ -1,6 +1,7 @@
 import { app, BrowserWindow, utilityProcess } from 'electron';
 import path from 'node:path';
 import { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace.js';
 import { resolveDefaultScheduleRoute, resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import * as codexSessions from '../maker-host/codex-local-sessions.js';
@@ -13,7 +14,7 @@ import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { createSessionImportRuntimeCore } from './sessionImportRuntimeCore.js';
 
-export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths } =
+export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths, allocateDialogueWorkspace } =
   createSessionImportRuntimeCore({
     listPluginEngineViews,
     preferred: resolveDefaultScheduleRoute,
@@ -37,6 +38,8 @@ export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider,
       try { return app.getPath(name); } catch { return null; }
     },
     dialogues: dialogueWorkspaceRoots,
+    allocateDialogueWorkspace: (sessionId, nowMs, onLeafCreated) =>
+      ensureDialogueWorkspaceDir(sessionId, nowMs, onLeafCreated),
   });
 
 export function startProbe() {

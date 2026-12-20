@@ -257,6 +257,7 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
   const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const imports = ops.sessionImport({
     scanPaths: () => ({ userData: root, appData: root, dialogues: [], homeDir: root }),
+    allocateDialogueWorkspace: (sessionId) => path.join(root, 'dialogues', sessionId),
     async resolveRoute() {
       const i = count++;
       if (count === 2) started.resolve();

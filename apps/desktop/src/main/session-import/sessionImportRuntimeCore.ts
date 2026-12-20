@@ -21,6 +21,11 @@ interface RuntimePorts<Codex, Media> {
   sessionCreated(sessionId: string, options?: { includeArchived?: boolean; silentPendingArchive?: boolean }): void;
   appPath(name: AppPath): string | null;
   dialogues(): string[];
+  allocateDialogueWorkspace(
+    sessionId: string,
+    nowMs: number,
+    onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void,
+  ): string;
 }
 
 export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts<Codex, Media>) {
@@ -83,5 +88,6 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
     scanPaths() {
       return { userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues() };
     },
+    allocateDialogueWorkspace: ports.allocateDialogueWorkspace,
   };
 }
