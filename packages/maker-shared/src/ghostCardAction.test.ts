@@ -67,7 +67,7 @@ describe('ghostCardAction client helpers', () => {
     expect(isTaskShortcutUnavailableError(null, channel)).toBe(false);
   });
 
-  it('bounds peer shortcut cooldown by LRU, owner scope, monotonic epoch pair, and TTL', () => {
+  it('bounds peer shortcut cooldown by LRU, owner scope, exact epoch pair, and TTL, including after epoch rollback', () => {
     const channel = 'maker:remote-resources:get';
     const cooldown = createTaskShortcutPeerCooldown(channel, { maxEntries: 2 });
     const miss = new Error('[NOT_FOUND] Card does not exist');
@@ -84,10 +84,11 @@ describe('ghostCardAction client helpers', () => {
     expect(cooldown.active({ ...peerA, ownerScope: 'owner-2' }, 1_003)).toBe(false);
 
     expect(cooldown.active({ ...peerA, peerEpoch: 1 }, 1_004)).toBe(false);
-    expect(cooldown.recordMiss(peerA, miss, 1_005)).toBe(false);
-    expect(cooldown.recordMiss({ ...peerA, peerEpoch: 5 }, miss, 1_006)).toBe(true);
-    expect(cooldown.active({ ...peerA, epoch: 2, peerEpoch: 0 }, 1_007)).toBe(false);
-    expect(cooldown.recordMiss({ ...peerA, peerEpoch: 5 }, miss, 1_008)).toBe(false);
+    expect(cooldown.recordMiss({ ...peerA, epoch: 2, peerEpoch: 1 }, miss, 1_005)).toBe(true);
+    expect(cooldown.active({ ...peerA, epoch: 2, peerEpoch: 1 }, 1_006)).toBe(true);
+    expect(cooldown.active({ ...peerA, epoch: 1, peerEpoch: 0 }, 1_007)).toBe(false);
+    expect(cooldown.recordMiss({ ...peerA, epoch: 1, peerEpoch: 0 }, miss, 1_008)).toBe(true);
+    expect(cooldown.active({ ...peerA, epoch: 1, peerEpoch: 0 }, 1_009)).toBe(true);
 
     const peerD = { ownerScope: 'owner-1', deviceId: 'dev-d', epoch: 2, peerEpoch: 0 };
     expect(cooldown.recordMiss(peerD, miss, 2_000)).toBe(true);

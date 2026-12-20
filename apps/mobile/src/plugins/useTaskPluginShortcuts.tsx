@@ -9,7 +9,11 @@ import {
   type GhostCardTaskShortcut,
 } from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
-import * as authOwnerModule from '@/auth/authOwnerGeneration';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
@@ -18,18 +22,12 @@ import { PluginCardActions } from './PluginCardActions';
 
 const taskShortcutCooldown = createTaskShortcutPeerCooldown(REMOTE_RESOURCE_GET_CHANNEL);
 
-const subscribeMobileAuthOwnerSafe = (listener: () => void): (() => void) => {
-  if (!Object.prototype.hasOwnProperty.call(authOwnerModule, 'subscribeMobileAuthOwner')) return () => {};
-  const subscribe = authOwnerModule.subscribeMobileAuthOwner;
-  return typeof subscribe === 'function' ? subscribe(listener) : () => {};
-};
-
-subscribeMobileAuthOwnerSafe(() => {
+subscribeMobileAuthOwner(() => {
   taskShortcutCooldown.clear();
 });
 
 function readAuthOwnerSnapshot(): string {
-  const owner = authOwnerModule.getMobileAuthOwner();
+  const owner = getMobileAuthOwner();
   return `${owner?.accountKey ?? ''}\u0000${owner?.generation ?? 0}\u0000${owner?.switching ? '1' : '0'}`;
 }
 
@@ -73,7 +71,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
 }) {
   const { accountGeneration } = useAuth();
   const authSnapshot = useSyncExternalStore(
-    subscribeMobileAuthOwnerSafe,
+    subscribeMobileAuthOwner,
     readAuthOwnerSnapshot,
     readAuthOwnerSnapshot,
   );
@@ -122,21 +120,21 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
       if (!timer) timer = setTimeout(() => { timer = undefined; void read(); }, 200);
     };
     const read = async () => {
-      const authOwner = authOwnerModule.getMobileAuthOwner();
+      const authOwner = getMobileAuthOwner();
       if (disposed || AppState.currentState !== 'active' ||
-          !authOwnerModule.isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch() ||
+          !isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch() ||
           taskShortcutCooldown.active(cooldownScope)) return;
       reading = true;
       try {
         const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
           { collectionId: 'plugin-results', kind: 'card', id: sessionId },
           undefined, ['plugin-card-actions'], 'task-shortcuts');
-        if (disposed || !authOwnerModule.isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
+        if (disposed || !isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
         taskShortcutCooldown.clearScope(cooldownScope);
         failures = 0;
         setSnapshot({ binding, items: entries(result.blocks ?? []) });
       } catch (error) {
-        if (!authOwnerModule.isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
+        if (!isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
         if (isTaskShortcutUnavailableError(error, REMOTE_RESOURCE_GET_CHANNEL)) {
           taskShortcutCooldown.recordMiss(cooldownScope, error);
           if (!disposed) setSnapshot(undefined);

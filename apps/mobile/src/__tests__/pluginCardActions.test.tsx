@@ -1969,6 +1969,12 @@ it('reuses peer-level shortcut cooldown across task switches on a legacy peer un
   await show('task-e');
   expect(h.invoke).toHaveBeenCalledTimes(5);
   expect(container.textContent).toBe('Play · Moon');
+
+  h.invoke.mockRejectedValue(new Error('[NOT_FOUND] Card does not exist'));
+  h.epoch -= 1;
+  await show('task-f');
+  await show('task-g');
+  expect(h.invoke).toHaveBeenCalledTimes(6);
 });
 
 it('drops late legacy shortcut refusals after peer reset or account switch and excludes task-specific or transient failures', async () => {
