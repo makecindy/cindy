@@ -545,6 +545,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     describeTurnSwitchCause,
     commitTurnRoutePick,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
+    localRouteCandidatesInPickOrder: (routeId: string) => auxRefs.localRouteCandidatesInPickOrder(routeId),
     subagentRouteMembers: (routeId: string) =>
       auxRefs.localRouteCandidatesInPickOrder(routeId)
         .filter((candidate) => candidate.agentKind === 'cc')

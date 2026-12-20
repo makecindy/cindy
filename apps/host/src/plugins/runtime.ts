@@ -126,6 +126,7 @@ import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
 import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -172,6 +173,7 @@ interface PluginRuntimeOptions {
   createSandbox?: typeof createHeadlessPluginSandbox;
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
+  oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -726,6 +728,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const sniffed = sniffMediaMime(buffer);
       return sniffed && hostBlobStore.supportedMime(sniffed) ? sniffed : null;
     },
+    ...(options.oneshotText ? { oneshot: {
+      ...options.oneshotText,
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
+    } } : {}),
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
