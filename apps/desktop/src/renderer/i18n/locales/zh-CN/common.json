@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "在「辅助功能」中允许远程操作键盘和鼠标。",
     "standbyFullControl": "需要整机控制。只允许部分 App 时无法操作。",
     "standbyDragHint": "在系统设置中为「{{app}}」授权。列表里没有？按住浮窗里的应用图标，拖入列表后再授权。",
+    "standbyPickerHint": "在系统设置中为「{{app}}」授权。录屏列表里没有？点列表下方的「＋」，再把浮窗里的 App 拖到文件选择窗口，点「打开」。",
+    "standbyControlHint": "点「＋」选择「{{app}}」。如果已在列表中，点它右侧的 ⓘ 查看权限。",
     "standbyAutoCheck": "授权后会自动检测。",
     "standbySteps": "查看详细步骤",
     "revealCurrentApp": "在访达中显示 {{app}}",

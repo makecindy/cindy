@@ -1053,7 +1053,9 @@ import { awaitBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotP
 import { getPluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import {
   BotCapabilityRefreshDeferredError,
+  BotRuntimeBecameBusyError,
   botRuntimeRefreshNeedsReplacement,
+  closeBotRuntimeIfIdle,
   createBotCompactRuntimeRefreshCoordinator,
   isBotRuntimeTurnActive,
   prepareBotCapabilityEpochBeforeSend,
@@ -6081,6 +6083,7 @@ import {
   hasSendToSessionLock,
   sendToSessionLocks,
   withSendToSessionLock,
+  withSendToSessionLockAndWake,
   withSessionRestartLock,
   assertSessionNotRestarting,
   SessionRestartInProgressError,
@@ -12212,7 +12215,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             isCurrentOwner: () => maker.getSession(expectedSession.id) === expectedSession,
             isIdle: () => !isRuntimeBusy(),
-            close: () => maker.closeSession(expectedSession.id, 'runtime-refresh'),
+            closeIfIdle: () => closeBotRuntimeIfIdle(maker, expectedSession),
             bootstrap: async () => (await bootstrapSession(createOpts)).session,
           });
           if (!refreshed) return false;
@@ -12240,16 +12243,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return 'refreshed';
       } catch (error) {
+        const busy = error instanceof BotRuntimeBecameBusyError;
         await recordBotCompactRuntimeLifecycle({
           botId: row.botId,
           sessionId: expectedSession.id,
-          eventType: 'compact-runtime-refresh-failed',
+          eventType: busy ? 'compact-runtime-refresh-deferred' : 'compact-runtime-refresh-failed',
           boundary,
           profileVersion: row.profileVersion,
-          reason:
-            error instanceof Error && error.name.trim()
-              ? error.name.trim().slice(0, 120)
-              : 'Error',
+          reason: busy ? 'runtime-busy' : error instanceof Error && error.name.trim()
+            ? error.name.trim().slice(0, 120)
+            : 'Error',
         }).catch(() => undefined);
         throw error;
       }
@@ -16510,7 +16513,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLock(targetSessionId, async () => {
+    return withSendToSessionLockAndWake(targetSessionId, async () => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
@@ -17094,9 +17097,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: err instanceof Error ? err.message : String(err),
         };
       }
-    }, () => lockStage).catch(refuseBeforeSend).finally(() => {
+    }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
-    });
+      inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
+    }, () => lockStage).catch(refuseBeforeSend);
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();

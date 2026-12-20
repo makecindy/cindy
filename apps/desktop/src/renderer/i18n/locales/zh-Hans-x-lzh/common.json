@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "于「辅助功能」中许遥控键鼠。",
     "standbyFullControl": "须许控整机。若仅许数款应用，则键鼠皆不可遥控。",
     "standbyDragHint": "于系统设置中寻「{{app}}」而授权。未列者，按住浮窗中有框之应用，拖入其列再授权。",
+    "standbyPickerHint": "请于系统设置中许「{{app}}」录屏。若未列，点列下「＋」，拖浮窗中 App 至选档窗，再点「打开」。",
+    "standbyControlHint": "点「＋」选「{{app}}」。若已在列，点右侧 ⓘ 查其权限。",
     "standbyAutoCheck": "授权毕，自验之。",
     "standbySteps": "详阅步骤",
     "revealCurrentApp": "于访达中显示 {{app}}",

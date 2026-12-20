@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Izinkan penggunaan papan ketik dan tetikus jarak jauh di Aksesibilitas.",
     "standbyFullControl": "Perlu akses untuk mengontrol seluruh Mac. Jika hanya app tertentu yang diizinkan, macOS memblokir input jarak jauh.",
     "standbyDragHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada dalam daftar, seret app berbingkai dari jendela mengambang ke daftar, lalu beri izin.",
+    "standbyPickerHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada di Perekaman Layar, klik + di bawah daftar, seret app dari jendela mengambang ke pemilih file, lalu klik Buka.",
+    "standbyControlHint": "Klik + dan pilih {{app}}. Jika sudah tercantum, klik ⓘ di sebelah app untuk memeriksa izinnya.",
     "standbyAutoCheck": "Cindy memeriksa izin secara otomatis.",
     "standbySteps": "Lihat langkah terperinci",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",

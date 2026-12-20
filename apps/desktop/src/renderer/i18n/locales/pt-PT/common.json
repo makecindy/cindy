@@ -1641,6 +1641,8 @@
     "standbyControlPurpose": "Permita o uso remoto do teclado e do rato em Acessibilidade.",
     "standbyFullControl": "É necessário controlar todo o Mac. Se permitir apenas algumas aplicações, o macOS bloqueia a entrada remota.",
     "standbyDragHint": "Autorize {{app}} nas Definições do Sistema. Se não aparecer, arraste a aplicação contornada da janela flutuante para a lista e autorize-a.",
+    "standbyPickerHint": "Autorize {{app}} nas Definições do Sistema. Se faltar na gravação do ecrã, clique em + sob a lista, arraste a app da janela flutuante para o seletor de ficheiros e clique em Abrir.",
+    "standbyControlHint": "Clique em + e escolha {{app}}. Se já constar da lista, clique em ⓘ junto à app para rever as permissões.",
     "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
     "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
