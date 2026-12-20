@@ -196,5 +196,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
-  return globalViewGroups.has('right');
+  const retainRightMainViewDuringVerification =
+    companionVerificationPending && mainViewGroups.has('right');
+  return globalViewGroups.has('right') || retainRightMainViewDuringVerification;
 }

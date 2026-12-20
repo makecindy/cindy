@@ -132,6 +132,7 @@ vi.mock('@cindy/maker-core/pi-subagent-runs', () => ({
 vi.mock('../../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
+  onAppSessionInvalidated: () => () => {},
   getDataOwnerLifetime: () => 1,
   getActiveAppSession: () => ({ mode: 'local', dataOwnerId: 'owner-a', generation: 1 }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
@@ -231,6 +232,7 @@ import {
 import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
+import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
 
 import {
   applyAgentSwitchToSessionRow,
@@ -789,6 +791,17 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  it('blocks the renderer fallback clear during handover without changing the stored boundary', async () => {
+    const release = tryBeginSessionWrite('codex-local', 'handover');
+    const patch = { clearedAt: new Date(500).toISOString(), sdkSessionId: null };
+    try {
+      await expect(updateSessionInDb('codex-local', patch)).rejects.toThrow('COMPANION_HOME_CHANGING');
+      expect(h.sqlite!.prepare("SELECT cleared_at FROM sessions WHERE id = 'codex-local'").pluck().get()).toBeNull();
+    } finally { release?.(); }
+    await updateSessionInDb('codex-local', patch);
+    expect(h.sqlite!.prepare("SELECT cleared_at FROM sessions WHERE id = 'codex-local'").pluck().get()).toBe(500);
+  });
+
   it.each(['archived', 'deleted'])('commits %s after a clean worktree restore', async (status) => {
     const { set } = await import('../../../worktree/worktreeStore.js');
     const { newRecycleRecord, readRecycleRecord, writeRecycleRecord } = await import('../../../worktree/recycleJournal.js');

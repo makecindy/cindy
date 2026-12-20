@@ -2,6 +2,7 @@ import { Check, Clock3, Minus, TriangleAlert } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
@@ -24,7 +25,7 @@ export interface WorkerTeamCreationProgress {
   memberStatus: ReadonlyMap<string, ReactNode>;
   memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
   existingNames?: ReadonlyMap<string, string>;
-  details: ReactNode;
+  details: (onOpenLimitSettings?: () => void) => ReactNode;
   actions: ReactNode;
   onClose: () => void;
   onEscape: () => void;
@@ -69,6 +70,13 @@ function MemberCreationStatus({ status, iconOnly = false }: {
   return iconOnly ? <Tip text={label}>{indicator}</Tip> : indicator;
 }
 
+function ProgressWarning({ children }: { children: ReactNode }) {
+  return <p className="flex min-w-0 items-start gap-1.5 text-12 text-[var(--text-secondary)]">
+    <TriangleAlert size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
+    <span>{children}</span>
+  </p>;
+}
+
 export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   leadTitle, appending = false, onBackground, onClose, onEscape, onDone, onEdit, onOpenVerifiedTeam, onSwitchToSingle,
 }: {
@@ -77,7 +85,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   onBackground: () => void;
   onClose: () => void;
   onEscape: () => void;
-  onDone: () => void | Promise<void>;
+  onDone: () => boolean | Promise<boolean>;
   onEdit?: () => void;
   onOpenVerifiedTeam?: () => Promise<void>;
   onSwitchToSingle: () => void;
@@ -93,6 +101,19 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   useSyncExternalStore(queue ? revokedDevicesStore.subscribe : subscribeEmpty, queue ? revokedDevicesStore.getSnapshot : readEmpty);
   const [reconciliation, setReconciliation] = useState<{ queue: typeof queue; checking: boolean } | null>(null);
   const [completingQueue, setCompletingQueue] = useState<typeof queue>();
+  const mountedRef = useRef(false);
+  const completionRef = useRef<{ run: TeamEnableRun; leadSessionId: string | null } | null>(null);
+  const leadSessionId = snapshot?.leadSessionId;
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; completionRef.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const pending = completionRef.current;
+    if (!pending || !run || (pending.run === run && pending.leadSessionId === leadSessionId)) return;
+    completionRef.current = null;
+    setCompletingQueue(current => current === pending.run.queue ? undefined : current);
+  }, [run, leadSessionId]);
   if (!run || !queue || !snapshot) return;
 
   const { members, draft, canvas } = run;
@@ -113,7 +134,26 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
   const headingStatus = appending ? (running ? t('orca.teamProgress.headingCreating', counts) : summary) : undefined;
-  const details = <>
+  const finish = async (afterDone?: () => void) => {
+    if (completing || completionRef.current?.run === run) return;
+    const request = { run, leadSessionId: snapshot.leadSessionId };
+    const owner = getDataOwnerGeneration();
+    completionRef.current = request;
+    setCompletingQueue(queue);
+    try {
+      const completed = await onDone();
+      if (completed === true && mountedRef.current && completionRef.current === request
+        && isDataOwnerGenerationCurrent(owner)) afterDone?.();
+    } catch {
+      return;
+    } finally {
+      if (completionRef.current === request) {
+        completionRef.current = null;
+        setCompletingQueue(current => current === queue ? undefined : current);
+      }
+    }
+  };
+  const details = (onOpenLimitSettings?: () => void) => <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
     <div
@@ -126,7 +166,19 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     >
       <div className="worker-team-progress-fill h-full bg-[var(--status-info)]" style={{ width: `${100 * createdCount / Math.max(1, members.length)}%` }} />
     </div>
-    {aboveSoftLimit && <p className="mt-3 text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>}
+    {aboveSoftLimit && <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <ProgressWarning>{t('orca.teamProgress.softLimitExceeded')}</ProgressWarning>
+      {!run.leadDeviceId && onOpenLimitSettings && (
+        <Button type="button" size="xs" variant="secondary" compact disabled={completing} onClick={() => {
+          if (running) {
+            onBackground();
+            onOpenLimitSettings();
+          } else {
+            void finish(onOpenLimitSettings);
+          }
+        }}>{t('orca.rolePill.settingsCollaboration')}</Button>
+      )}
+    </div>}
     <ul className="mt-2 divide-y divide-[var(--border-default)]">
       {snapshot.members.map(({ id, progress }, index) => {
         const { form } = members[index];
@@ -136,7 +188,11 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
           : canvas?.lead.computer?.name ?? t('orca.createWorker.thisComputer');
         const model = usesCompanionModel(form) ? t('orca.teamView.companionModel') : modelName;
         const detail = [device, model].filter(Boolean).join(' · ');
-        const failure = progress.status === 'not-created' || progress.status === 'uncertain';
+        const failureMessage = progress.status === 'not-created' || progress.status === 'uncertain'
+          ? appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
+            ? t('orca.teamProgress.configurationUnavailable')
+            : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))
+          : undefined;
         const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
         const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
         const accepted = (index === 0 && firstAssignmentConfirmed)
@@ -152,15 +208,12 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
             </div>
             <span className="shrink-0"><MemberCreationStatus status={progress.status} /></span>
           </div>
-          {failure && <p className={progress.status === 'not-created' ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]'}>
-            {appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
-              ? t('orca.teamProgress.configurationUnavailable')
-              : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
-          </p>}
+          {progress.status === 'not-created' && <p className="text-[var(--error-fg)]">{failureMessage}</p>}
+          {progress.status === 'uncertain' && <ProgressWarning>{failureMessage}</ProgressWarning>}
           {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
-            <p className="text-[var(--warning-fg)]">
+            <ProgressWarning>
               {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
-            </p>
+            </ProgressWarning>
           )}
           {progress.status === 'not-started' && (
             <p className="text-[var(--text-secondary)]">{t(`orca.teamProgress.reason.${progress.reason}`)}</p>
@@ -224,13 +277,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     <span role="status" className={cn('text-12 text-[var(--text-secondary)]', !completing && 'sr-only')}>
       {completing ? t('orca.teamProgress.checkingTeam') : null}
     </span>
-    <Button variant="cta" palette="confirmation" size="md" loading={completing} onClick={running ? onBackground : () => {
-      if (completing) return;
-      setCompletingQueue(queue);
-      void Promise.resolve(onDone()).finally(() => {
-        setCompletingQueue(current => current === queue ? undefined : current);
-      });
-    }}>
+    <Button variant="cta" palette="confirmation" size="md" loading={completing} onClick={running ? onBackground : () => void finish()}>
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;

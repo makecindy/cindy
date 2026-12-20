@@ -178,7 +178,6 @@ export function registerMcpAppsIpc(
   });
   assertSessionForComposer = assertSession;
   setMcpAppsHost(host);
-  setMcpAppFileReader((id, token, request) => host.readPluginFile(id, token, request));
   const remoteViews = new RemoteMcpAppViews({
     released: (owner, caller, peer, window) => slots.released(owner, caller, peer, window),
     owner: currentOwner,
@@ -199,6 +198,8 @@ export function registerMcpAppsIpc(
     openLink: (url) => shell.openExternal(url),
     cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
+  setMcpAppFileReader((id, token, request) => remoteViews.hasFiles(id)
+    ? remoteViews.readFile(id, token, request) : host.readPluginFile(id, token, request));
   setMcpAppCallerCleanup(async (caller) => {
     slots.cancelCaller(caller);
     for (const call of providerCalls.get(caller)?.values() ?? []) call.abort();

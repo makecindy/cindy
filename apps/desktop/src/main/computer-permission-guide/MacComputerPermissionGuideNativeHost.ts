@@ -36,6 +36,8 @@ export interface ComputerPermissionGuideNativeState {
   switchTargetY?: number;
   switchWindowWidth?: number;
   switchWindowHeight?: number;
+  step?: number;
+  stepCount?: number;
 }
 
 export interface MacComputerPermissionGuideNativeHostOptions {

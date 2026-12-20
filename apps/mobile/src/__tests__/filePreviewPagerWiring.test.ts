@@ -261,7 +261,7 @@ describe('导航门:只放行同文档锚点与首份文档加载(review P1)', (
   });
 
   it('闩由 onLoadEnd 合上,换 html 时重置(渲染期比对,不用弱 key)', () => {
-    expect(source_reader).toContain('onLoadEnd={() => { documentSettledRef.current = true; }}');
+    expect(source_reader).toContain('onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}');
     expect(source_reader).toContain('lastHtmlRef.current !== guardedHtml');
     expect(source_reader).toContain('documentSettledRef.current = false');
     expect(source_reader).not.toContain('key={guardedHtml.length}');

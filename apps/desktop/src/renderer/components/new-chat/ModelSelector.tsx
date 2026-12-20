@@ -1,4 +1,4 @@
-import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
@@ -551,7 +551,8 @@ interface RowModel {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
   icon?: string;
   availability?: 'available' | 'requires_payment';
-  upstreamAccess?: { applyUrl?: string };
+  upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
 }
 
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
@@ -870,6 +871,8 @@ export interface ModelSelectorContentBaseProps {
   onNavigateToProviders?: (target?: ProvidersNavigationTarget) => void;
   followSession?: FollowOption & { onFollow: () => void | boolean | Promise<void | boolean> };
   configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
+  revealSelectedConfig?: number | null;
+  onRevealSelectedConfigConsumed?: (request: number) => void;
   fastModeConfigurable?: boolean | readonly AgentKind[];
   unifiedPanel?: boolean;
   sessionEngineFilter?: UnifiedModelPanelProps['sessionEngineFilter'];
@@ -1043,6 +1046,8 @@ function ModelSelectorContentView({
   onNavigateToProviders,
   followSession,
   configurationEnabled = true,
+  revealSelectedConfig = null,
+  onRevealSelectedConfigConsumed,
   fastModeConfigurable = true,
   unifiedPanel: useUnifiedPanel = true,
   sessionEngineFilter,
@@ -2789,9 +2794,11 @@ function ModelSelectorContentView({
           }));
     const disabled = interactionDisabled || modelDisabledOf(provider, model.id);
     const paymentRequired = model.availability === 'requires_payment';
-    const upstreamAccess = paymentRequired ? model.upstreamAccess : undefined;
+    const upstreamAccess = provider ? upstreamApplicationForModel(provider.id, model) : undefined;
     const lockedUnlockLabel = t('newChat.modelSelector.paymentRequired.unlock');
-    const openLocked = () => upstreamAccess ? showUpstreamApplicationRequired(displayName, upstreamAccess) : showPaymentRequired();
+    const openLocked = () => provider && upstreamAccess
+      ? showUpstreamApplicationRequired(displayName, providerDisplayName(provider, t), upstreamAccess)
+      : showPaymentRequired();
     const disabledReason = subscriptionDirectDisabledReason(model.id);
     const rowEffort = configurationEnabled === true ? rowEffortOf(providerId, model) : null;
     const rowFastOn = configurationEnabled === true ? fastOnOf(providerId, model) : false;
@@ -3617,6 +3624,8 @@ function ModelSelectorContentView({
             paymentRequiredUnlockLabel={t('newChat.modelSelector.paymentRequired.unlock')}
             onPaymentRequired={showPaymentRequired}
             configurationEnabled={configurationEnabled}
+            revealSelectedConfig={revealSelectedConfig}
+            onRevealSelectedConfigConsumed={onRevealSelectedConfigConsumed}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
             rememberView={rememberView}
@@ -3900,7 +3909,7 @@ function ModelSelectorContentView({
           sections
             .filter((sec) => sec.models.length > 0)
             .map((sec, index) => {
-              const access = getGroupedUpstreamAccess(sec.models, model => model.availability === 'requires_payment' ? model.upstreamAccess : undefined);
+              const access = getGroupedUpstreamAccess(sec.models, model => upstreamApplicationForModel(sec.provider.id, model));
               return <div
                 key={sec.provider.id}
                 role="group"
@@ -4318,10 +4327,16 @@ export function ModelSelector({
       }
     };
   }, [discovery.pending, resetDiscoveryPresentation]);
+  const revealConfigCounterRef = useRef(0);
+  const [revealConfigRequest, setRevealConfigRequest] = useState<number | null>(null);
+  const handleRevealSelectedConfigConsumed = useCallback((request: number) => {
+    setRevealConfigRequest((current) => (current === request ? null : current));
+  }, []);
   const setOpenWithoutAutoRefresh = useCallback(
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
+        setRevealConfigRequest(null);
         resetDiscovery();
         resetDiscoveryPresentation();
       }
@@ -4368,6 +4383,7 @@ export function ModelSelector({
         void window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open').catch(() => undefined);
       }
       if (!nextOpen) {
+        setRevealConfigRequest(null);
         discovery.reset();
         resetDiscoveryPresentation();
       }
@@ -5565,6 +5581,10 @@ export function ModelSelector({
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
     if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
+    const canRevealEngines =
+      morphEnabled &&
+      unifiedPanel &&
+      !(pluginEngineSession && pluginEngineSessionActive);
     return {
       kind: 'model' as const,
       label: effortLabel,
@@ -5582,6 +5602,18 @@ export function ModelSelector({
             onChange: onFastModeChange,
           }
         : null,
+      ...(canRevealEngines
+        ? {
+            action: {
+              label: t('newChat.modelSelector.viewAvailableEngines'),
+              onClick: () => {
+                const nextRequest = ++revealConfigCounterRef.current;
+                setRevealConfigRequest(nextRequest);
+                handleOpenChange(true);
+              },
+            },
+          }
+        : {}),
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
@@ -6278,6 +6310,8 @@ export function ModelSelector({
       onProviderChange={onProviderChange}
       onNavigateToProviders={onNavigateToProviders}
       configurationEnabled={configurationEnabled}
+      revealSelectedConfig={revealConfigRequest}
+      onRevealSelectedConfigConsumed={handleRevealSelectedConfigConsumed}
       fastModeConfigurable={fastModeConfigurable}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}

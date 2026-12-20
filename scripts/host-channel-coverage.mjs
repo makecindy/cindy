@@ -81,6 +81,11 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
   {
     owner: 'C', sub: 'device-link',
+    reason: '仅配对控制器通过 Device Link 调用，device-link.ts 注册后由 workerCollaborationCore.ts 校验并执行，无普通渲染器调用方',
+    channel: /^desktop-cmd:run$/,
+  },
+  {
+    owner: 'C', sub: 'device-link',
     reason: '远端调用由 Host 的 device-link 注册并执行',
     channel: /^maker:(session:handoff|session-in-turn|machine:status|model-catalog:read)$/,
   },

@@ -305,7 +305,7 @@ export async function bootSupervisedHostMaintenance(
   };
 }
 
-function readMaintenanceProfileIdentity(profileDir: string): string {
+export function readMaintenanceProfileIdentity(profileDir: string): string {
   const profile = openMaintenanceDirectory(profileDir);
   try {
     return profile.identity;

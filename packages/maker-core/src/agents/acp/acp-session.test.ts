@@ -3499,9 +3499,105 @@ describe('AcpAgent (the acp engine)', () => {
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh~ab12cd34', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('/accounts/a', false) });
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('', true) });
     expect(connects).toEqual([
-      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a' } },
-      { key: 'dsh-acp:dsh', options: undefined },
+      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a', workingDir: '/w' } },
+      { key: 'dsh-acp:dsh', options: { workingDir: '/w' } },
     ]);
+  });
+
+  it('passes workingDir to endpoints.connect only for local non-review tasks', async () => {
+    const connects: Array<{ key: string; options: unknown }> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: {
+        connect: async (key, options) => {
+          connects.push({ key, options });
+          const hostToolsOnly = options?.hostToolsOnly === true;
+          return createFakeAgent({
+            agentCapabilities: { mcpCapabilities: { http: true } },
+            handlers: {
+              initialize: () => ({
+                protocolVersion: 1,
+                agentCapabilities: { mcpCapabilities: { http: true } },
+                authMethods: [],
+                _meta: { permissionGate: { supported: true } },
+              }),
+              ...(hostToolsOnly ? { 'session/new': () => ({ sessionId: 'app-1', _meta: { cindy: { hostToolsOnly: true } } }) } : {}),
+            },
+          }).transport;
+        },
+      },
+    });
+    const reviewDir = mkdtempSync(join(tmpdir(), 'acp-review-cwd-'));
+    try {
+      const localHandle = await engine.startSession({
+        workingDir: '/local/project',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+      });
+      await localHandle.close();
+
+      const reviewHandle = await engine.startSession({
+        workingDir: reviewDir,
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        reviewMode: true,
+      });
+      await reviewHandle.close();
+
+      const hostedBase = {
+        workingDir: '/remote/project',
+        extraDirs: [],
+        writableDirs: [],
+        platform: 'linux' as const,
+        shell: 'bash',
+        isGitRepo: true,
+        tunnelUrl: 'http://127.0.0.1:4711/',
+        tunnelToken: 'tunnel-token',
+        mcpServers: ['cindy'],
+      };
+      const remoteHandle = await engine.startSession({
+        workingDir: '/shadow/remote',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: hostedBase,
+      });
+      await remoteHandle.close();
+
+      const guestHandle = await engine.startSession({
+        workingDir: '/shadow/guest',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, guest: true },
+      });
+      await guestHandle.close();
+
+      const appHandle = await engine.startSession({
+        workingDir: '/shadow/app',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, mcpServers: ['hhh'] },
+        [LOCAL_AGENT_CLIENT]: {
+          mcpName: 'hhh',
+          hostToolsOnly: true,
+          storageDirectory: '/app-state',
+          url: 'http://127.0.0.1:4711/mcp/hhh',
+          token: 'tunnel-token',
+        },
+      });
+      await appHandle.close();
+
+      expect(connects).toEqual([
+        { key: 'dsh-acp:dsh', options: { workingDir: '/local/project' } },
+        { key: 'dsh-acp:dsh', options: undefined },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, guestWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, hostToolsOnly: true } },
+      ]);
+    } finally {
+      rmSync(reviewDir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -3754,7 +3850,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(connected).toEqual([
       { remoteWorkspace: true },
       { remoteWorkspace: true, guestWorkspace: true },
-      { sessionId: 'local-sess-42' },
+      { sessionId: 'local-sess-42', workingDir: '/local/p' },
     ]);
   });
 
@@ -3927,7 +4023,7 @@ describe('AcpAgent (the acp engine)', () => {
       makerMemoryIndexSnapshot: 'Memory index: prefers concise tables.',
       botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user prefers weekly summaries.',
     });
-    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh');
+    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh', { workingDir: '/w' });
     expect(handle.model).toBe('chosen');
     expect(fake.sent).toContainEqual(expect.objectContaining({ method: 'session/set_config_option',
       params: expect.objectContaining({ configId: 'model', value: 'chosen' }) }));

@@ -19,7 +19,8 @@ declare module './family-ports.js' {
 const channels = [
   'cindy-files:open',
   'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device', 'maker:android:status',
-  'setup-migration:dismiss', 'setup-migration:first-run-guide', 'setup-migration:preview', 'setup-migration:sources', 'task-export-directory:reset',
+  'setup-migration:dismiss', 'setup-migration:first-run-guide', 'setup-migration:preview', 'setup-migration:sources',
+  'task-export-directory:reset', 'task-management:request',
 ] as const;
 const settings = savedSettingsFamily.resultFields['maker:android:get-config'];
 const preparation = {
@@ -96,6 +97,11 @@ export const wave4DeviceOpsFamily = {
     'setup-migration:sources': { 'result[]': source },
     'task-export-directory:reset': {
       result: { path: 'required', exists: 'required', unreadable: 'required' } satisfies ResultFields<TaskExportDirectoryState>,
+    },
+    'task-management:request': {
+      'result|0': { enabled: 'required', days: 'required' },
+      'result|1': { candidateCount: 'required', keptCount: 'required', lastCheckAt: 'required' },
+      'result|2': { restored: 'required' },
     },
   },
 } satisfies HostFamilyAssembly;

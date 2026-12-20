@@ -2,11 +2,13 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
+import { Text } from '@/components/AppText';
 import { buildMathWebViewHtml } from '@/session/mathWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
-import { radius } from '@/theme/tokens';
+import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { isWallpaperActive, useWallpaper } from '@/theme/wallpaper';
 
 const MATH_WEBVIEW_MIN_HEIGHT = 44;
@@ -48,9 +50,9 @@ export function MathFormulaWebView({
   const cacheKey = JSON.stringify(['math', heightCacheKey, mathBackground, colors.textPrimary, colors.textSecondary]);
   useEffect(() => {
     setRecoveryCount(0);
-  }, [cacheKey]);
+  }, [cacheKey, active]);
   const cachedMarkup = useMemo(() => active ? runtime?.get(cacheKey) : undefined, [runtime, cacheKey, active]);
-  const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey);
+  const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey) && recoveryCount < 2;
   const renderIdentityRef = useRef({ active, cacheKey });
   const renderGenerationRef = useRef(0);
   if (
@@ -61,6 +63,7 @@ export function MathFormulaWebView({
     renderGenerationRef.current += 1;
   }
   const renderGeneration = renderGenerationRef.current;
+  const renderer = useWebViewLifetime(renderGeneration, recoveryCount);
   const [height, setHeight] = useState(
     () => measuredHeightCache.get(heightCacheKey) ?? MATH_WEBVIEW_DEFAULT_HEIGHT,
   );
@@ -89,7 +92,7 @@ export function MathFormulaWebView({
     [mountWebView, cachedMarkup, mathBackground, colors.textPrimary, colors.textSecondary, source, runtime, readingMultiplier],
   );
   const onMessage = useCallback((event: WebViewMessageEvent) => {
-    if (!active || renderGenerationRef.current !== renderGeneration) return;
+    if (!renderer.isCurrent() || !active || renderGenerationRef.current !== renderGeneration) return;
     try {
       const payload = JSON.parse(event.nativeEvent.data) as {
         kind?: string;
@@ -122,9 +125,10 @@ export function MathFormulaWebView({
       setHeight(next);
     } catch {
     }
-  }, [active, renderGeneration, heightCacheKey, cacheKey, runtime]);
+  }, [active, renderGeneration, heightCacheKey, cacheKey, runtime, renderer]);
+  const showSource = active && recoveryCount >= 2;
   return (
-    <View style={[styles.container, wallpaperActive && styles.containerTransparent, { height }]} testID={testID}
+    <View style={[styles.container, wallpaperActive && styles.containerTransparent, !showSource && { height }]} testID={testID}
       onLayout={runtime ? (event) => setWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
       {mountWebView ? <WebView
         key={`${cacheKey}:${recoveryCount}`}
@@ -133,7 +137,7 @@ export function MathFormulaWebView({
         nestedScrollEnabled
         onMessage={onMessage}
         onRenderProcessGone={() => {
-          setRecoveryCount((value) => (value < 1 ? value + 1 : value));
+          if (renderer.finish()) setRecoveryCount(recoveryCount + 1);
         }}
         originWhitelist={['*']}
         scrollEnabled
@@ -143,7 +147,11 @@ export function MathFormulaWebView({
           baseUrl: 'https://xdt-maker-mobile.local',
         }}
         style={[styles.webView, { height }]}
-      /> : null}
+      /> : showSource ? (
+        <Text selectable style={[styles.source, { fontSize: typeScale.footnote * readingMultiplier, lineHeight: lineHeight.caption * readingMultiplier }]}>
+          {source.trim()}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -162,5 +170,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   webView: {
     backgroundColor: 'transparent',
     width: '100%',
+  },
+  source: {
+    padding: spacing.sm,
+    fontFamily: monoFont,
+    color: colors.textSecondary,
   },
 });

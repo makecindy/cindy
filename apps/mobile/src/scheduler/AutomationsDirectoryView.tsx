@@ -763,6 +763,8 @@ export function AutomationsDirectoryView({
             placeholder={t('automations.searchPlaceholder')}
             placeholderTextColor={colors.textPlaceholder}
             returnKeyType="search"
+            autoCapitalize="none"
+            autoCorrect={false}
             style={styles.searchInput}
             testID="automations.search"
           />

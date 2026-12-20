@@ -177,6 +177,47 @@ describe('useTabGroupPanes', () => {
     expect(setLayout).toHaveBeenCalledTimes(1);
   });
 
+  it.each([undefined, 'right'] as const)(
+    '伙伴核验时保留右组全局主视图的右栏可用性（side=%s），核验结束后恢复', (side) => {
+      installedGhostsMock.list = [{ enabled: true, manifest: {
+        id: 'right-view', name: 'Right',
+        mainView: { html: 'index.html', open: 'sidebar', ...(side ? { side } : {}) },
+      } }];
+      const tab = addGlobalPluginTab('right-view', { view: 'main', groupId: 'right' })!;
+      const { result, rerender } = renderHook(
+        ({ chat, pending, enabled }) => useTabGroupPanes({
+          sessionId: null, enabled, onChatRoute: chat, companionVerificationPending: pending, remoteHostId: null,
+        }),
+        { initialProps: { chat: true, pending: false, enabled: true } },
+      );
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      rerender({ chat: true, pending: false, enabled: true });
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      rerender({ chat: false, pending: true, enabled: false });
+      expect(result.current).toBe(false);
+      rerender({ chat: false, pending: true, enabled: true });
+      expect(result.current).toBe(true);
+      act(() => removeGlobalTab(tab.id));
+      expect(result.current).toBe(false);
+    },
+  );
+
+  it('伙伴核验时右组的停靠面板视图不保留右栏可用性', () => {
+    installedGhostsMock.list = [{ enabled: true, manifest: {
+      id: 'right-panel', name: 'Right Panel',
+      panel: { html: 'panel.html', title: 'Right Panel', position: 'right' },
+    } }];
+    addGlobalPluginTab('right-panel', { view: 'panel', groupId: 'right' });
+    const { result } = renderHook(() => useTabGroupPanes({
+      sessionId: null, enabled: true, onChatRoute: false, companionVerificationPending: true, remoteHostId: null,
+    }));
+    expect(result.current).toBe(false);
+  });
+
   describe('离开聊天路由(onChatRoute=false)', () => {
     const renderPanes = (initial: { enabled?: boolean; onChatRoute: boolean }) =>
       renderHook(

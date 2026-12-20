@@ -6,6 +6,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { AuthorizationBrowser, launchAuthorizationBrowser } from '../instance-runtime/authorization-browser.js';
 import { HookAuthorizationWindows } from '../instance-runtime/hook-authorization-windows.js';
 import { onQuit } from '../lifecycle.js';
+import { resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { registerGroupImageReader, fetchOfficialGroupImage } from './groupImageBridge.js';
 
 import { requireXCompanion, resolveOfficialCompanionTarget } from './xCompanion.js';
@@ -122,6 +123,8 @@ import {
   addOfficialBinding,
   addOfficialProject,
   changeCompanionBinding,
+  listOfficialFeishuGroups,
+  setOfficialFeishuGroupSettings,
   parseProviderCompanionChange,
   rebindOfficialTeam,
   requireNeutralProvider,
@@ -824,6 +827,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       store,
       isAvailable: hookControlAvailable,
       createTransport: createDesktopHookTransport,
+      resolveTelegramDispatcher: (url, options) => resolveOutboundDispatcher(url, options),
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
@@ -1215,6 +1219,22 @@ export function registerHookControlIpc(): void {
     if (hookControlAvailable()) ensureInstances();
     writeSharedProjectPref(payload);
     return { prefs: { prefs: listSharedProjectPrefs() } satisfies SharedProjectPrefsView };
+  });
+
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUPS_LIST, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    return listOfficialFeishuGroups(store, manager, payload, captureChannelAccount());
+  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUP_SETTINGS_SET, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    const assertAccount = captureChannelAccount();
+    return setOfficialFeishuGroupSettings(store, manager, payload, () => {
+      assertAccount();
+      requireHookControl();
+      if (ensureInstances().manager !== manager) throwIpcError('PRECONDITION_FAILED', 'Official IM settings changed');
+    });
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.TELEGRAM_BEHAVIOR_GET, async (_e, payload) => {

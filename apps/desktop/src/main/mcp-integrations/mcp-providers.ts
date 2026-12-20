@@ -6,6 +6,7 @@ import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } f
 import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureSessionInputBoundary, onSessionInputBoundaryReady } from '../maker-ipc/sessionInputBoundary.js';
 import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../localDb/taskInboxIngress.js';
+import { feishuLaneIdentityOf } from '../hook-control/providerRouting.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -3329,6 +3330,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
           getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
           readChannelScope: (context) => readChannelToolScope(context),
+          resolveFeishuPlacement(context) {
+            const scope = readChannelToolScope(context);
+            if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
+            const identity = feishuLaneIdentityOf(scope.laneUserId);
+            if (identity) return {
+              appId: identity.appId, openId: identity.openId,
+              requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
+            };
+          },
           isSharedGuestTurnActive,
           isActiveInputAccountScoped,
           loadSessionRow: async (db, sessionId) =>

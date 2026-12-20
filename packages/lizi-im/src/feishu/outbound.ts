@@ -1,4 +1,5 @@
 
+import { mediaDisplayName, mp4Metadata, readMovieMetadata } from '../media.js';
 import { createHash } from 'node:crypto';
 import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload, type FileDeliveryReceipt } from './fileDeliveryLedger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -704,7 +705,8 @@ class UnverifiedMessageReceipt extends Error {
   }
 }
 
-function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, msgType: string, content: string, uuid?: string) {
+function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, kind: string, content: string, uuid?: string) {
+  const msgType = kind === 'media' ? 'file' : kind;
   const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
   const digest = createHash('sha256').update(JSON.stringify([msgType, target.receiptContent ?? content, uuid])).digest('hex');
   const contentDigest = createHash('sha256').update(JSON.stringify([msgType, content, uuid])).digest('hex');
@@ -1452,7 +1454,7 @@ function inferFeishuFileType(
 ): 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream' {
   const ext = path.extname(absPath).toLowerCase();
   if (ext === '.opus') return 'opus';
-  if (ext === '.mp4' || ext === '.mov') return 'mp4';
+  if (ext === '.mp4') return 'mp4';
   if (ext === '.pdf') return 'pdf';
   if (['.doc', '.docx'].includes(ext)) return 'doc';
   if (['.xls', '.xlsx'].includes(ext)) return 'xls';
@@ -1461,7 +1463,7 @@ function inferFeishuFileType(
 }
 
 export interface ReusableFeishuFileMessage {
-  msgType: 'file' | 'image';
+  msgType: 'file' | 'image' | 'media';
   content: string;
 }
 
@@ -1544,7 +1546,7 @@ async function verifyReplyFileReceipt(laneUserId: string, messageId: string): Pr
   const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
   return !!message && message.chat_id === chatId &&
     (threadId ? message.thread_id === threadId : !message.thread_id) &&
-    (message.msg_type === 'file' || message.msg_type === 'image');
+    (message.msg_type === 'file' || message.msg_type === 'image' || message.msg_type === 'media');
 }
 
 async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceipt, assertCurrent: () => void): Promise<FileDeliveryReceipt> {
@@ -1723,6 +1725,7 @@ interface OutboundFileSource {
   absPath: string;
   size: number;
   createReadStream(): fs.ReadStream | Buffer;
+  handle?: FileHandle;
   assertCurrent?(): void | Promise<void>;
 }
 
@@ -2316,7 +2319,8 @@ async function sendFileToTarget(
       }
       assertCurrent?.();
       ensureClient();
-      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES ? 'image' : 'file';
+      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES
+        ? 'image' : !asDocument && inferFeishuFileType(absPath) === 'mp4' ? 'media' : 'file';
       target = { ...target, receiptContent: JSON.stringify([
         'attachment', displayName || path.basename(absPath), inferFeishuFileType(absPath),
         createHash('sha256').update(bytes).digest('hex'),
@@ -2332,6 +2336,7 @@ async function sendFileToTarget(
       {
         absPath,
         size: Number(stat.size),
+        handle,
         createReadStream: () => bytes ?? handle.createReadStream({ autoClose: false }),
         ...(assertCurrent ? { assertCurrent } : {}),
       },
@@ -2372,13 +2377,23 @@ async function sendFileSourceToTarget(
   }
 
   let fileKey: string;
+  const fileType = inferFeishuFileType(source.absPath);
+  const msgType = !asDocument && fileType === 'mp4' ? 'media' : 'file';
   try {
-    const fileType = inferFeishuFileType(source.absPath);
+    const file = source.createReadStream();
+    let duration: number | undefined;
+    if (msgType === 'media') {
+      const metadata = Buffer.isBuffer(file) ? mp4Metadata(file)
+        : source.handle ? await readMovieMetadata(source.handle, source.size) : undefined;
+      duration = metadata?.durationMs;
+      await source.assertCurrent?.();
+    }
     const res = await c.im.file.create({
       data: {
         file_type: fileType,
-        file_name: showName,
-        file: source.createReadStream(),
+        file_name: mediaDisplayName(source.absPath, showName),
+        ...(duration ? { duration } : {}),
+        file,
       },
     });
     const key = (res as { file_key?: string } | null)?.file_key;
@@ -2392,11 +2407,11 @@ async function sendFileSourceToTarget(
 
   try {
     const content = JSON.stringify({ file_key: fileKey });
-    const res = await createMessage(target, 'file', content, uuid, source.assertCurrent);
+    const res = await createMessage(target, msgType, content, uuid, source.assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,
-      reusableMessage: { msgType: 'file', content },
+      reusableMessage: { msgType, content },
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2615,6 +2630,7 @@ export async function fetchChatHistoryPage(args: {
       msgType === 'post' ||
       msgType === 'image' ||
       msgType === 'file' ||
+      msgType === 'media' ||
       msgType === 'interactive' ||
       msgType === 'card'
     ) {

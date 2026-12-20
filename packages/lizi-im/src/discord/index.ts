@@ -194,7 +194,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.runtimeOnlineNotice = null;
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
-    this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
+    this.lifecycleAnnouncementEnabled = this.readLifecycleAnnouncement();
     const binding = this.readSavedBinding();
     const token = binding.token?.trim() ?? '';
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
@@ -516,7 +516,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
           lifecycleAnnouncement: this.readLifecycleAnnouncement(),
         };
       }
-      this.applyLifecycleAnnouncement(enabled);
+      this.applyLifecycleAnnouncement(this.opts.lifecycleAnnouncement ?? enabled);
       return { ok: true, lifecycleAnnouncement: enabled };
     });
 
@@ -768,7 +768,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   }
 
   private readLifecycleAnnouncement(): boolean {
-    return this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY)) !== 'false';
+    return this.opts.lifecycleAnnouncement ?? this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY)) !== 'false';
   }
 
   private writeLifecycleAnnouncement(enabled: boolean): boolean {

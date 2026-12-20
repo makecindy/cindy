@@ -803,6 +803,7 @@ function productionHarness(options: {
   const setIsAwayFromBottom = vi.fn();
   const setHasNewMessages = vi.fn();
   const checkTurnTopAnchorRef = ref<any>(null);
+  const localSendTimes = new Map<string, number>();
   const scheduledFrames: Array<() => void> = [];
   const scheduleFrame = (cb: FrameRequestCallback) => {
     scheduledFrames.push(() => cb(0));
@@ -915,6 +916,8 @@ function productionHarness(options: {
     readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,
+    localSendStartedAt: (itemKey: string) => localSendTimes.get(itemKey) ?? null,
+    LOCAL_SEND_FRESH_MS: 15_000,
   };
 
   const callbacks = new Function(...Object.keys(environment), compiled)(
@@ -922,7 +925,6 @@ function productionHarness(options: {
   ) as Record<CallbackName, (...args: unknown[]) => any>;
 
   checkTurnTopAnchorRef.current = callbacks.checkTurnTopAnchor;
-  const localSendTimes = new Map<string, number>();
   const lastAppliedFocusKeyRef = ref<string | null>(null);
   const followedLocalSendKeysRef = ref(new Set<string>());
   const runFocusAndSendEffects = (key: string, request: string) => {
@@ -2637,6 +2639,105 @@ function productionHarness(options: {
       h.callbacks.handleItemSizeChanged({ itemKey: 'wg-known' });
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not blacklist a newly streaming reply when send follow-latest fires after reply starts', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Section ${i + 1} with thorough explanation`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Previous question'),
+        makeMessageItem('a1', 'assistant', longBody),
+        makeMessageItem('message-send-2', 'user', 'Follow-up question'),
+        makeMessageItem('a2', 'assistant', 'First line of reply'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1700;
+      h.scrollMetricsRef.current.offsetY = 900;
+
+      h.callbacks.handleFollowLatestRequest('send:3:message-send-2');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Previous question'),
+        makeMessageItem('a1', 'assistant', longBody),
+        makeMessageItem('message-send-2', 'user', 'Follow-up question'),
+        makeMessageItem('a2', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 2900;
+      h.callbacks.handleContentSize(400, 2900);
+
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a2');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 2,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('does not unpin an already-anchored reply when a late send follow-latest callback fires', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} detailed answer`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('message-send-3', 'user', 'Explain distributed consensus'),
+        makeMessageItem('a3', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a3');
+      h.mockTailFollower.requestEnd.mockClear();
+
+      h.callbacks.handleFollowLatestRequest('send:4:message-send-3');
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a3');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).not.toHaveBeenCalled();
+    });
+
+    it('still overrides the previous turn when send follow-latest fires before the new user item renders', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} from previous turn`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'First question'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.reopeningAnchorRef.current?.source).toBe('turn-top');
+
+      h.callbacks.handleFollowLatestRequest('send:5:message-send-new');
+      expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.reopeningAnchorRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).toHaveBeenCalledWith(true, true);
+    });
+
+    it('anchors to question top instead of slamming to bottom when local send and long reply arrive in the same batch', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Batched line ${i + 1} with details`).join('\n');
+      h.localSendTimes.set('message-batch-1', Date.now());
+      h.listDataRef.current = [
+        makeMessageItem('message-batch-1', 'user', 'Batch question'),
+        makeMessageItem('a-batch-1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.runFocusAndSendEffects('', 'focus-0');
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a-batch-1');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).not.toHaveBeenCalled();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
     });
   });
 });

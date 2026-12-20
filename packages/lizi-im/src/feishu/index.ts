@@ -28,6 +28,7 @@ import * as ownerGuard from './ownerGuard.js';
 import { feishuEvents } from './events.js';
 import {
   cancelAppRegistration,
+  cancelPendingCredentialWork,
   clearAndDisconnect,
   reconnectSavedCredentials,
   registerFeishuIpc,
@@ -113,11 +114,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     if (guard) {
       const onGuardAbort = () => {
         if (this.disposed) return;
-        void runInScope(this.scope, () => wsClient.stop({
-          announceOffline: false,
-          reason: 'request-guard-aborted',
-          discardPendingTopicLeases: true,
-        })).catch(() => undefined);
+        void runInScope(this.scope, () => {
+          cancelPendingCredentialWork();
+          return wsClient.stop({
+            announceOffline: false,
+            reason: 'request-guard-aborted',
+            discardPendingTopicLeases: true,
+          });
+        }).catch(() => undefined);
       };
       if (guard.signal.aborted) {
         onGuardAbort();
@@ -381,6 +385,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   async pause(): Promise<void> {
+    cancelPendingCredentialWork();
     await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
   }
 
@@ -396,6 +401,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     this.offImStatus();
     this.offRequestGuard?.();
     cancelAppRegistration();
+    cancelPendingCredentialWork();
     await this.flushChain.catch(() => undefined);
     await wsClient.stop({
       offlineTimeoutMs: wsClient.QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS,
@@ -949,9 +955,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return wsClient.getCurrentBotAppId();
   }
 
-  setLifecycleAnnouncement(enabled: boolean): void {
-    storage.writeLifecycleAnnouncement(enabled);
+  setLifecycleAnnouncement(enabled: boolean): boolean {
+    if (!storage.writeLifecycleAnnouncement(enabled)) return false;
     wsClient.setLifecycleAnnouncement(enabled);
+    return true;
   }
 
   getStatus(): IMStatus {

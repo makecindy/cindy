@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { LocalThemesResult } from '../shared/local-themes';
@@ -84,8 +84,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ice: (generation, attempt, direct) =>
       ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
     linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
-    clipboard: (generation, action) =>
-      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
+    files: (generation, action) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, {
+      kind: 'files',
+      value: typeof action === 'string' ? action : {
+        paths: Array.from(action.files, file => webUtils.getPathForFile(file)),
+        point: action.point,
+      },
+    }),
+    clipboard: (generation, action) => {
+      if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      return ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action);
+    },
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
     fullscreen: () => ipcRenderer.invoke(REMOTE_VIEWER.FULLSCREEN),
     resize: (generation, width, height) =>

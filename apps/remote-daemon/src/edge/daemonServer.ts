@@ -222,6 +222,7 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
+      directFiles: peer => this.edgeManager?.edge?.hasDirectDesktopFilePath(peer) === true,
       loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,

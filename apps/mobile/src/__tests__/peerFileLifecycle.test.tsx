@@ -147,6 +147,7 @@ vi.mock("expo-file-system", () => ({
   File: class {
     uri = "/staging";
     exists = true;
+    get size() { return state.written.reduce((sum, n) => sum + n, 0); }
     create() {}
     open() {
       let currentOffset = 0;
@@ -642,6 +643,55 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
+it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
+  const size = 256 * 1024, version = "a".repeat(64), abort = new AbortController();
+  const ranges: unknown[] = [], progress: number[] = [];
+  let disconnected = false, opens = 0;
+  const off = installPeerStreamTransport(() => mode !== "offline" || !disconnected, () => "direct", () => 320);
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, sessionBound: true, rangeReads: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: String(++opens).repeat(36) };
+    if (request.action === "open") return { ticket: "a".repeat(36), version, size, mimeType: "video/mp4" };
+    if (request.action === "stream-rpc") {
+      const range = JSON.parse(request.payload).args[0].range;
+      ranges.push(range);
+      return JSON.stringify({ ok: true, result: { ticket: "b".repeat(36), size: size - range.start,
+        mimeType: "video/mp4", version: mode === "changed" ? "f".repeat(64) : version } });
+    }
+    if (request.action === "stream-read") {
+      if ((!disconnected && request.offset === 65536) || (disconnected && mode === "twice")) {
+        disconnected = true;
+        if (mode === "cancelled") abort.abort();
+        throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
+      }
+      const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
+      return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const job = state.download("device", "cindy-file://unit/resume.mp4", abort.signal, 1, undefined, (n: number) => progress.push(n));
+    if (mode === "cancelled") {
+      await expect(job).rejects.toThrow("FILE_PEER_CANCELLED");
+      expect(opens).toBe(1);
+      return;
+    }
+    const result = await job;
+    if (mode === "resume") {
+      expect(result).toMatchObject({ size, version });
+      expect(state.written.reduce((sum, n) => sum + n, 0)).toBe(size);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    } else expect(result).toBeNull();
+    if (mode === "revoked" || mode === "offline") {
+      expect(ranges).toEqual([]);
+      expect(opens).toBe(1);
+    } else {
+      expect(ranges).toEqual([{ start: 65536, end: size - 1, version }]);
+      expect(opens).toBe(2);
+    }
+  } finally { off(); }
+});
+
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
@@ -674,12 +724,14 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
 });
 
 it.each([
-  ["relay" as const, 2],
-  ["direct" as const, 4],
-])("caps mobile stream-read pipelining on %s path to %d in-flight blocks", async (routePath, expectedMaxInFlight) => {
+  ["relay" as const, 2, null],
+  ["direct" as const, 4, 10],
+  ["direct" as const, 1, 320],
+])("starts mobile stream-read on %s with %d blocks at %s ms RTT", async (routePath, expectedMaxInFlight, rtt) => {
   const off = installPeerStreamTransport(
     (device) => device === "device",
     () => routePath,
+    () => rtt,
   );
   const block = 256 * 1024;
   const size = 5 * block;
@@ -713,11 +765,23 @@ it.each([
     await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
     await Promise.resolve();
     expect(pendingReads.length).toBe(expectedMaxInFlight);
+    if (rtt === 320) {
+      for (const expected of [2, 4]) {
+        pendingReads.shift()!();
+        await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
+      }
+    }
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
     const result = await download;
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
-    expect(maxInFlight).toBe(expectedMaxInFlight);
+    expect(maxInFlight).toBe(routePath === "direct" ? 4 : 2);
+    if (rtt === 320) {
+      expect(state.written.slice(0, 3)).toEqual([65536, 131072, 131072]);
+      expect(state.written.reduce((sum, bytes) => sum + bytes, 0)).toBe(size);
+      const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
+      expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
+    }
   } finally {
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();

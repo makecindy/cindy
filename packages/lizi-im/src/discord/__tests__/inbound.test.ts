@@ -765,6 +765,41 @@ describe('DiscordIM inbound pipeline', () => {
     expect(channel.send).toHaveBeenCalledWith('localized:linked');
   });
 
+  it('keeps lifecycle notices off after a manual link when the runtime forces them off', async () => {
+    for (const preference of [undefined, 'true']) {
+      const channel = makeChannel('dm-1');
+      const gateway = makeGateway({ client: makeClient(channel) });
+      gateway.connect.mockImplementation(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const host = makeHost({
+        initialSecrets: preference ? [['discord-bot-lifecycle-announcement', preference]] : [],
+      });
+      const im = new DiscordIM(host, {
+        ownerNoticeText: (phase) => `localized:${phase}`,
+        lifecycleAnnouncement: false,
+        gatewayFactory: (handlers) => {
+          gateway.setHandlers(handlers);
+          return gateway;
+        },
+      });
+
+      await im.init();
+      await im.setConfig({ token: 'new-token', ownerUserId: 'user-1' });
+      await flushMicrotasks();
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      gateway.emitStatus({ kind: 'connecting' });
+      gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      await flushMicrotasks();
+      await im.dispose();
+
+      expect(channel.send.mock.calls.map(([payload]) => payload)).toEqual(['localized:linked']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+      expect(host.readSecret('discord-bot-lifecycle-announcement')).toBe(preference ?? null);
+    }
+  });
+
   it('bounds owner linked notice before returning from set-config', async () => {
     vi.useFakeTimers();
     const noticeStarted = deferred();

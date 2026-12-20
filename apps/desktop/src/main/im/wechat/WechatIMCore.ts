@@ -1,3 +1,4 @@
+import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
 import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
@@ -2385,8 +2386,14 @@ async function withOutboundWechatFile<T>(
     };
     const chunkSize = 256 * 1024;
     const head = await read(0, Math.min(stat.size, chunkSize));
-    const kind = detectOutboundWechatKind(head);
-    if (head.length === stat.size) return await upload({ bytes: head, fileName, kind });
+    const candidate = detectOutboundWechatKind(head);
+    const movie = candidate === 'video'
+      ? head.length === stat.size ? mp4Metadata(head) : await readMovieMetadata(handle, stat.size, check)
+      : undefined;
+    const kind = movie?.hasVideo === false ? 'file' : candidate;
+    const metadata = { fileName, kind, ...(movie?.hasVideo && movie.durationMs ? { durationMs: movie.durationMs } : {}) };
+    check();
+    if (head.length === stat.size) return await upload({ bytes: head, ...metadata });
     const bytes = {
       byteLength: stat.size,
       async *chunks() {
@@ -2401,7 +2408,7 @@ async function withOutboundWechatFile<T>(
         if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
       },
     };
-    return await upload({ bytes, fileName, kind });
+    return await upload({ bytes, ...metadata });
   } finally {
     await handle.close();
   }

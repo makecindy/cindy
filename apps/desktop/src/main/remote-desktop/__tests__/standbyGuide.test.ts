@@ -45,6 +45,7 @@ it('tracks only the requested missing permission and closes only on a real grant
   expect(host.options.remoteDesktopName).toBe(snapshot.permissionAppName);
   expect(host.show).toHaveBeenCalledWith(snapshot.appBundlePath, {
     accessibilityGranted: true, screenRecordingGranted: false, draggedAccessibility: false, draggedScreenRecording: false,
+    step: 1, stepCount: 2,
   }, 'zh-CN');
   host.options.onDragEnded('screenRecording', 0);
   expect(host.update).toHaveBeenLastCalledWith(expect.objectContaining({ draggedScreenRecording: false }));
@@ -55,7 +56,53 @@ it('tracks only the requested missing permission and closes only on a real grant
   expect(host.dismiss).not.toHaveBeenCalled();
   read.mockResolvedValue({ ...snapshot, screenRecording: 'granted' });
   await vi.advanceTimersByTimeAsync(2200);
+  expect(host.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    accessibilityGranted: true, screenRecordingGranted: true, draggedScreenRecording: true,
+  }));
+  expect(host.dismiss).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1600);
   expect(host.dismiss).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('confirms the grant, then continues to the other missing permission as step two', async () => {
+  vi.useFakeTimers();
+  const guide = new StandbyPermissionGuide();
+  const read = vi.fn().mockResolvedValue(snapshot);
+  const advance = vi.fn();
+  await guide.open('screenRecording', 'en', read, () => true, advance);
+  const first = hosts[0]!;
+  read.mockResolvedValue({ ...snapshot, screenRecording: 'granted' });
+  await vi.advanceTimersByTimeAsync(2200);
+  first.options.onCompleted();
+  expect(first.dismiss).toHaveBeenCalledOnce();
+  expect(advance).toHaveBeenCalledExactlyOnceWith('accessibility');
+  await guide.open('accessibility', 'en', read, () => true, advance);
+  expect(hosts[1]!.show).toHaveBeenCalledWith(snapshot.appBundlePath, expect.objectContaining({
+    accessibilityGranted: false, screenRecordingGranted: true, step: 2, stepCount: 2,
+  }), 'en');
+  read.mockResolvedValue({ ...snapshot, screenRecording: 'granted', accessibility: 'granted' });
+  await vi.advanceTimersByTimeAsync(2200 + 1600);
+  expect(hosts[1]!.dismiss).toHaveBeenCalledOnce();
+  expect(advance).toHaveBeenCalledOnce();
+  await guide.open('accessibility', 'en', vi.fn().mockResolvedValue({ ...snapshot, screenRecording: 'granted' }), () => true);
+  expect(hosts[2]!.show).toHaveBeenCalledWith(snapshot.appBundlePath, expect.not.objectContaining({ step: 2 }), 'en');
+  hosts[2]!.options.onCloseRequested();
+});
+
+it('does not continue after the user leaves remote desktop', async () => {
+  vi.useFakeTimers();
+  const guide = new StandbyPermissionGuide();
+  let current = true;
+  const read = vi.fn().mockResolvedValue(snapshot);
+  const advance = vi.fn();
+  await guide.open('accessibility', 'en', read, () => current, advance);
+  read.mockResolvedValue({ ...snapshot, accessibility: 'granted' });
+  await vi.advanceTimersByTimeAsync(2200);
+  current = false;
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(hosts[0]!.dismiss).toHaveBeenCalledOnce();
+  expect(advance).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
 });
 

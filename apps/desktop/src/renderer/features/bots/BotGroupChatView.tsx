@@ -150,6 +150,7 @@ import {
   botGroupMemberNames,
   botGroupPlanFollowUp,
   collapseBotGroupMemberJoined,
+  collectBotGroupSharedReplies,
   continuableRoundEndId,
   findFirstUnreadBotGroupMessageId,
   hasUnreadBotGroupMessages,
@@ -1002,16 +1003,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     );
     return groupOwnBotGroupMessageFailures(realMessages, combined, members, selfActorId);
   }, [state, tailMessages, page.executionFailures, realMessages, members, selfActorId]);
-  const sharedReplies = useMemo(() => {
-    const shares = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of realMessages) {
-      const share = message.threadShare;
-      if (share?.status !== 'available') continue;
-      const bySelf = message.authorKind === 'user' && message.isSelf !== false;
-      if (!shares.has(share.messageId) || bySelf) shares.set(share.messageId, { messageId: message.id, bySelf });
-    }
-    return shares;
-  }, [realMessages]);
+  const sharedReplies = useMemo(() => collectBotGroupSharedReplies(realMessages), [realMessages]);
   const outboxGroupId = group?.id ?? groupId;
   const outbox = useBotGroupOutbox(outboxGroupId);
   useLayoutEffect(() => {
@@ -1467,7 +1459,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
         {(headerGroup.supportsPersonalMentionHistory || mentionHistory) && !direct && (
-          <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} mentions={mentionHistory?.unreadMentions} open={mentionListOpen} onOpenChange={setMentionListOpen} onOpen={pauseMentionReading} onLocate={locateMention} saving={mentionHistory?.saving} retryRead={mentionHistory?.retryRead} />
+          <GroupMentionHistoryButton
+            key={`mentions-${headerGroup.id}`}
+            mentions={mentionHistory?.unreadMentions}
+            open={mentionListOpen}
+            onOpenChange={setMentionListOpen}
+            onOpen={pauseMentionReading}
+            onLocate={locateMention}
+            onMarkAllRead={mentionHistory?.markMentionsRead}
+            saving={mentionHistory?.saving}
+            retryRead={mentionHistory?.retryRead}
+          />
         )}
         {headerGroup.serverBacked && !direct && (
           <ChromeIconButton
