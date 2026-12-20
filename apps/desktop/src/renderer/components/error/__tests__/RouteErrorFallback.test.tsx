@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { useState } from 'react';
 import { transferableAbortController } from 'node:util';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -11,9 +12,10 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { RouteErrorFallback } from '../RouteErrorFallback';
+import { captureRouteError, routeDepthTrace } from '../routeCrashDiagnostics';
 
 function Bomb(): never {
   throw new Error('boom: element type is invalid');
@@ -36,6 +38,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   clearDraft(NEW_MAKER_DRAFT_KEY);
+  clearDraft(remoteNewMakerDraftKey('device-1'));
 });
 
 describe('RouteErrorFallback', () => {
@@ -66,17 +69,22 @@ describe('RouteErrorFallback', () => {
   });
 
   it.each([
-    { path: '/cc-agent/crashed-session', link: 'session/crashed-session' },
-    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1' },
-  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link }) => {
+    { path: '/cc-agent/crashed-session', link: 'session/crashed-session', deviceId: null, draftKey: NEW_MAKER_DRAFT_KEY },
+    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1', deviceId: 'device-1', draftKey: remoteNewMakerDraftKey('device-1') },
+  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link, deviceId, draftKey }) => {
     const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let capturedState: unknown = null;
+    function CaptureNewTask() {
+      capturedState = useLocation().state;
+      return <div>new-task-page</div>;
+    }
     try {
       const router = createMemoryRouter([
         {
           path: '/',
           errorElement: <RouteErrorFallback variant="section" />,
           children: [
-            { path: 'cc-agent/new', element: <div>new-task-page</div> },
+            { path: 'cc-agent/new', element: <CaptureNewTask /> },
             { path: 'cc-agent/:sessionId', element: <Bomb /> },
             { path: 'bots/remote/:deviceId/:botId/session/:sessionId', element: <Bomb /> },
           ],
@@ -88,13 +96,76 @@ describe('RouteErrorFallback', () => {
 
       expect(screen.getByText('new-task-page')).toBeTruthy();
       expect(screen.queryByText('appError.title')).toBeNull();
-      const prompt = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
+      const prompt = JSON.stringify(getDraft(draftKey)?.text);
       expect(prompt).toContain('chat.errorBanner.diagnosePrompt');
       expect(prompt).toContain(link);
       expect(prompt).toContain('boom: element type is invalid');
       expect(prompt).toContain(`page: ${path}`);
+      expect(capturedState).toMatchObject({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: {
+          deviceId,
+          workingDir: null,
+          explicitNoProject: true,
+        },
+      });
     } finally {
       silence.mockRestore();
     }
+  });
+});
+
+it('records one controlled React depth trace per minute through the router boundary', () => {
+  const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+  const logToMain = vi.fn();
+  vi.stubGlobal('electronAPI', { logToMain });
+  function TooltipTrigger() {
+    const [, setAnchor] = useState(0);
+    return <button ref={node => { if (node) setAnchor(value => value + 1); }} />;
+  }
+  function MessageStream(): never {
+    throw new Error('Minified React error #185; https://example.org/?token=private');
+  }
+  function renderCrash(element = <TooltipTrigger />) {
+    const router = createMemoryRouter([{
+      path: '/',
+      errorElement: <RouteErrorFallback variant="section" />,
+      element,
+    }]);
+    render(<RouterProvider router={router} />, { onCaughtError: captureRouteError });
+  }
+  try {
+    renderCrash();
+    now.mockReturnValue(159_999);
+    renderCrash(<MessageStream />);
+    const crashes = () => logToMain.mock.calls.filter(([, scope]) => scope === 'route-error-fallback');
+    expect(crashes()).toHaveLength(1);
+    expect(crashes()[0][2]).toBe('route render crashed ' + JSON.stringify({
+      variant: 'section', errorName: 'Error', code: 'REACT_185', componentStack: ['button', 'TooltipTrigger'],
+    }));
+    now.mockReturnValue(160_000);
+    renderCrash(<MessageStream />);
+    expect(crashes()).toHaveLength(2);
+    expect(crashes()[1][2]).toBe('route render crashed ' + JSON.stringify({
+      variant: 'section', errorName: 'Error', code: 'REACT_185', componentStack: ['MessageStream'],
+    }));
+  } finally {
+    silence.mockRestore();
+    now.mockRestore();
+  }
+});
+
+it('drops arbitrary names, paths and query strings and caps known frames', () => {
+  const error = new Error('Maximum update depth exceeded. private message');
+  error.name = 'PrivateName';
+  captureRouteError(error, { componentStack: [
+    '    at PrivateName (/Users/example/file.ts:1:2)',
+    '    at PopperAnchor (https://example.org/?token=private)',
+    '    at TooltipTrigger?private',
+    ...Array(30).fill('    at MessageStream (C:/private/file.js:1:2)'),
+  ].join('\n') });
+  expect(routeDepthTrace(error)).toEqual({
+    errorName: 'Error', code: 'REACT_185', componentStack: ['PopperAnchor', ...Array(15).fill('MessageStream')],
   });
 });

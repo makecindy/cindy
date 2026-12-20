@@ -24,11 +24,10 @@ import {
 } from './files';
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
-import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
+import type { BackgroundTaskSnapshot, CatastrophicDeleteMatch } from '@cindy/maker-core';
 import { piGrep, type PiGrepInput } from './search';
 import {
   resolveExecutorShell,
-  runOnce,
   ShellSession,
   type LocalBackgroundJobReconnectSummary,
   type LocalBackgroundTaskLifecycleUpdate,
@@ -46,6 +45,13 @@ export interface ExecutorCaptureHooks {
 
 export type ExecutorConfirmation = boolean | 'session' | 'trust';
 
+export interface ExecutorTaskMedia {
+  bytes: Buffer;
+  mimeType: string;
+}
+
+export type ExecutorTaskMediaReader = (url: string, signal?: AbortSignal) => Promise<ExecutorTaskMedia>;
+
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
   gate: ExecutorGate;
@@ -58,7 +64,13 @@ export interface RemoteExecutorOptions {
   backgroundWorkTimeoutMs?: number;
   extractPdfText?: PdfTextExtractor;
   webFetch?: GuardedFetch;
-  confirm?(action: ExecutorAction, signal: AbortSignal, credential: boolean): Promise<ExecutorConfirmation>;
+  readTaskMedia?: ExecutorTaskMediaReader;
+  confirm?(
+    action: ExecutorAction,
+    signal: AbortSignal,
+    credential: boolean,
+    catastrophic?: CatastrophicDeleteMatch | null,
+  ): Promise<ExecutorConfirmation>;
   gitCredentials?: GitCredentialHistory;
   credentialGrant?: { remember(): void; forget(): void; watch?(revoke: () => void): () => void };
   beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
@@ -129,6 +141,7 @@ export class RemoteExecutor {
     this.gate = opts.gate;
     this.rg = createRipgrepRunner(opts.rgPath);
     this.shell = new ShellSession({
+      env: () => this.forwardedBashEnv(),
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
@@ -225,9 +238,13 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => {
+    const catastrophic = this.gate.catastrophicDeleteTarget(action);
+    const ask = (credential: boolean, catastrophicMatch?: CatastrophicDeleteMatch) => {
       onPrompt?.();
-      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+      const call = catastrophicMatch
+        ? confirm(action, confirmationSignal, credential, catastrophicMatch)
+        : confirm(action, confirmationSignal, credential);
+      return Promise.race([call.catch(() => false), aborted]);
     };
     const isApproved = (answer: ExecutorConfirmation) =>
       isCurrent() && (answer === true || answer === 'session' || answer === 'trust');
@@ -236,8 +253,11 @@ export class RemoteExecutor {
       if (!isCurrent()) return false;
       if (this.gate.wouldAllow(action)) return true;
       let credentialConfirmation = !gitVerified && this.gate.needsCredentialConsent(action);
-      let allowed = await ask(credentialConfirmation);
-      if (!isApproved(allowed)) return false;
+      let credentialAllowed: ExecutorConfirmation = false;
+      if (credentialConfirmation || !catastrophic) {
+        credentialAllowed = await ask(credentialConfirmation);
+        if (!isApproved(credentialAllowed)) return false;
+      }
 
       if (!credentialConfirmation && this.gate.needsCredentialConsent(action)) {
         const freshCheck = this.gitReadsCheck(action, confirmationSignal);
@@ -247,16 +267,39 @@ export class RemoteExecutor {
           this.gate.recordCredentialExemption(action);
         } else if (this.gate.needsCredentialConsent(action)) {
           credentialConfirmation = true;
-          allowed = await ask(true);
-          if (!isApproved(allowed)) return false;
+          credentialAllowed = await ask(true);
+          if (!isApproved(credentialAllowed)) return false;
         }
       }
-      if (allowed === 'session' && credentialConfirmation && this.gate.needsCredentialConsent(action)) {
+      if (credentialAllowed === 'session' && credentialConfirmation && this.gate.needsCredentialConsent(action)) {
         this.gate.allowCredentialsForSession();
         this.opts.credentialGrant?.remember();
-        if (this.gate.wouldAllow(action)) return true;
+        if (!catastrophic && this.gate.wouldAllow(action)) return true;
       }
-      this.gate.recordLocalConfirmation(action, credentialConfirmation);
+
+      let catastrophicApproved = false;
+      if (catastrophic) {
+        const deleteAllowed = await ask(false, catastrophic);
+        if (!isApproved(deleteAllowed)) return false;
+        catastrophicApproved = true;
+        if (!credentialConfirmation && this.gate.needsCredentialConsent(action)) {
+          const freshCheck = this.gitReadsCheck(action, confirmationSignal);
+          const stillSafe = freshCheck ? await freshCheck : false;
+          if (!isCurrent()) return false;
+          if (stillSafe) {
+            this.gate.recordCredentialExemption(action);
+          } else if (this.gate.needsCredentialConsent(action)) {
+            credentialConfirmation = true;
+            credentialAllowed = await ask(true);
+            if (!isApproved(credentialAllowed)) return false;
+            if (credentialAllowed === 'session') {
+              this.gate.allowCredentialsForSession();
+              this.opts.credentialGrant?.remember();
+            }
+          }
+        }
+      }
+      this.gate.recordLocalConfirmation(action, credentialConfirmation, catastrophicApproved);
       return true;
     } finally {
       confirmationSignal.removeEventListener('abort', onAbort);
@@ -291,9 +334,11 @@ export class RemoteExecutor {
   }
 
   toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
+    const mediaWrite = this.opts.readTaskMedia !== undefined;
     const tools = executorCcToolDefinitions(process.platform, {
       webFetch: this.opts.webFetch !== undefined,
       backgroundExitNotification: this.opts.onBackgroundJobExit !== undefined,
+      mediaWrite,
     });
     if (!this.opts.compactToolCatalog) return tools;
     return tools.map(tool => {
@@ -302,7 +347,9 @@ export class RemoteExecutor {
         .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
       const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
         ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
-        : ANTIGRAVITY_HELP[tool.name];
+        : tool.name === 'Write' && mediaWrite
+          ? ANTIGRAVITY_MEDIA_WRITE_HELP
+          : ANTIGRAVITY_HELP[tool.name];
       return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
     });
   }
@@ -318,6 +365,24 @@ export class RemoteExecutor {
       if (error instanceof ExecutorPathError) throw new ExecutorRequestError('INVALID', error.message);
       throw error;
     }
+  }
+
+  private async writeTaskMedia(target: string, mediaUrl: unknown, content: unknown, signal?: AbortSignal): Promise<ToolResult> {
+    if (content !== undefined) return textResult('Pass either content or media_url, not both.', true);
+    if (typeof mediaUrl !== 'string' || !mediaUrl.startsWith(TASK_MEDIA_URL_PREFIX)) {
+      return textResult(`media_url must be a ${TASK_MEDIA_URL_PREFIX} address of media in this task.`, true);
+    }
+    let media: ExecutorTaskMedia;
+    try {
+      media = await this.opts.readTaskMedia!(mediaUrl, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return textResult((error as Error)?.message || `${mediaUrl} could not be read.`, true);
+    }
+    signal?.throwIfAborted();
+    await this.authorizeTool({ kind: 'write', path: target }, signal);
+    signal?.throwIfAborted();
+    return this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
   }
 
   private async authorize(action: ExecutorAction, signal?: AbortSignal): Promise<void> {
@@ -400,7 +465,7 @@ export class RemoteExecutor {
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
           try {
-            const result = await runOnce(command, { cwd, timeoutMs, signal });
+            const result = await this.shell.runForeground(command, { cwd, timeoutMs, signal });
             return {
               output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
               exitCode: result.exitCode,
@@ -467,6 +532,9 @@ export class RemoteExecutor {
         case 'Write': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
           const content = args.content;
+          if (args.media_url !== undefined && this.opts.readTaskMedia) {
+            return await this.writeTaskMedia(target, args.media_url, content, signal);
+          }
           if (typeof content !== 'string') return textResult('content must be a string.', true);
           await this.authorizeTool({ kind: 'write', path: target }, signal);
           const local = this.workspace.mapContentFromAgent(content, await readExistingText(target));
@@ -544,6 +612,18 @@ export class RemoteExecutor {
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
   }
 
+  private forwardedBashEnv(): NodeJS.ProcessEnv {
+    const dir = path.dirname(this.opts.rgPath);
+    if (!path.isAbsolute(dir) || dir.includes(path.delimiter)) return process.env;
+    const key = process.platform === 'win32'
+      ? Object.keys(process.env).find(name => name.toLowerCase() === 'path') ?? 'Path'
+      : 'PATH';
+    const inherited = process.env[key];
+    if (inherited === undefined || inherited.split(path.delimiter).includes(dir)) return process.env;
+    if (this.workspace.toAgentPath(dir) === dir) this.workspace.virtualizeDirs([dir]);
+    return { ...process.env, [key]: inherited ? inherited + path.delimiter + dir : dir };
+  }
+
   private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {
     const rawCommand = args.command;
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
@@ -572,6 +652,9 @@ class ExecutorDenied extends Error {
   }
 }
 
+const TASK_MEDIA_URL_PREFIX = 'cindy-media://blobs/';
+const ANTIGRAVITY_MEDIA_WRITE_HELP = 'Write complete file contents, or a task image by media_url instead of content. Read first if it exists.';
+
 const ANTIGRAVITY_HELP = {
   Bash: 'Run a workspace command. Timeout in ms (fg max 600000; bg work 60m, max 2h; services never time out).',
   BashOutput: 'Read new background output; filter is a regex.',
@@ -584,7 +667,7 @@ const ANTIGRAVITY_HELP = {
 
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
-  options: { webFetch?: boolean; backgroundExitNotification?: boolean } = {},
+  options: { webFetch?: boolean; backgroundExitNotification?: boolean; mediaWrite?: boolean } = {},
 ): Array<{
   name: ExecutorCcToolName;
   description: string;
@@ -685,14 +768,22 @@ export function executorCcToolDefinitions(
     },
     {
       name: 'Write',
-      description: `Write a file ${where}, creating parent directories as needed and replacing any existing content. An existing file must have been read first in this task. Prefer Edit for changes to existing files.`,
+      description: [
+        `Write a file ${where}, creating parent directories as needed and replacing any existing content. An existing file must have been read first in this task. Prefer Edit for changes to existing files.`,
+        ...(options.mediaWrite
+          ? ['To save an image or other media of this task (such as a generated image) into the file, pass its cindy-media:// address as media_url instead of content.']
+          : []),
+      ].join(' '),
       inputSchema: {
         type: 'object',
         properties: {
           file_path: { type: 'string', description: 'The absolute path to the file to write (must be absolute, not relative)' },
           content: { type: 'string', description: 'The content to write to the file' },
+          ...(options.mediaWrite
+            ? { media_url: { type: 'string', description: 'The cindy-media:// address of media in this task to write instead of content' } }
+            : {}),
         },
-        required: ['file_path', 'content'],
+        required: options.mediaWrite ? ['file_path'] : ['file_path', 'content'],
         additionalProperties: false,
       },
     },

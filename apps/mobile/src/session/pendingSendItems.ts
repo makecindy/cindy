@@ -40,6 +40,7 @@ import { parseOrcaPersistedMessage, readOrcaPersistedSource } from '@/session/or
 
 export type MobilePendingSendPhase =
   | 'queued'
+  | 'saving'
   | 'sending'
   | 'settling'
   | 'accepted'
@@ -57,6 +58,7 @@ export interface MobilePendingSendSource {
 }
 
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
+export type MobilePendingSendHoldAction = NonNullable<QueueRowPresentation['holdAction']>;
 
 export interface MobilePendingSendItem {
   type: 'pending_send';
@@ -72,12 +74,15 @@ export interface MobilePendingSendItem {
   timelineAnchor?: MobileOutboxDisplayItem['timelineAnchor'];
   dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
+  held?: true;
+  holdAction?: MobilePendingSendHoldAction;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
   fileCount: number;
   fileNames?: string[];
   attachmentCount: number;
   uploadedCount: number;
+  maintenanceDraft?: MobileOutboxDisplayItem['maintenanceDraft'];
   errorText: string | null;
   hideFailureNotice?: boolean;
   canCancel?: boolean;
@@ -267,6 +272,7 @@ export function mergePendingSendItems(
   rendered: readonly MobileMessageRenderItem[],
   pending: readonly MobilePendingSendItem[],
   optimisticClientIds: ReadonlySet<string>,
+  confirmedViewUserClientIds?: ReadonlySet<string>,
 ): readonly MobileMessageRenderItem[] {
   if (pending.length === 0) return rendered;
   const byKey = new Map(pending.map((item) => [item.key, item]));
@@ -275,7 +281,7 @@ export function mergePendingSendItems(
     : rendered.map((item) => {
       if (item.type !== 'message' || item.message.kind !== 'user') return item;
       const entry = byKey.get(item.key);
-      if (!entry) return item;
+      if (!entry || (entry.historyConfirmation && confirmedViewUserClientIds?.has(item.message.source.clientId))) return item;
       if (optimisticClientIds.has(item.message.source.clientId)) return entry;
       return entry.historyConfirmation ? { ...item, historyConfirmation: entry.historyConfirmation } : item;
     });
@@ -443,9 +449,14 @@ export interface BuildPendingSendItemsInput {
   outbox: readonly MobileOutboxDisplayItem[];
   hiddenClientIds: ReadonlySet<string>;
   sendingClientIds: ReadonlySet<string>;
+  confirmedQueueClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
-  presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
+  presentationByClientId: ReadonlyMap<string, {
+    actions: MobilePendingSendActions;
+    hint: string | null;
+    holdAction?: MobilePendingSendHoldAction | null;
+  }>;
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
@@ -456,14 +467,14 @@ export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
-  const checkingHistory = new Set(input.outbox.filter((item) => item.historyConfirmation).map((item) => item.clientId));
   const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
     && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
   const outboxByClientId = new Map(input.outbox.map((item) => [item.clientId, item]));
 
   const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null,
     unsent?: UnsentInput<QueuedRemoteMessage>) => {
-    if ((!unsent && checkingHistory.has(item.clientId)) || isHiddenPendingQueueClientId(item.clientId)
+    const outboxMatch = outboxByClientId.get(item.clientId);
+    if ((!unsent && (outboxMatch?.historyConfirmation || outboxMatch?.failed)) || isHiddenPendingQueueClientId(item.clientId)
       || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
     seen.add(item.clientId);
     const attachments = queuedAttachmentThumbs(item, input.previewByOssRef, input.getImagePreview);
@@ -474,7 +485,6 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
     const resolvedPhase = acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
-    const outboxMatch = outboxByClientId.get(item.clientId);
     const carryAnchor = !unsent && outboxMatch !== undefined
       && (resolvedPhase === 'accepted' || resolvedPhase === 'settling' || Boolean(outboxMatch.historyAnchor));
     items.push({
@@ -495,6 +505,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       ...(carryAnchor && (outboxMatch.historyAnchor || outboxMatch.timelineAnchor)
         ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
+      ...(phase === 'queued' && item.held === true ? { held: true as const } : {}),
+      ...(phase === 'queued' && presentation?.holdAction ? { holdAction: presentation.holdAction } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
       fileCount: attachments.fileCount,
@@ -519,7 +531,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
-    const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
+    const waitingFor = !item.savingLocally && !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
     const dispatchedOutbox = Boolean(
@@ -535,7 +547,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       text: item.quotesEncoded ? stripChatQuoteMarkerLines(item.text) : item.text,
       sentInlineTokens: buildPendingSentInlineTokens(item),
       phase: item.historyConfirmation || item.failed ? 'failed'
-        : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+        : item.savingLocally ? 'saving' : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
       ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
       ...(item.historyAnchor ? { historyAnchor: item.historyAnchor } : {}),
       ...(item.timelineAnchor ? { timelineAnchor: item.timelineAnchor } : {}),
@@ -550,6 +562,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
       errorText: item.errorText,
+      ...(item.maintenanceDraft && { maintenanceDraft: item.maintenanceDraft }),
       ...(item.hideFailureNotice ? { hideFailureNotice: true } : {}),
       canCancel: item.historyConfirmation ? false : item.canCancel,
       pendingDelivery: item.pendingDelivery,
@@ -598,7 +611,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
       ? 'editing'
       : input.steeringClientIds.has(item.clientId)
-        || input.sendingClientIds.has(item.clientId)
+        || (input.sendingClientIds.has(item.clientId) && !input.confirmedQueueClientIds?.has(item.clientId))
         ? 'sending'
         : 'queued';
     pushQueued(item, phase, visibleQueueIndex);
@@ -608,7 +621,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 }
 
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
-  return phase === 'sending' || phase === 'settling' || phase === 'uploading';
+  return phase === 'saving' || phase === 'sending' || phase === 'settling' || phase === 'uploading';
 }
 
 export function pendingSendPreparationKey(

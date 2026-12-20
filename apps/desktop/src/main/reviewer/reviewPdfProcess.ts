@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
 
+import { isReviewPdfTextProcessResult } from './reviewPdfProcessProtocol.js';
 import type {
   ReviewPdfInspectProcessResult,
   ReviewPdfPageInspection,
@@ -53,26 +54,6 @@ function forkReviewPdfUtilityProcess(): ReviewPdfUtilityChildLike {
     execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
     stdio: 'ignore',
   });
-}
-
-function isReviewPdfTextProcessResult(
-  value: unknown,
-  maxChars: number,
-  maxPages: number,
-): value is ReviewPdfTextProcessResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return (
-    Array.isArray(record.sections) &&
-    record.sections.every((section) => typeof section === 'string') &&
-    record.sections.join('\n\n').length <= maxChars &&
-    Number.isSafeInteger(record.pagesInspected) &&
-    Number(record.pagesInspected) >= 0 &&
-    Number(record.pagesInspected) <= maxPages &&
-    Number.isSafeInteger(record.numPages) &&
-    Number(record.numPages) >= Number(record.pagesInspected) &&
-    typeof record.clipped === 'boolean'
-  );
 }
 
 function parseResponse(value: unknown, expectedId: string): ReviewPdfUtilityResponse | null {
@@ -145,10 +126,11 @@ function runPdfUtilityJob<T>(
 }
 
 export async function extractReviewPdfTextInChild(
-  data: Uint8Array,
+  input: Uint8Array | (() => Promise<Uint8Array>),
   maxChars: number,
   options: ReviewPdfTextProcessOptions,
 ): Promise<ReviewPdfTextProcessResult> {
+  const data = typeof input === 'function' ? await input() : input;
   if (
     !Number.isSafeInteger(maxChars) ||
     maxChars <= 0 ||

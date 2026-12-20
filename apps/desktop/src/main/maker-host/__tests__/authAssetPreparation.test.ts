@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   codexLinks: vi.fn(),
   managedSkills: [] as Array<{ claudeCommandName: string; path?: string }>,
   fingerprint: 'fp-1',
+  readFingerprint: vi.fn(),
   projectionHome: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
@@ -36,11 +37,14 @@ vi.mock('../managed-skills.js', () => ({
 vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
-  sharedGlobalSkillLinksFingerprint: async () => state.projectionHome
-    ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
-      homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
-    })
-    : state.fingerprint,
+  sharedGlobalSkillLinksFingerprint: async () => {
+    state.readFingerprint();
+    return state.projectionHome
+      ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
+          homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
+        })
+      : state.fingerprint;
+  },
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
   ...await original<typeof import('../built-in-skills.js')>(),
@@ -75,10 +79,41 @@ beforeEach(() => {
   state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
+  state.readFingerprint.mockClear();
   state.logs = [];
 });
 
 describe('asset preparation boundaries', () => {
+  it('projects skills and instructions from each linked profile to its own private home', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-linked-codex-assets-'));
+    const { prepareCodexGlobalSkillsLinks } = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
+    state.codexLinks.mockImplementation((home, options) => prepareCodexGlobalSkillsLinks(home, { ...options, homeDir: root }));
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      const profiles = ['work', 'personal'].map(id => {
+        const configDir = path.join(root, `.codex-${id}`);
+        const historyDir = path.join(root, 'private', id);
+        mkdirSync(path.join(configDir, 'skills', id), { recursive: true });
+        writeFileSync(path.join(configDir, 'skills', id, 'SKILL.md'), id);
+        writeFileSync(path.join(configDir, 'AGENTS.md'), `Use ${id} instructions.`);
+        return {
+          id, configDir, historyDir, defaultProfile: false, assertCurrent() {},
+          readState: async () => ({ authenticated: true }),
+        };
+      });
+      await Promise.all(profiles.map(async nativeSubscriptionAccount => {
+        const { id, configDir, historyDir } = nativeSubscriptionAccount;
+        expect(await adapter.getAuthEnv({ nativeSubscriptionAccount })).toEqual({ CODEX_HOME: configDir });
+        expect(readFileSync(path.join(historyDir, 'AGENTS.md'), 'utf8')).toBe(`Use ${id} instructions.`);
+        const { legacyCodexSkillsLink } = (await import('../codex-global-skills.js')).codexGlobalSkillsPaths(historyDir);
+        expect(readFileSync(path.join(legacyCodexSkillsLink, id, 'SKILL.md'), 'utf8')).toBe(id);
+        expect(state.bridge).toHaveBeenCalledWith(historyDir, expect.objectContaining({ sourceCodexHome: configDir }));
+      }));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reuses preparation after checking the newly created shared root', async () => {
     const actual = await vi.importActual<typeof import('../shared-global-skills.js')>('../shared-global-skills.js');
     const homeDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-cache-'));
@@ -96,6 +131,46 @@ describe('asset preparation boundaries', () => {
     } finally {
       state.projectionHome = '';
       rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([0, 50, 256])('shares a burst at %i directories but rechecks later requests', async count => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-burst-'));
+    try {
+      state.projectionHome = home;
+      for (let i = 0; i < count; i++) mkdirSync(path.join(home, '.agents', 'skills', String(i)), { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      await Promise.all(Array.from({ length: 10 }, () => adapter.ensureSharedGlobalSkills()));
+      expect(state.links).toHaveBeenCalledOnce();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+      expect(state.links).toHaveBeenCalledOnce();
+    } finally {
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('prepares oversized trees once per request without caching an unverifiable result', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-budget-'));
+    try {
+      state.projectionHome = home;
+      for (let i = 0; i < 257; i++) mkdirSync(path.join(home, '.agents', 'skills', String(i)), { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledOnce();
+      expect(state.readFingerprint).toHaveBeenCalledOnce();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledTimes(2);
+      state.links.mockResolvedValueOnce({ changed: true, warnings: [], persistentWarnings: [] });
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledTimes(4);
+    } finally {
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

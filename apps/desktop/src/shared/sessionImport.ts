@@ -51,7 +51,7 @@ export interface ImportCandidate {
   updatedAt: number;
   archived: boolean;
   sizeBytes: number;
-  missingDir: boolean;
+  missingDir: boolean | null;
   hidden: HiddenCategory | null;
   unsupportedVersion: string | null;
 }
@@ -64,10 +64,15 @@ export interface ImportScanResult {
   scannedAt: number;
 }
 
+export function canQuickImport(candidate: ImportCandidate): boolean {
+  return !candidate.hidden && !candidate.unsupportedVersion && candidate.missingDir === false;
+}
+
 export type ImportItemStatus = 'queued' | 'running' | 'ready' | 'action' | 'failed' | 'cancelled';
 
 export type ImportItemIssue =
   | 'missing-dir'
+  | 'directory-unconfirmed'
   | 'read-failed'
   | 'native-unloadable'
   | 'unsupported-version'

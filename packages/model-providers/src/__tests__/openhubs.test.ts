@@ -6,7 +6,7 @@ import { isOpenHubsModelsUrl, parseModelsListResponse } from '../modelDiscovery.
 import { providerSetupLink } from '../providerSetupLinks.js';
 
 const root = 'https://openhubs.zhidemai.com';
-const ids = ['deepseek-v4-flash', 'kimi-k3.1-pro', 'glm-5.3'];
+const ids = ['kimi-k3.1-pro', 'deepseek-v4-flash', 'glm-5.3'];
 
 describe('OpenHubs built-in connection', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('resolves the %s default through JSON save without restricting discovered model IDs', agent => {
@@ -37,7 +37,7 @@ describe('OpenHubs built-in connection', () => {
     const choices = availableModelInterfaces(catalog.modelRegistry, 'openhubs', 'new-account-model', baseUrl, agent);
     expect(choices).toHaveLength(3);
     expect(choices.find(c => c.preferred)?.api).toBe(api);
-    expect(preset.runtimes.pi!.models[0]).toMatchObject({ contextWindow: 1048576, maxOutput: 384000 });
+    expect(preset.runtimes.pi!.models.find(m => m.id === 'deepseek-v4-flash')).toMatchObject({ contextWindow: 1048576, maxOutput: 384000 });
   });
 
   it.each(['?page=2', '?type=chat', '#filtered', '/extra'])('does not claim a complete inventory for %s', suffix => {

@@ -4,16 +4,20 @@ import {
   buildMessageSourceNote,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isPeerSourcePluginId,
+  isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
   promptSafeSourceName,
   messageSourceSenderFromMeta,
+  peerSourcePlugin,
   readMessageSourceDevice,
   readMessageSourceGroup,
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  readPeerSource,
   sanitizeSourceMessageClientId,
   sanitizeSourceName,
   shouldShowSourceDevice,
@@ -203,7 +207,7 @@ describe('messageSourceIdEntries', () => {
     const meta = { sourcePlugin: { pluginId: 'mcp-app:reports', name: 'Reports' } };
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'mcpApp', id: 'reports' }]);
     expect(describeMessageSourceSender(messageSourceSenderFromMeta(meta)!)).toBe(
-      '由 MCP App「Reports」(mcp_server_id: reports) 发送',
+      '由交互视图「Reports」(mcp_server_id: reports) 发送',
     );
   });
 
@@ -253,6 +257,32 @@ describe('describeMessageSourceSender', () => {
 });
 
 describe('buildMessageSourceNote', () => {
+  it('tells a Cindy message apart from the local user and says where the answer goes', () => {
+    const actor = '00000000-0000-4000-8000-000000000002';
+    const inbound = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin') }));
+    expect(inbound).toContain('发言人不是本机用户');
+    expect(inbound).toContain('这一轮最后的回答会原样发回给对方的 Cindy');
+    expect(inbound).toContain('答不了就如实告诉对方');
+    expect(inbound).toContain('整条回答只写 NO_REPLY');
+
+    const reply = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin', true) }));
+    expect(reply).toContain('是对本任务之前发出的消息的回复');
+    expect(reply).toContain('不会发给对方');
+    expect(reply).not.toContain('NO_REPLY');
+
+    expect(readPeerSource(peerSourcePlugin(actor, 'Lin', true).pluginId)).toEqual({ actorId: actor, reply: true });
+    expect(readPeerSource('cindy-peer:')).toBeUndefined();
+    expect(isPeerSourcePluginId('feishu')).toBe(false);
+  });
+
+  it('states the dispatch receipt status from the sending task', () => {
+    const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })))).toContain('这是对方对本任务所派工作的回执，状态：完成。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })))).toContain('状态：失败。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })))).toContain('状态：阻塞，需要本任务决定。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })))).toContain('这是对方对本任务所派工作的回执。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
+  });
   it('names the sending task with its id', () => {
     expect(buildMessageSourceNote({ kind: 'session', sessionId: 's-1', title: '发布检查' })).toBe(
       '[消息来源] 本条由任务「发布检查」(session_id: s-1) 发送，按当前任务的权限和约定处理。',
@@ -452,5 +482,17 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+  });
+});
+
+describe('isRealAutomationOrigin', () => {
+  it('matches scheduled automation origins while excluding hooks and other origins', () => {
+    expect(isRealAutomationOrigin({ kind: 'scheduler' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'hook:slack-1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'orca' })).toBe(false);
+    expect(isRealAutomationOrigin(undefined)).toBe(false);
+    expect(isRealAutomationOrigin(null)).toBe(false);
   });
 });

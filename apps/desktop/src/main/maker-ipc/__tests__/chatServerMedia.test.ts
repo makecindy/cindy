@@ -1,7 +1,10 @@
 import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn() }));
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn(), ownerRoot: vi.fn<() => string>() }));
 vi.mock('electron', () => ({ net: { fetch: f.fetch } }));
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ readFile: f.read, supportedMime: () => true }));
 vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({
@@ -10,8 +13,7 @@ vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({
   chatMediaPersistentCache: () => ({ get: async () => null, put: f.ingest }),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/unused-test-owner' }));
-vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
+vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: f.ownerRoot }));
 import { createChatMedia } from '../chatServerMedia.js';
 import { ChatResponseError, chatRetryDeadline } from '../chatServerErrors.js';
 import type { ChatApi } from '../chatServerMigration.js';
@@ -386,6 +388,23 @@ describe('companion skill media conflict sync', () => {
 });
 
 describe('chat private media', () => {
+  it('downloads a long Chinese PDF under its media ID without shortening the display name', async ({ onTestFinished }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-media-'));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    f.ownerRoot.mockReturnValueOnce(root);
+    const name = `${'文'.repeat(84)}.pdf`;
+    const bytes = Buffer.from('%PDF-1.7\n测试\n%%EOF');
+    const { api } = fakeApi(() => ({ name, type: 'application/pdf', size: bytes.length, url: 'https://download.example.test/pdf' }));
+    f.fetch.mockReset().mockResolvedValueOnce(new Response(new Uint8Array(bytes)));
+
+    const file = await createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'media');
+
+    expect(file).toMatchObject({ name, category: 'file', mimeType: 'application/pdf', size: bytes.length });
+    expect(path.dirname(file.path!)).toBe(path.join(root, 'bot-groups', 'room', 'attachments', 'media'));
+    expect(path.basename(file.path!)).toBe(`${'文'.repeat(83)}.pdf`);
+    expect(await fs.readFile(file.path!)).toEqual(bytes);
+  });
+
   it.each(['read', 'put', 'seal'])('awaits live authorization before %s', async deniedStage => {
     let stage = 'read';
     const readBytes = vi.fn(async () => Buffer.from('private report'));

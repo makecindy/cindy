@@ -1127,6 +1127,46 @@ export function LoginTextAction({
   );
 }
 
+export function LoginInlinePrompt({
+  template,
+  actionLabel,
+  onPress,
+  disabled,
+  testID,
+}: {
+  template: string;
+  actionLabel: string;
+  onPress: () => void;
+  disabled?: boolean;
+  testID?: string;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const [before, after = ''] = template.split('{action}');
+  return (
+    <View pointerEvents="box-none" style={styles.inlinePromptRow}>
+      <Pressable
+        accessibilityLabel={`${before}${actionLabel}${after}`}
+        accessibilityRole="button"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={onPress}
+        style={styles.inlinePromptPress}
+        testID={testID}
+      >
+        {({ pressed }) => (
+          <Text numberOfLines={1} style={styles.inlinePromptText}>
+            {before}
+            <Text style={[styles.inlinePromptAction, pressed && styles.inlinePromptActionPressed]}>
+              {actionLabel}
+            </Text>
+            {after}
+          </Text>
+        )}
+      </Pressable>
+    </View>
+  );
+}
+
 export function LoginTextLinkSlot({
   children,
   top,
@@ -1565,6 +1605,33 @@ const makeStyles = (colors: ThemeColors) =>
     position: 'absolute',
     top: LOGIN_TEXT_LINK.y,
     width: LOGIN_TEXT_LINK.width,
+  },
+  inlinePromptRow: {
+    alignItems: 'center',
+    height: LOGIN_ERROR_TEXT.height,
+    justifyContent: 'center',
+    left: 0,
+    position: 'absolute',
+    top: LOGIN_ERROR_TEXT.y,
+    width: LOGIN_ERROR_TEXT.width,
+  },
+  inlinePromptPress: {
+    height: LOGIN_ERROR_TEXT.height,
+    justifyContent: 'center',
+    maxWidth: LOGIN_ERROR_TEXT.width,
+  },
+  inlinePromptText: {
+    color: colors.login.secondaryText,
+    fontSize: LOGIN_TEXT_LINK.font,
+    fontWeight: fontWeight.regular,
+    textAlign: 'center',
+  },
+  inlinePromptAction: {
+    color: colors.login.linkText,
+    textDecorationLine: 'underline',
+  },
+  inlinePromptActionPressed: {
+    color: colors.login.linkPressed,
   },
   textLinkSlotBoxTop: {
     height: LOGIN_TEXT_LINK.lineHeight * 2,

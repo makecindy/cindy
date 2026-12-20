@@ -1,19 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHostFrameDecoder, startHostEventStream, type HostConnectionState } from '../hostEventStream';
+import {
+  createHostFrameDecoder, startHostEventStream, type HostConnectionState, createHostWallpaperProgressFrame,
+  createHostMarketInstallProgressFrame, parseHostMarketInstallProgress, type HostMarketInstallProgressFrame,
+  hostWallpaperProgressHeaders, parseHostWallpaperProgress, type HostWallpaperStream,
+} from '../hostEventStream';
 
 const encode = new TextEncoder();
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 let stop: (() => void) | undefined;
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => { stop?.(); await tick(); vi.useRealTimers(); });
-function harness(confirmations = false, onEvent?: () => void) {
+function harness(confirmations = false, onEvent?: () => void,
+  wallpaperProgress?: Parameters<typeof startHostEventStream>[0]['wallpaperProgress'], ack = true, versioned = true) {
   const states: HostConnectionState[] = [];
   const events: Record<string, unknown>[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const open = vi.fn(async (_query: string, _signal: AbortSignal) => new Response(new ReadableStream<Uint8Array>({
     start(controller) { streams.push(controller); },
-  }), { headers: { 'x-cindy-event-protocol': '2' } }));
-  const client = startHostEventStream({ confirmations, open, onEvent: e => { events.push(e); onEvent?.(); }, onState: s => states.push(s) });
+  }), { headers: {
+    ...(versioned && { 'x-cindy-event-protocol': '2' }), ...(ack && { 'x-cindy-wallpaper-progress': '1' }),
+  } }));
+  const client = startHostEventStream({ confirmations, wallpaperProgress, open, onEvent: e => { events.push(e); onEvent?.(); }, onState: s => states.push(s) });
   stop = client.stop;
   const frame = (data: object) => streams.at(-1)!.enqueue(encode.encode(`data: ${JSON.stringify(data)}\n\n`));
   const control = (runtime: string, seq: number, reason: string | null, phase = 'start') =>
@@ -37,6 +44,53 @@ describe('Host event transport', () => {
     expect(h.events).toHaveLength(2);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
+
+  it('forwards form, model-picker and plugin-publisher host_prompt frames without advancing seq and rejects malformed prompts', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    h.frame({ type: 'host_prompt', channel: 'ghosts:form-request', payload: { requestId: 'form-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'forge-oidc-install:confirm-request', payload: { requestId: 'forge-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'forge-oidc-install:confirm-dismissed', payload: { requestId: 'forge-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'ghosts:form-request', payload: { requestId: 'form-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'forge-oidc-install:confirm-request', payload: { requestId: 'forge-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'forge-oidc-install:confirm-dismissed', payload: { requestId: 'forge-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { document: 'doc-1' } });
+    await tick();
+    expect(h.events).toHaveLength(9);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
+  it('forwards document-bound publisher progress prompts and rejects progress without a transfer stage', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    const progress = { transferId: 'transfer-1', uploadId: null, stage: 'confirming', document: 'doc-1' };
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:progress', payload: progress });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'plugin-publisher:progress', payload: progress },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:progress', payload: { transferId: 'transfer-1', document: 'doc-1' } });
+    await tick();
+    expect(h.events).toHaveLength(2);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
+
   it('decodes split UTF-8, CRLF and multiline SSE data', () => {
     const got: unknown[] = [];
     const decode = createHostFrameDecoder(frame => got.push(frame));
@@ -134,5 +188,162 @@ describe('Host event transport', () => {
     expect(h.states.at(-1)).toMatchObject({ status: 'connected', reason: 'legacy', recovery: 2 });
     h.client.stop(); await tick(); await vi.advanceTimersByTimeAsync(60_000);
     expect(h.open).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('directed wallpaper progress', () => {
+  const streamId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const documentId = '019c1234-5678-7abc-8def-000000000001';
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 4 };
+  const download = { phase: 'downloading' as const, loaded: 20, total: 80, percent: 25, speedBps: 1.5, etaSeconds: 40 };
+  const progress = { wallpaperId: 'night-launch', kind: 'video' as const, loaded: 20, total: 80, download };
+  const frame = createHostWallpaperProgressFrame({ streamId, documentId, ownerStamp, downloadId: 'asset', progress });
+  function port() {
+    const connection = { id: streamId, owner: ownerStamp, signal: new AbortController().signal };
+    const receive = vi.fn();
+    const onReady = vi.fn((stream: HostWallpaperStream) => stream.subscribe(documentId, 'asset', connection.signal, receive));
+    return { connection: () => connection, owner: () => ownerStamp, onReady, receive };
+  }
+
+  it('requires authenticated v2 opt-in and exactly one supported version', () => {
+    const query = new URLSearchParams('protocol=2&wallpaperProgress=1');
+    expect(hostWallpaperProgressHeaders(query, true)).toEqual({ 'x-cindy-wallpaper-progress': '1' });
+    expect(hostWallpaperProgressHeaders(query, false)).toEqual({});
+    for (const params of ['protocol=2', 'wallpaperProgress=1', 'protocol=2&wallpaperProgress=2',
+      'protocol=2&wallpaperProgress=1&wallpaperProgress=1']) {
+      expect(hostWallpaperProgressHeaders(new URLSearchParams(params), true)).toEqual({});
+    }
+  });
+
+  it('rejects malformed identities, out-of-range progress and additional payload on both sides', () => {
+    expect(parseHostWallpaperProgress(JSON.parse(JSON.stringify(frame)))).toEqual(frame);
+    expect(parseHostWallpaperProgress({ ...frame, progress: { ...progress, kind: 'image', download: undefined } })).toBeTruthy();
+    for (const field of ['streamId', 'documentId', 'downloadId', 'ownerStamp', 'progress']) {
+      expect(parseHostWallpaperProgress({ ...frame, [field]: undefined })).toBeNull();
+    }
+    const invalid = [
+      { streamId: documentId }, { documentId: streamId }, { downloadId: ' ' }, { seq: 1 },
+      { ownerStamp: { ...ownerStamp, dataOwnerId: null } }, { ownerStamp: { ...ownerStamp, ownerGeneration: -1 } },
+      ...[{ kind: 'audio' }, { wallpaperId: '../path' }, { loaded: 81 }, { loaded: NaN }, { total: Infinity },
+        { loaded: 1.5 }, { total: 2 ** 53 }, { loaded: -1 }, { loaded: 0, total: 0 }]
+        .map(fields => ({ progress: { ...progress, ...fields } })),
+      ...[{ phase: 'other' }, { retryReason: 'other' }, { speedBps: Infinity }, { percent: 101 }, { percent: -1 },
+        { attempt: -1 }, { etaSeconds: NaN }, { loaded: 81 }, { total: -1 }, { url: 'private' }]
+        .map(fields => ({ progress: { ...progress, download: { ...download, ...fields } } })),
+    ];
+    for (const change of invalid) {
+      const bad = { ...frame, ...change };
+      expect(parseHostWallpaperProgress(bad)).toBeNull();
+      expect(() => createHostWallpaperProgressFrame(bad as typeof frame)).toThrow();
+    }
+  });
+
+  it('drops legacy, unrequested and unacknowledged frames without affecting ordinary events', async () => {
+    const receiver = port();
+    for (const [options, ack, versioned] of [[undefined, true, true], [receiver, false, true], [receiver, true, false]] as const) {
+      const h = harness(false, undefined, options, ack, versioned);
+      if (versioned) { h.control('host', 2, 'initial'); h.ready('host', 2, 'initial'); }
+      h.frame(frame);
+      h.frame({ type: 'done', seq: 3 }); await tick();
+      expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+      expect(h.open.mock.calls[0][0].includes('wallpaperProgress=1')).toBe(!!options);
+      h.client.stop(); await tick();
+    }
+    expect(receiver.onReady).not.toHaveBeenCalled();
+  });
+
+  it('isolates callback failures and never grants a wallpaper prompt channel', async () => {
+    const receiver = port();
+    receiver.receive.mockImplementation(() => { throw new Error('retired window'); });
+    const h = harness(true, undefined, receiver);
+    h.control('host', 2, 'initial'); h.ready('host', 2, 'initial');
+    h.frame(frame); h.frame({ type: 'done', seq: 3 }); await tick();
+    expect(receiver.receive).toHaveBeenCalledOnce();
+    expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+    h.frame({ type: 'host_prompt', channel: frame.type, payload: { requestId: 'asset' } });
+    await tick();
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+    expect(h.events).toHaveLength(1);
+  });
+
+  it('excludes replay and bad frames, preserves the cursor and retires the stream on EOF', async () => {
+    const receiver = port();
+    const h = harness(false, undefined, receiver);
+    h.frame(frame); h.control('host', 2, 'initial'); h.frame(frame); h.ready('host', 2, 'initial');
+    h.frame({ ...frame, seq: 90 }); h.frame(frame); h.frame({ type: 'done', seq: 3 });
+    await tick();
+    expect(receiver.receive.mock.calls).toEqual([[progress]]);
+    expect(h.events).toEqual([{ type: 'done', seq: 3 }]);
+    const stream = receiver.onReady.mock.calls[0][0];
+    h.streams[0].close(); await tick();
+    expect(stream.signal.aborted).toBe(true);
+    expect(() => stream.subscribe(documentId, 'asset', new AbortController().signal, vi.fn())).toThrow();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.open.mock.calls[1][0]).toContain('since=3');
+  });
+
+  it('validates and forwards per-document market install progress frames only when ready with confirmations enabled', async () => {
+    const marketProgress = {
+      pluginId: 'custom:team-market:helper',
+      download,
+      awaitingConsent: true as const,
+    };
+    const marketFrame = createHostMarketInstallProgressFrame({
+      streamId,
+      documentId,
+      ownerStamp,
+      progress: marketProgress,
+    });
+    expect(parseHostMarketInstallProgress(marketFrame)).toEqual(marketFrame);
+    const deferredFrame = createHostMarketInstallProgressFrame({
+      streamId,
+      documentId,
+      ownerStamp,
+      progress: { pluginId: 'helper', download, deferredFailurePluginName: 'Helper' },
+    });
+    expect(parseHostMarketInstallProgress(deferredFrame)).toEqual(deferredFrame);
+    for (const bad of [
+      { ...marketFrame, streamId: documentId },
+      { ...marketFrame, documentId: streamId },
+      { ...marketFrame, seq: 1 },
+      { ...marketFrame, progress: { ...marketProgress, pluginId: ' ' } },
+      { ...marketFrame, progress: { ...marketProgress, awaitingConsent: false } },
+      { ...marketFrame, progress: { ...marketProgress, deferredFailurePluginName: '' } },
+      { ...marketFrame, progress: { ...marketProgress, extra: true } },
+    ]) {
+      expect(parseHostMarketInstallProgress(bad)).toBeNull();
+      expect(() => createHostMarketInstallProgressFrame(bad as HostMarketInstallProgressFrame)).toThrow();
+    }
+
+    const received: HostMarketInstallProgressFrame[] = [];
+    const streams: Array<{ push(chunk: string): void; close(): void }> = [];
+    const client = startHostEventStream({
+      confirmations: true,
+      open: async () => {
+        const encoder = new TextEncoder();
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+        streams.push({
+          push: chunk => ctrl.enqueue(encoder.encode(chunk)),
+          close: () => ctrl.close(),
+        });
+        return { ok: true, status: 200, headers: new Headers({ 'x-cindy-event-protocol': '2' }), body };
+      },
+      onEvent: () => {},
+      onMarketInstallProgress: f => { received.push(f); },
+      onState: () => {},
+    });
+    await tick();
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ type: 'host_stream', phase: 'start', runtime: 'host', seq: 2, reason: 'initial' })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ type: 'host_stream', phase: 'ready', runtime: 'host', seq: 2, reason: 'initial' })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ ...marketFrame, seq: 9 })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(deferredFrame)}\n\n`);
+    await tick();
+    expect(received).toEqual([marketFrame, deferredFrame]);
+    client.stop();
+    await tick();
   });
 });

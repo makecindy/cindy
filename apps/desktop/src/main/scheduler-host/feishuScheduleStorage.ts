@@ -45,8 +45,9 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     assertWrite?: ConstructorParameters<typeof SharedScheduleStorage>[3],
     assertCleanupAdmitted?: () => void,
     replyOrigins?: ConstructorParameters<typeof SharedScheduleStorage>[4],
+    modelGroupExists?: ConstructorParameters<typeof SharedScheduleStorage>[5],
   ) {
-    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins);
+    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins, modelGroupExists);
     if (assertCleanupAdmitted) {
       cleanupAdmission.set(this, assertCleanupAdmitted);
       markSweepPending(this);

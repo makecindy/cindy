@@ -17,10 +17,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   var isPresentationAuthorized: () -> Bool = { false }
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
+  private var moveChannel: RTCDataChannel?
+  private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
   private var stopped = false
+  private let privacyActive: Bool
+  private var wasConnected = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -58,7 +62,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var configuredTurnCount = 0
   private var lastPairKinds: String?
 
-  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], diagnostics: Bool = false) {
+  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], privacyActive: Bool = false, diagnostics: Bool = false) {
+    self.privacyActive = privacyActive
     self.epoch = epoch
     self.audio = audio
     self.trickle = trickle
@@ -153,7 +158,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          let budget = self.seconds("connectMs", 15_000)
+          let fallback = message["directFallbackReady"] as? Bool == true
+          self.deadline(fallback ? min(budget, self.seconds("autoDirectConnectMs", 6_000)) : budget, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }
@@ -198,6 +205,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self
+    let moveConfig = RTCDataChannelConfiguration()
+    moveConfig.isOrdered = false
+    moveConfig.maxRetransmits = 0
+    moveChannel = rtc.dataChannel(forLabel: "input-move-v1", configuration: moveConfig)
+    moveChannel?.delegate = self
     rtc.offer(for: constraints) { [weak self] description, error in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
@@ -299,6 +311,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     track = nil
     audioTrack?.isEnabled = false
     audioTrack = nil
+    moveChannel?.delegate = nil
+    moveChannel?.close()
+    moveChannel = nil
     channel?.delegate = nil
     channel?.close()
     channel = nil
@@ -308,14 +323,37 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     emit = { _ in }
     onFrame = { _ in false }
   }
+  private func isUnorderedMoveBatch(_ events: [[String: Any]]) -> Bool {
+    guard !events.isEmpty else { return false }
+    return events.allSatisfy { event in
+      guard let kind = event["kind"] as? String else { return false }
+      if kind == "move" { return true }
+      guard kind == "touch", let touches = event["touches"] as? [[String: Any]], !touches.isEmpty else {
+        return false
+      }
+      return touches.allSatisfy {
+        let phase = $0["phase"] as? String
+        return phase == "moved" || phase == "stationary"
+      }
+    }
+  }
   func sendInput(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
           channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64,
-          let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
+          let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
+    if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
+       moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
+      guard let data = try? JSONSerialization.data(
+        withJSONObject: ["sequence": sequence, "after": lastReliableSequence, "events": events]
+      ), data.count <= 32_768 else { return false }
+      return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
           data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    let sent = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    if sent, sequence > lastReliableSequence { lastReliableSequence = sequence }
+    return sent
   }
   func sendRequest(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
@@ -438,6 +476,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.stopped else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if self.privacyActive && (self.wasConnected || self.frameReady) &&
+          (newState == .disconnected || newState == .failed || newState == .closed) {
+        self.post("channelClosed")
+        return
+      }
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
         self.resetStats()
@@ -445,6 +488,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
+        self.wasConnected = true
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
@@ -490,6 +534,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.replyToViewChallenge()
       } else if message["type"] as? String == "cursor", UIApplication.shared.applicationState == .active {
         self.post("nativeCursor", ["cursor": message["cursor"] ?? NSNull()])
+      } else if message["type"] as? String == "windowDisplay",
+                UIApplication.shared.applicationState == .active,
+                let id = message["id"] as? String, id.utf8.count <= 64,
+                let serial = message["serial"] as? Int {
+        self.post("windowDisplay", ["id": id, "serial": serial])
       } else if message["type"] as? String == "reply",
                 let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64 {
         var reply: [String: Any] = ["id": id, "ok": message["ok"] as? Bool == true]
@@ -506,7 +555,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       pendingViewChallenge = nil
     }
   }
-  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    guard dataChannel.readyState == .closed else { return }
+    DispatchQueue.main.async { [weak self, weak dataChannel] in
+      guard let self, let dataChannel, self.privacyActive, !self.stopped,
+            self.channel === dataChannel else { return }
+      self.post("channelClosed")
+    }
+  }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}

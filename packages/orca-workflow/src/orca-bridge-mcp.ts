@@ -26,6 +26,8 @@ import { promptSafeSourceName } from '@cindy/maker-shared/message-source';
 import { orcaQueuePreview } from '@cindy/maker-shared/orca-queue';
 
 const MAX_CAPTURED_TEXT = 64 * 1024;
+const CAPTURED_TEXT_COMPACT_THRESHOLD = MAX_CAPTURED_TEXT * 2;
+const MAX_CAPTURED_SESSIONS = 256;
 
 export type OrcaWorkerStatus = 'idle' | 'running' | 'done' | 'error';
 
@@ -35,7 +37,7 @@ export interface OrcaPersistedSession {
   workingDir: string;
   model: string;
   providerId?: string | null;
-  effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+  effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
   permissionMode?: 'ask' | 'auto' | 'bypassPermissions' | 'acceptEdits' | 'plan' | 'default';
   fastMode?: boolean | 'ultrafast';
   sdkSessionId?: string;
@@ -79,27 +81,160 @@ export interface OrcaLeadHistoryPage {
   hasMore: boolean;
 }
 
+function sliceTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+class CapturedTextBuffer {
+  private chunks: string[] = [];
+  private head = 0;
+  private totalChars = 0;
+  private materialized: string | null = '';
+
+  append(chunk: string): void {
+    if (chunk.length === 0) return;
+    if (chunk.length >= MAX_CAPTURED_TEXT) {
+      this.set(chunk);
+      return;
+    }
+    this.materialized = null;
+    this.chunks.push(chunk);
+    this.totalChars += chunk.length;
+    if (this.totalChars > CAPTURED_TEXT_COMPACT_THRESHOLD) {
+      this.trimExcess();
+    }
+  }
+
+  set(text: string): void {
+    const capped = sliceTail(text, MAX_CAPTURED_TEXT);
+    this.chunks = capped.length > 0 ? [capped] : [];
+    this.head = 0;
+    this.totalChars = capped.length;
+    this.materialized = capped;
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.head = 0;
+    this.totalChars = 0;
+    this.materialized = '';
+  }
+
+  read(): string {
+    if (this.materialized !== null) return this.materialized;
+    if (this.totalChars === 0) {
+      this.materialized = '';
+      return '';
+    }
+    this.trimExcess();
+    const joined = this.head === 0 ? this.chunks.join('') : this.chunks.slice(this.head).join('');
+    const capped = sliceTail(joined, MAX_CAPTURED_TEXT);
+    this.chunks = capped.length > 0 ? [capped] : [];
+    this.head = 0;
+    this.totalChars = capped.length;
+    this.materialized = capped;
+    return capped;
+  }
+
+  private trimExcess(): void {
+    while (
+      this.head < this.chunks.length
+      && this.totalChars - this.chunks[this.head].length >= MAX_CAPTURED_TEXT
+    ) {
+      this.totalChars -= this.chunks[this.head].length;
+      this.chunks[this.head] = '';
+      this.head += 1;
+    }
+    if (this.head >= 64 && this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+}
+
 interface CapturedSessionEntry {
   sessionId: string;
   session: Session | null;
   status: OrcaWorkerStatus;
   finalText: string;
+  textBuffer: CapturedTextBuffer;
   lastEventAt: number;
   eventSeq: number;
   terminalEventSeq: number;
   captureDispose?: () => void;
+  statusDispose?: () => void;
   acceptanceOwner?: symbol;
+}
+
+function createCapturedSessionEntry(session: Session): CapturedSessionEntry {
+  const textBuffer = new CapturedTextBuffer();
+  return {
+    sessionId: session.id,
+    session,
+    status: 'idle',
+    textBuffer,
+    get finalText() {
+      return textBuffer.read();
+    },
+    set finalText(value: string) {
+      textBuffer.set(value);
+    },
+    lastEventAt: Date.now(),
+    eventSeq: 0,
+    terminalEventSeq: 0,
+  };
+}
+
+function detachSessionCapture(entry: CapturedSessionEntry): void {
+  const captureDispose = entry.captureDispose;
+  const statusDispose = entry.statusDispose;
+  entry.captureDispose = undefined;
+  entry.statusDispose = undefined;
+  try { captureDispose?.(); } catch { }
+  try { statusDispose?.(); } catch { }
 }
 
 class CapturedSessionRegistry {
   private readonly sessions = new Map<string, CapturedSessionEntry>();
 
   get(sessionId: string): CapturedSessionEntry | null {
-    return this.sessions.get(sessionId) ?? null;
+    const entry = this.sessions.get(sessionId) ?? null;
+    if (entry) {
+      this.sessions.delete(sessionId);
+      this.sessions.set(sessionId, entry);
+    }
+    return entry;
   }
 
   add(entry: CapturedSessionEntry): void {
+    this.sessions.delete(entry.sessionId);
     this.sessions.set(entry.sessionId, entry);
+    while (this.sessions.size > MAX_CAPTURED_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey === undefined || oldestKey === entry.sessionId) break;
+      const evicted = this.sessions.get(oldestKey);
+      this.sessions.delete(oldestKey);
+      if (evicted) {
+        detachSessionCapture(evicted);
+        evicted.session = null;
+        evicted.textBuffer.clear();
+      }
+    }
+  }
+
+  delete(sessionId: string, expectedEntry?: CapturedSessionEntry): void {
+    const current = this.sessions.get(sessionId);
+    if (!current || (expectedEntry && current !== expectedEntry)) return;
+    this.sessions.delete(sessionId);
+    detachSessionCapture(current);
+    current.session = null;
+    current.textBuffer.clear();
   }
 }
 
@@ -117,6 +252,7 @@ export interface OrcaWorkerVendorOptions extends Record<string, unknown> {
 }
 
 export interface OrcaBridgeMcpDeps {
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   forwardRemoteWorkerTool?: (
     ctx: McpProviderContext,
     tool: string,
@@ -150,6 +286,11 @@ export interface OrcaBridgeMcpDeps {
     cursor: OrcaLeadHistoryCursor | null;
     order: 'asc' | 'desc';
   }) => Promise<OrcaLeadHistoryPage>;
+  readLeadReport?: (params: {
+    leadSessionId: string;
+    reportId: string;
+    offset: number;
+  }) => Promise<Record<string, unknown> | null>;
   dispatchInterAgentMessage?: (params: {
     targetSessionId: string;
     rawContent: string;
@@ -160,6 +301,8 @@ export interface OrcaBridgeMcpDeps {
     senderMessageClientId?: string;
     delivery?: OrcaMessageDelivery;
     silent?: boolean;
+    reportSummary?: string;
+    reportOutcome?: 'done' | 'failed' | 'blocked';
     onAccepted?: () => void | Promise<void>;
     onAcceptedRollback?: () => void | Promise<void>;
     meta: {
@@ -606,7 +749,7 @@ function formatOrcaWorkerLabel(workerId: string | undefined, workerRole: string 
 }
 
 function captureSessionOutput(
-  entry: Pick<CapturedSessionEntry, 'finalText' | 'lastEventAt' | 'status'>,
+  entry: Pick<CapturedSessionEntry, 'textBuffer' | 'lastEventAt' | 'status'>,
   ev: AgentEvent,
 ): void {
   entry.lastEventAt = Date.now();
@@ -617,7 +760,7 @@ function captureSessionOutput(
       && isRunning === true
       && entry.status !== 'running'
     ) {
-      entry.finalText = '';
+      entry.textBuffer.clear();
       entry.status = 'running';
     }
     return;
@@ -625,15 +768,17 @@ function captureSessionOutput(
   if (ev.type === 'text') {
     const data = ev.data as { text?: unknown; isFinal?: unknown } | null;
     if (typeof data?.text !== 'string') return;
-    entry.finalText = data.isFinal === true
-      ? data.text
-      : (entry.finalText + data.text).slice(-MAX_CAPTURED_TEXT);
+    if (data.isFinal === true) {
+      entry.textBuffer.set(data.text);
+    } else {
+      entry.textBuffer.append(data.text);
+    }
     return;
   }
   if (ev.type === 'done') {
     const result = (ev.data as { result?: unknown } | null)?.result;
     if (typeof result === 'string' && result.length > 0) {
-      entry.finalText = result;
+      entry.textBuffer.set(result);
     }
     if (isProductTurnDoneEvent(ev) && entry.status !== 'error') entry.status = 'done';
     return;
@@ -643,10 +788,14 @@ function captureSessionOutput(
   }
 }
 
-function attachSessionCapture(entry: CapturedSessionEntry): void {
-  if (!entry.session) return;
+function attachSessionCapture(
+  registry: CapturedSessionRegistry,
+  entry: CapturedSessionEntry,
+): void {
+  const session = entry.session;
+  if (!session) return;
   if (entry.captureDispose) return;
-  entry.captureDispose = entry.session.onEvent((ev) => {
+  entry.captureDispose = session.onEvent((ev) => {
     entry.eventSeq += 1;
     const eventSeq = entry.eventSeq;
     const isTerminalEvent =
@@ -657,6 +806,13 @@ function attachSessionCapture(entry: CapturedSessionEntry): void {
       entry.terminalEventSeq = eventSeq;
     }
   });
+  if (typeof session.onStatusChange === 'function') {
+    entry.statusDispose = session.onStatusChange((status) => {
+      if (status !== 'closed') return;
+      if (entry.session !== session) return;
+      registry.delete(entry.sessionId, entry);
+    });
+  }
 }
 
 
@@ -791,16 +947,18 @@ async function resolveWorkerLink(
 
 function captureLiveSession(registry: CapturedSessionRegistry, session: Session): CapturedSessionEntry {
   const existing = registry.get(session.id);
+  if (session.getStatus() === 'closed') {
+    if (existing) registry.delete(session.id, existing);
+    const closedEntry = createCapturedSessionEntry(session);
+    closedEntry.session = null;
+    return closedEntry;
+  }
   if (existing?.session === session && existing.captureDispose) return existing;
-  existing?.captureDispose?.();
-  const entry: CapturedSessionEntry = existing ?? {
-    sessionId: session.id, session, status: 'idle', finalText: '',
-    lastEventAt: Date.now(), eventSeq: 0, terminalEventSeq: 0,
-  };
+  if (existing) detachSessionCapture(existing);
+  const entry: CapturedSessionEntry = existing ?? createCapturedSessionEntry(session);
   entry.session = session;
-  entry.captureDispose = undefined;
-  attachSessionCapture(entry);
-  if (!existing) registry.add(entry);
+  attachSessionCapture(registry, entry);
+  registry.add(entry);
   return entry;
 }
 
@@ -836,8 +994,7 @@ async function ensureCapturedSession(
   if (existing?.session) {
     const status = existing.session.getStatus();
     if (status !== 'closed' && status !== 'error') return existing;
-    existing.captureDispose?.();
-    existing.captureDispose = undefined;
+    detachSessionCapture(existing);
     existing.session = null;
   }
   const session = await ensureSessionFromMeta(deps, meta, vendorOptions);
@@ -890,8 +1047,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .boolean()
             .optional()
             .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
+          summary: z.string().max(600).optional()
+            .describe('Optional 2-3 line conclusion. Reports over 1000 chars reach the Lead model as a notice with this summary; it reads the full text by report_id only when needed.'),
+          outcome: z.enum(['done', 'failed', 'blocked']).optional(),
         },
-        async ({ message, worker_id, delivery, silent }) => {
+        async ({ message, worker_id, delivery, silent, summary, outcome }) => {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           if (deps.dispatchInterAgentMessage) {
@@ -920,6 +1080,8 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
                 ...(delivery ? { delivery } : {}),
                 ...(silent === true ? { silent: true } : {}),
+                ...(summary ? { reportSummary: summary } : {}),
+                ...(outcome ? { reportOutcome: outcome } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },
                 onAcceptedRollback: () => { markAccepted?.rollback(); },
                 meta: { source: 'mcp-tool', context: makeOrcaSendContext(
@@ -1062,9 +1224,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
 
       register(
         'read_lead_history',
-        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context. You MUST pass your worker_id.',
+        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context, or pass report_id to read one teammate report the Lead cited. You MUST pass your worker_id.',
         {
           worker_id: z.string().min(1).describe('Required. Your assigned worker_id.'),
+          report_id: z.string().trim().min(1).max(256).optional()
+            .describe('Read only this report (full text, paged by offset) instead of transcript rows.'),
+          offset: z.number().int().nonnegative().optional().describe('With report_id: next_offset from the previous page.'),
           from_ms: z
             .number()
             .int()
@@ -1083,9 +1248,23 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .optional()
             .describe('next_cursor from the previous page.'),
         },
-        async ({ worker_id, from_ms, limit, cursor, order }) => {
+        async ({ worker_id, report_id, offset, from_ms, limit, cursor, order }) => {
           const resolved = await resolveWorkerLink(deps, ctx, worker_id);
           if (!resolved.ok) return text(resolved.error, true);
+          const trimmedReportId = report_id?.trim() ?? '';
+          if (trimmedReportId) {
+            if (!deps.readLeadReport) return text({ error: 'report reading unavailable' }, true);
+            try {
+              const page = await deps.readLeadReport({
+                leadSessionId: resolved.link.leadSessionId, reportId: trimmedReportId, offset: offset ?? 0,
+              });
+              return page
+                ? text({ worker_id: resolved.link.workerId, ...page })
+                : text({ error: 'report not found in your Lead', report_id: trimmedReportId }, true);
+            } catch {
+              return text({ error: 'report read failed', report_id: trimmedReportId }, true);
+            }
+          }
           if (!deps.readLeadHistory) {
             return text({ error: 'lead history unavailable' }, true);
           }
@@ -1294,15 +1473,45 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     options: WorkerBridgeInvokeOptions = {},
   ) => {
     defineTools(ctx, (name, description, shape, handler) => {
-      register(name, description, shape, async (args) => {
+      const route: typeof handler = async args => {
         const runtime = resolveRuntimeMcpContext(ctx);
         if (ROOT_ONLY_WORKER_TOOLS.has(name)) {
           const authorization = authorizeSendToLeadCaller(runtime);
           if (!authorization.ok) { options.onReportRejected?.(); return text(authorization.error, true); }
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
-        return forwarded ?? handler(args);
-      });
+        if (forwarded) {
+          const requestedReportId = typeof (args as Record<string, unknown>).report_id === 'string'
+            ? ((args as Record<string, unknown>).report_id as string).trim()
+            : '';
+          if (
+            name === 'read_lead_history'
+            && requestedReportId.length > 0
+            && !forwarded.isError
+          ) {
+            const payloadText = forwarded.content[0]?.text;
+            let parsed: Record<string, unknown> | null = null;
+            try {
+              const value = typeof payloadText === 'string' ? JSON.parse(payloadText) : null;
+              if (value && typeof value === 'object' && !Array.isArray(value)) {
+                parsed = value as Record<string, unknown>;
+              }
+            } catch {
+              parsed = null;
+            }
+            if (!parsed || typeof parsed.report_id !== 'string' || typeof parsed.text !== 'string') {
+              return text({
+                error: 'Lead does not support reading a report by report_id yet; call read_lead_history without report_id to page through Lead history instead.',
+                code: 'REPORT_READ_UNSUPPORTED',
+                report_id: requestedReportId,
+              }, true);
+            }
+          }
+          return forwarded;
+        }
+        return handler(args);
+      };
+      register(name, description, shape, args => deps.withInputAttempt ? deps.withInputAttempt(() => route(args)) : route(args));
     }, options);
   };
   const enabled = (ctx: McpProviderContext) =>
@@ -1315,7 +1524,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     name: 'orca_worker_bridge',
     prepareLeadReportAcceptance(sessionId: string) {
       const session = deps.getMaker().getSession(sessionId);
-      if (!session) return undefined;
+      if (!session || session.getStatus() === 'closed') return undefined;
       const accepted = prepareLeadAcceptance(captureLiveSession(leadCaptures, session));
       return { accepted, rollback: accepted.rollback };
     },

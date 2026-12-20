@@ -5,6 +5,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Square } from 'lucide-react';
 import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
 
@@ -35,6 +36,7 @@ export interface BotGroupLiveSpeaker {
   stopping?: boolean;
   executionId?: string;
   isSelfRequested?: boolean;
+  requesterName?: string;
   executionStatus?: 'queued' | 'running' | 'needs_input' | 'stopping';
   executor?: { deviceName: string; here?: boolean; model?: string };
 }
@@ -129,6 +131,9 @@ export function BotGroupSpeakingLine({
             ) : (
               <span className="shrink-0 font-medium text-[var(--text-primary)]">{speaker.displayName}</span>
             )}
+            {speaker.requesterName ? <span className="min-w-0 truncate text-[var(--text-secondary)]">
+              {t('bots.groupChat.progress.replyTo', { person: speaker.requesterName })}
+            </span> : null}
             {queued ? <span className="text-[var(--text-secondary)]">{t('bots.groupChat.progress.queued')}</span> : !waiting ? (
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
                 <span aria-hidden className="session-status-breathing inline-flex shrink-0">
@@ -247,13 +252,19 @@ function BotGroupSingleProgressStrip({
   const rawAction = live?.currentActionSummary?.trim() || live?.compactDetail?.trim() || '';
   const action = queued || isBotGroupNoReplyText(rawAction) ? '' : rawAction;
   const canView = !!sessionId && lead?.isSelfRequested !== false;
-  const title = <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2">
-    <span className="font-medium text-[var(--text-primary)]">{name}</span>
-    <span>{isStopping ? t('bots.groupChat.progress.stopping')
-      : lead?.executionStatus === 'queued' ? t('bots.groupChat.progress.queued')
-      : waiting ? t('bots.groupChat.waitingConfirm', { name: '' })
-      : since !== undefined ? t('chat.teammateProcess.elapsed', { duration: formatBotGroupElapsed(Math.max(0, now - since), t) })
-      : t('chat.teammateProcess.processing')}</span>
+  const requester = lead?.requesterName?.trim();
+  const status = isStopping ? t('bots.groupChat.progress.stopping')
+    : lead?.executionStatus === 'queued' ? t('bots.groupChat.progress.queued')
+    : waiting ? t('bots.groupChat.waitingConfirm', { name: '' }).trim()
+    : since !== undefined ? t('chat.teammateProcess.elapsed', { duration: formatBotGroupElapsed(Math.max(0, now - since), t) })
+    : null;
+  const title = <span data-testid="bot-group-work-subtitle" className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-2">
+    {requester ? <span title={requester} className="min-w-0 max-w-full truncate">
+      {status === null
+        ? t('bots.groupChat.progress.replyingTo', { person: requester })
+        : t('bots.groupChat.progress.replyTo', { person: requester })}
+    </span> : null}
+    {status || !requester ? <span>{status ?? t('chat.teammateProcess.processing')}</span> : null}
     {lead?.executor ? <span data-testid="bot-group-executor" className="min-w-0 text-[var(--text-secondary)]">
       {[lead.executor.here ? t('bots.groupChat.progress.onThisComputer') : lead.executor.deviceName
         ? t('bots.groupChat.progress.onDevice', { device: lead.executor.deviceName }) : t('bots.groupChat.progress.onOtherComputer'),
@@ -266,13 +277,29 @@ function BotGroupSingleProgressStrip({
   const keepComposerFocus = mention ? (event: ReactMouseEvent<HTMLElement>) => {
     if (event.button === 0) event.preventDefault();
   } : undefined;
+  const actionLabel = t(mention ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name });
+  const stopButton = !showStop || !canStop ? null : (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      compact
+      className="ml-auto shrink-0"
+      loading={buttonPending}
+      onClick={() => onStop?.()}
+      title={t('bots.groupChat.progress.stop')}
+    >
+      <Square size={10} aria-hidden className="fill-current text-[var(--text-secondary)]" />
+      {t('bots.groupChat.progress.stop')}
+    </Button>
+  );
   return <div data-testid="bot-group-work" className="mt-3 flex min-w-0 items-start gap-2.5">
     {member ? (
-      <div className="flex h-8 w-7 shrink-0 items-center">
+      <div className="flex h-7 w-7 shrink-0 items-center">
         {mention || menu ? (
           <button
             type="button"
-            aria-label={t(mention ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name })}
+            aria-label={actionLabel}
             aria-haspopup={menu ? 'menu' : undefined}
             onMouseDown={keepComposerFocus}
             onClick={mention ?? menu?.openAtTrigger}
@@ -288,6 +315,26 @@ function BotGroupSingleProgressStrip({
       </div>
     ) : null}
     <div data-testid="bot-group-progress" className="min-w-0 flex-1">
+      <div data-testid="bot-group-work-header" className="flex min-h-7 min-w-0 items-center gap-2">
+        {mention || menu ? (
+          <button
+            type="button"
+            aria-label={actionLabel}
+            aria-haspopup={menu ? 'menu' : undefined}
+            title={name}
+            onMouseDown={keepComposerFocus}
+            onClick={mention ?? menu?.openAtTrigger}
+            onContextMenu={menu?.onContextMenu}
+            onKeyDown={menu?.onKeyDown}
+            className="min-w-0 cursor-pointer truncate rounded-lg text-left text-13 font-medium leading-[1.54] text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            {name}
+          </button>
+        ) : (
+          <span title={name} className="min-w-0 truncate text-13 font-medium leading-[1.54] text-[var(--text-primary)]">{name}</span>
+        )}
+        {stopButton}
+      </div>
       <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal isStreaming blockId={`group-process:${lead?.executionId ?? sessionId ?? name}`}
         autoExpand={autoExpand} expandable={!!workStep || (!!sessionId && processSince !== undefined) || !!action}
         journalTitle={title} childItems={[{ kind: 'rendered', key: 'notes', renderNode: () => <>
@@ -295,32 +342,18 @@ function BotGroupSingleProgressStrip({
           {sessionId && processSince !== undefined ? lead?.target ? <BotGroupRemoteProcessNotes sessionId={sessionId} executionId={lead?.executionId} deviceId={lead.target.deviceId} since={processSince} />
             : <BotGroupProcessNotes sessionId={sessionId} executionId={lead?.executionId} since={processSince} /> : action ? <p className="break-words text-13 text-[var(--text-secondary)]">{action}</p> : null}
         </> }]} />
-          <span className="flex shrink-0 items-center gap-1">
-            {canView ? (
-              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => {
-                if (!sessionId) return;
-                const deviceId = lead?.target?.deviceId ?? undefined;
-                if (onViewSession) onViewSession(sessionId, deviceId);
-                else navigate(standardSessionRoute(sessionId, deviceId));
-              }}>
-                {t('bots.groupChat.progress.viewProcess')}
-              </Button>
-            ) : null}
-            {!showStop || !canStop ? null : (
-              <Button
-                type="button"
-                variant="secondary"
-                tone="danger"
-                size="sm"
-                compact
-                loading={buttonPending}
-                onClick={() => onStop?.()}
-                title={t('bots.groupChat.progress.stop')}
-              >
-                {t('bots.groupChat.progress.stop')}
-              </Button>
-            )}
-          </span>
+      {canView ? (
+        <span className="mt-1 flex shrink-0 flex-wrap items-center gap-1.5">
+          <Button type="button" variant="secondary" tone="quiet" size="sm" compact className="-ml-3" onClick={() => {
+            if (!sessionId) return;
+            const deviceId = lead?.target?.deviceId ?? undefined;
+            if (onViewSession) onViewSession(sessionId, deviceId);
+            else navigate(standardSessionRoute(sessionId, deviceId));
+          }}>
+            {t('bots.groupChat.progress.viewProcess')}
+          </Button>
+        </span>
+      ) : null}
     </div>
   </div>;
 

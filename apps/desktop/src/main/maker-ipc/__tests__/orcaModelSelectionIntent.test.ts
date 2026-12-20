@@ -14,6 +14,8 @@ import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -29,6 +31,7 @@ let subscriptionRouteMove = '';
 let directSendEntry = '';
 let archivedAdmission = '';
 let terminalGuard = '';
+let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
@@ -64,6 +67,9 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'canStageArchivedSelection') {
     archivedAdmission = node.initializer!.getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'reselectBuiltinCodexSource' && node.initializer) {
+    codexReselectionAdmission = node.initializer.getText(source);
   }
   if (ts.isIfStatement(node) && node.expression.getText(source) === "runtimeStatus.status !== 'active' && !canStageArchivedSelection") {
     terminalGuard = node.getText(source);
@@ -122,6 +128,10 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     isProviderShareAgentDeviceId: () => false,
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    runProviderGroupBeforeSend,
+    providerGroupService: null,
+    dbToMakerEngineKind,
+    log: { warn: vi.fn() },
     withScheduledModelDispatch,
     ...bindings,
   };
@@ -407,7 +417,7 @@ describe('complete selection commit boundaries', () => {
       isUserPendingAgentSwitchIntent, scheduledModelScope: scope,
       reconcileBotModelRoute: vi.fn(), applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
       replayPendingSessionContextWindowBudgetUnderLock: vi.fn(),
-      getSessionRowSnapshotStrict: async () => row, dbToMakerAgentKind: (kind: string) => kind,
+      getSessionRowSnapshotStrict: async () => row,
       applyScheduledProfile: applyProfile,
       prepareUnhealthySessionForSend: async () => {
         if (applied.length !== 1) return false;
@@ -496,9 +506,11 @@ describe('complete selection commit boundaries', () => {
       expect(failover).toHaveBeenCalledTimes(mode === 'existing-blocked' ? 0 : 1);
     });
 
-  it.each([false, true])('returns the admitted automation route without changing its saved selection (recovered: %s)', async recovered => {
-    const saved: ScheduledModelSelection = { agentKind: 'codex', model: 'gpt-5',
+  it.each(['unchanged', 'recovered', 'provider-group'] as const)('returns the admitted automation route without changing its saved selection (%s)', async route => {
+    const saved: ScheduledModelSelection = { agentKind: route === 'provider-group' ? 'acp' : 'codex', model: 'model',
       providerId: 'openai-old', effort: 'high', fastMode: false, agentDeviceId: 'executor' };
+    let row = { ...saved, providerId: 'openai' };
+    const beforeSend = vi.fn(async () => { row = { ...row, agentDeviceId: 'alternate-executor' }; });
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock,
       agentSwitchPending: new Map(), isUserPendingAgentSwitchIntent,
@@ -506,14 +518,16 @@ describe('complete selection commit boundaries', () => {
       applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
       replayPendingSessionContextWindowBudgetUnderLock: vi.fn(),
       applyScheduledProfile: vi.fn(async (_id, selection) => selection),
-      prepareUnhealthySessionForSend: vi.fn(async () => recovered),
-      getSessionRowSnapshotStrict: vi.fn(async () => ({ ...saved, providerId: 'openai' })),
-      dbToMakerAgentKind: (kind: string) => kind,
+      prepareUnhealthySessionForSend: vi.fn(async () => route === 'recovered'),
+      getSessionRowSnapshotStrict: async () => row,
+      providerGroupService: route === 'provider-group' ? { beforeSend } : null,
     });
     const lease = await adapter('scheduled-legacy', undefined, saved);
     try {
-      expect(lease.selection).toEqual({ ...saved, providerId: recovered ? 'openai' : 'openai-old' });
+      expect(lease.selection).toEqual(route === 'unchanged' ? saved : row);
       expect(saved.providerId).toBe('openai-old');
+      expect(saved.agentDeviceId).toBe('executor');
+      expect(beforeSend).toHaveBeenCalledTimes(route === 'provider-group' ? 1 : 0);
     } finally { lease.release(); }
   });
 
@@ -799,6 +813,7 @@ describe('Orca model-only picker intent admission', () => {
 
   it.each(['lead', 'worker'] as const)('stages %s model and axes on both execution locations until send', async orcaRole => {
     expect(branches).toHaveLength(2);
+    expect(codexReselectionAdmission).not.toBe('');
     for (const branch of branches) {
       const onOtherDevice = !branch.includes('!runtimeStatus.remoteHostId');
       const pending = new Map();
@@ -808,7 +823,7 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
-        internalOptions, runtimeStatus, sessionId: 's1', model: 'new',
+        internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,
         targetEffort: 'high', targetFastMode: true, targetContextWindow: onOtherDevice ? 200000 : undefined as number | undefined,
@@ -826,12 +841,16 @@ describe('Orca model-only picker intent admission', () => {
         parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
-      const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,
+      const compiled = ts.transpileModule(`return async () => {
+        const reselectBuiltinCodexSource = ${codexReselectionAdmission};
+        ${branch}; return applyLive();
+      };`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
       const run = () => new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))();
       expect(await run()).toMatchObject({ deferred: true, pendingUntilSend: true });
       expect(pending.get('s1')).toMatchObject({ sameAgentSelection: true, targetAgentKind: 'codex',
         model: 'new', providerId: 'provider', effort: 'high', fastMode: true });
+      expect(pending.get('s1')).not.toHaveProperty('reselectBuiltinCodexSource');
       expect(changed).toHaveBeenCalledTimes(1);
       expect(bindings.markRemoteSettingPersistedInsideHandler).toHaveBeenCalledOnce();
       expect(applyLive).not.toHaveBeenCalled();
@@ -884,10 +903,13 @@ describe('Orca model-only picker intent admission', () => {
     for (const expression of confirmationChecks) {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
-        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild', `return ${expression};`);
+        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild',
+        'verifiedPiWindow', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
       expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, 200000)).toBe(true);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, null))
+        .toBe(!expression.includes('finalPiWindow'));
       expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
       expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
       expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);

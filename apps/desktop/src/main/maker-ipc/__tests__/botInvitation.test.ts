@@ -231,6 +231,29 @@ describe('companion invitation with SQLite and real skill files', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['unavailable', 'mirror pending'])('waits when canonical model resolution becomes %s after commit', async reason => {
+    vi.useFakeTimers();
+    try {
+      seed({ stage: 'welcome' });
+      let ready = false;
+      const createCanonicalSession = vi.fn(async () => {
+        if (!ready && reason === 'mirror pending') throw createIpcError('MODEL_VISIBILITY_NOT_READY', 'pending');
+        return ready ? { canonicalSessionId: 'chat-1' } : null;
+      });
+      enqueueBotInvitation('bot-1', { createCanonicalSession, broadcastProfileChanged: h.broadcast });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createCanonicalSession).toHaveBeenCalledOnce();
+      expect(state().stage).toBe('welcome');
+      expect(h.createMessage).not.toHaveBeenCalled();
+      ready = true;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(state().stage).toBe('ready');
+      expect(createCanonicalSession).toHaveBeenCalledTimes(2);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('does not lose readiness changes arriving during the asynchronous check', async () => {
     vi.useFakeTimers();
     try {
@@ -295,6 +318,41 @@ describe('companion invitation with SQLite and real skill files', () => {
       expect(h.createMessage).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['running', 'waiting'])('replaces a stale %s job without parallel writes for the same companion', async phase => {
+    vi.useFakeTimers();
+    const modelCheck = Promise.withResolvers<boolean>();
+    try {
+      seed({ stage: 'welcome' });
+      let generation = 0;
+      const canStartWelcome = vi.fn(() => phase === 'running' ? modelCheck.promise : Promise.resolve(false));
+      const createStaleSession = vi.fn(async () => ({ canonicalSessionId: 'chat-stale' }));
+      const createCurrentSession = vi.fn(async () => ({ canonicalSessionId: 'chat-1' }));
+      enqueueBotInvitation('bot-1', {
+        assertWritable() { if (generation !== 0) throw new Error('profile generation changed'); },
+        canStartWelcome, createCanonicalSession: createStaleSession, broadcastProfileChanged: h.broadcast,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(canStartWelcome).toHaveBeenCalledOnce();
+      generation++;
+      enqueueBotInvitation('bot-1', { createCanonicalSession: createCurrentSession, broadcastProfileChanged: h.broadcast });
+      if (phase === 'running') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(createCurrentSession).not.toHaveBeenCalled();
+        modelCheck.resolve(false);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state().stage).toBe('ready');
+      expect(createStaleSession).not.toHaveBeenCalled();
+      expect(createCurrentSession).toHaveBeenCalledOnce();
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+    } finally {
+      modelCheck.resolve(false);
+      vi.useRealTimers();
+    }
   });
 
   it.each([

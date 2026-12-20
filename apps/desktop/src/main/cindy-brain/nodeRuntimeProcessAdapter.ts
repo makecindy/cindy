@@ -1,9 +1,13 @@
 import {
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV, GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV, GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV, GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
 } from '@cindy/plugin-protocol';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { NodeWorkerProcess, NodeWorkerStartupObservation, NodeWorkerStartupState } from './nodeRuntimeBroker.js';
 export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'removeListener'> {
   stdout: NodeWorkerProcess['stdout'] | null;
@@ -15,8 +19,51 @@ export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'rem
 const HOST_MODEL_ENV_NAMES = new Set<string>([
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV, GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV, GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV, GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
 ]);
+
+let pluginProcessCwd: string | null = null;
+let pluginProcessCwdExitRegistered = false;
+
+export function cleanupPluginProcessCwd(): void {
+  if (pluginProcessCwdExitRegistered) {
+    process.removeListener('exit', cleanupPluginProcessCwd);
+    pluginProcessCwdExitRegistered = false;
+  }
+  const dir = pluginProcessCwd;
+  pluginProcessCwd = null;
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+  }
+}
+
+export function resolvePluginProcessCwd(): string {
+  if (pluginProcessCwd) {
+    try {
+      if (fs.statSync(pluginProcessCwd).isDirectory()) return pluginProcessCwd;
+    } catch {
+    }
+    pluginProcessCwd = null;
+  }
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-cwd-'));
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+    }
+    pluginProcessCwd = dir;
+    if (!pluginProcessCwdExitRegistered) {
+      pluginProcessCwdExitRegistered = true;
+      process.once('exit', cleanupPluginProcessCwd);
+    }
+    return dir;
+  } catch {
+    return os.tmpdir();
+  }
+}
 
 export function applyHarnessModelEnv(env: NodeJS.ProcessEnv, overrideEnv?: Readonly<Record<string, string>>): void {
   if (overrideEnv === undefined) return;

@@ -16,12 +16,27 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), send: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
+  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, send: bridge.send, sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
+
+it('delivers the original member notification generation to the detached sidebar', async () => {
+  const previous = process.argv;
+  process.argv = [...previous, '--cindy-host-client-mode'];
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'host-client:orca-members-changed')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 3 };
+  deliver({}, ['lead'], owner);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(['lead'], owner);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
 
 it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
   await import('../../../preload/sidebarWindowPreload');
@@ -36,6 +51,19 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+it('lists last-turn changes in detached reviews without exposing mutations', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listTurnChangeSets).toBeTypeOf('function');
+  const rows = [{ id: 'turn-1', anchorClientId: 'user-1' }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listTurnChangeSets('session-1')).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:turn-change-sets:list', 'session-1');
+  expect(api.maker.applyTurnChangeSet).toBeUndefined();
+  bridge.invoke.mockRejectedValueOnce(new Error('read failed'));
+  await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -44,6 +72,10 @@ it('reads indexed thread pages through the detached sidebar preload', async () =
   bridge.invoke.mockClear().mockResolvedValueOnce(page);
   await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+  const editInput = { groupId: 'group-1', messageId: 'm-1', text: 'edited', expectedRevision: 1, clientId: 'op-1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, revision: 2 });
+  await expect(api.maker.chatServer.editMessage(editInput)).resolves.toEqual({ ok: true, revision: 2 });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:editMessage', editInput);
 });
 
 it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {
@@ -54,6 +86,24 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
   await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
+
+it('lets the detached tab composer dictate through the voice input bridge', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.voiceInput.onEvent(receive);
+  const [, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'voice-input:event')!;
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, runId: 'run-1' });
+  await expect(api.voiceInput.start({ recordingId: 'rec-1' })).resolves.toEqual({ ok: true, runId: 'run-1' });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('voice-input:start', { recordingId: 'rec-1' });
+  const pcm16k = new ArrayBuffer(8);
+  api.voiceInput.appendAudio({ pcm16k });
+  expect(bridge.send).toHaveBeenCalledWith('voice-input:audio', { pcm16k });
+  deliver({}, { type: 'transcript', runId: 'run-1' });
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ type: 'transcript', runId: 'run-1' }, undefined);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith('voice-input:event', deliver);
 });
 
 let source = '';
@@ -267,7 +317,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
 
   it('涓嶆毚闇?maker / agent / voice / login 鑷不鑳藉姏', () => {
     const forbidden = [
-      'agent', 'voiceInput', 'login', 'settings',
+      'agent', 'login', 'settings',
       'updater', 'chat', 'session',
       'resourceUsageWindow', 'ghostPanelWindow',
       'pluginMarket', 'deepLink', 'gitContext',
@@ -347,7 +397,7 @@ describe('sidebar nested namespace contract', () => {
     );
     expect(exposedNestedKeys(localDbBody, 'messages')).toEqual(
       expect.arrayContaining([
-        'list', 'around', 'aroundClientId', 'estimatedSessionValue',
+        'list', 'around', 'aroundClientId', 'navIndex', 'estimatedSessionValue',
         'onCreated', 'onDeleted', 'onErrorPersisted',
       ]),
     );
@@ -363,7 +413,7 @@ describe('sidebar nested namespace contract', () => {
   });
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
-      'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
+      'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
       'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));

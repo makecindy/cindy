@@ -62,9 +62,25 @@ describe('TodoListCard flyout interaction', () => {
     const { container } = render(<TodoListCard todos={TODOS} animated />);
     fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
     const active = container.querySelector('[data-plan-step-active]');
-    expect(active?.querySelector('[data-plan-step-ring]')).not.toBeNull();
-    const dot = active?.querySelector('[data-plan-step-light-dot].plan-step-light-breathing');
-    expect(dot?.classList.contains('border-current')).toBe(true);
+    const ring = active?.querySelector('svg[data-plan-step-ring="true"]');
+    const dotWrapper = active?.querySelector('span[data-plan-step-light-dot].plan-step-light-breathing');
+    const dotSvg = dotWrapper?.querySelector('svg');
+    const ringCircle = ring?.querySelector('circle');
+    const dotCircle = dotSvg?.querySelector('circle');
+
+    expect(ring?.getAttribute('width')).toBe('18');
+    expect(ring?.getAttribute('height')).toBe('18');
+    expect(ring?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(ring?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(dotSvg?.getAttribute('width')).toBe('18');
+    expect(dotSvg?.getAttribute('height')).toBe('18');
+    expect(dotSvg?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(dotSvg?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(ringCircle?.getAttribute('cx')).toBe('12');
+    expect(ringCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('cx')).toBe('12');
+    expect(dotCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('fill')).toBe('currentColor');
     expect(container.querySelector('.animate-spinner')).toBeNull();
   });
 

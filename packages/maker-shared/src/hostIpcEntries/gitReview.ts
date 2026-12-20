@@ -265,6 +265,11 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     result: markdownPreview,
   }),
   read({
+    channel: 'git-review:open-target',
+    params: [object({ sessionId, path: gitText })],
+    result: object({ targetReal: text }),
+  }),
+  read({
     channel: 'git-review:summary',
     params: [object({ sessionId })],
     result: summary,

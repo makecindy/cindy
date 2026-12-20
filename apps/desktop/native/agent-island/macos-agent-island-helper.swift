@@ -363,11 +363,9 @@ struct PululuMascotView: View {
   }
 
   private var sleepScene: some View {
-    ZStack {
-      timeline(every: 0.06) { t in
+    timeline(every: 0.1) { t in
+      ZStack {
         sleepCanvas(t: t)
-      }
-      timeline(every: 0.05) { t in
         floatingZs(t: t)
       }
     }
@@ -426,7 +424,7 @@ struct PululuMascotView: View {
   }
 
   private var workScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.06) { t in
       workCanvas(t: t)
     }
   }
@@ -470,7 +468,7 @@ struct PululuMascotView: View {
           value: glowActive
         )
 
-      timeline(every: 0.03) { t in
+      timeline(every: 0.05) { t in
         alertCanvas(t: t)
       }
     }
@@ -516,7 +514,7 @@ struct PululuMascotView: View {
   }
 
   private var completionScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.05) { t in
       completionCanvas(t: t)
     }
   }
@@ -981,11 +979,9 @@ struct SpriteMascotView: View {
   }
 
   private var sleepScene: some View {
-    ZStack {
-      timeline(every: 0.06) { t in
+    timeline(every: 0.1) { t in
+      ZStack {
         sleepCanvas(t: t)
-      }
-      timeline(every: 0.05) { t in
         floatingZs(t: t)
       }
     }
@@ -1045,7 +1041,7 @@ struct SpriteMascotView: View {
   }
 
   private var workScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.06) { t in
       workCanvas(t: t)
     }
   }
@@ -1088,7 +1084,7 @@ struct SpriteMascotView: View {
           value: glowActive
         )
 
-      timeline(every: 0.03) { t in
+      timeline(every: 0.05) { t in
         alertCanvas(t: t)
       }
     }
@@ -1129,7 +1125,7 @@ struct SpriteMascotView: View {
   }
 
   private var completionScene: some View {
-    timeline(every: 0.03) { t in
+    timeline(every: 0.05) { t in
       completionCanvas(t: t)
     }
   }
@@ -5143,8 +5139,16 @@ final class AgentIslandController {
   private var localMouseUpMonitor: Any?
   private var screenParameterObserver: NSObjectProtocol?
   private var workspaceWakeObserver: NSObjectProtocol?
+  private var workspaceWillSleepObserver: NSObjectProtocol?
+  private var screensDidSleepObserver: NSObjectProtocol?
+  private var screensDidWakeObserver: NSObjectProtocol?
+  private var sessionDidResignActiveObserver: NSObjectProtocol?
+  private var sessionDidBecomeActiveObserver: NSObjectProtocol?
   private var activeSpaceObserver: NSObjectProtocol?
   private var activeApplicationObserver: NSObjectProtocol?
+  private var screenSleeping = false
+  private var sessionInactive = false
+  private var displaySuspended: Bool { screenSleeping || sessionInactive }
   private var screenMetricsTimer: Timer?
   private var pendingScreenMetricsForceRefresh = false
   private var dragInteraction: PanelDragInteraction?
@@ -5293,7 +5297,7 @@ final class AgentIslandController {
       setPanelFrame(cocoaFrame, animated: lastCocoaFrame != nil)
       lastCocoaFrame = cocoaFrame
     }
-    let nextMascotAnimationsActive = state.visible
+    let nextMascotAnimationsActive = state.visible && !displaySuspended
     let shouldRestartMascotAnimations = nextMascotAnimationsActive && !model.mascotAnimationsActive
     withAnimation(agentIslandOpenAnimation) {
       model.carrierWidth = CGFloat(frame.width)
@@ -5377,7 +5381,43 @@ final class AgentIslandController {
       object: nil,
       queue: .main
     ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: false)
       self?.scheduleScreenMetricsPublish(forceRefresh: true)
+    }
+    workspaceWillSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: true)
+    }
+    screensDidSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: true)
+    }
+    screensDidWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(screenSleeping: false)
+    }
+    sessionDidResignActiveObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.sessionDidResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(sessionInactive: true)
+    }
+    sessionDidBecomeActiveObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.sessionDidBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateDisplaySuspension(sessionInactive: false)
     }
     activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.activeSpaceDidChangeNotification,
@@ -5420,6 +5460,21 @@ final class AgentIslandController {
     if let workspaceWakeObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(workspaceWakeObserver)
     }
+    if let workspaceWillSleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(workspaceWillSleepObserver)
+    }
+    if let screensDidSleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screensDidSleepObserver)
+    }
+    if let screensDidWakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screensDidWakeObserver)
+    }
+    if let sessionDidResignActiveObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(sessionDidResignActiveObserver)
+    }
+    if let sessionDidBecomeActiveObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(sessionDidBecomeActiveObserver)
+    }
     if let activeSpaceObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
     }
@@ -5428,10 +5483,32 @@ final class AgentIslandController {
     }
     screenParameterObserver = nil
     workspaceWakeObserver = nil
+    workspaceWillSleepObserver = nil
+    screensDidSleepObserver = nil
+    screensDidWakeObserver = nil
+    sessionDidResignActiveObserver = nil
+    sessionDidBecomeActiveObserver = nil
     activeSpaceObserver = nil
     activeApplicationObserver = nil
     screenMetricsTimer?.invalidate()
     screenMetricsTimer = nil
+  }
+
+  private func updateDisplaySuspension(screenSleeping: Bool? = nil, sessionInactive: Bool? = nil) {
+    let previousSuspended = displaySuspended
+    if let screenSleeping {
+      self.screenSleeping = screenSleeping
+    }
+    if let sessionInactive {
+      self.sessionInactive = sessionInactive
+    }
+    guard displaySuspended != previousSuspended else { return }
+    let nextActive = model.state.visible && !displaySuspended
+    let shouldRestart = nextActive && !model.mascotAnimationsActive
+    model.mascotAnimationsActive = nextActive
+    if shouldRestart {
+      model.mascotAnimationEpoch += 1
+    }
   }
 
   private func refreshGlobalMoveMonitor() {

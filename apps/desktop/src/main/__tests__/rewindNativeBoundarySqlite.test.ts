@@ -9,7 +9,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import { messages, sessions } from '../localDb/schema';
 import { tx } from '../localDb/worker/opHandlers/tx.js';
 import { createSessionActionRuntime } from '../maker-ipc/sessionActionRuntime.js';
-import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
+import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind.desktop';
 import type { RewindCommitArgs } from '../localDb/client/tx/types';
 
 vi.mock('../device-link/index.js', () => ({
@@ -35,7 +35,7 @@ const {
 }));
 
 type FakeSession = {
-  agentKind: 'codex' | 'pi' | 'claude-code';
+  agentKind: 'codex' | 'pi' | 'claude-code' | 'acp';
   sdkSessionId: string;
   workDir: string;
   remoteHostId: string | null;
@@ -63,7 +63,6 @@ vi.mock('../maker-host/index.js', () => ({
     getSessionMeta: async () => ({ sdkSessionId: fakeSession.sdkSessionId }),
     closeSession: closeSessionMock,
   }),
-  withRehydrateCloseSuppressed: (_sessionId: string, fn: () => Promise<unknown>) => fn(),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({
@@ -91,7 +90,7 @@ const txMock = vi.fn(async (_name?: string, _args?: unknown): Promise<string[]> 
 let sqlite: Database.Database;
 let client: DbClient;
 
-function insertSession(over: { clearedAt?: number | null; agentKind?: string } = {}): void {
+function insertSession(over: { clearedAt?: number | null; agentKind?: string; agentDeviceId?: string | null } = {}): void {
   client.drizzle
     .insert(sessions)
     .values({
@@ -101,6 +100,7 @@ function insertSession(over: { clearedAt?: number | null; agentKind?: string } =
       workingDir: '/work',
       model: 'gpt-5.4',
       agentKind: over.agentKind ?? 'codex',
+      agentDeviceId: over.agentDeviceId ?? null,
       sdkSessionId: 'codex-thread-live',
       createdAt: 1,
       updatedAt: 1,
@@ -420,9 +420,12 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
 });
 
 describe('editing the latest message sent before the task changed engines', () => {
-  it.each(['codex', 'pi'] as const)('%s can rewind again before resending', async (agentKind) => {
-    fakeSession.agentKind = agentKind;
-    insertSession({ agentKind });
+  it.each([
+    ['codex', null], ['pi', null], ['codex', 'share:original'], ['pi', 'device-2'],
+    ['cc', 'share:original'], ['acp', 'device-2'],
+  ] as const)('%s on %s can rewind again before resending', async (agentKind, agentDeviceId) => {
+    fakeSession.agentKind = agentKind === 'cc' ? 'claude-code' : agentKind;
+    insertSession({ agentKind, agentDeviceId });
     insertMessage({ id: 'earlier', role: 'user', createdAt: 1000, content: '"earlier question"' });
     insertMessage({ id: 'target', role: 'user', createdAt: 2000 });
     insertMessage({ id: 'switch', role: 'agent_switch', createdAt: 3000 });
@@ -442,14 +445,14 @@ describe('editing the latest message sent before the task changed engines', () =
     await expect(prepare('sess-1', 'rewind')).resolves.toBe(fakeSession);
     await commitRewindAtMessage('sess-1', 'target', { requireLatestUser: true });
     await prepare.release('sess-1', { rewindCommitted: true });
-    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    expect(await load()).toMatchObject({ agentKind, agentDeviceId, sdkSessionId: null });
 
     await expect(prepare('sess-1', 'rewind')).resolves.toBeNull();
     await expect(previewRewindAtMessage('sess-1', 'earlier')).resolves.toMatchObject({
       canRewind: true, conversationOnly: true,
     });
     await commitRewindAtMessage('sess-1', 'earlier', { requireLatestUser: true });
-    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    expect(await load()).toMatchObject({ agentKind, agentDeviceId, sdkSessionId: null });
     const remaining = sqlite.prepare("SELECT client_id FROM messages WHERE rewind_at IS NULL").all();
     expect(remaining).toEqual([]);
     expect(resume).not.toHaveBeenCalled();

@@ -1,3 +1,5 @@
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending, MemberPolicyPublishedError } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -11,6 +13,7 @@ import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsO
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
+  memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
@@ -27,14 +30,37 @@ export interface DeviceLinkSettings {
   lastKnownDeviceNames: Record<string, string>;
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
   sshAccessEnabled?: boolean;
+  sharedTaskGuestDelegation?: boolean;
+  remoteControlRevocationVersion?: number;
+  controllerRevocationSeq?: number;
+  controllerRevocationFloor?: number;
+  controllerRevocationVersions?: Record<string, number>;
 }
+
+const DEFAULT_MAX_CONTROLLER_REVOCATION_VERSIONS = 4096;
+
+export function effectiveControllerRevocationVersion(
+  settings: Pick<DeviceLinkSettings, 'controllerRevocationVersions' | 'controllerRevocationFloor'>,
+  deviceId: string,
+): number {
+  if (!deviceId) return 0;
+  return settings.controllerRevocationVersions?.[deviceId] ?? settings.controllerRevocationFloor ?? 0;
+}
+
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
 preserveUnreadable: boolean;
+maxControllerRevocationVersions?: number;
 }
 export function createDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
 const { getUserDataDir, withAvailabilityPolicyMutation, preserveUnreadable } = ports;
+const maxControllerRevocationVersions =
+  typeof ports.maxControllerRevocationVersions === 'number' &&
+  Number.isSafeInteger(ports.maxControllerRevocationVersions) &&
+  ports.maxControllerRevocationVersions >= 1
+    ? ports.maxControllerRevocationVersions
+    : DEFAULT_MAX_CONTROLLER_REVOCATION_VERSIONS;
 
 
 const log = createLogger('device-link-settings');
@@ -47,8 +73,15 @@ function inspectDeviceLinkSettings() {
       wolTrustedProxyDeviceIdsByAccount: (value) =>
         isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
       sshAccessEnabled: isSettingBoolean,
+      sharedTaskGuestDelegation: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
+      remoteControlRevocationVersion: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationSeq: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationFloor: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationVersions: (value) =>
+        isSettingsObject(value) &&
+        Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
 }
@@ -69,10 +102,27 @@ function settingsFilePath(): string {
   return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
 }
 
+function assertSettingsTarget(file: string): void {
+  if (settingsFilePath() !== file) {
+    throw new Error('device-link settings target path changed before publish');
+  }
+}
+
 function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
+  const {
+    seq: controllerRevocationSeq,
+    floor: controllerRevocationFloor,
+    versions: controllerRevocationVersions,
+  } = normalizeControllerRevocationState(
+    r.controllerRevocationSeq,
+    r.controllerRevocationFloor,
+    r.controllerRevocationVersions,
+  );
   return {
+    ...(isSettingsObject(r.memberEpochs) ? { memberEpochs: Object.fromEntries(Object.entries(r.memberEpochs)
+      .filter((entry): entry is [string, number] => Number.isSafeInteger(entry[1]) && Number(entry[1]) >= 0)) } : {}),
     agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
@@ -91,10 +141,25 @@ function normalize(raw: unknown): DeviceLinkSettings {
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
     ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
+    ...(r.sharedTaskGuestDelegation === true ? { sharedTaskGuestDelegation: true } : {}),
+    ...optional('remoteControlRevocationVersion', normalizeRevocationVersion(r.remoteControlRevocationVersion)),
+    ...optional('controllerRevocationSeq', controllerRevocationSeq),
+    ...optional('controllerRevocationFloor', controllerRevocationFloor),
+    ...optional('controllerRevocationVersions', controllerRevocationVersions),
   };
 }
 
-function optional<K extends 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'peerPathPreferences' | 'wolTrustedProxyDeviceIdsByAccount'>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
+function optional<
+  K extends
+    | 'agentNetChangedBy'
+    | 'agentNetPendingSwitch'
+    | 'peerPathPreferences'
+    | 'wolTrustedProxyDeviceIdsByAccount'
+    | 'remoteControlRevocationVersion'
+    | 'controllerRevocationSeq'
+    | 'controllerRevocationFloor'
+    | 'controllerRevocationVersions',
+>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
 }
 
@@ -112,6 +177,47 @@ function normalizeAccountScopedDeviceIdLists(raw: unknown): Record<string, strin
     if (count >= 64) break;
   }
   return count > 0 ? out : undefined;
+}
+
+function normalizeRevocationVersion(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) return undefined;
+  return raw;
+}
+
+function normalizeControllerRevocationState(
+  rawSeq: unknown,
+  rawFloor: unknown,
+  rawVersions: unknown,
+): {
+  seq: number | undefined;
+  floor: number | undefined;
+  versions: Record<string, number> | undefined;
+} {
+  let floor = normalizeRevocationVersion(rawFloor) ?? 0;
+  const entries: Array<[string, number]> = [];
+  if (rawVersions && typeof rawVersions === 'object' && !Array.isArray(rawVersions)) {
+    for (const [deviceId, version] of Object.entries(rawVersions as Record<string, unknown>)) {
+      if (!deviceId || typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) continue;
+      entries.push([deviceId, version]);
+    }
+  }
+  entries.sort((a, b) => a[1] - b[1]);
+  while (entries.length > maxControllerRevocationVersions) {
+    const [, evictedVersion] = entries.shift()!;
+    if (evictedVersion > floor) floor = evictedVersion;
+  }
+  let maxVersion = floor;
+  const out = new Map<string, number>();
+  for (const [deviceId, version] of entries) {
+    if (version > maxVersion) maxVersion = version;
+    out.set(deviceId, version);
+  }
+  const seq = Math.max(normalizeRevocationVersion(rawSeq) ?? 0, maxVersion);
+  return {
+    seq: seq > 0 ? seq : undefined,
+    floor: floor > 0 ? floor : undefined,
+    versions: out.size > 0 ? Object.fromEntries(out) : undefined,
+  };
 }
 
 function normalizePeerPathPreferences(raw: unknown): Record<string, 'direct' | 'relay'> | undefined {
@@ -187,7 +293,8 @@ function statFileIdentity(file: string): string | null {
   }
 }
 
-function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSettings {
+let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
+function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
     cached = null;
@@ -206,8 +313,10 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   try {
     identity = statFileIdentity(file);
     if (!forceRead && cached && identity === cachedIdentity) return cached;
+    if (!identity && forceRead === 'published') throw new MemberPolicyUnavailable('Member policy missing');
     if (identity !== null) contents = fs.readFileSync(file, 'utf-8');
   } catch (error) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy read failed', { cause: error });
     const now = performance.now();
     if (now >= retryReadAt) {
       log.warn('device-link-settings.json read failed → falling back to defaults', {
@@ -223,12 +332,24 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   retryReadAt = 0;
   try {
     if (contents !== undefined) {
-      cached = normalize(JSON.parse(contents));
+      const raw: unknown = JSON.parse(contents);
+      if (forceRead === 'published') {
+        if (!isSettingsObject(raw)) throw new Error('Invalid member policy');
+        validateOptionalSettingsFields(raw, { remoteControlEnabled: isSettingBoolean, revokedControllers: isSettingStringList });
+        if ('memberEpochs' in raw && (!isSettingsObject(raw.memberEpochs) || !isSettingBoolean(raw.remoteControlEnabled)
+          || !isSettingStringList(raw.revokedControllers) || !Object.values(raw.memberEpochs).every(n => Number.isSafeInteger(n) && Number(n) >= 0)))
+          throw new Error('Invalid published member policy');
+      }
+      const value = normalize(raw);
+      if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
+        .some(([scope, epoch]) => (value.memberEpochs?.[scope] ?? 0) < epoch)) throw new Error('Stale member policy');
+      cached = value;
       cachedIdentity = identity;
       cachedUnreadable = false;
       return cached;
     }
   } catch (err) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy unverified', { cause: err });
     log.warn('device-link-settings.json read failed → falling back to defaults', {
       error: err instanceof Error ? err.message : String(err),
       path: file,
@@ -293,28 +414,90 @@ function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) =>
   return () => { settingsChangeListeners.delete(listener); };
 }
 
-function writeMergedOnce<K extends keyof DeviceLinkSettings>(
+function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
-  tag: string,
-): DeviceLinkSettings[K] {
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
+): () => DeviceLinkSettings[K] {
+  assertSettingsTarget(file);
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
-  const next = { ...current, [key]: nextValue };
-  const tmp = `${file}.${process.pid}.${tag}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  cached = null;
-  cachedIdentity = null;
-  return nextValue;
+  const next: DeviceLinkSettings = { ...current, [key]: nextValue };
+  if (key === 'remoteControlEnabled') {
+    if (current.remoteControlEnabled && nextValue === false) {
+      next.remoteControlRevocationVersion = (current.remoteControlRevocationVersion ?? 0) + 1;
+    }
+  } else if (key === 'revokedControllers') {
+    const prevRevoked = new Set(current.revokedControllers);
+    const nextRevoked = Array.isArray(nextValue)
+      ? nextValue.filter((x): x is string => typeof x === 'string')
+      : [];
+    const added = [...new Set(nextRevoked)].filter((id) => id && !prevRevoked.has(id));
+    if (added.length > 0) {
+      const sortedExisting = Object.entries(current.controllerRevocationVersions ?? {}).sort(
+        (a, b) => a[1] - b[1],
+      );
+      const versions = new Map<string, number>(sortedExisting);
+      let floor = current.controllerRevocationFloor ?? 0;
+      let seq = Math.max(current.controllerRevocationSeq ?? 0, floor);
+      for (const v of versions.values()) {
+        if (v > seq) seq = v;
+      }
+      for (const deviceId of added) {
+        seq += 1;
+        versions.delete(deviceId);
+        while (versions.size >= maxControllerRevocationVersions) {
+          const [evictedId, evictedVersion] = versions.entries().next().value!;
+          versions.delete(evictedId);
+          if (evictedVersion > floor) floor = evictedVersion;
+        }
+        versions.set(deviceId, seq);
+      }
+      next.controllerRevocationSeq = seq;
+      if (floor > 0) next.controllerRevocationFloor = floor;
+      if (versions.size > 0) {
+        next.controllerRevocationVersions = Object.fromEntries(versions);
+      }
+    }
+  }
+  if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
+  return () => {
+    const serialized = JSON.stringify(next, null, 2);
+    assertSettingsTarget(file);
+    if (publish) publish(file, serialized);
+    else {
+      const tmp = `${file}.${process.pid}.locked.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf-8');
+      try {
+        assertSettingsTarget(file);
+        fs.renameSync(tmp, file);
+      } catch (error) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+        }
+        throw error;
+      }
+    }
+    cached = null;
+    cachedIdentity = null;
+    if (next.memberEpochs) publishedFloor = { file, epochs: next.memberEpochs };
+    return nextValue;
+  };
 }
 
 function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
 ): Promise<DeviceLinkSettings[K]> {
+  const policy = captureMemberPolicy(key, readDeviceLinkSettings);
+  const owner = policy && getCurrentDbClientSnapshot();
+  let publishedEpochs: Record<string, number> = {};
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
@@ -324,7 +507,9 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     let written: DeviceLinkSettings[K];
     try {
-      written = writeMergedOnce(file, key, updater, 'locked');
+      if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
+      written = prepareSettingsWrite(file, key, updater, peer, publish)();
+      if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
     }
@@ -338,7 +523,13 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined);
-  return task;
+  return policy ? task.then(async value => {
+    try { await policy(publishedEpochs); } catch (cause) {
+      if (cause instanceof MemberPolicyPending) throw cause;
+      throw new MemberPolicyPublishedError('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
+    }
+    return value;
+  }) : task;
 }
 
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(

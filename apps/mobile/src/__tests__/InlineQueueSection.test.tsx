@@ -17,7 +17,7 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('lucide-react-native', () => ({ Clock3: () => null, Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -71,6 +71,17 @@ it('keeps readiness and in-flight gates, then re-enables recovery', async () => 
   expect(button('retry').disabled).toBe(true); expect(button('clearError').disabled).toBe(true);
   expect(host.textContent).toContain('message.queuePresentation.row.busy');
   await show(); expect(button('retry').disabled).toBe(false);
+});
+it('follows the host recovery action when the host publishes one', async () => {
+  await show({ projection: { ...projection, tailRecovery: { id: 't1', action: 'dismiss' } } });
+  expect(button('retry')).toBeNull(); expect(button('clearError').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } } });
+  expect(button('retry').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old' } });
+  expect(button('retry')).toBeNull();
+  await show({ projection: { ...projection, error: 'thread not found', errorRetryText: null, tailRecovery: { id: 't2', action: 'continue' } },
+    onContinueAfterError: vi.fn() });
+  expect(button('retry')).toBeNull();
 });
 it('allows clearing an error without retry content', async () => {
   await show({ projection: { ...projection, errorRetryText: null } });
@@ -139,6 +150,24 @@ it('wires queue controls to the session availability gate', () => {
   expect(source).not.toContain('errorRecoveryReadOnlyReason');
 });
 
+it('uses a host switch offer ahead of the picker and keeps network waits independent', async () => {
+  const change = vi.fn(), switchModel = vi.fn(), cancel = vi.fn();
+  const props = { onChangeModel: change, onCancelUsageLimitWait: cancel };
+  await show({ ...props, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel },
+    projection: { ...projection, usageLimitWait: { resumeAt: Date.now() + 3600_000 } } });
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('modelGroupSwitch').click());
+  expect(switchModel).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  await show({ ...props, projection: { ...projection, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.textContent).toContain('message.queue.networkRecoveryRemoteDeviceAutoContinue');
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('cancelNetworkRecoveryWait').click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it('counts down the executing host’s Gemini retry and offers cancellation', async () => {
   vi.useFakeTimers();
   try {
@@ -150,6 +179,16 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 57');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
+    await act(async () => vi.advanceTimersByTime(55_599));
+    expect(host.textContent).not.toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).toContain('session.recovery.checking');
+    const card = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(card.textContent).toContain('session.recovery.followingPaused');
+    expect(card.textContent).not.toContain('message.queue.paused');
+    await act(async () => button('resume').click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(props.onCancelUsageLimitWait).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
     await show({ ...props, projection: { ...props.projection, usageLimitWait: null, errorReason: 'gemini-input-retry-exhausted' } });
@@ -201,6 +240,38 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, steerUnsupported: false }, isRunning: true });
   expect(notice()).toBeNull();
+});
+
+it('shows how many messages are paused once only paused messages are left', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1', held: true }, { clientId: 'q2' }],
+    queueHoldPerMessage: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+  const notice = () => host.querySelector('[data-testid="queue.inline.heldNotice"]');
+  const allHeld = [{ clientId: 'q1', held: true }, { clientId: 'q2', held: true }] as never[];
+
+  await show({ projection: base, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()?.textContent).toBe('message.queue.heldCount');
+
+  await show({ projection: { ...base, queueHoldPerMessage: false, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, queuePaused: true, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
 });
 
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {

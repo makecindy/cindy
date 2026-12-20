@@ -17,7 +17,8 @@ export const gitReviewFamily = {
   }),
   replyChannels: [
     'git-review:branch-diff', 'git-review:commit-diff', 'git-review:commits', 'git-review:file-diff',
-    'git-review:get', 'git-review:image-preview', 'git-review:markdown-preview', 'git-review:summary',
+    'git-review:get', 'git-review:image-preview', 'git-review:markdown-preview', 'git-review:open-target',
+    'git-review:summary',
   ],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
 } satisfies HostFamilyAssembly;

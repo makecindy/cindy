@@ -5,6 +5,12 @@ import {
   CLOUD_SWITCH_TIMEOUT_MS, cloudActorForRow, cloudCompanionMessages, cloudSwitchAfterSetHome, cloudSwitchCandidates,
   cloudSwitchTick, cloudCompanionRows, cloudHomeTargets, type CloudSwitchState,
 } from '@/chat/cloudCompanion';
+import {
+  dedupeMigratedTeammateRows,
+  evaluateCompanionHomeMove,
+  mergeCompanionHomeRows,
+  resolveCompanionHomeTarget,
+} from '@/session/companionHomeResolution';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -16,6 +22,23 @@ const actor = (n: number, externalId: string, homeDeviceId: string | null, kind 
   ({ id: id(n), kind, externalId, name: externalId, avatar: null, homeDeviceId });
 
 describe('cloud companion rows', () => {
+  it('keeps the cloud picture available when its main computer cannot list the companion', () => {
+    const avatar = 'https://avatars.example.invalid/cloud.png';
+    const rows = cloudCompanionRows([], [{ ...actor(1, 'Sora', 'host'), avatar }]);
+    expect(rows[0].item.display.avatar).toEqual({ kind: 'image', value: avatar, fallbackText: 'S' });
+  });
+
+  it('prefers live companion rows by host and keeps disk-only rows in order', () => {
+    const current = row('bot', 'a');
+    const stale = { ...current, item: { ...current.item, revision: 'old' } };
+    const live = [current, row('other', 'b')];
+    const disk = [row('bot', 'b'), stale, row('third', 'a')];
+    expect(mergeCompanionHomeRows(live, disk)).toEqual([...live, disk[0], disk[2]]);
+    expect(mergeCompanionHomeRows([], disk)).toBe(disk);
+    expect(mergeCompanionHomeRows(live, [])).toBe(live);
+    expect(mergeCompanionHomeRows(live, [stale])).toBe(live);
+  });
+
   it('matches a row only to the actor whose main computer is that row\'s computer', () => {
     const actors = [actor(1, 'cindy', 'mac-a'), actor(2, 'lizi', null), actor(3, 'human-x', 'mac-a', 'human')];
     expect(cloudActorForRow(actors, row('cindy', 'mac-a'))?.id).toBe(id(1));
@@ -34,10 +57,17 @@ describe('cloud companion rows', () => {
       .toEqual(['mac-b:cindy', 'mac-a:ada', 'mac-a:dash', 'mac-c:lizi', 'mac-c:mia']);
     expect(rows.find(item => item.item.ref.id === 'dash')?.host.deviceName).toBe('Studio');
     const mia = rows.find(item => item.item.ref.id === 'mia')!;
-    expect(mia.host).toEqual({ deviceId: 'mac-c', deviceName: 'another computer' });
+    expect(mia.host).toEqual({ deviceId: 'mac-c', deviceName: 'Unnamed computer' });
     expect(mia.item.display).toMatchObject({ title: 'mia', avatar: { kind: 'emoji', value: '🦊' } });
     expect(cloudActorForRow(actors, mia)?.id).toBe(id(5));
     expect(cloudCompanionRows(items, []).map(item => item.key)).toEqual(items.map(item => item.key));
+  });
+
+  it('hides cached copies of retired cloud companions and keeps other rows', () => {
+    const items = [row('retired', 'mac-a'), row('retired', 'mac-b'), row('local', 'mac-a'), row('retired', 'mac-a', 'bot-group')];
+    const retired = new Set(['retired']);
+    expect(cloudCompanionRows(items, [], undefined, retired)).toEqual(items.slice(2));
+    expect(cloudCompanionRows(items, [actor(1, 'retired', 'mac-b')], undefined, retired)).toEqual(items.slice(1));
   });
 
   it('offers online controllable computers except the current main computer and phones', () => {
@@ -87,6 +117,21 @@ describe('cloud companion rows', () => {
       `![mine](cindy-media://blobs/${hash}.png)`,
     ]);
   });
+  it('orders tied cloud messages beyond safe integers after replacing duplicate IDs, without mutating the source', () => {
+    const base = { authorId: id(1), author: { kind: 'bot', name: '' }, createdAt: '2026-10-13T00:00:00Z', deleted: false, threadRootId: null };
+    const entry = (n: number, seq: string, text: string): ChatMessage => ({
+      ...base, id: id(n), seq, content: [{ type: 'text', text }],
+    });
+    const messages = [
+      entry(1, '9007199254740993', 'older copy'),
+      entry(2, '9007199254740992', 'first'),
+      entry(1, '9007199254740993', 'updated'),
+      entry(3, '9007199254740994', 'removed'),
+      { ...entry(3, '9007199254740994', 'removed'), deleted: true },
+    ].map(message => Object.freeze(message));
+    expect(cloudCompanionMessages(Object.freeze(messages), id(1)).map(item => item.text)).toEqual(['first', 'updated']);
+  });
+
   it('orders by message time, so older history uploaded later still appears first', () => {
     const at = (n: number, time: string): ChatMessage => ({ id: id(n), seq: String(n), authorId: id(9), author: { kind: 'human', name: '' },
       createdAt: time, deleted: false, threadRootId: null, content: [{ type: 'text', text: `m${n}` }] });
@@ -134,6 +179,12 @@ describe('Chat Server client for companions', () => {
     const client = createChatServerClient(request as never);
     await expect(client.capabilities()).resolves.toEqual({ companionHome: true });
     await expect(client.actors()).resolves.toEqual([{ id: id(1), kind: 'bot', externalId: 'cindy', name: 'Cindy', avatar: null, homeDeviceId: 'mac-a' }]);
+    request.mockResolvedValueOnce({
+      actor: { id: id(9), kind: 'human' },
+      deviceId: 'phone',
+      capabilities: { companionHome: true, companionDeleteDisposition: 1 },
+    });
+    await expect(client.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
     request.mockResolvedValueOnce({ actor: { id: id(9), kind: 'human' } });
     await expect(client.capabilities()).resolves.toEqual({ companionHome: false });
   });
@@ -210,5 +261,115 @@ describe('Chat Server client for companions', () => {
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(5)}/messages?limit=100`);
     await expect(client.history(id(5), first.before)).resolves.toMatchObject({ before: null });
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(5)}/messages?limit=100&before=201`);
+  });
+
+  it('dedupes migrated teammate rows sharing botId and conversation session while keeping independent bots separate', () => {
+    const withChat = (botId: string, deviceId: string, sessionId: string, timestamp: number): HostedRemoteCollectionItem => ({
+      ...row(botId, deviceId),
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: botId },
+        revision: '1',
+        display: { title: botId, timestamp },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId } }],
+      },
+    });
+    const rows = dedupeMigratedTeammateRows([
+      withChat('bot-moved', 'old-mac', 'sess-shared', 100),
+      withChat('bot-moved', 'new-mini', 'sess-shared', 200),
+      withChat('cindy-default', 'old-mac', 'sess-a', 100),
+      withChat('cindy-default', 'new-mini', 'sess-b', 200),
+    ], (host) => host.deviceId === 'new-mini');
+    expect(rows.map((item) => `${item.host.deviceId}:${item.item.ref.id}`)).toEqual([
+      'new-mini:bot-moved',
+      'old-mac:cindy-default',
+      'new-mini:cindy-default',
+    ]);
+  });
+
+  it('resolves migrated companion home from cloud actors or online teammate rows even when opened by sessionId alone', () => {
+    const withChat = (botId: string, deviceId: string, sessionId: string, timestamp: number): HostedRemoteCollectionItem => ({
+      ...row(botId, deviceId),
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: botId },
+        revision: '1',
+        display: { title: botId, timestamp },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId } }],
+      },
+    });
+    const staleOld = withChat('bot-1', 'old-mac', 'sess-old', 100);
+    const liveNew = withChat('bot-1', 'new-mini', 'sess-new', 200);
+    expect(resolveCompanionHomeTarget({
+      sessionId: 'sess-old',
+      cloudSupported: true,
+      cloudActors: [actor(1, 'bot-1', 'new-mini')],
+      teammateRows: [staleOld, liveNew],
+      isDeviceOnline: (deviceId) => deviceId === 'new-mini',
+    })).toEqual({
+      deviceId: 'new-mini',
+      deviceName: 'Mac new-mini',
+      botId: 'bot-1',
+      sessionId: 'sess-new',
+    });
+
+    const migratedSameSession = withChat('bot-local', 'new-mini', 'sess-same', 200);
+    expect(resolveCompanionHomeTarget({
+      sessionId: 'sess-same',
+      cloudSupported: false,
+      cloudActors: [],
+      teammateRows: [withChat('bot-local', 'old-mac', 'sess-same', 100), migratedSameSession],
+      isDeviceOnline: (deviceId) => deviceId === 'new-mini',
+    })).toEqual({
+      deviceId: 'new-mini',
+      deviceName: 'Mac new-mini',
+      botId: 'bot-local',
+      sessionId: 'sess-same',
+    });
+  });
+
+  it('preserves a live session when only its listed alias is stale', () => {
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'current',
+      listedDeviceId: 'current',
+      listedCanonicalDeviceId: 'retired',
+      targetDeviceId: 'current',
+      knownOnTarget: true,
+      canonicalizeDeviceId: id => id ?? null,
+    })).toEqual({ movedAcrossDevices: false, canonicalOriginDeviceId: 'current' });
+  });
+
+  it('canonicalizes the origin device before deciding that a companion moved across computers', () => {
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'retired-mac',
+      listedDeviceId: 'retired-mac',
+      listedCanonicalDeviceId: 'relinked-mac',
+      targetDeviceId: 'relinked-mac',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => (deviceId === 'retired-mac' ? 'relinked-mac' : deviceId ?? null),
+    })).toEqual({
+      movedAcrossDevices: false,
+      canonicalOriginDeviceId: 'relinked-mac',
+    });
+
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'retired-mac',
+      targetDeviceId: 'relinked-mac',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => (deviceId === 'retired-mac' ? 'relinked-mac' : deviceId ?? null),
+    })).toEqual({
+      movedAcrossDevices: false,
+      canonicalOriginDeviceId: 'relinked-mac',
+    });
+
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'old-mac',
+      listedDeviceId: 'new-mini',
+      listedCanonicalDeviceId: 'new-mini',
+      targetDeviceId: 'new-mini',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => deviceId ?? null,
+    })).toEqual({
+      movedAcrossDevices: true,
+      canonicalOriginDeviceId: 'old-mac',
+    });
   });
 });

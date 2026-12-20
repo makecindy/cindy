@@ -2,6 +2,13 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from './composerDraft.js';
 
+export const DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING = '[NOT_CONNECTED] no current Device Link subscription route';
+
+export function isSessionsSubscriptionAccepted(result: unknown): boolean {
+  return result === null || (typeof result === 'object' && !Array.isArray(result)
+    && 'ok' in result && result.ok === true);
+}
+
 export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
 
 type BotGroupViewTopic = 'bot-groups:view' | `bot-groups:view:${string}`;
@@ -21,6 +28,9 @@ export const FILE_BROWSER_EVENT_CHANNEL = 'maker:file-browser:event';
 export const FILE_BROWSER_REMOTE_OP_CHANNEL = 'file-browser:remote-op';
 
 export const GIT_REVIEW_REMOTE_OP_CHANNEL = 'git-review:remote-op';
+export const RECENT_WORKDIRS_CHANGED_CHANNEL = 'local-db:recent-workdirs:changed';
+export const PR_STATUS_CHANGED_CHANNEL = 'git-context:pr-status-changed';
+export const PR_REFS_CHANGED_CHANNEL = 'git-context:pr-refs-changed';
 
 const FS_WATCH_TOPIC_PREFIX = 'fs-watch:';
 
@@ -48,6 +58,11 @@ export interface HostTaskActivity {
     status: 'attention' | 'completed' | 'error' | 'running';
     companion?: HostTaskActivityCompanion;
   } | null;
+  ongoingSelected?: {
+    sessionId: string;
+    title: string;
+    status: 'attention' | 'running';
+  } | null;
 }
 export interface HostTaskActivityCompanion {
   hue: string;
@@ -70,6 +85,7 @@ export interface SessionActivityPayload {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  lastActivityAtMs?: number;
 }
 
 export const SESSION_ACTIVITY_CHANNEL = 'local-db:sessions:activity';
@@ -112,6 +128,8 @@ const SESSION_LIST_CHANNELS: ReadonlySet<string> = new Set([
   SESSION_ACTIVITY_CHANNEL,
   'usage:session-spend-changed',
   'usage:session-tokens-changed',
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
 ]);
 
 export const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
@@ -135,7 +153,9 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:new-maker-worktree-branch:changed',
   'learn:event',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   'usage:claude-subscription-changed',
   'subscription-accounts:changed',
   'usage:codex-account-changed',

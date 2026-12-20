@@ -3,7 +3,6 @@ import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { useState } from 'react';
 import { appendPendingQueueItems } from '../../../src/renderer/components/chat/pendingQueueItems';
-import { findStopIndex } from '../../../src/renderer/components/new-chat/pendingQueueHold';
 import { mountPage } from '../../ui-page/harness';
 import { PendingQueueBubble } from '../../../src/renderer/components/chat/PendingQueueBubble';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
@@ -26,8 +25,18 @@ function entry(clientId: string, text: string): QueuedMessage {
     },
   } as QueuedMessage;
 }
-function Fixture() {
-  const [queue, setQueue] = useState([
+function Fixture({ letters = false }: { letters?: boolean }) {
+  const [queue, setQueue] = useState<QueuedMessage[]>(() => letters ? [
+    ...['构建检查', '接口回归', '文档校对'].map((title, index): QueuedMessage => {
+      const text = [`${title}已完成。`, ...Array.from({ length: 8 }, (_, i) =>
+        `${title}明细 ${i + 1}：已逐项比对输入和输出，结果与预期一致。`)].join('\n');
+      return {
+        ...entry(`letter-${index}`, text),
+        origin: { kind: 'session', senderSessionId: `task-${index}`, senderSessionTitle: title, displayText: text },
+      };
+    }),
+    entry('mine', '请把三项结果汇总给我。'),
+  ] : [
     entry('question-reply:answered:fixture', '这条回答只在原问题卡片展示。'),
     {
       ...entry('worker', '复核已完成，请先查看这条结果。'),
@@ -55,6 +64,7 @@ function Fixture() {
         <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           key={entry.clientId}
           entry={entry}
+          simplifiedBotConversation={letters}
           index={visibleIndex}
           count={visibleQueue.length}
           editingClientId={editing}
@@ -88,12 +98,17 @@ function HoldFixture() {
   const [queue, setQueue] = useState<QueuedMessage[]>([
     entry('before-a', '这条按计划先发出。'),
     entry('before-b', '这一条也照常发出，先不动。'),
-    { ...entry('stop', '这条之后我先停一下，等你确认再发。') },
-    entry('after-a', '这部分也先不发，等你继续后再发。'),
+    entry('stop', '这条先停一下，等你确认再发。'),
+    entry('after-a', '这条不受影响，照常按顺序发出。'),
   ]);
-  const stopIndex = findStopIndex(queue);
-  const setHeld = (clientId: string | null) =>
-    setQueue((items) => items.map((item) => ({ ...item, held: item.clientId === clientId })));
+  const setHeld = (clientId: string, held: boolean) =>
+    setQueue((items) => items.map((item) => {
+      if (item.clientId !== clientId) return item;
+      if (held) return { ...item, held: true as const };
+      const rest = { ...item };
+      delete rest.held;
+      return rest;
+    }));
   return (
     <main className="mx-auto flex max-w-[880px] flex-col gap-4 p-6">
       {queue.map((item, index) => (
@@ -106,9 +121,9 @@ function HoldFixture() {
           steeringClientIds={[]}
           editLocks={[]}
           interactionLocks={[]}
-          stopIndex={stopIndex}
-          onHold={(clientId) => setHeld(clientId)}
-          onReleaseHold={() => setHeld(null)}
+          holdPerMessage
+          onHold={(clientId) => setHeld(clientId, true)}
+          onReleaseHold={(clientId) => setHeld(clientId, false)}
           onEdit={() => {}}
           onSteer={async () => true}
           onRemove={() => {}}
@@ -137,5 +152,5 @@ function UnsentFixture() {
 void mountPage({
   route: '/sessions/queue-fixture',
   render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
-    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture />,
+    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture letters={ctx.case === 'letters'} />,
 });

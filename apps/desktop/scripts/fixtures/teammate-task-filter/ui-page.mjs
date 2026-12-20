@@ -4,7 +4,7 @@ export default {
   real: 'SidebarFilterPopover, useSidebarFilter persistence/reset, task creator matching and BotFollowMark with real themes and translations',
   notCovered: 'Live cross-device transport and host database reads; task/roster snapshots are fixture data. Pinned exemptions remain in the full sidebar.',
   stubs: {
-    'src/renderer/features/bots/botStore': `const bots = [{id:'cindy-default',name:'Cindy',avatar:'',avatarColor:'blue',enabled:true,status:'active'}, { id:'dash',name:'Dash',avatar:'',avatarColor:'blue',enabled:true,status:'active' }]; export const useBotProfiles=()=>bots; export const hasLoadedBotProfiles=()=>true; export const ensureBotProfilesLoaded=async()=>bots;`,
+    'src/renderer/features/bots/botStore': `const bots = [{id:'cindy-default',name:'Cindy',avatar:'',avatarColor:'blue',enabled:true,status:'active'}, { id:'dash',name:'Dash',avatar:'',avatarColor:'blue',enabled:true,status:'active' }]; export const getBotProfiles=()=>bots; export const useBotProfiles=getBotProfiles; export const hasLoadedBotProfiles=()=>true; export const ensureBotProfilesLoaded=async()=>bots;`,
     'src/renderer/features/bots/useRemoteBots': `const bots = [{id:'remote-cindy',templateId:'cindy',name:'Cindy',avatar:'',avatarColor:'blue',deviceId:'laptop',deviceName:'MacBook Pro',delegatedSessionIds:['cindy-remote']},{id:'lizi',name:'Lizi',avatar:'',avatarColor:'green',deviceId:'laptop',deviceName:'MacBook Pro',followingSessionIds:[],delegatedSessionIds:['remote']}]; export const useRemoteBots=()=>bots; const ids = new Set(['remote-cindy']); export const useRemoteCindyIds=()=>ids;`,
     'src/renderer/features/device-link/useMachineSwitcher': `export const useEffectiveSelectedMachineId=()=> 'all'; export const useMachineSwitcher=()=>({devices:[],select(){}});`,
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': `export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'}); export const controllerManualOrderForDevice=()=>[];`,
@@ -14,19 +14,24 @@ export default {
     'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
+    'inbox-empty-projects': { about: 'Hide empty projects in the inbox independently of the task list' },
     'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
-    if (ui.case === 'inbox-hidden') {
+    if (ui.case === 'inbox-hidden' || ui.case === 'inbox-empty-projects') {
+      const emptyProjects = ui.case === 'inbox-empty-projects';
       await page.evaluate(() => localStorage.setItem('featureIntro.taskInbox.seen', '1'));
       await page.getByRole('radio', { name: await ui.t('ccAgent.sidebar.taskListMode.inbox'), exact: true }).click();
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
-      const hide = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.automations'), exact: true });
+      const hide = page.getByRole('menuitemcheckbox', {
+        name: await ui.t(emptyProjects ? 'ccAgent.sidebar.hideOptions.emptyProjects' : 'ccAgent.sidebar.hideOptions.automations'), exact: true,
+      });
+      if (emptyProjects) assert.equal(await hide.getAttribute('aria-checked'), 'false');
       await hide.click();
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
       assert.equal(await hide.getAttribute('aria-checked'), 'true');
       assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
-      await ui.capture('inbox-hidden-no-reminder');
+      await ui.capture(emptyProjects ? 'inbox-empty-projects' : 'inbox-hidden-no-reminder');
       return;
     }
     if (ui.case === 'task-info') {

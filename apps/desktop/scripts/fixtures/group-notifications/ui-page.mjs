@@ -7,7 +7,7 @@ export default {
   real: 'ChatGroupSettings personal notification control, real Select, translations and themes',
   notCovered: 'Network persistence, native system alerts and mobile rendering; account and stores use fixtures',
   stubs: {
-    'src/renderer/features/bots/botStore': 'export const useBotProfiles = () => [];',
+    'src/renderer/features/bots/botStore': 'const profiles = []; export const getBotProfiles = () => profiles; export const useBotProfiles = getBotProfiles;',
     'src/renderer/features/bots/botGroupStore': 'export const refreshBotGroups = () => {};',
     'src/renderer/features/bots/ChatServerControls': 'export const chatErrorKey = () => "bots.groupChat.server.requestFailed";',
     'src/renderer/features/bots/BotRosterView': 'export const BotRosterView = () => null;',

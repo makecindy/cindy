@@ -9,7 +9,7 @@ import type { ProviderGroupBinding } from '../bindings.js';
 import { PluginGroupStartNotDispatchedError } from '../pluginGroupStartFailure.js';
 import { createProviderGroupDirectory } from '../directory.js';
 import { createProviderGroupRouter } from '../router.js';
-import type { PluginGroupQuotaFacts } from '../pluginGroupRoutingFacts.js';
+import { pluginGroupUsageState, type PluginGroupQuotaFacts } from '../pluginGroupRoutingFacts.js';
 
 const rootId = 'acp-plugin:example:ag';
 const remoteId = 'acp-plugin:_root__example:ag';
@@ -220,15 +220,16 @@ describe('plugin engine group task routes', () => {
       row.sdkSessionId = null;
       error = false;
     });
+    const hasHistory = vi.fn(async (_id: string) => history);
     const routing = createPluginGroupSessionRouting({
       ...f, readGroup: () => config, readBinding: () => binding, writeBinding, readRow: async () => ({ ...row }),
-      persistRoute, hasHistory: async () => history, isReleased: () => false,
+      persistRoute, hasHistory, isReleased: () => false,
       canSwitchAccount: async () => accountAvailable, hasExplicitRemoteAccountExhaustion: async () => false,
       readStopError: async () => error ? { id: 'error-1', providerId: row.providerId, signals } : null,
       isRunning: () => false, switchRoute, ownerScope: () => owner,
     });
     const input = { sessionId: 'new-task', providerId: rootId, model, excluded: false };
-    return { ...f, routing, input, writeBinding, persistRoute, switchRoute,
+    return { ...f, routing, input, writeBinding, persistRoute, switchRoute, hasHistory,
       row: () => row, binding: () => binding,
       setRow: (patch: Partial<PluginGroupSessionRow>) => { row = { ...row, ...patch }; },
       setHistory: () => { history = true; }, swapSessionOwner: () => { owner = 'next'; },
@@ -279,6 +280,17 @@ describe('plugin engine group task routes', () => {
     const f = sessionFixture();
     f.setHistory();
     expect(await f.routing.beforeStart(f.input)).toBeNull();
+    expect(f.writeBinding).not.toHaveBeenCalled();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('does not save a group binding into the next account when it switches during the last history check', async () => {
+    const f = sessionFixture();
+    f.hasHistory.mockImplementation(async () => {
+      if (f.hasHistory.mock.calls.length === 3) f.swapSessionOwner();
+      return false;
+    });
+    await expect(f.routing.beforeStart(f.input)).rejects.toThrow('superseded');
     expect(f.writeBinding).not.toHaveBeenCalled();
     expect(f.persistRoute).not.toHaveBeenCalled();
   });
@@ -340,5 +352,35 @@ describe('plugin engine group task routes', () => {
     expect(pluginGroupExcludedSession({ ...input, [field]: true })).toBe(true);
     expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRole: 'worker' } })).toBe(true);
     expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRemoteLead: 'remote-worker' } })).toBe(true);
+  });
+
+  it('matches group-labeled plugin windows in pluginGroupUsageState when all window model lists are empty', () => {
+    const now = 1_800_000_000_000;
+    const resetsAt = now + 3_600_000;
+    const unresolved: PluginGroupQuotaFacts = [{
+      eligible: true,
+      usage: {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini models · 5h', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 75, resetsAt, windowMinutes: 10_080, models: [] },
+          { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+        ],
+      },
+    }];
+    expect(pluginGroupUsageState(unresolved, 'gemini-4-neon', now)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginGroupUsageState(unresolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+
+    const resolved: PluginGroupQuotaFacts = [{
+      eligible: true,
+      usage: {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+        ],
+      },
+    }];
+    expect(pluginGroupUsageState(resolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
   });
 });

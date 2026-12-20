@@ -45,6 +45,16 @@ export function resolveModelSwitchWindows(input: {
   return { verifiedTargetWindow, verifiedCurrentWindow };
 }
 
+export function resolveFinalPiSwitchWindow(
+  reportedWindow: number | undefined,
+  catalogWindow: number | null,
+  requireCatalogWindow: boolean,
+): number | undefined {
+  if (typeof reportedWindow !== 'number' || !Number.isFinite(reportedWindow) || reportedWindow <= 0 ||
+      (requireCatalogWindow && catalogWindow === null)) return undefined;
+  return catalogWindow === null ? reportedWindow : Math.min(reportedWindow, catalogWindow);
+}
+
 export function resolveModelSwitchContextTokens(
   runtimeStatus: { contextTokens?: number | null },
   liveContextTokens: number | undefined,
@@ -77,6 +87,7 @@ export function describeModelWindowGateFailure(input: {
   model: string;
   targetRouteProviderId: string | null | undefined;
   rebuildLiveOrcaWorker: boolean;
+  allowRuntimeTargetWindow?: boolean;
   piPreview: { action?: string; reason?: string } | null | undefined;
 }): { category: string; detail: string } | null {
   if (input.runtimeAgentKind !== 'pi') return null;
@@ -88,7 +99,9 @@ export function describeModelWindowGateFailure(input: {
   if (!input.verifiedCurrentWindow) {
     missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
   }
-  if (!input.targetContextWindow) {
+  const canReadFinalWindow = missingChecks.length === 0 && input.allowRuntimeTargetWindow && !input.rebuildLiveOrcaWorker &&
+    (input.piPreview?.action === 'hot' || input.piPreview?.action === 'refresh');
+  if (!input.targetContextWindow && !canReadFinalWindow) {
     missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });
   }
   const firstMissingCheck = missingChecks[0];

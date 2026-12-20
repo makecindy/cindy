@@ -241,6 +241,18 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(result.providers[0].models['claude-code'][0]).toMatchObject({ contextWindow: 200_000, contextWindowOverride: 1_000_000 });
     expect(remoteInvocationModels(result.providers[0]).models['claude-code']![0].contextWindow).toBe(1_000_000);
   });
+  it('preserves the source of equal custom Pi windows for the owner picker', () => {
+    const models = [
+      { id: 'discovered', contextWindow: 500_000 },
+      { id: 'reported', contextWindow: 500_000, contextWindowVerified: true },
+      { id: 'configured', contextWindow: 500_000, contextWindowOverride: 500_000 },
+    ];
+    const provider = { id: 'custom', source: 'user', agents: ['pi'], models: { pi: models } };
+    const result = __testing.projectInvokeResultForTunnel('maker:provider:list', { providers: [provider] }, true, [], true);
+    const [projected] = JSON.parse(JSON.stringify(result)).providers;
+    expect(projected.source).toBe('user');
+    expect(projected.models.pi).toEqual(models);
+  });
   it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
     expect(project({ providers: [] }).providerContinuity)
       .toEqual({ stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS });
@@ -392,6 +404,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const sourceModels = provider.models['claude-code'] as Array<
       (typeof provider.models)['claude-code'][number] & {
         availability?: 'available' | 'requires_payment';
+        upstreamGuide?: { hint: string };
       }
     >;
     sourceModels.push(
@@ -403,6 +416,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
         defaultEffort: null,
         supportsFastMode: false,
         availability: 'available',
+        upstreamGuide: { hint: 'Local-only' },
       },
       {
         id: 'claude-opus-paid-only',
@@ -429,6 +443,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       'claude-sonnet-available',
     ]);
     expect(models['claude-code'].every((model) => model.availability === undefined)).toBe(true);
+    expect(models['claude-code'][1]).not.toHaveProperty('upstreamGuide');
   });
 
   it('不向控制端投影组织供应商里需上游申请的锁定模型', () => {
@@ -438,15 +453,27 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       currency: 'CNY' as const, contextWindow: 128000, nativeApi: 'openai-completions' as const,
       perAgent: { pi: { wireProtocol: 'openai-completions' as const } } });
     const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
-      models: [chat('byok-a/chat')],
+      models: [chat('byok-a/chat'), { ...chat('byok-a/plugin'), agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      pluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' },
+      upstreamGuide: { hint: 'Local-only hint', description: 'Local-only explanation' },
       upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/22' } },
     credential });
     const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
       models: [chat('byok-b/chat')] }, credential: { ...credential, providerId: 'byok-b' } });
-    const { providers } = project({ providers: [{ ...locked, connected: true }, { ...open, connected: true }] });
+    const { providers } = project({ providers: [{ ...locked, connected: true }, {
+      ...open,
+      connected: true,
+      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', upstreamGuide: { hint: 'Local-only plugin hint' } }],
+    }] });
     const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
     expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);
+    expect(locked.byokPluginModels?.[0]).toHaveProperty('upstreamGuide.hint', 'Local-only hint');
+    expect(providers[0].byokPluginModels).toEqual([]);
+    expect(providers[1].byokPluginModels).toEqual([{ id: 'byok-b/plugin', availability: 'available' }]);
     expect(JSON.stringify(providers)).not.toContain('apply.example.test');
+    expect(JSON.stringify(providers)).not.toContain('applyUrl');
+    expect(JSON.stringify(providers)).not.toContain('Local-only');
   });
 
   it('保留模型显示 override 快照并过滤非布尔值', () => {
@@ -650,14 +677,14 @@ describe('active runtime summary projection', () => {
   it('keeps only the canonical activity flags needed to clear stale mobile dots', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
-        ...rows[0], activityPhase: 'running', activityAttention: false,
+        ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
       }, {
         ...rows[1], activityPhase: 'idle', activityAttention: false,
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
-      activityPhase: 'running', activityAttention: false,
+      activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
@@ -788,6 +815,7 @@ describe('schedule sidebar index tunnel cap', () => {
           preRunBlocked: true,
           preRunTransientQuiet: true,
           errorMsg: 'E'.repeat(2_000),
+          precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 404' },
           prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
           missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
         },
@@ -805,6 +833,7 @@ describe('schedule sidebar index tunnel cap', () => {
           failureRecovered: true,
           failureKind: 'execution',
           errorMsg: 'stale recovered error'.repeat(100),
+          precheckContext: { script: 'stale.mjs', failures: 3 },
           prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 1, retryAt: 2_000 },
         },
         {
@@ -855,7 +884,9 @@ describe('schedule sidebar index tunnel cap', () => {
       finishedAt: 1_050,
       failureKind: 'precheck',
       preRunBlocked: true,
+      preRunTransientQuiet: true,
       errorMsg: 'E'.repeat(512),
+      precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 404' },
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
       missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
     });

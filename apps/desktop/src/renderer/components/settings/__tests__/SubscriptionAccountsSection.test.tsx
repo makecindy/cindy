@@ -748,6 +748,28 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'subscriptionAccounts.refreshUsage', hidden: true })).toBeNull());
   });
 
+  it('shows timeout and retry on the affected row, keeping its last quota while the retry runs', async () => {
+    const view = pluginView([]);
+    view.pluginEngine!.canRefreshUsage = true;
+    view.accounts[0]!.usageRefreshTimedOut = true;
+    view.accounts.push({ ...view.accounts[0]!, id: 'second', usageRefreshTimedOut: undefined });
+    let finish!: (view: SubscriptionPoolView) => void;
+    const retry = new Promise<SubscriptionPoolView>(resolve => { finish = resolve; });
+    const command = vi.fn(async (request: { refreshUsageAccountId?: string }) => request.refreshUsageAccountId ? retry : view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const [row, other] = await screen.findAllByTestId('subscription-account');
+    expect(within(row!).getByText('subscriptionAccounts.usageTimedOut')).toBeTruthy();
+    expect(within(row!).getByText('providerShare.insights.updated')).toBeTruthy();
+    expect(within(other!).queryByText('subscriptionAccounts.usageTimedOut')).toBeNull();
+    fireEvent.click(within(row!).getByRole('button', { name: 'commonUi.retry', hidden: true }));
+    expect(within(row!).getByText('subscriptionAccounts.readingUsage')).toBeTruthy();
+    expect(within(row!).getByTestId('subscription-account-usage')).toBeTruthy();
+    await act(async () => finish({ ...view, accounts: view.accounts.map(account => ({ ...account, usageRefreshTimedOut: undefined })) }));
+    expect(within(row!).queryByText('subscriptionAccounts.readingUsage')).toBeNull();
+    expect(within(row!).queryByText('subscriptionAccounts.usageTimedOut')).toBeNull();
+  });
+
   it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
     const view = pluginView([]);
     view.accounts[0].status = 'unavailable';
@@ -802,6 +824,45 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(within(row).getByText('subscriptionAccounts.loginSignedInAs')).toBeTruthy();
     fireEvent.click(within(row).getByRole('button', { name: 'Sign in again to me@z.ai' }));
     await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
+  });
+
+  it('switches to the signed-in Google account only after confirmation and never restarts login', async () => {
+    const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const mismatch = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
+    mismatch.providerId = google;
+    mismatch.pluginEngine!.engineKey = '_root__cindy-antigravity-acp:agy';
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch',
+      identity: 'old@example.test', signedInIdentity: 'new@example.test' };
+    const command = vi.fn(async (_request: { action: string }) => mismatch);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={google} />);
+    const button = await screen.findByRole('button', { name: 'subscriptionAccounts.switchAccount' });
+    confirmPlacement.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(button); });
+    expect(confirmPlacement).toHaveBeenCalledWith(expect.objectContaining({
+      confirmText: 'subscriptionAccounts.useSignedIn', autoFocusConfirm: false,
+    }));
+    expect(command.mock.calls.map(([request]) => request.action)).toEqual(['read']);
+    confirmPlacement.mockResolvedValueOnce(true);
+    fireEvent.click(button);
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'accept-sign-in', accountId: 'default', providerId: google,
+      previousIdentity: 'old@example.test', signedInIdentity: 'new@example.test',
+    }));
+    expect(command.mock.calls.some(([request]) => request.action === 'login')).toBe(false);
+  });
+
+  it('keeps the sign-in flow when an identity is not an email address', async () => {
+    const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const mismatch = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
+    mismatch.providerId = google;
+    mismatch.pluginEngine!.engineKey = '_root__cindy-antigravity-acp:agy';
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch',
+      identity: 'Old Name', signedInIdentity: 'new@example.test' };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async () => mismatch);
+    render(<SubscriptionAccountsSection providerId={google} />);
+    await screen.findAllByRole('button');
+    expect(screen.queryByRole('button', { name: 'subscriptionAccounts.switchAccount' })).toBeNull();
   });
 
   it('names the verification step, opens its page and checks the account again on return', async () => {

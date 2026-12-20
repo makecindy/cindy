@@ -1,6 +1,8 @@
 import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { isImplicitEmbeddingModel } from './classification.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
-import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerWireProtocolForApi, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
 import { resolveCatalogModelNativeApi, resolveModelNativeApi } from './modelRegistry.js';
@@ -310,14 +312,11 @@ function toCatalogModel(
     registryEfforts !== undefined ||
     resolved.efforts !== undefined;
   const projected = applyModelMetadata(model, resolved);
+  if (isImplicitEmbeddingModel(projected)) projected.mode = 'embedding';
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 
-export function defaultWireProtocol(agent: AgentKind): ProviderWireProtocol {
-  if (agent === "claude-code") return "anthropic-messages";
-  if (agent === "pi") return "openai-chat";
-  return "openai-responses";
-}
+export { defaultWireProtocol };
 
 function toRouting(
   agent: AgentKind,
@@ -361,6 +360,24 @@ function toRouting(
   if (modelsUrl) r.modelsUrl = modelsUrl;
   if (piCatalogProviderId) r.piCatalogProviderId = piCatalogProviderId;
   return r;
+}
+
+function bareModelLimits(registry: ModelRegistry | undefined, model: ProviderRuntimeModelConfig): ModelMetadata | undefined {
+  const { id } = model;
+  if (!registry?.baseModels || model.opaqueModelId || model.selectedInterface || id.includes('/')) return;
+  const suffix = `/${id}`;
+  const matches = registry.baseModels.filter(base => base.id.endsWith(suffix));
+  if (matches.length !== 1 || findBaseModel(registry, id)) return;
+  const [base] = matches;
+  let referenced = false;
+  for (const entry of registry.models) {
+    if (!entry.modelRef || entry.status === 'retired' || !entry.routes.some(route => route.modelId === id)) continue;
+    if (entry.modelRef !== base.id) return;
+    referenced = true;
+  }
+  if (!referenced) return;
+  const { contextWindow, maxOutputTokens, efforts, defaultEffort } = base.defaults;
+  return { contextWindow, maxOutputTokens, efforts, defaultEffort };
 }
 
 export interface BuildUserProviderOptions {
@@ -455,6 +472,15 @@ export function buildUserProvider(
         return [base.id, ...base.aliases].map(id => ({ id, protocol, metadata: base.defaults }));
       }),
     );
+    const followsCodingPlanRoute = (model: ProviderRuntimeModelConfig) =>
+      (!model.api || model.api === 'anthropic-messages') &&
+      (!model.route || (model.route.wireProtocol === 'anthropic-messages' && !model.route.requestPath &&
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)));
+    const codingPlanModels = followsPreset && agent === 'claude-code' && !rt.requestPath &&
+      (preset?.id === 'zhipu-coding-plan-cn' || preset?.id === 'zai-coding-plan-global')
+      ? presetRuntime.models.filter(model => model.id.endsWith('[1m]') && followsCodingPlanRoute(model))
+          .map(model => model.id.slice(0, -4))
+      : [];
     const presetGenerationModels = followsPreset ? [...new Set(rt.models.flatMap(model =>
       previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id),
     ))] : [];
@@ -563,17 +589,27 @@ export function buildUserProvider(
             withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
         const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
+        const candidateFollowsConnectionRoute = !candidate.api && !candidate.piApi && !candidate.route;
         generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
+          ...registrySources.map(source => candidateFollowsConnectionRoute
+            || resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
             ? findBaseModel(source, candidate.id)?.defaults : undefined),
           candidateRow ? providerModelMetadata(candidateRow) : undefined,
           candidate.discoveredMetadata,
           runtimeUserModelMetadata(candidate),
         ) });
       }
+      const baseId = m.id.endsWith('[1m]') ? m.id.slice(0, -4) : m.id;
+      const codingPlanDefaults = codingPlanModels.includes(baseId) && protocol === 'anthropic-messages' && followsCodingPlanRoute(m)
+        ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
+            generationCapabilities(findBaseModel(interfaceRegistry, id)?.defaults))
+        : [];
       const generationDefaults = mergeModelMetadata(
+        ...codingPlanDefaults,
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
           .map(candidate => generationCapabilities(candidate.metadata)),
+        presetDefaults || catalogDefaults || (imported && !imported.inheritedFrom)
+          ? undefined : bareModelLimits(interfaceRegistry, m),
       );
       const exactRelayDefaults = imported?.inheritedFrom === m.id && !registrySources.some(source =>
         findBaseModel(source, m.id) || source?.models.some(entry =>

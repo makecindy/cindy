@@ -37,8 +37,10 @@ import { PreparationCache } from './preparation-cache.js';
 import { resolveBundledSystemSkillsRoot } from './built-in-skills.js';
 import { createSharedGlobalSkillsPreparation, preparationScope } from './sharedGlobalSkillsPreparationCore.js';
 import {
+  type CodexAuthLinkBackoff,
   copyCodexAuthSnapshotWithRetry,
   inspectCodexAuthLink,
+  reconcileSharedCodexAuth,
   relinkSharedCodexAuth,
   removeLegacyCodexAuthAlias,
   resolveWindowsAclPrincipal,
@@ -544,6 +546,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private isolatedAuthLaunchProofTrusted: boolean | null = null;
   private lastKnownCodexCredentialScope: AuthState['credentialScope'] = undefined;
   private sharedAuthLinkUnavailable = false;
+  private linkBackoff?: CodexAuthLinkBackoff;
 
   private readonly pendingAssetsPrep = new PreparationCache(0);
 
@@ -721,6 +724,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   private async runReconcileWithSystemCodex(): Promise<boolean> {
+    const previous = this.linkBackoff;
+    this.linkBackoff = undefined;
     this.sharedAuthLinkUnavailable = false;
     if (!app.isPackaged && process.env.XDT_ISOLATED_AUTH === '1') {
       if (!this.trustedDevOAuthWriteOverride()) {
@@ -900,7 +905,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (hasLocalEntry) {
       warnOrphanRepairCandidate();
     }
-    const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);
+    const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, reconcileOwner.generation, previous,
+    );
+    this.linkBackoff = backoff;
     if (hasLocalEntry && !topology.healthy) {
       this.lastOrphanRepair = kind === 'linked' ? 'relinked' : 'failed';
     }
@@ -913,9 +921,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         log.info('codex auth.json linked with shared OpenAI login', { linkType });
         break;
       case 'link-unsupported':
-        credPathLog.warn('shared OpenAI auth link unavailable; use independent login', {
-          error: error?.message,
-        });
+        if (!deferred) {
+          credPathLog.warn('shared OpenAI auth link unavailable; use independent login', {
+            error: error?.message,
+          });
+        }
         this.sharedAuthLinkUnavailable = true;
         break;
       case 'swap-failed-intact':
@@ -935,12 +945,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return false;
   }
 
-  async ensureGlobalCodexAssets(): Promise<void> {
+  async ensureGlobalCodexAssets(home = this.codexHome, sourceCodexHome?: string): Promise<void> {
     const scope = preparationScope();
-    await this.pendingAssetsPrep.ensure(scope.key, async () => {
+    await this.pendingAssetsPrep.ensure(JSON.stringify([scope.key, home, sourceCodexHome]), async () => {
       const [skillsResult, pluginsResult] = await Promise.allSettled([
-        this.runEnsureGlobalCodexSkills(scope.ownerId),
-        this.runEnsureGlobalCodexPlugins(),
+        this.runEnsureGlobalCodexSkills(scope.ownerId, home, sourceCodexHome),
+        this.runEnsureGlobalCodexPlugins(home, sourceCodexHome),
       ]);
       if (skillsResult.status === 'rejected') throw skillsResult.reason;
       if (pluginsResult.status === 'rejected') throw pluginsResult.reason;
@@ -979,6 +989,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
         prepareCodexGlobalSkillsLinks(this.codexHome, {
           managedRoots: await cindyManagedSkillRoots(),
+          appDataDir: app.getPath('appData') || undefined,
           managedSkills,
         }),
       );
@@ -989,17 +1000,22 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     });
   }
 
-  private async runEnsureGlobalCodexSkills(ownerId: string | null): Promise<boolean> {
+  private async runEnsureGlobalCodexSkills(ownerId: string | null, home: string, sourceCodexHome?: string): Promise<boolean> {
     await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
 
     const [skillsOutcome, rulesOutcome] = await Promise.all([
       withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
+        prepareCodexGlobalSkillsLinks(home, {
+          sourceCodexHome,
+          managedRoots: await cindyManagedSkillRoots(),
+          appDataDir: app.getPath('appData') || undefined,
+          managedSkills: await listCindyManagedSkills(),
+        }),
       ).then(
         (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
       ),
-      prepareCodexGlobalRulesCopy(this.codexHome).then(
+      prepareCodexGlobalRulesCopy(home, { sourceCodexHome }).then(
         (r) => ({ ok: true as const, label: 'rules' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'rules' as const, err }),
       ),
@@ -1022,8 +1038,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
   }
 
-  private async runEnsureGlobalCodexPlugins(): Promise<void> {
-    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(this.codexHome, {
+  private async runEnsureGlobalCodexPlugins(home: string, sourceCodexHome?: string): Promise<void> {
+    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(home, {
+      sourceCodexHome,
       capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
     }).then(
       (r) => ({ ok: true as const, warnings: r.warnings, routingFailures: r.routingFailures }),
@@ -1433,6 +1450,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     this.loginCancellationOpen = true;
     const inflightReconcile = this.pendingReconcile;
     if (inflightReconcile) await inflightReconcile.catch(() => undefined);
+    this.linkBackoff = undefined;
     if (this.loginAborted || isCancelled()) {
       return { authenticated: false, errorReason: 'login_cancelled' };
     }
@@ -1790,6 +1808,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     invalidationMarkerCommitted?: boolean;
   }): Promise<void> {
     const explicitRequested = !opts?.preserveInvalidatedReason;
+    this.linkBackoff = undefined;
     if (this.logoutOperation) {
       if (this.logoutIntent && !this.isCodexDisconnectCurrent(this.logoutIntent)) {
         const requestedOwner = activeOwnerScopeKey();
@@ -2007,12 +2026,21 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const ownerId = getActiveAppSession().dataOwnerId;
       await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
       return { CODEX_HOME: await withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexAccountHome(options!.providerId!, await cindyManagedSkillRoots(), await listCindyManagedSkills()),
+        prepareCodexAccountHome(
+          options!.providerId!,
+          await cindyManagedSkillRoots(),
+          await listCindyManagedSkills(),
+          app.getPath('appData') || undefined,
+        ),
       ) };
     }
     if (options?.nativeSubscriptionAccount) {
       const account = options.nativeSubscriptionAccount;
       account.assertCurrent();
+      if (account.historyDir) {
+        await this.ensureGlobalCodexAssets(account.historyDir, account.configDir);
+        account.assertCurrent();
+      }
       return { CODEX_HOME: account.configDir };
     }
     this.ensureInvalidationMarkerLoaded();

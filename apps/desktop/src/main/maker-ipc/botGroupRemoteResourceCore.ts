@@ -1,5 +1,5 @@
 import type { SupportedLocale } from '../../shared/locale.js';
-import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import { teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -155,22 +155,6 @@ const COPY = {
     'zh-Hant-x-lzh': '[事] {text}',
     'zh-Hans-x-lzh': '[事] {text}',
   },
-  memberJoined: {
-    en: '{name} joined the group',
-    'zh-CN': '{name}加入了群聊',
-    'zh-TW': '{name}加入了群聊',
-    ja: '{name}さんがグループに参加しました',
-    ko: '{name} 님이 그룹에 참여했습니다',
-
-  "es": "{name} se unió al grupo",
-  "fr": "{name} a rejoint le groupe",
-  "de": "{name} ist der Gruppe beigetreten",
-  "pt-PT": "{name} juntou-se ao grupo",
-  "pt-BR": "{name} se juntou ao grupo",
-  "id": "{name} bergabung ke grup",
-  "zh-Hant-x-lzh": "{name}入群議",
-  "zh-Hans-x-lzh": "{name}入群议",
-},
   sharedReplyYou: {
     en: 'You shared a thread reply',
     'zh-CN': '你贴回了一条话题回复',
@@ -244,9 +228,7 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
     return localized(plan.currentStepStatus === 'failed' ? COPY.stepFailed : COPY.stepDone, { name: plan.currentBotName });
   }
   const last = group.lastMessage;
-  if (!last) return undefined;
-  if (last.authorKind === 'system' && last.noticeCode === 'member-joined')
-    return localized(COPY.memberJoined, { name: last.authorName });
+  if (!last || (last.authorKind === 'system' && last.noticeCode === 'member-joined')) return undefined;
   if (last.threadShare) {
     return last.authorKind === 'user' && last.isSelf !== false
       ? localized(COPY.sharedReplyYou) : localized(COPY.sharedReply, { name: last.authorName.trim() });
@@ -411,12 +393,12 @@ export interface BotGroupRemoteResourcePorts {
   captureScope(): () => boolean;
   remoteVisibility(botIds: readonly string[]): Promise<Map<string, boolean>>;
   readPosition?(groupId: string): number;
-  markFailureRead?(key: string, at: number): void;
   markRead?(groupId: string, at: number): void;
   captureWrite?(context: RemoteResourceHostContext): () => void;
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
   executionAvailable?: boolean;
   hostExecutionReady?(): boolean;
+  topicLockManagement?: boolean;
 }
 
 type ExecutionMethods = Pick<BotGroupChatService,
@@ -428,10 +410,45 @@ export type BotGroupRemoteService = Pick<BotGroupChatService,
     & Partial<Pick<NonNullable<BotGroupChatService['chatServer']>, 'readers' | 'mask' | 'mentions'>>;
 };
 
+export interface SingleFlightMap<K, V> {
+  run(key: K, load: () => Promise<V>): Promise<V>;
+  delete(key: K): void;
+  clear(): void;
+}
+
+export function createSingleFlightMap<K, V>(): SingleFlightMap<K, V> {
+  const inflight = new Map<K, Promise<V>>();
+  return {
+    run(key, load) {
+      const existing = inflight.get(key);
+      if (existing) return existing;
+      let pending: Promise<V>;
+      try {
+        pending = Promise.resolve(load());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      inflight.set(key, pending);
+      const cleanup = () => {
+        if (inflight.get(key) === pending) inflight.delete(key);
+      };
+      pending.then(cleanup, cleanup);
+      return pending;
+    },
+    delete(key) {
+      inflight.delete(key);
+    },
+    clear() {
+      inflight.clear();
+    },
+  };
+}
+
 export function createBotGroupRemoteResourceProvider(
   service: () => BotGroupRemoteService | null,
   ports: BotGroupRemoteResourcePorts,
 ): RemoteResourceProvider {
+  const inflightList = createSingleFlightMap<BotGroupRemoteService, Awaited<ReturnType<BotGroupRemoteService['listGroups']>>>();
 
   const requireService = (): BotGroupRemoteService => {
     const current = service();
@@ -442,10 +459,12 @@ export function createBotGroupRemoteResourceProvider(
     client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && ports.hostExecutionReady?.() === true;
   const readOnlyUnsupported = (client: { primitives: readonly string[] }) =>
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
+  const topicLockManaged = (group: BotGroupDetail) =>
+    ports.topicLockManagement === true && group.serverBacked === true && group.supportsTopicLock === true;
 
-  const readVisibleGroup = async (groupId: string, execution = false, sourceMessageId?: string): Promise<BotGroupDetail> => {
+  const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
     const owner = requireService();
-    const result = execution && owner.getExecutionGroup ? await owner.getExecutionGroup(groupId) : await owner.getGroup(groupId, sourceMessageId ? { sourceMessageIds: [sourceMessageId] } : undefined);
+    const result = execution && owner.getExecutionGroup ? await owner.getExecutionGroup(groupId) : await owner.getGroup(groupId);
     if (!result.ok) refuse(result);
     const [visible] = await visibleGroups([result.group], ports.remoteVisibility);
     if (!visible) throw new RemoteResourceRegistryError('NOT_FOUND', 'NOT_FOUND');
@@ -464,7 +483,9 @@ export function createBotGroupRemoteResourceProvider(
     async list(_context, request) {
       if (readOnlyUnsupported(request.client)) return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, revision: 'read-only-unsupported', items: [] };
       const scopeCurrent = ports.captureScope();
-      const result = await requireService().listGroups();
+      const owner = requireService();
+      const result = await inflightList.run(owner, () => owner.listGroups());
+      if (!scopeCurrent()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
       if (!result.ok) refuse(result);
       const groups = await visibleGroups(result.groups.filter(group => !group.archived), ports.remoteVisibility);
       if (!scopeCurrent()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
@@ -476,7 +497,9 @@ export function createBotGroupRemoteResourceProvider(
       const items = matched.slice(0, request.limit ?? 200).map(group => botGroupRemoteItem(group, ports.readPosition));
       return {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-        revision: items.map((item) => item.revision).join('|'),
+        revision: items.length === 0
+          ? ''
+          : createHash('sha256').update(items.map((item) => item.revision).join('|')).digest('hex').slice(0, 32),
         items,
       };
     },
@@ -500,7 +523,8 @@ export function createBotGroupRemoteResourceProvider(
                 : executionAvailable ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_READ_ONLY_PRIMITIVE,
               fallbackMarkdown: fallbackMarkdown(detail),
               data: { ...botGroupRemoteChatData(detail, executionAvailable),
-                ...(ports.markFailureRead && detail.serverBacked ? { supportsFailureNoticeRead: true } : {}), ...(hostExecution ? {
+                ...(topicLockManaged(detail) ? { supportsTopicLockManagement: true } : {}),
+                ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
             }
@@ -560,9 +584,7 @@ export function createBotGroupRemoteResourceProvider(
         return { result: { listState: hidden.listState }, effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
       }
       const executionProjection = ['assistantDevice', 'cancelAssistantDeviceWait', 'set-assistant', 'plan-auto-continue'].includes(actionId);
-      const sourceMessageId = actionId === 'read' && typeof input.failureNoticeId === 'string' && typeof input.sourceMessageId === 'string'
-        ? input.sourceMessageId : undefined;
-      const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client), sourceMessageId);
+      const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client));
       if (visibleGroup.serverBacked && input.expectedRevision !== undefined) {
         if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== visibleGroup.revision)
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'PRECONDITION_FAILED');
@@ -599,6 +621,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,
@@ -655,6 +678,16 @@ export function createBotGroupRemoteResourceProvider(
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }
+        case 'lockTopic': {
+          if (!topicLockManaged(visibleGroup) || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+          if (typeof input.messageId !== 'string' || typeof input.locked !== 'boolean')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'lockTopic', messageId: input.messageId, locked: input.locked } });
+          if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
+          result = { ok: true };
+          break;
+        }
         case 'readers': {
           if (!visibleGroup.serverBacked || !current.chatServer?.readers || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
@@ -665,14 +698,6 @@ export function createBotGroupRemoteResourceProvider(
         }
         case 'read': {
           if (input.failureNoticeId !== undefined) {
-            const noticeId = input.failureNoticeId;
-            const key = typeof noticeId === 'string' && groupFailureNoticeReadKey(groupId, noticeId);
-            if (!key || !visibleGroup.serverBacked || !ports.markFailureRead)
-              throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
-            const failure = visibleGroup.executionFailures?.find(row => `execution-failure:${row.executionId}:${row.epoch}` === noticeId
-              && (!sourceMessageId || row.sourceMessageId === sourceMessageId));
-            if (!failure) throw new RemoteResourceRegistryError('NOT_FOUND', 'Failure notice unavailable');
-            ports.markFailureRead(key, failure.updatedAt ?? Date.now());
             return { effects: [] };
           }
           if (!visibleGroup.serverBacked) {
@@ -687,8 +712,7 @@ export function createBotGroupRemoteResourceProvider(
           const { failureReadAt } = input;
           if (failureReadAt !== undefined && (typeof failureReadAt !== 'number' || !Number.isSafeInteger(failureReadAt) || failureReadAt < 0))
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId,
-            ...(failureReadAt !== undefined ? { failureReadAt } : {}) } });
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }
@@ -703,11 +727,50 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds', 'joinScope', 'joinVerification', 'memberInvitePermission', 'botInvitePermission', 'disablePublicAddress'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
           result = await current.updateGroup(patch);
+          break;
+        }
+        case 'list-join-requests': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const listed = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'listJoinRequests',
+              ...(typeof input.before === 'string' && input.before ? { before: input.before } : {}),
+              ...(typeof input.limit === 'number' && Number.isInteger(input.limit) ? { limit: input.limit } : {}),
+            },
+          });
+          if (!listed.ok) refuse(chatGroupFailure(new Error(listed.errorCode)));
+          return { result: listed.joinRequests ?? { requests: [], hasMore: false, nextBefore: null }, effects: [] };
+        }
+        case 'decide-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer || typeof input.requestId !== 'string'
+            || (input.decision !== 'approve' && input.decision !== 'reject' && input.decision !== 'reject_and_ban'))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const decided = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'decideJoinRequest',
+              requestId: input.requestId,
+              decision: input.decision,
+              ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+            },
+          });
+          if (!decided.ok) refuse(chatGroupFailure(new Error(decided.errorCode)));
+          result = { ok: true };
+          break;
+        }
+        case 'withdraw-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const withdrawn = await current.chatServer.manage({ groupId, action: { type: 'withdrawJoinRequest' } });
+          if (!withdrawn.ok) refuse(chatGroupFailure(new Error(withdrawn.errorCode)));
+          result = { ok: true };
           break;
         }
         case 'remove-member': {
@@ -731,9 +794,10 @@ export function createBotGroupRemoteResourceProvider(
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'LIFECYCLE_UNAVAILABLE');
           const self = visibleGroup.members.find(member => member.isSelf);
           if (actionId === 'leave' && !self?.actorId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'NOT_FOUND');
+          const transferToActorId = typeof input.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
           const receipt = await current.chatServer.manage({ groupId, action: actionId === 'dissolve'
             ? { type: 'dissolve', expectedRevision: input.expectedRevision as number }
-            : { type: 'member', action: 'leave', actorId: self!.actorId! } });
+            : { type: 'member', action: 'leave', actorId: self!.actorId!, ...(transferToActorId ? { transferToActorId } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
         }
@@ -779,7 +843,11 @@ export function createBotGroupRemoteResourceProvider(
       if (!result.ok) refuse(result);
       return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
       };
-      return ports.runWrite ? ports.runWrite(context, run) : run();
+      try {
+        return await (ports.runWrite ? ports.runWrite(context, run) : run());
+      } finally {
+        inflightList.clear();
+      }
     },
   };
 }

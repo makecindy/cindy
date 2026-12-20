@@ -15,6 +15,25 @@ beforeEach(() => {
 });
 
 describe('collapsed project owner state', () => {
+  it('keeps a remote Windows project collapsed when its first task supplies a different casing', () => {
+    const empty = 'device:windows://server/share/Repo';
+    const withTask = 'device:windows://SERVER/SHARE/Repo';
+    const scope = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const view = renderHook(
+      ({ key }) => useCollapsedProjects([key], 'owner-a', scope),
+      { initialProps: { key: empty } },
+    );
+    act(() => view.result.current.toggle(empty));
+    view.rerender({ key: withTask });
+    expect(view.result.current.collapsed).toEqual(new Set([withTask]));
+    act(() => view.result.current.expand(withTask));
+    view.rerender({ key: empty });
+    expect(view.result.current.collapsed).toEqual(new Set());
+  });
+
   it('does not expose one owner collapse state to another owner', () => {
     const ownerA = renderHook(() => useCollapsedProjects([PROJECT], 'owner-a'));
     act(() => ownerA.result.current.toggle(PROJECT));

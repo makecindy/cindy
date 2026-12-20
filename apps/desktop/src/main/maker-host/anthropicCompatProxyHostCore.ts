@@ -1,4 +1,5 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
+import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
@@ -17,6 +18,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   createAnthropicEffortCompatibilityRule,
+  createAnthropicThinkingTypeCompatibilityRule,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
   sanitizeXaiModelInputFromBody,
@@ -1015,6 +1017,7 @@ function createModelRoutingTransform(): RoutingTransform {
       const adjusted = policy(resolved, {
         sessionId: runtimePluginIdentity.sessionId,
         agentKind: 'cc',
+        onRequestIdentity: identity => bindHttpModelRequest(ctx.headers, runtimePluginIdentity.sessionId, identity),
         providerId: runtimePluginIdentity.providerId,
         companionEligible: () => !ownerBoundDispatchUnsafe(ctx)
           && _resolveCcSessionId?.(ctx.headers['x-claude-code-session-id'] ?? '') === runtimePluginIdentity.sessionId
@@ -1107,6 +1110,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       revalidateBeforeDispatch: (_decision, ctx) =>
         ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,
       responseObserver: composeResponseObservers(
+        observeClaudeModelResponse,
         createClaudeSubagentUsageResponseObserver(),
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),
@@ -1147,6 +1151,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           },
         }),
       ),
+      localResponseObserver: observeClaudeModelResponse,
       transformRequest: [
         createPiResponsesVerbosityTransform(getPiProxySessionProvider),
         createClaudeSubagentUsageRequestTransform(),
@@ -1213,6 +1218,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         createXaiModelInputRecoveryRule({
           onRetry: (threadId, model) => xaiModelInputStripController.markActive(threadId, model),
         }),
+        createAnthropicThinkingTypeCompatibilityRule(),
         createAnthropicEffortCompatibilityRule(),
         createAnthropicContextManagementRecoveryRule(),
       ],

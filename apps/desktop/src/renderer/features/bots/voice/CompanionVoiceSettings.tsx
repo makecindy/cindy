@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Select } from '@/components/ui/select';
-import { Slider } from '@/components/ui/slider';
+import { VoiceSpeedSlider } from './VoiceSpeedSlider';
 import { Switch } from '@/components/ui/switch';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, EMPTY_LIGHT_STATE } from '@/lib/makerChatStore';
@@ -163,8 +163,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
     speed: effectiveSpeed,
   } = resolveVoiceConfiguration(models, preference, voice, speed);
   const selectedSpeed = effectiveSpeed ?? 1;
-  const speedLabel = (value: number) =>
-    t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   const validModel = !!selectedModel;
   const pickerModels = models.filter((model) => model.pickerVisible !== false || model === selectedModel);
   const refreshVersion = useRef(0);
@@ -524,57 +522,35 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
             if (save && next && validModel && protocol) void persist(next);
           }}
         >
-          {protocol ? (
+          {protocol && speedRange && (
+            <div className="space-y-2">
+              <VoiceSpeedSlider
+                range={speedRange}
+                value={selectedSpeed}
+                disabled={!ready || saving}
+                showScale
+                onChange={(value) => {
+                  void preview.stop();
+                  dirty.current = true;
+                  setSpeed(value);
+                  setSpeedNotice(undefined);
+                }}
+                onCommit={(value) => {
+                  if (selection) void persist({ ...selection, speed: value });
+                }}
+              />
+              {speedAdjusted || speedNotice !== undefined ? (
+                <p role="status" className="text-12 text-[var(--text-secondary)]">
+                  {t('bots.voiceMode.speedAdjusted', { speed: speedNotice ?? selectedSpeed })}
+                </p>
+              ) : null}
+            </div>
+          )}
+          {protocol && !speedRange && (
             <FormField label={t('bots.voiceMode.speed')}>
-              {(control) =>
-                speedRange ? (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2">
-                      <Slider
-                        id={control.id}
-                        aria-describedby={control['aria-describedby']}
-                        aria-label={t('bots.voiceMode.speed')}
-                        aria-valuetext={speedLabel(selectedSpeed)}
-                        min={speedRange.min}
-                        max={speedRange.max}
-                        step={0.05}
-                        value={[selectedSpeed]}
-                        disabled={!ready || saving}
-                        onValueChange={([value]) => {
-                          void preview.stop();
-                          dirty.current = true;
-                          setSpeed(value);
-                          setSpeedNotice(undefined);
-                        }}
-                        onValueCommit={([value]) => {
-                          if (selection) void persist({ ...selection, speed: value });
-                        }}
-                      />
-                      <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
-                        {speedLabel(selectedSpeed)}
-                      </span>
-                      <div
-                        aria-hidden="true"
-                        className="col-start-1 flex justify-between text-12 tabular-nums text-[var(--text-tertiary)]"
-                      >
-                        <span>{speedLabel(speedRange.min)}</span>
-                        <span>{speedLabel(speedRange.max)}</span>
-                      </div>
-                    </div>
-                    {speedAdjusted || speedNotice !== undefined ? (
-                      <p role="status" className="text-12 text-[var(--text-secondary)]">
-                        {t('bots.voiceMode.speedAdjusted', { speed: speedNotice ?? selectedSpeed })}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="text-12 text-[var(--text-secondary)]">
-                    {t('bots.voiceMode.speedUnavailable')}
-                  </p>
-                )
-              }
+              {() => <p className="text-12 text-[var(--text-secondary)]">{t('bots.voiceMode.speedUnavailable')}</p>}
             </FormField>
-          ) : null}
+          )}
         </SpeechVoicePicker>
       ) : null}
       {!voiceApi.previewApi ? (

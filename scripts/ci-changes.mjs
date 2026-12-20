@@ -32,6 +32,7 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
 	"apps/mobile/src/session/sessionRightStatus.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
+	"apps/mobile/src/auth/authOwnerGeneration.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
 	"apps/mobile/src/utils/gzipBase64*",
@@ -39,10 +40,16 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/plugins/usage-widgets/**",
 	"apps/mobile/assets/app-icons/**",
 	"apps/mobile/assets/icon.png",
-	"apps/mobile/assets/bot-presets/cindy.png",
+	"apps/mobile/assets/bot-presets/cindy.webp",
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/components/settings/usage/**",
+	"apps/desktop/src/renderer/assets/recap*",
+	"apps/desktop/src/renderer/assets/recap3d/**",
+	"apps/desktop/src/renderer/assets/RecapCat.tsx",
+	"apps/desktop/src/shared/usageModelLabel.ts",
+	"apps/desktop/src/main/usage/usageDeviceRows.ts",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/main/device-link/**",
 	"apps/desktop/src/main/pathResolver.ts",
@@ -80,6 +87,8 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/newSessionWorktree.ts",
 	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
+	"apps/mobile/src/session/botGroupMentions.ts",
+	"apps/mobile/src/session/markdownImageSource.ts",
 	"apps/mobile/src/session/messageMarkdown.ts",
 	"apps/mobile/src/session/markdownRegexSearch.ts",
 	"apps/mobile/src/session/chatPathCandidate.ts",
@@ -104,6 +113,7 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
 	"apps/desktop/src/renderer/assets/splash/**",
+	"apps/desktop/src/renderer/assets/wallpapers/**",
 ]);
 
 export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([
@@ -158,10 +168,15 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/**",
 	"apps/desktop/package.json",
 	"apps/desktop/src/main/bootstrap-electron.ts",
+	"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+	"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	"apps/desktop/src/main/localDb/nativeAbiProbe.ts",
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
 	"apps/host/scripts/host-package-inputs.ts",
+	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
+	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
@@ -190,6 +205,7 @@ const FULL_CI_PREFIXES = [
 ];
 
 const DEVICE_LINK_SMOKE_PACKAGES = new Set([
+	"packages/agent-net",
 	"packages/device-link",
 	"packages/device-link-protocol",
 	"packages/device-link-relay",
@@ -253,7 +269,12 @@ export function docsOnlyCiChanges() {
 	};
 }
 
+function isChannelInventory(file) {
+	return file === "docs/host/channel-coverage.md" || file === "docs/host/channel-debt-baseline.json" || file.startsWith("docs/host/debt-shards/");
+}
+
 function isStaticOnlyPath(file) {
+	if (isChannelInventory(file)) return false;
 	return (
 		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
@@ -404,6 +425,7 @@ export function classifyCiChanges(files, options = {}) {
 	};
 
 	for (const file of runtimeFiles) {
+		if (isChannelInventory(file)) { host = true; continue; }
 		if (isFullCiTriggerPath(file)) {
 			return fullCiChanges();
 		}
@@ -521,7 +543,10 @@ export function classifyCiChanges(files, options = {}) {
 				if (matchesAny(file, CROSS_APP_HOST_TO_MOBILE_PATTERNS)) {
 					requireMobileFull();
 				}
-			} else if (file.startsWith("apps/host/scripts/")) {
+			} else if (
+				file.startsWith("apps/host/scripts/") ||
+				file === "apps/host/src/plugins/plugin-storage-lock.test.ts"
+			) {
 				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;

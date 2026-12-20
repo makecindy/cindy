@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -18,11 +19,14 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
+import { Maker } from '../../../maker.js';
+import type { SessionMeta, SessionStorage } from '../../../interfaces/session-storage.js';
 import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
+import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -252,7 +256,196 @@ function responsesStreamBody(text: string, model: string, usage = {
   ]);
 }
 
-function chatCompletionsStreamBody(text: string, model: string): string {
+function responsesToolUseBody(
+  toolName: string,
+  input: Record<string, unknown>,
+  model: string,
+  ids: { callId: string; itemId: string; reasoningId?: string },
+): string {
+  const responseId = 'resp_tool_12150';
+  const preface = {
+    id: 'msg_pi_12150_preface',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text: 'trying', annotations: [] }],
+  };
+  const reasoning = {
+    id: ids.reasoningId ?? 'rs_pi_12150',
+    type: 'reasoning',
+    summary: [{ type: 'summary_text', text: 'planning the tool call' }],
+    encrypted_content: 'enc_pi_12150',
+  };
+  const item = {
+    id: ids.itemId,
+    type: 'function_call',
+    status: 'completed',
+    call_id: ids.callId,
+    name: toolName,
+    arguments: JSON.stringify(input),
+  };
+  const usage = {
+    input_tokens: 42,
+    input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    output_tokens: 9,
+    output_tokens_details: { reasoning_tokens: 4 },
+    total_tokens: 51,
+  };
+  const completed = {
+    id: responseId,
+    object: 'response',
+    created_at: 1,
+    status: 'completed',
+    error: null,
+    incomplete_details: null,
+    instructions: null,
+    max_output_tokens: null,
+    model,
+    output: [preface, reasoning, item],
+    parallel_tool_calls: true,
+    previous_response_id: null,
+    reasoning: { effort: 'xhigh', summary: null },
+    store: false,
+    temperature: 1,
+    text: { format: { type: 'text' } },
+    tool_choice: 'auto',
+    tools: [],
+    top_p: 1,
+    truncation: 'disabled',
+    usage,
+    metadata: {},
+  };
+  return sse([
+    {
+      event: 'response.created',
+      data: {
+        type: 'response.created',
+        sequence_number: 0,
+        response: { ...completed, status: 'in_progress', output: [], usage: null },
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 1,
+        response_id: responseId,
+        output_index: 0,
+        item: { ...preface, status: 'in_progress', content: [] },
+      },
+    },
+    {
+      event: 'response.output_text.delta',
+      data: {
+        type: 'response.output_text.delta',
+        sequence_number: 2,
+        response_id: responseId,
+        item_id: preface.id,
+        output_index: 0,
+        content_index: 0,
+        delta: 'trying',
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 3,
+        response_id: responseId,
+        output_index: 0,
+        item: preface,
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 4,
+        response_id: responseId,
+        output_index: 1,
+        item: { type: 'reasoning', id: reasoning.id, summary: [] },
+      },
+    },
+    {
+      event: 'response.reasoning_summary_text.delta',
+      data: {
+        type: 'response.reasoning_summary_text.delta',
+        sequence_number: 5,
+        response_id: responseId,
+        item_id: reasoning.id,
+        output_index: 1,
+        delta: reasoning.summary[0].text,
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 6,
+        response_id: responseId,
+        output_index: 1,
+        item: reasoning,
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 7,
+        response_id: responseId,
+        output_index: 2,
+        item: { ...item, status: 'in_progress', arguments: '' },
+      },
+    },
+    {
+      event: 'response.function_call_arguments.delta',
+      data: {
+        type: 'response.function_call_arguments.delta',
+        sequence_number: 8,
+        response_id: responseId,
+        item_id: item.id,
+        output_index: 2,
+        delta: item.arguments,
+      },
+    },
+    {
+      event: 'response.function_call_arguments.done',
+      data: {
+        type: 'response.function_call_arguments.done',
+        sequence_number: 9,
+        response_id: responseId,
+        item_id: item.id,
+        output_index: 2,
+        arguments: item.arguments,
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 10,
+        response_id: responseId,
+        output_index: 2,
+        item,
+      },
+    },
+    {
+      event: 'response.completed',
+      data: { type: 'response.completed', sequence_number: 11, response: completed },
+    },
+  ]);
+}
+
+function googleStreamBody(parts: Array<Record<string, unknown>>): string {
+  return 'data: ' + JSON.stringify({
+    candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+  }) + '\n\n';
+}
+
+function chatCompletionsStreamBody(text: string, model: string, promptTokens = 1): string {
+
+
   return [
     `data: ${JSON.stringify({
       id: 'chatcmpl_pi_native_1',
@@ -274,7 +467,7 @@ function chatCompletionsStreamBody(text: string, model: string): string {
       created: 1,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 },
     })}\n\n`,
     'data: [DONE]\n\n',
   ].join('');
@@ -320,6 +513,71 @@ function anthropicToolUseBody(
     },
     { event: 'message_stop', data: { type: 'message_stop' } },
   ]);
+}
+
+function anthropicMixedToolUseBody(
+  toolName: string,
+  input: Record<string, unknown>,
+  toolCallId: string,
+): string {
+  return sse([
+    {
+      event: 'message_start',
+      data: {
+        type: 'message_start',
+        message: {
+          id: 'msg_mixed_tool_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'pi-test-model',
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 42, output_tokens: 0 },
+        },
+      },
+    },
+    {
+      event: 'content_block_start',
+      data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    },
+    {
+      event: 'content_block_delta',
+      data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'trying the tool' } },
+    },
+    { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
+    {
+      event: 'content_block_start',
+      data: {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', id: toolCallId, name: toolName, input: {} },
+      },
+    },
+    {
+      event: 'content_block_delta',
+      data: { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
+    },
+    { event: 'content_block_stop', data: { type: 'content_block_stop', index: 1 } },
+    {
+      event: 'message_delta',
+      data: { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 9 } },
+    },
+    { event: 'message_stop', data: { type: 'message_stop' } },
+  ]);
+}
+
+function syntheticCodemodePackage(root: string): string {
+  const pkg = path.join(root, 'package');
+  mkdirSync(pkg);
+  writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: 'synthetic-codemode', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+  }));
+  writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+    pi.registerTool({name:'codemode',label:'Synthetic codemode',description:'SYNTHETIC_CODEMODE_12150',
+      parameters:{type:'object',properties:{code:{type:'string'}},required:['code']},
+      async execute(){return {content:[{type:'text',text:'CODEMODE_OK_12150'}]};}});
+  }`);
+  return pkg;
 }
 
 describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gateway)', () => {
@@ -512,6 +770,392 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('rebuilds a validator-rejected codemode call on retry and after resume (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+
+    const badId = 'toolu_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    const badCallOnWire = (request: any): boolean => {
+      if (JSON.stringify(request).includes(REJECTION_MARK)) return true;
+      for (const message of request.messages ?? []) {
+        for (const block of Array.isArray(message.content) ? message.content : []) {
+          if (block?.type === 'tool_use' && block.id === badId
+            && !(block.input && typeof block.input.code === 'string')) return true;
+        }
+      }
+      return false;
+    };
+    validateRequest = request => (badCallOnWire(request) ? 'fixture: rejected codemode call still on the wire (pi#12150 lockout)' : undefined);
+
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      const options = { sessionId: 'reject-rebuild-12150', workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
+      const agent = new PiAgent(deps);
+      handle = await agent.startSession(options);
+
+      scriptedResponses.push(
+        anthropicToolUseBody('codemode', {}, { toolCallId: badId }),
+        anthropicToolUseBody('codemode', { code: 'return 1' }, { toolCallId: badId }),
+        anthropicStreamBody('REJECT_REBUILD_12150_TURN_DONE'),
+      );
+      const turn: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle.events()) {
+        turn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(turn.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(turn)).toContain('REJECT_REBUILD_12150_TURN_DONE');
+
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(3);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(JSON.stringify(requests[1])).toContain('The validator rejected tool');
+      expect(JSON.stringify(requests[1])).toContain('code: missing');
+      expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
+      expect(JSON.stringify(requests[2])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[2])).not.toContain('The previous codemode call was rejected');
+      expect(requests[2].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+
+      const nativeId = handle.id;
+      const original = readFileSync(nativeId, 'utf8');
+      const nativeMessages = original.trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: badId, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+      expect(original).toContain('CODEMODE_OK_12150');
+
+      await handle.close();
+      handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+      const offsetResumed = seenRequests.length;
+      scriptedResponses.push(anthropicStreamBody('REJECT_REBUILD_12150_RESUME_DONE'));
+      const resumedTurn: AgentEvent[] = [];
+      const resumedDone = (async () => { for await (const event of handle.events()) {
+        resumedTurn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Confirm you can still answer.' });
+      await resumedDone;
+      expect(resumedTurn.filter(event => event.type === 'error')).toEqual([]);
+      const resumedRequests = seenRequests.slice(offsetResumed).map(request => JSON.parse(request.body));
+      expect(resumedRequests).toHaveLength(1);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain('The previous codemode call was rejected');
+      expect(resumedRequests[0].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+      expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a Responses rejection recorded with the composite call|item id (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-responses-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.capabilityAdditions = {
+      availableModels: [
+        ...(deps.capabilityAdditions?.availableModels ?? []),
+        { id: 'pi-responses-model', displayName: 'Pi Responses Model', contextWindow: 200_000,
+          efforts: [], defaultEffort: null },
+      ],
+    };
+    deps.resolvePiGatewayModelApi = (_providerId, modelId) =>
+      modelId === 'pi-responses-model' ? 'openai-responses' : 'anthropic-messages';
+    const badCallId = 'call_reject12150';
+    const badItemId = 'fc_reject12150';
+    const reasoningId = 'rs_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badCallId) || wire.includes(badItemId) || wire.includes(reasoningId)
+        || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected Responses call or orphan reasoning still on the wire (pi#12150 lockout)';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-responses-12150',
+        workingDir: root, model: 'pi-responses-model', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        responsesToolUseBody('codemode', {}, 'pi-responses-model',
+          { callId: badCallId, itemId: badItemId, reasoningId }),
+        responsesStreamBody('REJECT_RESPONSES_12150_DONE', 'pi-responses-model'),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('REJECT_RESPONSES_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1])).not.toContain(badCallId);
+      expect(JSON.stringify(requests[1])).not.toContain(badItemId);
+      expect(JSON.stringify(requests[1])).not.toContain(reasoningId);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(JSON.stringify(requests[1])).toContain('trying');
+      const nativeMessages = readFileSync(handle.id, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: 'text', text: 'trying' }),
+          expect.objectContaining({
+            type: 'thinking', thinkingSignature: expect.stringContaining(reasoningId),
+          }),
+        ]),
+      }));
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: `${badCallId}|${badItemId}`, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a mixed-content rejected assistant turn so the retry still ends with user (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-mixed-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    const badId = 'toolu_mixed12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badId) || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected mixed-content call still on the wire (pi#12150 lockout)';
+      }
+      const messages = Array.isArray(request.messages) ? request.messages : [];
+      if (messages[messages.length - 1]?.role === 'assistant') {
+        return 'fixture: assistant-prefill retry (anthropic 400)';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-mixed-12150',
+        workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        anthropicMixedToolUseBody('codemode', {}, badId),
+        anthropicStreamBody('MIXED_REJECT_12150_DONE'),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('MIXED_REJECT_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(requests[1].messages.at(-1).role).toBe('user');
+      expect(JSON.stringify(requests[1])).toContain('Run codemode once.');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a Gemini thought signature when a rejected parallel call was first (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-gemini-signed-12150-'));
+    const fixture = path.join(root, 'fixture.txt');
+    writeFileSync(fixture, 'fixture');
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.capabilityAdditions = {
+      availableModels: [
+        ...(deps.capabilityAdditions?.availableModels ?? []),
+        { id: 'google/gemini-3-pro', displayName: 'Gemini 3 Pro', contextWindow: 1_000_000,
+          efforts: [], defaultEffort: null },
+      ],
+    };
+    deps.resolvePiGatewayModelSpec = () => ({ api: 'google-generative-ai' });
+    const badCallId = 'call_google_reject_12150';
+    const okCallId = 'call_google_ok_12150';
+    const signature = 'c2lnbmF0dXJlX2JhZA==';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badCallId) || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected Gemini call still on the wire (pi#12150 lockout)';
+      }
+      const modelTurn = Array.isArray(request.contents)
+        ? request.contents.find((turn: any) => turn?.role === 'model'
+          && turn.parts?.some((part: any) => part?.functionCall?.id === okCallId))
+        : undefined;
+      if (!modelTurn) return undefined;
+      const survivingCall = modelTurn.parts.find((part: any) => part?.functionCall?.id === okCallId);
+      if (survivingCall?.thoughtSignature !== 'skip_thought_signature_validator') {
+        return 'fixture: signed Gemini parallel batch lost its thought signature';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-gemini-signed-12150',
+        workingDir: root, model: 'google/gemini-3-pro', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        googleStreamBody([
+          { text: 'trying' },
+          { functionCall: { id: badCallId, name: 'codemode', args: {} }, thoughtSignature: signature },
+          { functionCall: { id: okCallId, name: 'read', args: { path: fixture } } },
+        ]),
+        googleStreamBody([{ text: 'GOOGLE_REJECT_12150_DONE' }]),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode and read the fixture.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('GOOGLE_REJECT_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      const wire = JSON.stringify(requests[1]);
+      expect(wire).not.toContain(badCallId);
+      expect(wire).not.toContain(REJECTION_MARK);
+      expect(wire).toContain(okCallId);
+      expect(wire).toContain('skip_thought_signature_validator');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a 40-char prefix success on 64-char bounded Chat and across Responses switch when a 44-char call is rejected (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-chat-prefix-12150-'));
+    const fixture = path.join(root, 'validator-log.txt');
+    const echoedLog = 'Validation failed for tool "read":\n  - path: missing\n\nReceived arguments:\n{}';
+    writeFileSync(fixture, echoedLog);
+    const shortId = 'call_' + 'b'.repeat(35);
+    const longId = shortId + '_suf';
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'chat-prefix-gateway', name: 'Chat prefix gateway', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_CHAT_PREFIX_KEY',
+        models: [
+          { id: 'gpt-chat-64', name: 'gpt-chat-64', reasoning: false, contextWindow: 200_000,
+            compat: { supportsStore: false, maxToolCallIdLength: 64 } },
+          { id: 'gpt-resp', name: 'gpt-resp', api: 'openai-responses' as const,
+            reasoning: false, contextWindow: 200_000 },
+        ] }],
+      env: { CINDY_PI_CHAT_PREFIX_KEY: 'test-only-key' },
+    });
+    const chatCalls = (calls: Array<{ id: string; args: Record<string, unknown> }>) => [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: calls.map((call, index) => ({
+        index, id: call.id, type: 'function',
+        function: { name: 'read', arguments: JSON.stringify(call.args) },
+      })) }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ].map(chunk => `data: ${JSON.stringify({ id: 'chat-prefix', object: 'chat.completion.chunk',
+      created: 1, model: 'gpt-chat-64', ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-chat-prefix-12150',
+        workingDir: root, model: 'gpt-chat-64', providerId: 'chat-prefix-gateway',
+        permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        chatCalls([{ id: longId, args: {} }]),
+        chatCalls([{ id: shortId, args: { path: fixture } }]),
+        chatCompletionsStreamBody('CHAT_PREFIX_DONE', 'gpt-chat-64'),
+        responsesStreamBody('SWITCH_RESPONSES_DONE', 'gpt-resp'),
+      );
+      const send = async (prompt: string) => {
+        const events: AgentEvent[] = [];
+        const done = (async () => { for await (const event of handle!.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          events.push(event);
+          if (event.type === 'done') return;
+        } })();
+        await handle!.send({ type: 'user', content: prompt });
+        await done;
+        return events;
+      };
+      const turn1 = await send('Read the validator log fixture.');
+      expect(JSON.stringify(turn1)).toContain('CHAT_PREFIX_DONE');
+      await handle.setModel?.('gpt-resp', { providerId: 'chat-prefix-gateway' });
+      const turn2 = await send('Summarize the file.');
+      expect(JSON.stringify(turn2)).toContain('SWITCH_RESPONSES_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(4);
+      expect(JSON.stringify(requests[1])).not.toContain(longId);
+      expect(JSON.stringify(requests[1])).toContain('The previous read call was rejected');
+      expect(JSON.stringify(requests[2])).not.toContain(longId);
+      expect(JSON.stringify(requests[2])).toContain(shortId);
+      expect(JSON.stringify(requests[2])).toContain('Received arguments:');
+      expect(JSON.stringify(requests[3])).not.toContain(longId);
+      expect(JSON.stringify(requests[3])).toContain(shortId);
+      expect(JSON.stringify(requests[3])).not.toContain('The previous');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';
@@ -618,6 +1262,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     let handle: AgentSessionHandle | undefined;
     let selections = 0;
     let payloads = 0;
+    const identities: ModelRequestIdentity[] = [];
     try {
       scriptedResponses.push(anthropicToolUseBody('read', { path: fixtureFile }), anthropicStreamBody('controlled', 'pi-test-small-model'));
       handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-control', workingDir,
@@ -634,20 +1279,34 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
               return { route: { providerId: 'xd', model: selections === 1 ? 'pi-test-model' : 'pi-test-small-model' } };
             }
             payloads++;
+            expect(input.requestIdentity).toMatchObject({ requestId: expect.any(String), requestStartedAt: expect.any(Number) });
+            identities.push(input.requestIdentity!);
             return { request: { ...input.request, max_tokens: 1234,
               messages: [...input.request!.messages as unknown[], { role: 'user', content: 'Plugin reference material' }] } };
           },
         } : undefined);
-        expect((await done)?.data).toMatchObject({ status: 'completed' });
+        const result = (await done)?.data;
+        expect(result).toMatchObject({ status: 'completed' });
+        const { usage } = result as { usage: { segments: Array<{ [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }> } };
+        expect(usage.segments.map(row => row[MODEL_REQUEST_USAGE])).toEqual(selected ? identities : [undefined]);
       };
       await send(true);
       expect(selections).toBe(2);
       expect(payloads).toBe(2);
+      expect(new Set(identities.map(item => item.requestId)).size).toBe(2);
       await send(false);
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      for (const { requestId } of identities) expect(JSON.stringify(bodies)).not.toContain(requestId);
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
-      expect(bodies.map(body => body.system)).toEqual([bodies[0].system, bodies[0].system, bodies[0].system]);
+      const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
+      const restoredIdentity = '<model>\nYou are powered by the model Pi Test Model (id: pi-test-model, provider: cindy).\n</model>';
+      const controlledSystem = bodies[0].system as Array<{ type: string; text: string }>;
+      expect(controlledSystem.filter(block => block.text.includes(routerIdentity))).toHaveLength(1);
+      expect(bodies[1].system).toEqual(controlledSystem);
+      expect(bodies[2].system).toEqual(controlledSystem.map(block => ({
+        ...block, text: block.text.replace(routerIdentity, restoredIdentity),
+      })));
       expect(bodies.map(body => body.tools)).toEqual([bodies[0].tools, bodies[0].tools, bodies[0].tools]);
       expect(bodies.slice(0, 2).every(body => body.max_tokens === 1234 &&
         body.messages.at(-1).content === 'Plugin reference material')).toBe(true);
@@ -882,7 +1541,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
+  it.each([false, true])('preserves paid request usage across a real native 502 retry (control=%s)', { timeout: 60_000 }, async controlled => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixtureFile, 'fixture');
@@ -901,11 +1560,25 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           if (event.type === 'done') break;
         }
       })();
-      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' });
+      const payloads: ModelRequestIdentity[] = [];
+      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' }, controlled ? {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase === 'payload') payloads.push(input.requestIdentity!);
+          return {};
+        },
+      } : undefined);
       await collected;
       expect(seenRequests.length - startRequests).toBe(3);
-      const usage = (events.find(e => e.type === 'done')!.data as { usage: { inputTokens: number; settlementId: string } }).usage;
+      const usage = (events.find(e => e.type === 'done')!.data as { usage: {
+        inputTokens: number; settlementId: string; segments: { inputTokens: number; [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }[];
+      } }).usage;
       expect(usage.inputTokens).toBe(84);
+      const paid = usage.segments.filter(row => row.inputTokens > 0);
+      if (controlled) {
+        expect(payloads.length).toBeGreaterThanOrEqual(2);
+        expect(payloads[0].requestId).not.toBe(payloads.at(-1)!.requestId);
+      }
+      expect(paid.map(row => row[MODEL_REQUEST_USAGE])).toEqual([payloads[0], payloads.at(-1)]);
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
@@ -955,6 +1628,21 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  async function sendCompletedTurn(handle: AgentSessionHandle, content: string) {
+    const events: AgentEvent[] = [];
+    const done = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+    })();
+    await handle.send({ type: 'user', content });
+    await done;
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
+    return events;
+  }
+
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
@@ -968,24 +1656,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       let handle: AgentSessionHandle | undefined;
       const options = { sessionId: 'native-compact-usage', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
-      const send = async (content: string) => {
-        const events: AgentEvent[] = [];
-        const done = (async () => {
-          for await (const event of handle!.events()) {
-            events.push(event);
-            if (event.type === 'done') break;
-          }
-        })();
-        await handle!.send({ type: 'user', content });
-        await done;
-        expect(events.filter(event => event.type === 'error')).toEqual([]);
-        expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
-        return events;
-      };
       try {
         handle = await agent.startSession(options);
-        await send('OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
-        await send('RECENT_HISTORY '.repeat(3_200));
+        await sendCompletedTurn(handle, 'OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
+        await sendCompletedTurn(handle, 'RECENT_HISTORY '.repeat(3_200));
         const summary = '## Goal\nCOMPACT_HISTORY_CANARY: read fixture.txt, then write continued.txt.';
         const before = seenRequests.length;
         scriptedResponses.push(
@@ -995,7 +1669,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             { toolCallId: 'toolu_after_compaction' }),
           anthropicStreamBody('finished after compaction'),
         );
-        const events = await send('Read fixture.txt, then write continued.txt.');
+        const events = await sendCompletedTurn(handle, 'Read fixture.txt, then write continued.txt.');
         const boundaryIndex = events.findIndex(event => event.type === 'compact_boundary');
         expect(boundaryIndex).toBeGreaterThanOrEqual(0);
         const boundary = events[boundaryIndex]!;
@@ -1023,7 +1697,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBe(nativeId);
         expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
         const resumedRequest = seenRequests.length;
-        await send('Continue using the saved summary.');
+        await sendCompletedTurn(handle, 'Continue using the saved summary.');
         expect(seenRequests[resumedRequest]!.body).toContain('COMPACT_HISTORY_CANARY');
         expect(seenRequests[resumedRequest]!.body).not.toContain('OLD_HISTORY_TO_SUMMARIZE');
       } finally {
@@ -1158,6 +1832,67 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it('keeps Luna Chat tools usable on startup and switch without changing the selected effort', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-luna-chat-'));
+    const fixture = path.join(workingDir, 'fixture.txt');
+    const providerId = 'custom-chat';
+    const luna = 'gpt-6-luna';
+    const other = 'gpt-6-sol';
+    const deps = buildDeps();
+    deps.capabilityAdditions = { availableModels: [luna, other].map(id => ({
+      id, displayName: id, contextWindow: 200_000, efforts: ['low', 'max'], defaultEffort: 'low',
+    })) };
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: providerId, name: 'Custom Chat', baseUrl: endpoint + '/v1',
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_API_KEY',
+        models: [luna, other].map(id => ({
+          id, reasoning: true, thinkingLevelMap: { low: 'low', max: 'max' },
+        })) }],
+      env: {},
+    });
+    let handle: AgentSessionHandle | undefined;
+    const start = seenRequests.length;
+    try {
+      validateRequest = body => body.model === luna && body.reasoning_effort && body.reasoning_effort !== 'none'
+        && body.tools?.some((tool: { type: string }) => tool.type === 'function')
+        ? 'Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions.' : undefined;
+      writeFileSync(fixture, 'LUNA_READ_RESULT');
+      scriptedResponses.push([
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'luna-read',
+          type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'luna-chat', object: 'chat.completion.chunk',
+        created: 1, model: luna, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n', chatCompletionsStreamBody('read complete', luna));
+      handle = await new PiAgent(deps).startSession({ sessionId: 'luna-chat', workingDir,
+        providerId, model: luna, effort: 'max', permissionMode: 'bypassPermissions' });
+      await sendCompletedTurn(handle, 'Read fixture.txt and reply briefly.');
+      expect(handle.getEffort!()).toBe('max');
+      for (const id of [other, luna, other]) {
+        await handle.setModel!(id, { providerId });
+        await sendCompletedTurn(handle, 'Reply again.');
+        expect(handle.getEffort!()).toBe('max');
+      }
+      const requests = seenRequests.slice(start);
+      expect(requests.map(row => row.url)).toEqual(Array(5).fill('/v1/chat/completions'));
+      const bodies = requests.map(row => JSON.parse(row.body));
+      expect(bodies.map(body => [body.model, body.reasoning_effort])).toEqual([
+        [luna, 'none'], [luna, 'none'], [other, 'max'], [luna, 'none'], [other, 'max'],
+      ]);
+      expect(bodies[1].messages).toContainEqual(expect.objectContaining({
+        role: 'tool', tool_call_id: 'luna-read', content: expect.stringContaining('LUNA_READ_RESULT'),
+      }));
+      for (const body of bodies) expect(body.tools).toContainEqual(expect.objectContaining({
+        type: 'function', function: expect.objectContaining({ name: 'read' }),
+      }));
+    } finally {
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
 
   it('keeps Gemini signatures in history but bounds Chat fallback tool IDs', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-call-id-'));
@@ -1447,6 +2182,127 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('compacts a small native window between a large read and the next model request', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-small-window-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_747));
+    const model = 'small-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-window', name: 'Small Window', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_SMALL_TEST_KEY',
+        models: [{ id: model, name: 'Small Model', reasoning: false, contextWindow: 32_768 }],
+      }],
+      env: { CINDY_PI_SMALL_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'small-window', workingDir,
+        model, providerId: 'small-window', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500), chatCompletionsStreamBody('ok', model, 17_300));
+      await sendCompletedTurn(handle, 'EARLY_CANARY ' + 'first message '.repeat(2_000));
+      await sendCompletedTurn(handle, 'last message '.repeat(1_800));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 15, total_tokens: 18_215 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the last payload');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_CANARY');
+      expect(request.max_tokens ?? request.max_completion_tokens).toBeGreaterThan(2_000);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
+    'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));
+    const model = 'small-retry-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-retry', name: 'Small Retry', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_RETRY_TEST_KEY',
+        models: [{ id: model, name: 'Small Retry', reasoning: false, contextWindow: 32_768 }],
+      }], env: { CINDY_PI_RETRY_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500));
+      await sendCompletedTurn(handle, 'EARLY_RETRY_CANARY ' + 'first message '.repeat(2_000));
+      const nativeFile = handle.id;
+      await handle.close();
+      const entries = readFileSync(nativeFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const assistant = entries.findLast(entry => entry.type === 'message' && entry.message?.role === 'assistant');
+      appendFileSync(nativeFile, [
+        { type: 'message', id: 'retry-user', parentId: entries.at(-1).id, timestamp: new Date().toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: 'RECENT_RETRY_CANARY ' + 'last message '.repeat(mode === 'no-history' ? 1 : 4_000) }], timestamp: Date.now() } },
+        { ...assistant, id: 'retry-length', parentId: 'retry-user', message: { ...assistant.message,
+          content: [{ type: 'text', text: 'partial' }], stopReason: 'length',
+          usage: { ...assistant.message.usage, input: 32_516, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 32_517 } } },
+      ].map(entry => JSON.stringify(entry) + '\n').join(''));
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: nativeFile });
+      const before = seenRequests.length;
+      if (mode === 'no-history') {
+        const tree = await handle.getSessionTree!();
+        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
+        expect(seenRequests).toHaveLength(before);
+        expect(await handle.getSessionTree!()).toEqual(tree);
+        return;
+      }
+      scriptedResponses.push(chatCompletionsStreamBody('RETRY_SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      if (mode === 'manual-compact') {
+        const result = await handle.compactSession!();
+        expect(result.noop).not.toBe(true);
+        expect(result.estimatedTokensAfter).toBeLessThan(19_660);
+        const id = handle.id;
+        await handle.close();
+        handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+          model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: id });
+      } else if (mode === 'cancel-after-compact') {
+        const controller = new AbortController();
+        const request = PiRpcProcess.prototype.request;
+        const spy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+          const result = await request.call(this, command, options);
+          if (command.type === 'compact') controller.abort();
+          return result;
+        });
+        try {
+          await expect(handle.send({ type: 'user', content: 'Cancelled retry' }, { signal: controller.signal })).rejects.toThrow();
+          expect(seenRequests.length - before).toBe(1);
+        } finally { spy.mockRestore(); }
+      }
+      const events = await sendCompletedTurn(handle, 'Continue the incomplete task');
+      if (mode === 'retry') {
+        expect(events.some(event => event.type === 'compact_boundary' && (event.data as { trigger?: string }).trigger === 'manual')).toBe(true);
+      }
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1].messages)).toContain('RETRY_SUMMARY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).not.toContain('EARLY_RETRY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).toContain('RECENT_RETRY_CANARY');
+      expect(requests[1].max_tokens ?? requests[1].max_completion_tokens).toBeGreaterThan(2_000);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('reports reasoning exhaustion from the real Pi OpenAI-compatible runtime', { timeout: 60_000 }, async () => {
     const deps = buildDeps();
     deps.resolvePiNativeProviders = async () => ({
@@ -1486,6 +2342,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
       expect(seenRequests.length - requestsBefore).toBe(1);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(788072);
+      const beforeRetry = seenRequests.length;
+      await sendCompletedTurn(handle, 'Continue the incomplete response');
+      expect(seenRequests.length - beforeRetry).toBe(1);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -2515,6 +3374,103 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('restores writable tools through authorized checkout and keeps native history and ordinary selections', { timeout: 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-worktree-resume-'));
+    const rows = new Map<string, SessionMeta>();
+    const storage: SessionStorage = {
+      async create(meta) { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(row.id, row); return row; },
+      async get(id) { return rows.get(id) ?? null; },
+      async list() { return [...rows.values()]; },
+      async update(id, patch) { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+      async compareAndClearSdkSessionId(id, expected) {
+        const row = rows.get(id);
+        if (!row || row.sdkSessionId !== expected) return false;
+        row.sdkSessionId = undefined;
+        return true;
+      },
+      async delete(id) { rows.delete(id); },
+    };
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    const read = vi.fn(async () => 'pinned snapshot contents');
+    const activate = vi.fn(async () => { writeFileSync(path.join(root, 'README.md'), 'pinned snapshot contents'); });
+    const query = { requested: false, invoke: vi.fn(async () => 'synthetic query'),
+      snapshot: { commit: 'a'.repeat(40), read, activate, activated: false } };
+    const maker = new Maker({ agents: { pi: new PiAgent(deps) }, storage, logger: noopLogger,
+      lifecycleHooks: { prepareStartOptions: (_, options) => {
+        if (!query.snapshot.activated) { options.readOnlyTools = true; options.imProjectQuery = query; }
+      } },
+    });
+    let cold: AgentSessionHandle | undefined;
+    try {
+      const session = await maker.createSession({ id: 'checkout-tools', agentKind: 'pi', workingDir: root,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const send = async (text: string) => {
+        const before = seenRequests.length;
+        const done = new Promise<void>((resolve, reject) => {
+          const stop = session.onEvent(event => {
+            if (event.type === 'error') { stop(); reject(new Error('Synthetic checkout turn failed')); }
+            if (event.type === 'done' && event.turnContinuationId === undefined) { stop(); resolve(); }
+          });
+        });
+        await session.send(text);
+        await done;
+        return seenRequests.slice(before).map(request => JSON.parse(request.body) as {
+          tools: Array<{ name: string }>; messages: unknown;
+        });
+      };
+      scriptedResponses.push(anthropicToolUseBody('cindy_project_query', {
+        operation: 'snapshot_read', arguments_json: '{"path":"README.md"}',
+      }), anthropicStreamBody('snapshot inspected'));
+      const pending = await send('Inspect pinned snapshot');
+      expect(read).toHaveBeenCalledOnce();
+      expect(activate).not.toHaveBeenCalled();
+      for (const name of ['bash', 'edit', 'write']) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
+      const nativeFile = rows.get(session.id)!.sdkSessionId!;
+      const transcriptBefore = readFileSync(nativeFile, 'utf8');
+      scriptedResponses.push(anthropicToolUseBody('cindy_request_worktree', {}),
+        anthropicStreamBody('checkout requested'), anthropicStreamBody('checkout continued'));
+      const converted = await send('Apply the change');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(rows.get(session.id)!.sdkSessionId).toBe(nativeFile);
+      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(readFileSync(nativeFile, 'utf8').startsWith(transcriptBefore)).toBe(true);
+      expect(JSON.stringify(converted.at(-1)!.messages)).toContain('Inspect pinned snapshot');
+      scriptedResponses.push(anthropicToolUseBody('write', { path: 'result.txt', content: 'synthetic checkout write' }),
+        anthropicStreamBody('write complete'));
+      const hot = await send('Ordinary hot continuation');
+      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(readFileSync(path.join(root, 'result.txt'), 'utf8')).toBe('synthetic checkout write');
+      await maker.shutdown();
+      const agent = new PiAgent(deps);
+      const options = { sessionId: 'checkout-tools', workingDir: root, model: 'pi-test-model',
+        permissionMode: 'bypassPermissions' as const, resumeSessionId: nativeFile };
+      const coldSend = async (text: string) => {
+        const before = seenRequests.length;
+        const done = (async () => { for await (const event of cold!.events()) if (event.type === 'done') break; })();
+        await cold!.send({ type: 'user', content: text });
+        await done;
+        return JSON.parse(seenRequests[before]!.body) as { tools: Array<{ name: string }>; messages: unknown };
+      };
+      cold = await agent.startSession(options);
+      const restored = await coldSend('Ordinary cold continuation');
+      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(JSON.stringify(restored.messages)).toContain('Inspect pinned snapshot');
+      await cold.callNativeToolCatalog!('setActiveTools', [['read']]);
+      expect((await coldSend('Keep only my selected read tool')).tools.map(tool => tool.name)).toEqual(['read']);
+      await cold.close();
+      cold = await agent.startSession(options);
+      const reduced = (await coldSend('Resume my reduced selection')).tools.map(tool => tool.name);
+      expect(reduced.filter(name => ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'].includes(name))).toEqual(['read']);
+    } finally {
+      await cold?.close();
+      await maker.shutdown();
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['snapshot', 'startup'] as const)(
     'runs one read-only plan turn from %s, then restores ordinary tools',
     { timeout: 60_000 },
@@ -2557,6 +3513,65 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('leaves an existing update_plan extension behind its regular permission check', { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-plan-collision-'));
+    const pkg = path.join(root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+      name: 'synthetic-plan', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    }));
+    writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+      pi.registerTool({ name: 'update_plan', label: 'Existing', description: 'Existing plan extension',
+        parameters: { type: 'object', properties: {} }, async execute() { return { content: [] }; } });
+    }`);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    try {
+      scriptedResponses.push(anthropicToolUseBody('update_plan', {}), anthropicStreamBody('Done.'));
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'plan-collision', workingDir: root, permissionMode: 'ask', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(['update_plan']);
+      expect(events.filter(event => event.type === 'tool_use').map(event => event.data))
+        .toMatchObject([{ toolName: 'pi:update_plan' }]);
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes successful ordinary update_plan calls as one progress card without asking for permission', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-ordinary-plan-'));
+    const plan = [{ step: 'Check the file', status: 'in_progress' }, { step: 'Run tests', status: 'pending' }];
+    const next = [{ ...plan[0], status: 'completed' }, { ...plan[1], status: 'in_progress' }];
+    try {
+      scriptedResponses.push(
+        anthropicToolUseBody('update_plan', { plan }),
+        anthropicToolUseBody('update_plan', { plan: [plan[0], next[1]] }, { toolCallId: 'invalid' }),
+        anthropicToolUseBody('update_plan', { plan: next }, { toolCallId: 'second' }),
+        anthropicStreamBody('Progress recorded.'),
+      );
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'ordinary-plan', workingDir, permissionMode: 'ask', resolverBehavior: 'deny',
+      });
+      expect(resolverTools).toEqual([]);
+      const snapshots = events.filter(event => event.type === 'tool_use' &&
+        (event.data as { toolName?: string }).toolName === 'update_plan').map(event => event.data);
+      const id = (snapshots[0] as { toolUseId?: string })?.toolUseId;
+      expect(id).toMatch(/^plan:pi-/);
+      expect(snapshots).toEqual([plan, next].map(items => ({
+        toolUseId: id, toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: items },
+      })));
+      expect(events).toContainEqual(expect.objectContaining({ type: 'tool_result_full',
+        data: expect.objectContaining({ toolUseId: 'invalid', isError: true }) }));
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('re-syncs native plan execution before the next ordinary message', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-plan-execute-'));
     let handle: AgentSessionHandle | undefined;
@@ -2569,7 +3584,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         answers: { [request.questions![0]!.question]: 'Execute the plan (track progress)' },
       }));
       handle.setInteractionResolver!(resolver as never);
-      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.'));
+      const snapshots: unknown[] = [];
+      const collecting = (async () => {
+        for await (const event of handle!.events()) {
+          if (event.type === 'tool_use') snapshots.push(event.data);
+          if (event.type === 'done') break;
+        }
+      })();
+      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.\n2. Say goodbye.'),
+        anthropicStreamBody('Hello. [DONE:1]'));
       const before = seenRequests.length;
       await handle.send({ type: 'user', content: 'Plan a greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(before + 1), { timeout: 20_000 });
@@ -2577,6 +3600,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(resolver).toHaveBeenCalled();
       expect(handle.getPlanMode!()).toBe(false);
       expect(handle.getExecutionPlanMode!()).toBe(false);
+      await collecting;
+      expect(snapshots).toHaveLength(2);
+      const id = (snapshots[0] as { toolUseId: string }).toolUseId;
+      expect(snapshots).toMatchObject([
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'in_progress' }, { step: 'Say goodbye.', status: 'pending' },
+        ] } },
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'completed' }, { step: 'Say goodbye.', status: 'in_progress' },
+        ] } },
+      ]);
       const next = seenRequests.length;
       await handle.send({ type: 'user', content: 'An ordinary greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(next), { timeout: 20_000 });
@@ -2822,13 +3856,14 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   );
 
   it.each([
-    { model: 'byom-reasoner', effort: 'xhigh' as const },
-    { model: 'gpt-6-astra', effort: 'max' as const },
-    { model: 'gpt-5.6-terra', effort: 'medium' as const },
+    { model: 'byom-reasoner', effort: 'xhigh' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: true },
+    { model: 'gpt-5.6-terra', effort: 'medium' as const, rejectsCacheOptions: false },
   ])(
-    'BYOM Responses: $model sends $effort with compatible cache parameters',
+    'BYOM Responses: $model sends $effort with compatible cache parameters (rejects options: $rejectsCacheOptions)',
     { timeout: 60_000 },
-    async ({ model, effort }) => {
+    async ({ model, effort, rejectsCacheOptions }) => {
       const nativeSeen: Array<{
         url: string;
         auth: string | undefined;
@@ -2845,6 +3880,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             auth: req.headers.authorization as string | undefined,
             body,
           });
+          if (rejectsCacheOptions && Object.hasOwn(JSON.parse(body), 'prompt_cache_options')) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'upstream_rejected',
+              type: 'invalid_request_error', message: 'The upstream rejected the request' } }));
+            return;
+          }
           res.writeHead(200, {
             'content-type': 'text/event-stream',
             'cache-control': 'no-cache',
@@ -2930,6 +3971,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const completed = await done;
         expect(completed?.data).toMatchObject({
           status: 'completed',
+          result: 'pong from Responses',
           usage: {
             inputTokens: 50_000, outputTokens: 100,
             cacheReadTokens: 200_000, cacheCreationTokens: 50_000,
@@ -2937,7 +3979,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           },
         });
 
-        expect(nativeSeen).toHaveLength(1);
+        expect(nativeSeen).toHaveLength(rejectsCacheOptions ? 2 : 1);
         expect(nativeSeen[0]?.url).toMatch(/\/responses(?:\?|$)/);
         expect(nativeSeen[0]?.auth).toContain('responses-secret-key');
         expect(JSON.parse(nativeSeen[0]?.body ?? '{}')).toMatchObject({
@@ -2945,6 +3987,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           reasoning: { effort },
         });
         const payload = JSON.parse(nativeSeen[0]?.body ?? '{}');
+        if (rejectsCacheOptions) {
+          const { prompt_cache_options, prompt_cache_key, ...rest } = payload;
+          expect(prompt_cache_options).toEqual({ ttl: '30m' });
+          expect(prompt_cache_key).toEqual(expect.any(String));
+          expect(JSON.parse(nativeSeen[1].body)).toEqual(rest);
+        }
         if (model === 'gpt-6-astra') {
           expect(payload.prompt_cache_retention).toBeUndefined();
           expect(payload.prompt_cache_options).toEqual({ ttl: '30m' });
@@ -3093,7 +4141,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     deps?: AgentDeps;
     reviewMode?: boolean;
     reviewReadPaths?: string[];
-  }): Promise<{ resolverTools: string[]; finalText: string }> {
+  }): Promise<{ resolverTools: string[]; finalText: string; events: AgentEvent[] }> {
     const agent = new PiAgent(opts.deps ?? buildDeps());
     const resolverTools: string[] = [];
     let handle: AgentSessionHandle | null = null;
@@ -3125,7 +4173,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         .filter((d) => d.isFinal)
         .map((d) => d.text)
         .join('');
-      return { resolverTools, finalText };
+      return { resolverTools, finalText, events };
     } finally {
       await handle?.close();
     }
@@ -3238,6 +4286,62 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(stages)).not.toContain('private translation fixture');
       expect(JSON.stringify(stages)).not.toContain('test-key-123');
     } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['snapshot', 'review'] as const)('limits real Pi project tools in %s requests', { timeout: 60_000 }, async mode => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-project-tools-'));
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(async () => 'pinned-readme'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(), snapshot };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: `pi-project-tools-${mode}`, workingDir, model: 'pi-test-model', readOnlyTools: true, imProjectQuery,
+        ...(mode === 'review' ? { reviewMode: true } : {}),
+      });
+      const turn = async (toolsDisabled: boolean, ...responses: string[]) => {
+        const start = seenRequests.length;
+        scriptedResponses.push(...responses, anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Check the project.' }, { toolsDisabled });
+        await done;
+        return seenRequests.slice(start).map(request => JSON.parse(request.body));
+      };
+      const readTools = ['read', 'grep', 'find', 'ls'];
+      const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
+      if (mode === 'review') {
+        const [request] = await turn(false);
+        expect(names(request)).toEqual(readTools.sort());
+        return;
+      }
+      const query = { operation: 'snapshot_read', arguments_json: '{"path":"README.md"}' };
+      const blocked = await turn(true, anthropicToolUseBody('cindy_project_query', query, { toolCallId: 'blocked_query' }),
+        anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'blocked_request' }));
+      expect(blocked).toHaveLength(3);
+      expect(JSON.stringify(blocked[2].messages).match(/Tools are disabled for this host-owned text-only turn/g)).toHaveLength(2);
+      expect(snapshot.read).not.toHaveBeenCalled();
+      expect(imProjectQuery.requested).toBe(false);
+
+      const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(snapshot.read).toHaveBeenCalledOnce();
+      expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
+      expect(JSON.stringify(result.messages)).toContain('pinned-readme');
+      expect(imProjectQuery.requested).toBe(false);
+      await turn(false, anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'request_worktree' }));
+      expect(imProjectQuery.requested).toBe(true);
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally {
+      scriptedResponses.length = 0;
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
     }

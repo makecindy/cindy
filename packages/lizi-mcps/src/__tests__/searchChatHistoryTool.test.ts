@@ -250,16 +250,21 @@ describe('search_chat_history tool', () => {
 
 describe('search_chat_history cloud companion rooms', () => {
   const room = { teammateId: 'bot_a', teammateName: 'Cindy', messageId: 'm1', role: 'assistant' as const, text: 'brew', createdAt: 2_000 };
-  const call = async (input: Record<string, unknown>, opts: { session?: string; scoped?: boolean; hits?: Array<typeof room> } = {}) => {
+  const call = async (input: Record<string, unknown>, opts: { session?: string; memoryScopeKey?: string; scoped?: boolean | string[]; hits?: Array<typeof room & { sessionId?: string }>; localResult?: Partial<SearchChatHistoryResult> } = {}) => {
     const searchCompanionRooms = vi.fn(async () => ({ hits: opts.hits ?? [room], failed: [{ teammateId: 'bot_b', teammateName: 'Vela', code: 'TIMEOUT' }], incomplete: true }));
     const registry = new XdtHelperToolRegistry();
     registerSearchChatHistoryTool(registry, {
       history: {
-        searchChatHistory: async () => ({ ok: true, result: makeResult() }),
+        searchChatHistory: async () => ({ ok: true, result: makeResult(opts.localResult) }),
         searchCompanionRooms,
-        ...(opts.scoped ? { resolveSessionScope: async () => ({ ok: true as const, sessionIds: ['own'] }) } : {}),
+        ...(opts.scoped !== undefined
+          ? { resolveSessionScope: async () => ({ ok: true as const, sessionIds: Array.isArray(opts.scoped) ? opts.scoped : ['own'] }) }
+          : {}),
       } as unknown as XdtHelperHistoryDeps,
-      getSessionContext: () => (opts.session === undefined ? undefined : { sessionId: opts.session } as never),
+      getSessionContext: () => (opts.session === undefined ? undefined : {
+        sessionId: opts.session,
+        ...(opts.memoryScopeKey ? { memoryScopeKey: opts.memoryScopeKey } : {}),
+      } as never),
     });
     const result = await registry.call('search_chat_history', { query: ' brew ', ...input });
     return { payload: JSON.parse((result.content[0] as { text: string }).text), searchCompanionRooms };
@@ -267,12 +272,52 @@ describe('search_chat_history cloud companion rooms', () => {
 
   it('adds what companions on other computers said, and says which rooms it could not read', async () => {
     const { payload, searchCompanionRooms } = await call({ teammate_id: 'bot_a', from: '1970-01-01T00:00:01.000Z' }, { session: 's1' });
-    expect(searchCompanionRooms).toHaveBeenCalledWith({ query: 'brew', callerSessionId: 's1', teammateId: 'bot_a',
-      roles: ['user', 'assistant'], fromMs: 1_000, toMs: null });
+    expect(searchCompanionRooms).toHaveBeenCalledWith({
+      query: 'brew',
+      localCandidateIds: [],
+      callerSessionId: 's1',
+      teammateId: 'bot_a',
+      requestedSessionIds: null,
+      scopedSessionIds: null,
+      scopeUnrestricted: true,
+      roles: ['user', 'assistant'],
+      fromMs: 1_000,
+      toMs: null,
+    });
     expect(payload.cloud_incomplete).toBe(true);
     expect(payload.cloud_hits.map((hit: { messageId: string }) => hit.messageId)).toEqual(['m1']);
     expect(payload.cloud_hits[0].createdAt).toBe('1970-01-01T00:00:02.000Z');
     expect(payload.cloud_failed).toEqual([{ teammateId: 'bot_b', teammateName: 'Vela', code: 'TIMEOUT' }]);
+  });
+
+  it('forwards scoped companion identity so a companion can search its own cloud room', async () => {
+    const ownHit = { ...room, sessionId: 'own' };
+    const { payload, searchCompanionRooms } = await call(
+      { session_ids: ['own'], limit: 1 },
+      { session: 'own', memoryScopeKey: 'bot:bot_a', scoped: ['own'], hits: [ownHit], localResult: {
+        hits: [{
+          messageId: 'local-1', sessionId: 'own', role: 'user', createdAt: 1_000, snippet: null,
+          score: 1, ftsRank: 1, vectorRank: null, vectorDistance: null, context: [],
+        }],
+        candidateMessageIds: ['local-1', 'off-page'],
+      } },
+    );
+    expect(searchCompanionRooms).toHaveBeenCalledWith({
+      query: 'brew',
+      localCandidateIds: ['local-1', 'off-page'],
+      callerSessionId: 'own',
+      callerMemoryScopeKey: 'bot:bot_a',
+      requestedSessionIds: ['own'],
+      scopedSessionIds: ['own'],
+      scopeUnrestricted: false,
+      roles: ['user', 'assistant'],
+      fromMs: null,
+      toMs: null,
+    });
+    expect(payload.cloud_hits).toEqual([
+      expect.objectContaining({ messageId: 'm1', sessionId: 'own', teammateId: 'bot_a' }),
+    ]);
+    expect(payload).not.toHaveProperty('candidateMessageIds');
   });
 
   it('adds the image viewing hint when only a cloud companion hit has a managed image', async () => {
@@ -282,6 +327,13 @@ describe('search_chat_history cloud companion rooms', () => {
     expect(payload.image_view_hint).toContain('resolve_local_path');
     const { payload: plain } = await call({}, { session: 's1' });
     expect(plain).not.toHaveProperty('image_view_hint');
+  });
+
+  it('searches both cloud roles for an explicit empty role filter', async () => {
+    const { payload, searchCompanionRooms } = await call({ roles: [] }, { session: 'own', scoped: ['own'] });
+    expect(searchCompanionRooms).toHaveBeenCalledWith(expect.objectContaining({ roles: ['user', 'assistant'] }));
+    expect(payload.query.roles).toEqual([]);
+    expect(payload.cloud_hits).toEqual([expect.objectContaining({ messageId: 'm1' })]);
   });
 
   it('keeps long room messages to one page and says where to continue', async () => {
@@ -313,12 +365,16 @@ describe('search_chat_history cloud companion rooms', () => {
     expect(counted.cloud_continue_to).toBe(new Date(9_000).toISOString());
   });
 
-  it('stays local for a remote query, a scoped caller, later pages and filters the room cannot honor', async () => {
+  it('stays local for an unattributed query, a denied empty scope, later pages and filters the room cannot honor', async () => {
     for (const [input, opts] of [
       [{}, {}],
-      [{}, { session: 's1', scoped: true }],
+      [{}, { session: 's1', scoped: [] as string[] }],
+      [{ session_ids: [] }, { session: 's1' }],
       [{ cursor: Buffer.from(JSON.stringify({ o: 10 }), 'utf8').toString('base64url') }, { session: 's1' }],
       [{ workdir: '/w' }, { session: 's1' }],
+      [{ agent_kind: 'pi' }, { session: 's1' }],
+      [{ source: 'bot' }, { session: 's1' }],
+      [{ roles: ['tool_use'] }, { session: 's1' }],
     ] as const) {
       const { payload, searchCompanionRooms } = await call(input, opts);
       expect(searchCompanionRooms).not.toHaveBeenCalled();

@@ -12,8 +12,9 @@ import { CindyAuthClient } from '@cindy/auth-client';
 import { getResolvedMainLocale } from '../i18n.desktop';
 import * as auth from '../authManager';
 import { getClientEndpointForRealm } from '../clientEndpointsService';
-import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState';
+import { isAppSessionBoundaryPending, onAppSessionInvalidated, peekCommittedAppSession } from '../appSessionState';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { CLOUD_CLIENT_CHANNELS } from '../../shared/cloudSettingsClient';
 import { createCloudSettingsService } from './service';
 import { cloudSettingsClientHandlers } from './ipc';
@@ -25,6 +26,9 @@ import {
   cloudLoginDispatchSchema,
   cloudLoginHandleSchema,
 } from '../../shared/cloudInstanceLogin';
+import { createCloudLoginWindowAdapter, type CloudLoginWindowSource } from '../host-window-adapters/m8CloudLoginWindow.js';
+import type { LoginDocument } from './cloudLoginDocumentCore';
+import { assertLoginSendCurrent } from './login';
 import { CloudLoginWindow } from './login-window';
 import { throwIpcError } from '../utils/ipcValidate';
 import type { SupportedLocale } from '../../shared/locale';
@@ -66,6 +70,8 @@ function identity(): CloudClientIdentity | null {
 }
 let registered = false;
 let loginWindow: CloudLoginWindow | undefined;
+let nativeLogin: (CloudLoginWindowSource & { document(event: IpcMainInvokeEvent): LoginDocument }) | undefined;
+export const getNativeCloudLoginWindow = () => nativeLogin;
 export const cloudLoginWindowLifecycle = {
   setLocale: (locale: SupportedLocale) => loginWindow?.setLocale(locale),
   reset: () => loginWindow?.reset(),
@@ -75,10 +81,16 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
   createWindow(): BrowserWindow;
   isOpenSender(sender: WebContents): boolean;
   title(): string;
+  hostWindow?: {
+    ownerKey(): string | undefined;
+    onManager(manager: CloudLoginWindow): void;
+    onRetired(): void;
+    onDispose?(): void;
+  };
 }) {
   if (registered) return;
   registered = true;
-  const service = createCloudSettingsService({
+  const deps: Parameters<typeof createCloudSettingsService>[0] = {
     identity,
     openExternal: (url) => shell.openExternal(url),
     loginAuth(deviceId) {
@@ -92,11 +104,15 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
           deviceId,
           clientType: 'desktop',
           locale: getResolvedMainLocale(),
-          fetch: (url, init) => net.fetch(url, init as RequestInit),
+          fetch: (url, init) => { assertLoginSendCurrent(); return net.fetch(url, init as RequestInit); },
         }),
       };
     },
-    http: createCloudClientHttp((url, init) => net.fetch(url as string, init)),
+    http: createCloudClientHttp({ guardedFetch(url, init, beforeDispatch) {
+      beforeDispatch?.();
+      if (init?.method === 'POST' && String(url).endsWith('/instance-login/api/attempts')) assertLoginSendCurrent();
+      return net.fetch(url as string, init);
+    } }),
     keepAlive(refresh) {
       const timer = setInterval(() => {
         void refresh();
@@ -104,22 +120,38 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       timer.unref();
       return () => clearInterval(timer);
     },
-  });
+  };
+  const service = createCloudSettingsService(deps);
   const handlers = cloudSettingsClientHandlers(service);
-  const observed = new WeakSet<WebContents>();
+  const revisions = new WeakMap<WebContents, number>();
+  let admission = 0;
+  const offBoundary = onAppSessionInvalidated(() => {
+    admission++;
+    loginWindow?.reset();
+  });
   const caller = (event: IpcMainInvokeEvent) => {
     assertTrustedAppRendererEvent(event);
     const sender = event.sender;
-    if (!observed.has(sender)) {
-      observed.add(sender);
-      const invalidate = () => service.invalidate(sender.id);
-      sender.once('destroyed', invalidate);
-      sender.on('render-process-gone', invalidate);
-      sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-        if (isMainFrame && !isInPlace) invalidate();
+    if (!revisions.has(sender)) {
+      revisions.set(sender, 0);
+      const invalidate = () => {
+        revisions.set(sender, revisions.get(sender)! + 1);
+        service.invalidate(sender.id);
+        loginWindow?.retireSender(sender);
+      };
+      onceWebContentsEvent(sender, 'destroyed', invalidate);
+      onWebContentsEvent(sender, 'render-process-gone', invalidate);
+      onWebContentsEvent(sender, 'did-start-navigation', (details, _url, same, main) => {
+        if ((details?.isMainFrame ?? main) && !(details?.isSameDocument ?? same)) invalidate();
       });
     }
-    return { id: sender.id, assertCurrent: () => assertTrustedAppRendererEvent(event) };
+    const revision = revisions.get(sender)!;
+    const stamp = admission;
+    return { id: sender.id, revision, sender, assertCurrent() {
+      if (stamp !== admission || revision !== revisions.get(sender) || sender.isDestroyed())
+        throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+      assertTrustedAppRendererEvent(event);
+    } };
   };
   for (const key of Object.keys(CLOUD_CLIENT_CHANNELS) as Array<keyof typeof handlers>) {
     ipcMain.handle(CLOUD_CLIENT_CHANNELS[key], (event, raw: unknown) => {
@@ -129,28 +161,40 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       return handlers[key](call, raw);
     });
   }
+  const windowOwnerKey = () => (windowDeps?.hostWindow ? windowDeps.hostWindow.ownerKey() : identity()?.key);
   if (windowDeps) {
     const manager = new CloudLoginWindow({
       ...windowDeps,
-      ownerKey: () => identity()?.key,
-      invalidate: (id) => service.invalidate(id),
-      async authorize(sender, deviceId) {
-        const targets = (await service.instanceList(
-          {
-            id: sender.id,
-            assertCurrent() {
-              if (sender.isDestroyed() || !windowDeps.isOpenSender(sender))
-                throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-            },
-          },
-        )).filter((target) => target.deviceId === deviceId);
-        if (targets.length !== 1) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-        const target = targets[0]!;
-        if (!target.loginRequired) throw new CloudClientError('CLOUD_SETTINGS_CONFLICT');
-        return { deviceId: target.deviceId, name: target.name, ordinal: target.ordinal };
+      ownerKey: windowOwnerKey,
+      invalidate: id => service.invalidate(id),
+      retired: () => {
+        adapter.invalidate();
+        windowDeps.hostWindow?.onRetired();
       },
     });
     loginWindow = manager;
+    windowDeps.hostWindow?.onManager(manager);
+    const adapter = createCloudLoginWindowAdapter<WebContents>({
+      login: deps, manager, isOpener: windowDeps.isOpenSender,
+      attemptFetch: (url, init) => { assertLoginSendCurrent(); return net.fetch(url as string, init); },
+      revision: sender => revisions.get(sender) ?? 0,
+      authority() {
+        const key = identity()?.key, stamp = admission;
+        const check = () => {
+          if (!key || identity()?.key !== key || stamp !== admission) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+        };
+        return { assertCurrent: check, assertWritable: check };
+      },
+      async candidates(opener, check) {
+        const rows = await service.instanceList({ id: opener.id, assertCurrent: check });
+        check();
+        return rows.map(({ deviceId, name, ordinal, loginRequired }) => ({ deviceId, name, ordinal, loginRequired: !!loginRequired }));
+      },
+      completed: sender => sender.send(CLOUD_LOGIN_WINDOW.completed),
+    });
+    const document = (event: IpcMainInvokeEvent) => adapter.identify(event.sender, caller(event));
+    nativeLogin = { document, forDocument: adapter.forDocument };
+    const actions = (event: IpcMainInvokeEvent) => adapter.forDocument(document(event));
     const epoch = z.strictObject({ generation: z.number().int().nonnegative() });
     function windowHandler<S extends z.core.$ZodType>(
       channel: string,
@@ -170,37 +214,32 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       });
     }
     windowHandler(CLOUD_LOGIN_WINDOW.open, cloudInstanceTargetSchema, (e, input) =>
-      manager.open(e.sender, input.deviceId),
+      actions(e).open(input.deviceId),
     );
     for (const key of ['state', 'ready', 'presented'] as const) {
       windowHandler(CLOUD_LOGIN_WINDOW[key], z.strictObject({}), (e) => {
         manager.assertSender(e.sender);
-        if (key === 'ready') manager.controller.markRendererReady(e.sender);
+        const state = manager.state();
+        if (state.target) {
+          if (key === 'ready') return actions(e).ready();
+          manager.assertCurrent(e.sender, state.generation);
+        } else if (key === 'ready') manager.controller.markRendererReady(e.sender);
         if (key === 'presented') manager.controller.markPresentationReady(e.sender);
         return manager.state();
       });
     }
-    windowHandler(CLOUD_LOGIN_WINDOW.close, epoch, (e, input) =>
-      manager.close(e.sender, input.generation),
-    );
-    const windowCaller = (e: IpcMainInvokeEvent, generation: number) => ({
-      id: e.sender.id,
-      assertCurrent() {
-        assertTrustedAppRendererEvent(e);
-        manager.assertCurrent(e.sender, generation);
-      },
+    windowHandler(CLOUD_LOGIN_WINDOW.close, epoch, (e, input) => {
+      manager.assertSender(e.sender);
+      if (input.generation === manager.state().generation) actions(e).close(input.generation);
     });
-    windowHandler(CLOUD_LOGIN_WINDOW.start, epoch, (e, input) => {
-      const target = manager.assertCurrent(e.sender, input.generation);
-      return service.instanceLoginStart(windowCaller(e, input.generation), target.deviceId);
-    });
+    windowHandler(CLOUD_LOGIN_WINDOW.start, epoch, (e, input) => actions(e).start(input.generation));
     windowHandler(
       CLOUD_LOGIN_WINDOW.end,
       epoch.extend(cloudLoginHandleSchema.shape).strict(),
       (e, input) => {
         if (manager.isSuperseded(e.sender, input.generation)) return;
         manager.assertCurrent(e.sender, input.generation);
-        return service.instanceLoginClose(windowCaller(e, input.generation), input.handle);
+        return actions(e).end(input.generation, input.handle);
       },
     );
     for (const key of ['poll', 'dispatch'] as const) {
@@ -210,24 +249,16 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
           : epoch.extend(cloudLoginDispatchSchema.shape).strict();
       windowHandler(CLOUD_LOGIN_WINDOW[key], schema, async (e, input) => {
         manager.assertCurrent(e.sender, input.generation);
-        const scoped = windowCaller(e, input.generation);
-        const result =
-          'action' in input
-            ? await service.instanceLoginDispatch(
-                scoped,
-                input.handle,
-                cloudLoginActionSchema.parse(input.action),
-              )
-            : await service.instanceLoginPoll(scoped, input.handle);
-        manager.assertCurrent(e.sender, input.generation);
-        if (result.complete) manager.complete(e.sender, input.generation);
-        return result;
+        const login = actions(e);
+        return 'action' in input
+          ? login.dispatch(input.generation, input.handle, cloudLoginActionSchema.parse(input.action))
+          : login.poll(input.generation, input.handle);
       });
     }
   }
-  let ownerKey = identity()?.key;
+  let ownerKey = windowOwnerKey();
   const off = auth.onAuthStateChange(() => {
-    const next = identity()?.key;
+    const next = windowOwnerKey();
     if (next !== ownerKey) {
       loginWindow?.reset();
       service.invalidate();
@@ -235,7 +266,10 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
     }
   });
   app.once('before-quit', () => {
+    nativeLogin = undefined;
+    windowDeps?.hostWindow?.onDispose?.();
     loginWindow?.destroy();
+    offBoundary();
     off();
     service.invalidate();
   });

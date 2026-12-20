@@ -98,6 +98,9 @@ class FakeBridge {
     this.calls.push(['setTrustedClients', [clients]]);
     return { ok: true as const };
   }
+  restoreLaunchHint(hint: unknown) {
+    this.calls.push(['restoreLaunchHint', [hint]]);
+  }
   relayActive(id: string) {
     this.calls.push(['relayActive', [id]]);
     return { ok: true as const, active: true };
@@ -167,6 +170,24 @@ async function makeSlot(
 }
 
 describe('browserExtensionSlot · 桥接随花名册启停', () => {
+  it('restores the authenticated launch hint with the same provider after a host restart', async () => {
+    const first = await makeSlot();
+    const id = '_root__my-browser';
+    first.slot.reconcile(first.ghosts);
+    await first.slot.handleRequest(id, { kind: 'status' });
+    const hint = { id: 'paired-profile', browser: 'edge' as const, extensionId: CHROME_ID,
+      origin: 'chrome-extension://' + CHROME_ID, publicKey: 'test-public-key', nativeBound: true };
+    first.bridges[0].options.onLaunchHintChanged!(hint);
+    await first.slot.dispose();
+    const next = await makeSlot({ policyDir: () => first.dir });
+    next.slot.reconcile(next.ghosts);
+    await next.slot.handleRequest(id, { kind: 'status' });
+    expect(next.bridges[0].calls).toContainEqual(['restoreLaunchHint', [hint]]);
+    expect(next.bridges[0].calls.some(([name]) => name === 'setTrustedClients')).toBe(false);
+    expect(next.sent).toContainEqual([id, expect.objectContaining({ name: 'browser-extension-policy-request' })]);
+    await next.slot.dispose();
+  });
+
   it('已启用且声明能力的插件各开一份桥接并注册 native host;停用即关;换版即重建', async () => {
     const ghosts = [
       extGhost(),

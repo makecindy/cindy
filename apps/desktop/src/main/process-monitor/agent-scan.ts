@@ -4,7 +4,11 @@ import { promisify } from 'node:util';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { classifyAgentCommandLine } from '../agent-process-priority.js';
+import { buildClaudePathMarkers } from '../claude-orphan-reaper.js';
+import {
+  listWin32ProcessesNative,
+  type Win32NativeProcessInfo,
+} from '../utils/win32NativeProbe.js';
 import { WINDOWS_PROCESS_SCAN_SCRIPT } from './windowsProcessScanProtocol.js';
 import { runWindowsProcessScanWorker } from './windowsProcessScanWorkerClient.js';
 
@@ -26,6 +30,100 @@ export interface OsProcessRow {
 export interface OsProcessSnapshot {
   rows: OsProcessRow[];
   childrenByParent: Map<number, number[]>;
+}
+
+export function buildCodexPathMarkers(dirNames: readonly string[]): string[] {
+  return dirNames.flatMap((dirName) => {
+    const dir = dirName.toLowerCase();
+    return [
+      `appdata\\roaming\\${dir}\\codex\\`,
+      `appdata\\roaming\\${dir}\\codex-package\\`,
+      `appdata/roaming/${dir}/codex/`,
+      `appdata/roaming/${dir}/codex-package/`,
+      `/library/application support/${dir}/codex/`,
+      `/library/application support/${dir}/codex-package/`,
+    ];
+  });
+}
+
+export function buildLinuxPathMarkers(
+  dirNames: readonly string[],
+  kind: 'claude-code' | 'codex',
+): string[] {
+  return dirNames.flatMap((dirName) => {
+    const dir = dirName.toLowerCase();
+    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
+    return [
+      ...installSubdirs.map((installSubdir) => `/.config/${dir}/${installSubdir}/`),
+      `/.config/${dir}/agent-runtime/${kind}/`,
+    ];
+  });
+}
+
+const CLAUDE_MARKERS = [
+  ...buildClaudePathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
+  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'claude-code'),
+  'apps\\claude-code-bin\\',
+  'apps/claude-code-bin/',
+];
+
+const CODEX_MARKERS = [
+  ...buildCodexPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
+  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'codex'),
+  'apps\\codex-bin\\',
+  'apps\\codex-package-bin\\',
+  'apps/codex-package-bin/',
+  'apps/codex-bin/',
+];
+
+const runtimeUserDataMarkers: { claude: string[]; codex: string[]; pi: string[] } = {
+  claude: [],
+  codex: [],
+  pi: [],
+};
+
+export function registerUserDataMarkers(userDataPath: string): void {
+  const markersFor = (kind: 'claude-code' | 'codex' | 'pi'): string[] => {
+    const lower = userDataPath.toLowerCase();
+    const variants = new Set([lower.replace(/\\/g, '/'), lower.replace(/\//g, '\\')]);
+    const out: string[] = [];
+    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
+    for (const v of variants) {
+      const sep = v.includes('\\') ? '\\' : '/';
+      for (const installSubdir of installSubdirs) {
+        out.push(`${v}${sep}${installSubdir}${sep}`);
+      }
+      out.push(`${v}${sep}agent-runtime${sep}${kind}${sep}`);
+    }
+    return out;
+  };
+  runtimeUserDataMarkers.claude = markersFor('claude-code');
+  runtimeUserDataMarkers.codex = markersFor('codex');
+  runtimeUserDataMarkers.pi = markersFor('pi');
+}
+
+export function classifyAgentCommandLine(
+  cmdLineLower: string,
+): 'claude' | 'codex' | 'pi' | null {
+  if (
+    CLAUDE_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.claude.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'claude';
+  }
+  if (
+    CODEX_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.codex.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'codex';
+  }
+  if (
+    PI_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.pi.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'pi';
+  }
+  return null;
 }
 
 export function buildPiPathMarkers(dirNames: readonly string[]): string[] {
@@ -221,24 +319,71 @@ export function scanOsProcesses(): Promise<OsProcessSnapshot> {
   return process.platform === 'win32' ? scanWindows() : scanPosix();
 }
 
-export function scanOsProcessesSync(): OsProcessSnapshot {
-  let stdout: string;
-  if (process.platform === 'win32') {
-    stdout = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT],
-      {
-        encoding: 'utf8',
-        timeout: 10_000,
-        windowsHide: true,
-        maxBuffer: 8 * 1024 * 1024,
-      },
-    );
-    const rows = parseWindowsProcessTable(stdout);
+export function win32NativeRowsToOsProcessRows(
+  nativeRows: readonly Win32NativeProcessInfo[],
+): OsProcessRow[] {
+  return nativeRows.map((row) => ({
+    pid: row.pid,
+    ppid: row.ppid,
+    state: null,
+    cmdLineLower: (row.commandLine || row.executablePath || row.executableName || '')
+      .replace(/\r|\n/g, ' ')
+      .toLowerCase(),
+    memoryKb: Math.round(row.workingSetBytes / 1024),
+    cpuPercent: null,
+    cpuTimeMs: row.cpuTime100ns !== null ? row.cpuTime100ns / 10_000 : null,
+    startIdentity: row.creationTimeTicks,
+  }));
+}
+
+interface WindowsSyncProcessScannerOptions {
+  listNativeProcesses?: () => Win32NativeProcessInfo[] | null;
+  runPowerShellSync?: () => string;
+}
+
+export function createWindowsSyncProcessScanner(
+  options: WindowsSyncProcessScannerOptions = {},
+): () => OsProcessSnapshot {
+  const listNative =
+    options.listNativeProcesses ??
+    (() =>
+      listWin32ProcessesNative({
+        includeMemory: true,
+        includeCommandLine: true,
+        includeExecutablePath: false,
+      }));
+  const runPowerShellSync =
+    options.runPowerShellSync ??
+    (() =>
+      execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT],
+        {
+          encoding: 'utf8',
+          timeout: 10_000,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024,
+        },
+      ));
+  return () => {
+    const nativeRows = listNative();
+    if (nativeRows !== null) {
+      const rows = win32NativeRowsToOsProcessRows(nativeRows);
+      return { rows, childrenByParent: buildChildrenByParent(rows) };
+    }
+    const rows = parseWindowsProcessTable(runPowerShellSync());
     return { rows, childrenByParent: buildChildrenByParent(rows) };
+  };
+}
+
+const scanWindowsSync = createWindowsSyncProcessScanner();
+
+export function scanOsProcessesSync(): OsProcessSnapshot {
+  if (process.platform === 'win32') {
+    return scanWindowsSync();
   }
 
-  stdout = execFileSync('ps', POSIX_PS_ARGS, {
+  const stdout = execFileSync('ps', POSIX_PS_ARGS, {
     encoding: 'utf8',
     timeout: 5_000,
     maxBuffer: 8 * 1024 * 1024,

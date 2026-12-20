@@ -28,6 +28,7 @@ import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostService } from '../service.mjs';
 import { captureDirIdentity } from './fsDomainKey.ts';
 
@@ -172,7 +173,7 @@ async function fixture(t: TestContext, names: string[], settingsAuthority: 'desk
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     disableShareAvailability: noWrite, send: noWrite, preparePiSkillRuntime: noWrite, createRuntimeSession: noWrite, publish: noWrite,
-    closeRuntimeSession: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
+    closeRuntimeSession: noWrite, atContext: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
     piSubagent: { control: noWrite, stopDetachedTask: noWrite, getLiveSession: () => undefined },
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
     isSessionClaimed: async () => false,
@@ -369,9 +370,13 @@ test('two shares on one device: global, physical, single-share, authenticated sc
   assert.deepEqual(await closed(SHARE_A, 'transport-timeout'), [true, true]);
   assert.deepEqual(await closed(IDENTITIES.guest!, 'peer-closed'), [true, true]);
   assert.deepEqual(await closed(IDENTITIES['share-c']!, 'peer-closed'), [true, true]);
+  f.received.delete('share-b');
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
   f.received.set('share-b', 'mini');
   assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
   f.received.set('share-b', 'desk');
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, false]);
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
 
   f.peers['share-a']!.state.hold = true;
   const stale = assert.rejects(f.shareRead('share-a'));
@@ -406,16 +411,25 @@ test('a link the peer opened afterwards is not covered by the capability its ear
   assert.deepEqual(invoked.map(([name, payload]) => [name, payload.channel]), [['ready', 'maker:agent:status']]);
 });
 
-test('a Node Host declares read-only status and maps only an explicit binaryOnly, also during hold', { timeout: 8_000 }, async t => {
+test('a Node Host declares read-only status and maps only an explicit binaryOnly, also during hold', { timeout: 8_000 }, async context => {
+  const t = lifoCleanup(context);
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-status-node-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-status-node-db-'));
+  t.after(() => fs.rmSync(dbDir, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   commitVolatileAppSession('cloud', OWNER, true);
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+  });
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const opened = await openOwnerDatabase({ userDataDir: dbDir, ownerId: OWNER, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  t.after(() => database.dispose());
   setCurrentDbClient(database, OWNER);
+  t.after(() => clearCurrentDbClient());
   const relay = await startRelay(t);
   let held = false;
   const calls: Array<[unknown, unknown]> = [];
@@ -431,15 +445,7 @@ test('a Node Host declares read-only status and maps only an explicit binaryOnly
     subscribe: () => () => {}, createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
     disableShareAvailability: async () => {},
   } as never);
-  t.after(async () => {
-    await host.stop();
-    clearCurrentDbClient();
-    await database.dispose();
-    commitVolatileAppSession('signed-out', null, true);
-    configureHostOwner({ userDataDir: profile, ownerId: null });
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(dbDir, { recursive: true, force: true });
-  });
+  t.after(() => host.stop());
   await host.setEnabled(true);
   await until(() => host.state().status === 'online');
   const controller = new DeviceLinkClient({

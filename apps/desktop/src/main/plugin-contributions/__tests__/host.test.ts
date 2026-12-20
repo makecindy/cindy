@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { contributionHandoffMessage } from '../contributionHandoffProofCore';
 import type {
   ContributionOperation,
   SubmissionView,
@@ -40,19 +41,29 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   history: vi.fn(),
   put: vi.fn(),
-  orgOwner: null as string | null,
+  orgId: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
   orgReviewReads: vi.fn(),
   orgMarkReviewReads: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('electron', () => ({
+  net: { fetch: async (url: string) => Response.json({ subject, ...await (new URL(url).pathname.endsWith('/plugins') ? harness.list() : harness.detail()) }) },
+  app: { getVersion: () => 'test', getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => harness.owner,
+  isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(harness.root, ...parts),
 }));
 vi.mock('../../authManager', () => ({
   onAuthStateChange: vi.fn(),
+  getActiveAuthRealm: () => 'test-realm',
+  getAuthState: () => ({
+    isAuthenticated: true,
+    user: { id: harness.owner.split(':')[0], membershipKind: harness.orgId ? 'org' : 'personal', orgId: harness.orgId },
+  }),
   isPassiveSharedUserDataInstance: () => harness.passive,
 }));
 vi.mock('../../serverApiClient.desktop', () => ({
@@ -62,8 +73,8 @@ vi.mock('../../serverApiClient.desktop', () => ({
   },
 }));
 vi.mock('../../lifecycle', () => ({ onQuit: vi.fn() }));
-vi.mock('../../plugin-author/host', () => ({
-  pluginAuthorOwnerKey: () => harness.orgOwner,
+vi.mock('../../plugin-author/host', async importOriginal => ({
+  ...await importOriginal<typeof import('../../plugin-author/host')>(),
   createPluginAuthorApi: () => ({
     changes: harness.orgChanges,
     listPages: harness.orgList,
@@ -105,6 +116,8 @@ vi.mock('../api', () => ({
   ContributionApi: class {
     constructor(private readonly guard?: () => Promise<void>) {}
     readonly owner = harness.owner;
+    assertCurrent = () => { if (this.owner !== harness.owner) throw Error('changed'); };
+    authorize = async () => ({ subject, token: 'test', baseUrl: harness.pluginEndpoint });
     preflight = harness.preflight;
     prepare = async (...args: unknown[]) => { await this.guard?.(); return harness.prepare(...args); };
     operation = harness.operation;
@@ -187,8 +200,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function ownPlugin() {
-  return { pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
-    updatedAt: at, market: { available: false, unavailableReason: 'not_listed', currentRelease: null },
+  return { scope: 'public', description: null, pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
+    updatedAt: at, market: { pluginStatus: 'active', available: false, unavailableReason: 'not_listed', currentRelease: null },
     latestSubmission: null, actions: { canSubmit: true, canViewMarket: false } };
 }
 function ownDetail() {
@@ -443,10 +456,11 @@ describe('community submission', () => {
     await prepareAgain();
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
-    expect(calls).toEqual(['get', 'commit']);
+    expect(calls).toEqual(['get']);
+    expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(2);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -479,6 +493,38 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toHaveLength(1);
+  });
+  it('hands Desktop writers to the Host only after an accepted submission settles its journal work', async () => {
+    const query = deferred<ContributionOperation>();
+    harness.operation.mockImplementationOnce(() => query.promise);
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    await vi.waitFor(() => expect(harness.operation).toHaveBeenCalledTimes(1));
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const accountDigest = 'b'.repeat(64);
+    const instance = crypto.randomUUID();
+    fs.writeFileSync(path.join(harness.root, 'host-endpoint.json'),
+      JSON.stringify({ pid: process.pid, baseUrl: 'http://127.0.0.1:4321', instanceId: instance }));
+    let sealed = false;
+    const sealing = host.contributionWriterHandoff.seal({
+      assertCurrent() {},
+      binding: () => ({ instance, streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
+        windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
+    }, { accountDigest, profile: 'profile-1' }, 'C'.repeat(43)).then(receipt => { sealed = true; return receipt; });
+    await expect(prepareAgain()).rejects.toThrow('Contribution writes moved to the execution Host');
+    await expect(host.discardContribution('prepared-1')).rejects.toThrow('Contribution writes moved to the execution Host');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(sealed).toBe(false);
+    expect(host.contributionWriterHandoff.current().state).toBe('sealing');
+    query.resolve(operation('succeeded'));
+    const receipt = await sealing;
+    expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
+    expect(pendingRows()).toEqual([]);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
+    expect(host.contributionWriterHandoff.hostExited(instance)).toBe(false);
+    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance, drained: true })).toBe(true);
+    await prepareAgain();
   });
   it('keeps duplicate clicks on the same active submission instead of starting another upload', async () => {
     const gate = deferred<ReturnType<typeof uploadResponse>>();
@@ -606,7 +652,7 @@ describe('review result reading state', () => {
     expect(harness.list).toHaveBeenCalledTimes(2);
   });
   it('reads team results while the public read is pending and keeps either side independent of the other failing', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't1', ghostId: 'g', name: 'G', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'rejected' },
@@ -624,11 +670,11 @@ describe('review result reading state', () => {
       await expect(service.organizationReviewUpdates()).rejects.toThrow('team offline');
       expect((await service.reviewUpdates()).map(item => item.pluginId)).toEqual(['plugin-1']);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
   it('reports the team change signal even when the change is not a review result', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValueOnce({ changedAt: at, eventCount: 10 }).mockResolvedValueOnce({ changedAt: at, eventCount: 11 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't2', ghostId: 'g2', name: 'G2', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'pending' }, latestReviewEvent: null }] });
@@ -641,7 +687,7 @@ describe('review result reading state', () => {
       expect(first.changeToken).not.toBeNull();
       expect(second.changeToken).not.toBe(first.changeToken);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
   it('retains the token read before a full refresh so an event arriving during it is fetched next time', async () => {
@@ -795,7 +841,7 @@ describe('review result reading state', () => {
 
   it('syncs organization team review read markers with the org prefix stripped on the wire', async () => {
     const readAt = '2026-10-16T02:00:00.000Z';
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgList.mockResolvedValue({
       nextCursor: null,
       plugins: [{
@@ -818,13 +864,44 @@ describe('review result reading state', () => {
 
       harness.root = path.join(testRoot, 'fresh-client');
       harness.owner = `A:${testGeneration}:2`;
-      harness.orgOwner = 'org-owner-fresh-client';
       harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: readAt });
       harness.orgReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
       const second = await service.organizationReviewUpdates();
       expect(second.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: false })]);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
+    }
+  });
+
+  it('keeps a locally read organization review after failed sync and switching accounts away and back', async () => {
+    harness.orgId = 'team';
+    harness.orgList.mockResolvedValue({
+      nextCursor: null,
+      plugins: [{ id: 't1', latestReviewEvent: { id: 'e-t1', kind: 'approved', at } }],
+    });
+    harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.orgMarkReviewReads.mockRejectedValue(new Error('offline'));
+    try {
+      const service = await import('../reviewUpdates');
+      const [review] = (await service.organizationReviewUpdates()).updates;
+      expect(review).toMatchObject({ pluginId: 'org:t1', key: 'e-t1', unread: true });
+      await service.markReviewRead(review.pluginId, review.key);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `B:${testGeneration}:2`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `A:${testGeneration}:3`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(false);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+      expect(harness.orgMarkReviewReads).toHaveBeenLastCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
+
+      harness.orgId = 'other-team';
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+    } finally {
+      harness.orgId = null;
     }
   });
 
@@ -860,7 +937,7 @@ describe('author installation projection', () => {
   it('shows page permissions in a stored submission with a historical height hint', async () => {
     harness.detail.mockResolvedValue({
       ...ownDetail(), plugin: { ...ownPlugin(), latestSubmission: submission() },
-      latestSubmissionContent: { manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
+      latestSubmissionContent: { icon: null, manifestView: {}, manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
         id: 'hello', name: 'Hello', version: '1.0.0', entry: 'main.js',
         tools: [{ name: 'open', description: 'Open' }],
         mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
@@ -882,7 +959,7 @@ describe('author installation projection', () => {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
     const [legacy] = (await host.listMyPlugins({ query: '', filter: 'all' })).plugins;
     expect(legacy.market.reason).toBeNull();
-    expect(legacy.description).toBeUndefined();
+    expect(legacy.description).toBeNull();
   });
   async function localView() {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
@@ -984,5 +1061,35 @@ describe('author installation projection', () => {
       ...ownPlugin(), actions: { canSubmit: false, canViewMarket: false },
     } });
     await expect(host.prepareContribution('hello', 'manual')).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it('rejects revoked callers before cancelPluginReview sends release list requests', async () => {
+    const { net } = await import('electron');
+    const fetchSpy = vi.spyOn(net, 'fetch');
+    const target = { releaseId: 'release-1', sha256: revision.sha256, revision: at };
+    try {
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => { throw createIpcError('PERMISSION_DENIED', 'caller revoked'); },
+      )).rejects.toThrow('caller revoked');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      fetchSpy.mockResolvedValueOnce(Response.json({
+        subject,
+        queriedAt: at,
+        releases: [],
+        nextCursor: 'page-2',
+      }));
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => {
+          if (fetchSpy.mock.calls.length >= 1) throw createIpcError('PERMISSION_DENIED', 'caller revoked mid-pagination');
+        },
+      )).rejects.toThrow('caller revoked mid-pagination');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

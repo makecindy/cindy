@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  isScopedPeer,
   isSharedTaskPeer,
-  startSharedTaskListPoller,
   type SharedTaskOwnedItem,
 } from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
@@ -17,6 +15,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import type { SessionMoveTarget } from '@/features/cc-agent/sidebar/sessionMoveTarget';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import type { Session } from '@/lib/ccAgent.types';
@@ -25,17 +24,9 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
-import { revokedDevicesStore } from './revokedDevicesStore';
-import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
-import {
-  clearAllSharedTaskRemoteDisabled,
-  clearSharedTaskHostRemoteDisabled,
-  filterVisibleSharedTasks,
-  noteSharedTaskPeerPresenceDisabled,
-  subscribeSharedTaskPeerRecovery,
-} from './sharedTaskVisibility';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const ignoreTaskAction = () => {};
@@ -55,6 +46,7 @@ function sharedTaskActivity(session?: Session): number | null {
 }
 
 interface SharedTasksSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   activeSessionId?: string | null;
   localSessions?: readonly Session[];
   runningSessionIds?: ReadonlySet<string>;
@@ -68,128 +60,23 @@ interface SharedTasksSectionProps {
   projectOptions?: readonly FolderPickerOption[];
 }
 
-export function SharedTasksSection({ activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
+export function SharedTasksSection({ scrollAnchor, activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
   const { t } = useTranslation();
   const { mode } = useSidebarMainViewMode();
   const { isAuthenticated, dataOwnerId } = useAuth();
   const generation = getDataOwnerGeneration().generation;
   const sessions = useRemoteProjectSessions();
-  const devices = useDeviceLinkDeviceList();
-  const devicesRef = useRef(devices);
-  devicesRef.current = devices;
-  const pollerRefreshRef = useRef<(() => void) | null>(null);
-  const prevControllableRef = useRef<Map<string, boolean>>(new Map());
   const joined = useMemo(() => sessions.filter(session =>
     !!session.deviceLinkDeviceId && isSharedTaskPeer(session.deviceLinkDeviceId)), [sessions]);
   const [collapsed, setCollapsed] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [owned, setOwned] = useState<SharedTaskOwnedItem[]>([]);
+  const owned = useContext(OwnedSharedTasksContext);
   const [opening, setOpening] = useState<string | null>(null);
   const pending = useRef(false);
   const epoch = useRef(0);
   useEffect(() => {
-    const prev = prevControllableRef.current;
-    const next = new Map<string, boolean>();
-    let recovered = false;
-    for (const device of devices ?? []) {
-      const controllable = device.online && device.remoteControlEnabled && device.controlEnabled;
-      next.set(device.deviceId, controllable);
-      if (controllable && prev.get(device.deviceId) === false) {
-        clearSharedTaskHostRemoteDisabled(device.deviceId);
-        recovered = true;
-      }
-    }
-    prevControllableRef.current = next;
-    if (recovered) pollerRefreshRef.current?.();
-  }, [devices]);
-  useEffect(() => {
-    const captured = ++epoch.current;
-    const owner = getDataOwnerGeneration();
-    setOwned([]); setOpening(null); setJoinOpen(false); pending.current = false;
-    if (!isAuthenticated) return;
-    let bypassNextPoll = false;
-    const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
-    const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
-      if (!current()) return null;
-      const bypassRemoteDisabledCooldown = bypassNextPoll;
-      bypassNextPoll = false;
-      try {
-        const items = await window.electronAPI.sharedTask.account({
-          action: 'owned',
-          ...(fresh ? { fresh: true } : {}),
-        }) as SharedTaskOwnedItem[];
-        if (!current()) return null;
-        const visible = await filterVisibleSharedTasks(items, current, {
-          bypassRemoteDisabledCooldown,
-          devices: devicesRef.current,
-        });
-        if (current()) setOwned(visible);
-        return items.length;
-      } catch {
-        return null;
-      }
-    };
-    const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
-    pollerRefreshRef.current = () => poller.refresh();
-    const visibilityChanged = () => poller.visibilityChanged();
-    const refreshOwnedChanged = () => {
-      bypassNextPoll = true;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
-    };
-    window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
-    document.addEventListener('visibilitychange', visibilityChanged);
-    const offRecovery = subscribeSharedTaskPeerRecovery(() => {
-      if (current()) poller.refresh();
-    });
-    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (!current() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
-      if (snap.remoteControlEnabled === false) {
-        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else {
-        clearSharedTaskHostRemoteDisabled(snap.deviceId);
-      }
-    });
-    const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
-      if (current() && state.status === 'online') {
-        clearAllSharedTaskRemoteDisabled();
-        poller.refresh();
-      }
-    });
-    const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
-      if (current()) clearSharedTaskHostRemoteDisabled(deviceId);
-    });
-    const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged?.(() => {
-      if (!current()) return;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
-    });
-    let prevRevoked = revokedDevicesStore.getSnapshot();
-    const offRevoked = revokedDevicesStore.subscribe(() => {
-      const nextRevoked = revokedDevicesStore.getSnapshot();
-      let unrevoked = false;
-      for (const id of prevRevoked) {
-        if (!nextRevoked.has(id)) {
-          clearSharedTaskHostRemoteDisabled(id);
-          unrevoked = true;
-        }
-      }
-      prevRevoked = nextRevoked;
-      if (unrevoked && current()) poller.refresh();
-    });
-    return () => {
-      epoch.current++;
-      pollerRefreshRef.current = null;
-      poller.dispose();
-      window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
-      document.removeEventListener('visibilitychange', visibilityChanged);
-      offRecovery();
-      offPresence?.();
-      offStatus?.();
-      offPeerReopened?.();
-      offControlTarget?.();
-      offRevoked();
-    };
+    setOpening(null); setJoinOpen(false); pending.current = false;
+    return () => { epoch.current++; };
   }, [isAuthenticated, dataOwnerId, generation]);
   const rows = useMemo(() => {
     const result: SharedTaskRow[] = [];
@@ -249,18 +136,19 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       onMoveSession: navigationOnly ? undefined : onMoveSession,
       projectOptions: navigationOnly ? [] : projectOptions,
       sharedTaskRole: role,
+      scrollAnchorKey: `shared:${role}:${key}`,
     };
     return mode === 'list'
       ? <SessionCard key={key} {...props} variant="list" />
       : <SessionItem key={key} {...props} />;
   };
   if (!isAuthenticated) return null;
-  return <>{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
       event.preventDefault();
       event.stopPropagation();
     }}>
-    <div className="flex min-h-8 items-center justify-between gap-2">
+    <div data-scroll-key="shared:heading" className="flex min-h-8 items-center justify-between gap-2">
       <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}
         className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]">
         {collapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
@@ -303,7 +191,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
           }, row.key, false, 'owned', item.sharedTaskId)}
         </div>;
       }
-      return <button key={row.key} type="button"
+      return <button key={row.key} type="button" data-scroll-key={`shared:owned:${row.key}`}
         aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
         onMouseDown={preventMiddleClickAutoscroll}
         onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}

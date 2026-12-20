@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 
 import type { Schedule } from '@cindy/maker-scheduler';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '@cindy/maker-core';
+import { LEGACY_FEISHU_PLUGIN_ID, PUBLIC_FEISHU_PLUGIN_ID } from '@cindy/maker-shared/feishu-plugin';
 import { GhostCardService } from '../../cindy-brain/cardService.js';
 import { GhostFsSlot } from '../../cindy-brain/fsSlot.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
@@ -15,6 +16,8 @@ import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost.js
 import { installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
+import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.desktop';
+import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -22,6 +25,8 @@ vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
+const readReceipts = vi.hoisted(() => vi.fn());
+vi.mock('../../localDb/agentInputQueueSnapshots.js', () => ({ readInputDeliveryReceipts: readReceipts }));
 const sendToSessionMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
@@ -55,10 +60,14 @@ const registerCallMock = vi.hoisted(() => vi.fn());
 const finalizeCallMock = vi.hoisted(() => vi.fn());
 const findAvailableGhostMock = vi.hoisted(() => vi.fn());
 const findTrustedXdGhostMock = vi.hoisted(() => vi.fn());
+const findTrustedPublicFeishuMock = vi.hoisted(() => vi.fn());
+const accountConnectedMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../cindy-brain/index.js', () => ({
   findAvailableGhostForAuthorization: findAvailableGhostMock,
   findTrustedXdGhostForScript: findTrustedXdGhostMock,
+  findTrustedPublicFeishuGhostForScript: findTrustedPublicFeishuMock,
+  isGhostOauthAccountConnectedForScript: accountConnectedMock,
   getGhostPipeDispatcher: () => ({ callGhostTool: callGhostToolMock }),
   getGhostCardService: () => ({ registerCall: registerCallMock, finalizeCall: finalizeCallMock }),
 }));
@@ -110,6 +119,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
     callGhostToolMock.mockImplementation(async (request: unknown) => ({ ok: true, result: request }));
     registerCallMock.mockReset();
     finalizeCallMock.mockReset();
+    findTrustedPublicFeishuMock.mockReset().mockReturnValue(null);
+    accountConnectedMock.mockReset().mockReturnValue(true);
     providerReads.current = true;
     for (const mock of [providerReads.models, providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote]) mock.mockReset();
     mockAvailableGhosts(['xd-atlassian', 'xd-feishu'].map((id) => ({
@@ -264,7 +275,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
   });
 
   it('reports unavailable host read ports and discoverable usage grants without loading desktop services', async () => {
-    const broker = new SharedBroker({}, { findTrustedXdGhostForScript: vi.fn(), getGhostCardService: vi.fn(),
+    const broker = new SharedBroker({}, { findTrustedXdGhostForScript: vi.fn(),
+      findTrustedPublicFeishuGhostForScript: vi.fn(), isScriptGhostAccountConnected: vi.fn(), getGhostCardService: vi.fn(),
       getGhostPipeDispatcher: vi.fn(), tryGetOrcaCollabService: vi.fn(),
       getSessionRowSnapshotStrict: vi.fn(), restoreArchivedSessionForSend: vi.fn() });
     for (const [method, capability] of [
@@ -578,6 +590,33 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(finalizeCallMock).not.toHaveBeenCalled();
   });
 
+  it('routes feishu.read and its status through the desktop trusted public feishu lookup', async () => {
+    const feishu: InstalledGhost = {
+      ...makeInstalledGhost(PUBLIC_FEISHU_PLUGIN_ID),
+      namespace: null, namespaceState: 'confirmed', dir: '/fake/ghosts/_ns/_root/' + PUBLIC_FEISHU_PLUGIN_ID,
+    };
+    findTrustedPublicFeishuMock.mockReturnValue(feishu);
+    const read = () => new SchedulerScriptCapabilityBroker().call(
+      { method: 'feishu.recent_chats', params: {} }, new Set(['feishu.read']), { schedule: schedule() },
+    );
+    await read();
+    expect(callGhostToolMock).toHaveBeenLastCalledWith(expect.objectContaining({ ghostId: installedGhostStoragePart(feishu) }));
+    expect(resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime)
+      .find((status) => status.capability === 'feishu.read')).toEqual({ capability: 'feishu.read', state: 'ok' });
+
+    accountConnectedMock.mockImplementation((ghost: InstalledGhost) => ghost.manifest.id === LEGACY_FEISHU_PLUGIN_ID);
+    await read();
+    expect(callGhostToolMock).toHaveBeenLastCalledWith(expect.objectContaining({ ghostId: LEGACY_FEISHU_PLUGIN_ID }));
+
+    mockAvailableGhosts([]);
+    findTrustedPublicFeishuMock.mockReturnValue(null);
+    await expect(read()).rejects.toMatchObject({ code: 'GHOST_NOT_FOUND' });
+    expect(resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime)
+      .find((status) => status.capability === 'feishu.read')).toEqual({
+      capability: 'feishu.read', state: 'ghost-missing', ghostName: PUBLIC_FEISHU_PLUGIN_ID,
+    });
+  });
+
   it('lists recently-active feishu chats and forwards incremental start_time', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
     await broker.call(
@@ -678,7 +717,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(15);
+    expect(byMethod.get('sessions.delivery_status')).toBe(false);
+    expect(result.methods).toHaveLength(16);
     expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
     expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
@@ -1439,4 +1479,35 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(a).toMatchObject({ delivery_id: expect.stringMatching(/^schedule-delivery:/) });
   expect(b).toEqual(a); expect(c).not.toEqual(a);
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
+});
+
+it('looks up keyed scheduler delivery in a fresh broker without dispatching or restoring the target', async () => {
+  const sender = new SchedulerScriptCapabilityBroker();
+  const context = { schedule: schedule({ targetSessionId: 'owner' }) };
+  const granted = new Set(['sessions.dispatch'] as const);
+  const params = { idempotency_key: 'event-1' };
+  sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'owner', agentKind: 'codex', wakeKind: 'queued' });
+  const sent = await sender.call({ method: 'sessions.dispatch', params: { ...params, message: 'update' } },
+    granted, context) as { delivery_id: string };
+  const broker = new SchedulerScriptCapabilityBroker();
+  const request = { method: 'sessions.delivery_status', params };
+  sendToSessionMock.mockClear();
+  restoreArchivedSessionForSend.mockClear();
+  for (const state of ['pending', 'accepted', 'removed', 'unknown']) {
+    readReceipts.mockResolvedValueOnce([{ clientId: sent.delivery_id, state }]);
+    await expect(broker.call(request, granted, context)).resolves.toMatchObject({ delivery_id: sent.delivery_id, state });
+    expect(readReceipts).toHaveBeenLastCalledWith('owner', [sent.delivery_id], { readOnly: true, supportsUnsentInputs: true });
+  }
+  await expect(broker.call(request, new Set(), context)).rejects.toMatchObject({ code: 'CAPABILITY_DENIED' });
+  await expect(broker.call({ ...request, params: { ...params, target_session_id: 'other' } }, granted, context))
+    .rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  await expect(broker.call({ ...request, params: { ...params, delivery_id: sent.delivery_id } }, granted,
+    { schedule: schedule({ id: 'other', targetSessionId: 'owner' }) })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  await expect(broker.call({ ...request, params: { delivery_id: sent.delivery_id } }, granted, context))
+    .rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  expect(readReceipts).toHaveBeenCalledTimes(4);
+  readReceipts.mockRejectedValueOnce(new Error('unsettled cancellation'));
+  await expect(broker.call(request, granted, context)).rejects.toThrow('unsettled cancellation');
+  expect(sendToSessionMock).not.toHaveBeenCalled();
+  expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
 });

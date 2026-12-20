@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
@@ -101,14 +102,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
-            findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+            findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+            isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
             getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
             getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
           }),
         }, { isManagedScheduledTarget, restoreScheduledTarget: unexpected }),
       };
     },
-    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, async beforeReset() {},
+    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, runInBackground: work => work(), async beforeReset() {},
   });
   const deps = { maker: {}, getDb: () => database.drizzle, logger: {} };
   host = create();
@@ -274,6 +276,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
       return {
         ...handle,
+        id: input.options.resumeSessionId ?? handle.id,
         get model() { return model; },
         get appliedHostedStartupSelection() {
           return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
@@ -462,6 +465,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     teammateProjects: {
       readModelChain: async () => [buddyRoute],
       async captureHome(id) {
@@ -475,8 +481,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       },
     },
     schedulerQueue: queue.schedulerQueue,
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => queue.workingDirectoryRecovery()),
     scriptBroker: new SchedulerScriptCapabilityBroker({}, {
-      findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+      findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+      isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
       getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
       getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
     }),
@@ -490,6 +499,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       canRoute: async () => true,
       exists: async () => true,
     },
+    resolveBoundModelGroup: async () => ({ kind: 'follow-target' }),
+    commitBoundModelGroupDecision: () => {},
     async applyPiModelSelectionUnderLock(assertWritable, id, model, providerId, previousRoute, options) {
       piTransactions++;
       assert.equal((await storage.get(id))?.agentKind, 'pi');
@@ -515,6 +526,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return hold ?? queue?.profileHoldReason() ?? null;
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
+      getLiveSession: id => maker?.getSession(id),
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => queue.schedulerQueue().hasPendingInput(id),
@@ -546,7 +558,30 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     onUndispatchedUserTurn: queue.cancelUndispatchedHostTurn,
   };
   await hostScheduler.start(startup);
-  const invoke = (method, ...args) => hostScheduler.operations['maker:schedule:' + method](...args);
+  const waitForRunSettled = (runId) => {
+    const scheduler = hostScheduler.mcp.getScheduler();
+    if (!scheduler) return Promise.resolve();
+    const isInflight = () => scheduler.getRuntimeSnapshot().inFlightRuns.some(run => run.runId === runId);
+    if (!isInflight()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        scheduler.off('runtime-state', onState);
+        reject(new Error(`scheduled run ${runId} did not settle`));
+      }, 30_000);
+      const onState = () => {
+        if (isInflight()) return;
+        clearTimeout(timeout);
+        scheduler.off('runtime-state', onState);
+        resolve();
+      };
+      scheduler.on('runtime-state', onState);
+    });
+  };
+  const invoke = async (method, ...args) => {
+    const result = await hostScheduler.operations['maker:schedule:' + method](...args);
+    if (method === 'run-now' && result?.runId) await waitForRunSettled(result.runId);
+    return result;
+  };
   const input = {
     name: 'Headless Agent timer', prompt: 'fixture prompt', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'UTC', recurring: false, manual: true, intervalMs: 150,
@@ -955,6 +990,10 @@ setInterval(() => {}, 1000);
     intervalMs: 250, kind: 'interval' });
   for (let remaining = 125; remaining > 0; remaining--) {
     [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'running') {
+      await waitForRunSettled(remoteRun.id);
+      [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    }
     if (remoteRun?.status === 'success') break;
     assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
     await delay(80);
@@ -994,6 +1033,7 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
   let selectionLink;
@@ -1089,7 +1129,8 @@ setInterval(() => {}, 1000);
       assert.match(rejected.error.message, /does not support/);
       assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), savedPlan);
     }
-    await call('maker:schedule:run-now', selectionPlan.id);
+    const firstSelectionRun = await call('maker:schedule:run-now', selectionPlan.id);
+    await waitForRunSettled(firstSelectionRun.runId);
     const [updatedRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
     assert.equal(updatedRun.status, 'success', JSON.stringify(updatedRun));
     assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-model', effort: 'high', fastMode: true });
@@ -1097,13 +1138,15 @@ setInterval(() => {}, 1000);
       ['live', 'model'], ['live', 'effort'], ['live', 'Fast at runtime'],
       ['cold', 'provider'], ['cold', 'Fast'], ['cold', 'Fast at runtime'], ['cold', null],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const boundaryRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(boundaryRun.runId);
       const [raceRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(raceRun.status, 'success', JSON.stringify(raceRun));
       const raceId = raceRun.sessionId;
       selectionTasks.add(raceId);
       const originalRoute = readRoute(raceId);
       const originalAxes = readAxes(raceId);
+      const originalNativeId = readNativeId(raceId);
       assert.ok(maker.getSession(raceId));
       if (boundary === 'cold') await maker.closeSession(raceId);
       const requested = { effort: removed === 'effort' ? 'high' : 'low', fastMode: removed?.startsWith('Fast') ?? false };
@@ -1143,6 +1186,10 @@ setInterval(() => {}, 1000);
         assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', ...requested });
         assert.deepEqual(readRoute(raceId), { ...originalRoute, model: 'fixture-next-model' });
         assert.deepEqual(readAxes(raceId), { effort: requested.effort, fastMode: Number(requested.fastMode) });
+        assert.ok(originalNativeId);
+        assert.equal(hostedRuns.at(-1).options.requireNativeResume, true);
+        assert.equal(hostedRuns.at(-1).options.resumeSessionId, originalNativeId);
+        assert.equal(readNativeId(raceId), originalNativeId);
       }
       withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
       executorRejectsFast = false;
@@ -1157,7 +1204,8 @@ setInterval(() => {}, 1000);
       ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
       ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const runtimeRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(runtimeRun.runId);
       const [run] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(run.status, 'success', JSON.stringify(run));
       const id = run.sessionId;
@@ -1311,6 +1359,32 @@ setInterval(() => {}, 1000);
     const mcpEngine = hostScheduler.mcp.getScheduler();
     const readClock = mcpEngine.clock.now;
     assert.equal(mcp.list().some(tool => tool.name === 'schedule_set_pre_run_hook'), false);
+    if (process.platform !== 'win32') {
+      const file = path.join(profile, 'check.mjs');
+      await fs.writeFile(file, '#!/usr/bin/env node\nconsole.log("check exit 2"); process.exit(2);\n', { mode: 0o700 });
+      const response = JSON.parse((await mcp.call('schedule_create', {
+        ...mcpInput, name: 'Direct pre-run module', manual: true, preRunHook: { command: './check.mjs' },
+      })).content[0].text);
+      assert.equal(response.ok, true, JSON.stringify(response));
+      const id = response.data.id;
+      assert.equal(opened.db.prepare('SELECT pre_run_hook_command AS command FROM schedules WHERE id = ?').get(id).command, quote(file));
+      const sendsBefore = sent.length;
+      const runHook = async () => {
+        const { runId } = await invoke('run-now', id);
+        return (await invoke('list-runs', id, 5)).find(run => run.id === runId && run.scheduleId === id);
+      };
+      const skipped = await runHook();
+      assert.equal(skipped.status, 'skipped');
+      assert.deepEqual([skipped.preRunHookResult.exitCode, skipped.preRunHookResult.decision,
+        skipped.preRunHookResult.stdout.trim()], [2, 'skip', 'check exit 2']);
+      await fs.rename(file, file + '.moved');
+      const missing = await runHook();
+      assert.equal(missing.status, 'failed');
+      assert.equal(missing.preRunHookResult.decision, 'block');
+      assert.match(missing.preRunHookResult.stderr, /not found|No such file/i);
+      assert.equal(sent.length, sendsBefore);
+      await invoke('delete', id);
+    }
     for (const code of [2, 0]) {
       const filename = `hook-exit-${code}.mjs`;
       const marker = `hook-runs-${code}`;
@@ -1393,8 +1467,8 @@ setInterval(() => {}, 1000);
   const priorArchivedAt = quietRun.firedAt - 1_000;
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
-    assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
-    isBusy: () => false, hasPendingInput: () => false, publish() {},
+    assertOwner() {}, getLiveSession: () => undefined, lastUserActionAt: () => lastUserActionAt,
+    isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
   database.queryOne = async (sql, params) => {
@@ -1719,17 +1793,15 @@ setInterval(() => {}, 1000);
   const [manualProject] = (await invoke('list')).filter(row => row.projectConfigId === manualConfig.id);
   const beforeManual = sent.length;
   projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-  const manualFire = invoke('run-now', manualProject.id);
+  const manualFire = await hostScheduler.operations['maker:schedule:run-now'](manualProject.id);
   try {
-    await Promise.race([projectBootstrapBarrier.entered.promise, manualFire.then(() => {
-      assert.fail('the manual fire did not reach session preparation');
-    })]);
+    await projectBootstrapBarrier.entered.promise;
     homeGeneration++;
     projectBootstrapBarrier.release.resolve();
-    const { runId } = await manualFire;
+    await waitForRunSettled(manualFire.runId);
     assert.equal((await invoke('get', manualProject.id)).nextFireAt, undefined);
     const [manualRun] = await invoke('list-runs', manualProject.id, 5);
-    assert.equal(manualRun?.id, runId);
+    assert.equal(manualRun?.id, manualFire.runId);
     assert.equal(manualRun?.status, 'skipped', 'manual interruption must be visible without a retry');
     projectEngine.clock.now = () => projectNow() + 600_000;
     await projectEngine.tick();

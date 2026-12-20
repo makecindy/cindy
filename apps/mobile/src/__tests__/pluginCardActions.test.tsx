@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Keyboard } from 'react-native';
+import { GHOST_CARD_PENDING_UNCONFIRMED_MS } from '@cindy/maker-shared/ghost-card-action';
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -12,6 +15,8 @@ vi.mock('../plugins/PluginModelPicker', () => ({ PluginModelPicker: ({ request, 
   createElement('button', { onClick: () => onAnswer({ ...request.initial, model: 'new-model' }) }, 'Select new model'),
 }));
 
+const previewModule = vi.hoisted(() => ({ retainsPreviewOnBackground: false }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: previewModule }));
 vi.mock('../plugins/PluginNativeIntent', () => ({ PluginNativeIntent: (props: any) => {
   h.preview = props;
   return createElement('button', { 'data-testid': 'plugin-preview', onClick: props.onClose }, props.intent.url);
@@ -29,15 +34,16 @@ vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
 vi.mock('lucide-react-native', async () => {
   const { createElement: el } = await import('react');
   const icon = (name: string) => () => el('i', { 'data-icon': name });
-  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw'].map((name) => [name, icon(name)]));
+  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw', 'CircleAlert', 'Info', 'WifiOff'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', epoch: 1, appStateChange: (_state: string) => {} }));
 vi.mock("react-native", () => {
   const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
     createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
   return {
     View,
+    ScrollView: ({ children }: { children: ReactNode }) => createElement('div', { 'data-scroll': true }, children),
     KeyboardAvoidingView: View,
     ActivityIndicator: () => createElement("span", { role: "progressbar" }),
     Pressable: ({
@@ -72,10 +78,14 @@ vi.mock("react-native", () => {
     Modal: ({
       children,
       visible,
+      onRequestClose,
     }: {
       children?: ReactNode;
       visible: boolean;
-    }) => (visible ? createElement("div", {}, children) : null),
+      onRequestClose?: () => void;
+    }) => (visible ? createElement("div", { role: 'dialog', onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.key === 'Escape') onRequestClose?.();
+    } }, children) : null),
     Platform: { OS: "ios" },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1, absoluteFill: {} },
@@ -97,7 +107,7 @@ vi.mock("react-native", () => {
       loop: () => ({ start() {}, stop() {} }),
       timing: () => ({}),
     },
-    Keyboard: { addListener: () => ({ remove: () => {} }) },
+    Keyboard: { addListener: () => ({ remove: () => {} }), dismiss: vi.fn() },
   };
 });
 vi.mock("@/components/AppText", () => ({
@@ -135,8 +145,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("expo-router", () => ({ useIsFocused: () => h.focused }));
+const changes = vi.hoisted(() => ({
+  listen: vi.fn((_listener: (device: string, payload: unknown) => void) => () => {}),
+  subscribe: vi.fn(async () => {}),
+  unsubscribe: vi.fn(async () => {}),
+}));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: h.invoke, status: h.status }),
+  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, connectionEpoch: h.epoch, onRemoteResourceChanged: changes.listen,
+    subscribe: changes.subscribe, unsubscribe: changes.unsubscribe }),
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => ({ accountKey: "owner" }),
@@ -148,9 +164,12 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   h.mode = 'light';
   h.focused = true;
+  h.epoch = 1;
   h.status = 'online';
+  previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
 });
 it('shows desktop card text as plain text without its Markdown escapes', () => {
@@ -632,6 +651,47 @@ describe("rich plugin card hints", () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
+  it('keeps external link buttons usable while the computer is offline or another action is pending', async () => {
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementation((_d: string, _c: string, args: any[]) => args[0]?.actionId === 'retry_after_auth'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ result: { pageId: 'page', confirms: [] } }));
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const render = (revision: string) => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '连接 TapTap Play 账号', data: {
+        pluginId: 'taptap-play', revision, form: null,
+        items: [
+          { id: 'link:0', label: '打开授权页', url: 'https://play.taptap.com/authorize?code=ABCD-1234', disabled: false },
+          { id: 'retry_after_auth', label: '我已确认，继续', disabled: false },
+        ],
+      } }));
+    const link = () => container.querySelector<HTMLButtonElement>('button[role="link"]')!;
+    const retry = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '我已确认，继续')!;
+    const { Linking } = await import('react-native');
+
+    h.status = 'connecting';
+    await act(async () => render('1'));
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    vi.mocked(Linking.openURL).mockClear();
+    await act(async () => link().click());
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://play.taptap.com/authorize?code=ABCD-1234');
+
+    h.status = 'online';
+    await act(async () => render('2'));
+    await act(async () => retry().click());
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    await act(async () => { finish({ result: { pageId: 'page', confirms: [] } }); });
+
+    vi.mocked(Linking.openURL).mockRejectedValueOnce(new Error('no browser'));
+    await act(async () => link().click());
+    expect(container.textContent).toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(link().disabled).toBe(false);
+  });
+
   it('shows and labels the status when a structured card has nothing else in its header', async () => {
     const container = document.createElement('div'), root = createRoot(container);
     unmount = () => act(() => root.unmount());
@@ -745,6 +805,64 @@ describe("rich plugin card hints", () => {
 });
 
 describe("native plugin card deliberate actions", () => {
+  it('recovers the latest mail draft after automatic and manual retries without replaying edits', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const onChange = vi.fn();
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Hello</p>', deviceId: 'device', onChange })));
+    const first = h.web;
+    const edit = (text: string) => ({ nativeEvent: { data: JSON.stringify({ type: 'mail-text', documentId: 0, id: '0', text }) } });
+    act(() => first.onMessage(edit('Edited')));
+    const node = container.querySelector('[data-testid="html-preview"]');
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBe(node);
+    expect(h.web.source.html).toContain('Edited');
+    act(() => { first.onMessage(edit('Late')); first.onRenderProcessGone(); });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
+    const second = h.web;
+    act(() => second.onMessage(edit('Latest draft')));
+    act(() => second.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!;
+    act(() => { retry.click(); retry.click(); });
+    const third = h.web;
+    expect(third).not.toBe(second);
+    expect(third.source.html).toContain('Latest draft');
+    expect(container.textContent).not.toContain('files.preview.readFailed');
+    h.inject.mockClear();
+    act(() => {
+      first.onRenderProcessGone();
+      second.onRenderProcessGone();
+      second.onLoadEnd();
+      second.onMessage(edit('Late'));
+    });
+    expect(h.inject).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(h.web).toBe(third);
+    act(() => third.onMessage(edit('Continued')));
+    expect(onChange).toHaveBeenLastCalledWith('<p>Continued</p>', 'Continued');
+    act(() => third.onRenderProcessGone());
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+  });
+
+  it('manually reopens a failed read-only mail preview with the original HTML', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Read this</p>', deviceId: 'device' })));
+    expect(h.web.source.html).toContain('Read this');
+    act(() => h.web.onRenderProcessGone());
+    act(() => h.web.onRenderProcessGone());
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!.click());
+    expect(h.web.source.html).toContain('Read this');
+    expect(h.web.source.html).not.toContain('data-cindy-mail-run');
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
+  });
+
   it('autosaves direct HTML typing through the shared card without reloading the editing document', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
@@ -1398,7 +1516,7 @@ it('hides superseded mail entirely instead of showing another draft-updated card
 });
 
 
-it('opens and acknowledges the computer preview requested by a card action', async () => {
+it('keeps a card preview through notification center and acknowledges it after reconnecting', async () => {
   vi.useFakeTimers();
   const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
   h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
@@ -1406,13 +1524,38 @@ it('opens and acknowledges the computer preview requested by a card action', asy
     request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, {
+  const render = () => root.render(createElement(PluginCardActions, {
     deviceId: 'device', sessionId: 's', callId: 'c',
     data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
-  })));
+  }));
+  await act(async () => render());
   await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
   const preview = container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]');
   expect(preview?.textContent).toBe(intent.url);
+  const calls = h.invoke.mock.calls.length;
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  await act(async () => { h.status = 'stopped'; render(); });
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(h.invoke.mock.calls).toHaveLength(calls);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const early = h.preview.readPreview(intent.url, 0);
+  const settled = vi.fn();
+  void early.then(settled, settled);
+  await act(async () => { await Promise.resolve(); });
+  expect(settled).not.toHaveBeenCalled();
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => { h.status = 'online'; render(); });
+  expect(h.preview.reconnecting).toBe(true);
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  await early;
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
   await h.preview.readPreview(intent.url, 49152, 'revision');
   expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
     actionId: 'preview:fetch', resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'design' },
@@ -1425,6 +1568,100 @@ it('opens and acknowledges the computer preview requested by a card action', asy
   })]);
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBeNull();
+});
+
+it('keeps a card preview when its resume confirmation poll fails before the timeout', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  let failPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && failPoll) { failPoll = false; throw new Error('Disconnected'); }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  failPoll = true;
+  await act(async () => h.appStateChange('active'));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(h.preview.reconnecting).toBe(true);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+async function openCardPreview(root: ReturnType<typeof createRoot>, container: HTMLElement) {
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+}
+
+it('keeps a card preview when an in-flight poll fails as the app goes to the background', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  const stale = Promise.withResolvers<unknown>();
+  let holdPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && holdPoll) { holdPoll = false; return stale.promise; }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  holdPoll = true;
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => {
+    h.appStateChange('background');
+    stale.reject(new Error('Disconnected'));
+    await stale.promise.catch(() => undefined);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+it('does not fetch a preview resource that was cancelled while waiting for the resume receipt', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
+    request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+    request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const controller = new AbortController();
+  const cancelled = h.preview.readPreview(intent.url, 0, undefined, undefined, controller.signal);
+  const outcome = vi.fn();
+  void cancelled.then(outcome, outcome);
+  controller.abort();
+  await act(async () => { await Promise.resolve(); });
+  expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'PLUGIN_PAGE_CLOSED' }));
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })]);
 });
 
 it.each(['background', 'blur', 'offline'])('waits for a fresh preview receipt after %s', async (reason) => {
@@ -1487,4 +1724,274 @@ it.each([false, true])('opens a task link that matches the card title in app (st
   expect(Linking.openURL).not.toHaveBeenCalled();
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('opens a cross-device card task link in app without showing a link host or invoking the plugin', async () => {
+  h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
+  const onOpenSessionLink = vi.fn();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const url = 'cindy://session/remote-task?device=studio';
+  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'macbook', sessionId: 's', callId: 'c', onOpenSessionLink, text: '#17970',
+    data: { pluginId: 'github', revision: '1', form: null,
+      items: [{ id: 'link:0', label: '打开跟进任务 ↗', url, disabled: false }] } })));
+  const { Alert, Linking } = await import('react-native');
+  vi.mocked(Linking.openURL).mockClear();
+  vi.mocked(Alert.alert).mockClear();
+  h.invoke.mockClear();
+  const button = [...container.querySelectorAll('button')].find(button => button.textContent === '打开跟进任务 ↗')!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+  expect(onOpenSessionLink).toHaveBeenCalledWith(url);
+  expect(Linking.openURL).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it.each(['slow', 'unconfirmed'] as const)('shows plugin notifications alongside %s status and clears them on revision change', async phase => {
+  vi.useFakeTimers();
+  const noticeText = '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作';
+  let polls = 0;
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') {
+      polls += 1;
+      return {
+        result: {
+          confirms: [],
+          notifications: polls === 1 ? [{ id: 'n1', text: noticeText }] : [],
+        },
+      };
+    }
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string, pending?: unknown) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, ...(pending ? { pending } : {}), items: [{ id: 'pr:publish', label: '发 PR', disabled: false, primary: true }] },
+  }));
+  await act(async () => render('1'));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click());
+  await act(async () => render('1', { clickId: 'noticeclick01', actionId: 'pr:publish', phase }));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(container.textContent).toContain(phase === 'slow' ? 'plugins.actionSlow' : 'plugins.actionUnconfirmed');
+  expect(container.textContent).toContain(noticeText);
+  await act(async () => render('2'));
+  expect(container.textContent).not.toContain(noticeText);
+});
+
+it.each(['revision', 'click', 'form submit'] as const)('preserves notice delivery when an in-flight poll overlaps a new %s', async change => {
+  vi.useFakeTimers();
+  let resolvePoll!: (reply: unknown) => void;
+  let finishEdit!: () => void;
+  const dispatch = vi.fn();
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') return new Promise(resolve => { resolvePoll = resolve; });
+    if (action.actionId === 'edit') return new Promise(resolve => { finishEdit = () => resolve({ effects: [] }); });
+    dispatch(action.actionId);
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, changeAction: 'edit', form: [{ name: 'body', label: '正文', value: '', multiline: true }],
+      items: [{ id: 'pr:publish', label: '发 PR', disabled: false }, { id: 'send', label: '发送', submit: true, disabled: false }] },
+  }));
+  const click = () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click();
+  await act(async () => render('1'));
+  await act(async () => click());
+  expect(resolvePoll).toBeDefined();
+  await act(async () => {
+    if (change === 'revision') render('2');
+    else if (change === 'click') click();
+    else {
+      const field = container.querySelector<HTMLTextAreaElement>('[aria-label="正文"]')!;
+      field.value = 'updated';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  if (change === 'form submit') {
+    expect(finishEdit).toBeDefined();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click());
+  }
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'first', text: 'First reply' }] } }));
+  expect(dispatch).toHaveBeenCalledTimes(change === 'click' ? 2 : 1);
+  if (change === 'revision') expect(container.textContent).toContain('First reply');
+  else expect(container.textContent).not.toContain('First reply');
+  if (change === 'form submit') {
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'queued', text: 'Previous reply' }] } }));
+    expect(container.textContent).not.toContain('Previous reply');
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => finishEdit());
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [] } }));
+    expect(dispatch).toHaveBeenCalledWith('send');
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
+  expect(container.textContent).toContain('New notice');
+});
+
+function ShortcutTask({ id }: { id: string }) {
+  const { shortcuts, overlay } = useTaskPluginShortcuts({ deviceId: 'device', sessionId: id, enabled: true });
+  return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
+}
+
+it('stops shortcut retries, pushes and foreground reads on a legacy link until the epoch changes', async () => {
+  vi.useFakeTimers();
+  h.invoke.mockRejectedValue(new Error('[NOT_FOUND] Card does not exist'));
+  const root = createRoot(document.createElement('div'));
+  unmount = () => act(() => root.unmount());
+  const show = () => act(async () => root.render(<ShortcutTask id="task" />));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await show();
+  await tick(12_000);
+  for (let i = 0; i < 2; i++) {
+    changes.listen.mock.lastCall![0]('device', { collectionId: 'plugin-results' });
+    await tick(201);
+    h.appStateChange('background');
+    h.appStateChange('active');
+    await tick(201);
+  }
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.focused = false;
+  await show();
+  h.focused = true;
+  await show();
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.epoch++;
+  await show();
+  await tick(12_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await tick(5 * 60_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  h.appStateChange('active');
+  await tick(201);
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+});
+
+it('keeps transient shortcut retries and ignores old link failures after reconnect', async () => {
+  vi.useFakeTimers();
+  const old = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('[TIMEOUT] read failed'))
+    .mockRejectedValue(Object.assign(new Error('Task shortcuts unavailable'), { code: 'NOT_FOUND' }));
+  const root = createRoot(document.createElement('div'));
+  unmount = () => act(() => root.unmount());
+  const show = () => act(async () => root.render(<ShortcutTask id="task" />));
+  await show();
+  h.epoch++;
+  await show();
+  old.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+});
+
+it('keeps cancel outside the scrolling shortcut title and multi-line notice', async () => {
+  vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
+  h.invoke.mockImplementation(async (_device, channel, args) => pluginPreviewFixture(channel, args));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await act(async () => root.render(<ShortcutTask id="ui-mock-my-questions" />));
+  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Long notice')!.click());
+  const dialog = container.querySelector('[role="dialog"]')!;
+  const scroll = dialog.querySelector('[data-scroll]')!;
+  expect(scroll.textContent).toContain('Long notice');
+  expect(scroll.textContent).toContain('59\n60');
+  const cancel = dialog.querySelector('button')!;
+  expect(scroll.contains(cancel)).toBe(false);
+  await act(async () => cancel.click());
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each(['waiting', 'failed', 'unconfirmed', 'offline'])('cancels the shortcut while %s without replaying it or showing a late preview', async state => {
+  vi.useFakeTimers();
+  vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const poll = Promise.withResolvers<unknown>();
+  const dispatch = vi.fn();
+  h.invoke.mockImplementation(async (_device, channel, args) => {
+    if (args[0].actionId === 'poll' && dispatch.mock.calls.length === 1 && state !== 'failed') return poll.promise;
+    if (args[0].collectionId === 'plugin-results') dispatch(args[0].actionId);
+    return pluginPreviewFixture(channel, args);
+  });
+  const show = (id = 'ui-mock-my-questions') => act(async () => root.render(<ShortcutTask id={id} />));
+  const button = (label: string) => [...container.querySelectorAll('button')].find(b => b.textContent === label);
+  await show();
+  const label = state === 'failed' ? 'Unavailable preview' : 'Pending preview';
+  await act(async () => button(label)!.click());
+  expect(Keyboard.dismiss).toHaveBeenCalledOnce();
+  if (state === 'offline') {
+    h.status = 'offline';
+    await show();
+  }
+  if (state === 'unconfirmed') await act(async () => { await vi.advanceTimersByTimeAsync(GHOST_CARD_PENDING_UNCONFIRMED_MS); });
+  const dialog = container.querySelector('[role="dialog"]')!;
+  expect(dialog?.textContent).toContain(label);
+  if (state === 'waiting') expect(dialog.querySelector('[role="progressbar"]')).not.toBeNull();
+  else expect(dialog.textContent).toContain(state === 'unconfirmed' ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed');
+  expect(dialog.contains(button('plugins.cancel')!)).toBe(true);
+  await act(async () => {
+    if (state === 'offline') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    else button('plugins.cancel')!.click();
+  });
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  h.status = 'online';
+  await show();
+  const intent = { id: 'late', kind: 'preview', pluginId: PREVIEW_FIXTURE_PLUGIN, url: 'http://localhost:1234/late' };
+  await act(async () => poll.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBeNull();
+  expect(dispatch.mock.calls).toEqual(state === 'failed' ? [] : [['wait']]);
+  await act(async () => button('Pending preview')!.click());
+  expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(dispatch).toHaveBeenCalledTimes(state === 'failed' ? 1 : 2);
+  await show('other');
+  expect(container.textContent).toBe('');
+});
+
+it('opens the current task shortcut once through the card lease and removes stopped previews', async () => {
+  vi.useFakeTimers();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const intent = { id: 'game', kind: 'preview', pluginId: 'studio', ghostName: 'Studio', url: 'http://localhost:1234/game' };
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  let running = true;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1',
+      blocks: running && request.ref.id === 'task' ? [block,
+        { ...block, id: 'invalid', data: { ...block.data, items: [{ ...item, url: 'https://example.com' }] } }] : [] };
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'game-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  await act(async () => root.render(<ShortcutTask id="task" />));
+  expect(container.textContent).toBe('Play · Moon');
+  await act(async () => { const tap = container.querySelector('button')!; tap.click(); tap.click(); });
+  expect(container.querySelector('[data-testid="plugin-preview"]')?.textContent).toBe(intent.url);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  const dispatched = h.invoke.mock.calls.filter(([, , [r]]) => r.actionId === 'play');
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0]![2][0]).toMatchObject({ resourceRef: { id: JSON.stringify(['task', 'call']) },
+    input: { revision: 'rev', pageId: 'game-page' } });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]')!.click());
+  expect(container.textContent).toBe('Play · Moon');
+  running = false;
+  const notify = changes.listen.mock.lastCall?.[0] as unknown as (device: string, payload: unknown) => void;
+  await act(async () => {
+    notify('device', { collectionId: 'plugin-results', resourceRefs: [{ kind: 'card', id: JSON.stringify(['task', 'call']) }] });
+    await vi.advanceTimersByTimeAsync(201);
+  });
+  expect(container.textContent).toBe('');
+  running = true;
+  await act(async () => root.render(<ShortcutTask id="other" />));
+  expect(container.textContent).toBe('');
 });

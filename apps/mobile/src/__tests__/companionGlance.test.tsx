@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ copies: [] as any[], offline: new Set<string>(), items: [] as unknown[], reads: [] as Array<Record<string, unknown>>,
   schedules: new Map<string, unknown>(), aliases: new Map<string, unknown>(), groups: [] as any[],
   pageGate: null as Promise<void> | null, dailyCheck: false, liveQuery: false, sessions: [] as any[], queried: [] as any[], delegations: [] as any[], prs: new Map(), activity: new Map(), closed: null as (() => void) | null, openURL: vi.fn(),
+  storage: new Map<string, string>(), auth: { user: { id: 'u' } as { id: string } | null, accountGeneration: 1 },
 }));
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
@@ -13,8 +14,8 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   View: ({ children, testID, accessibilityLabel }: any) => createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel }, children),
   ScrollView: ({ children }: any) => createElement('div', null, children),
-  Pressable: ({ children, testID, accessibilityLabel, onPress, disabled }: any) => createElement('button',
-    { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress, disabled }, children),
+  Pressable: ({ children, testID, accessibilityLabel, accessibilityState, onPress, disabled }: any) => createElement('button',
+    { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, onClick: onPress, disabled }, children),
 }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
@@ -35,8 +36,13 @@ vi.mock('@/device-link/remoteResourceAvailability', async importOriginal => ({
   ...await importOriginal<typeof import('@/device-link/remoteResourceAvailability')>(), readRemoteCollectionCache: (_owner: string, collection: string) => collection === 'bot-groups' ? h.groups : h.copies,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
-vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' }, accountGeneration: 1 }) }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => h.storage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { h.storage.set(key, value); },
+  },
+}));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 const link = vi.hoisted(() => ({ status: 'online', connectionEpoch: 1, getPresenceAvailability: (id: string) => !h.offline.has(id), invoke: vi.fn(), openLink: async () => undefined, onRemoteResourceChanged: vi.fn((_callback: any) => () => undefined) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => link, subscribeRemoteBotChanges: () => () => undefined }));
 vi.mock('@/device-link/remoteResources', () => ({
@@ -55,11 +61,29 @@ vi.mock('@/session/scheduleIndex', () => ({ loadDeviceSessionScheduleIndex: asyn
 vi.mock('@/session/readTeammateTasks', () => ({ readTeammateTasks: async ({ sessions }: any) => sessions }));
 
 const { companionGlanceOutputs } = await import('@/session/companionProfileData');
+const { __resetCompanionGlanceSectionPrefsForTests } = await import('@/session/companionGlanceSectionPrefs');
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
-beforeEach(() => { h.schedules = new Map(); h.aliases = new Map(); h.groups = []; h.copies = []; h.offline.clear(); h.pageGate = null; h.dailyCheck = false; h.liveQuery = false; h.items = []; h.reads = []; h.sessions = []; h.queried = []; h.delegations = []; h.prs.clear(); h.activity.clear(); h.openURL.mockResolvedValue(undefined); root = createRoot(document.createElement('div')); });
-afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); });
+beforeEach(() => {
+  h.schedules = new Map(); h.aliases = new Map(); h.groups = []; h.copies = []; h.offline.clear();
+  h.pageGate = null; h.dailyCheck = false; h.liveQuery = false; h.items = []; h.reads = [];
+  h.sessions = []; h.queried = []; h.delegations = []; h.prs.clear(); h.activity.clear();
+  h.storage.clear(); h.auth = { user: { id: 'u' }, accountGeneration: 1 };
+  __resetCompanionGlanceSectionPrefsForTests();
+  h.openURL.mockResolvedValue(undefined);
+  root = createRoot(document.createElement('div'));
+});
+afterEach(() => { act(() => root.unmount()); __resetCompanionGlanceSectionPrefsForTests(); vi.useRealTimers(); });
+
+async function expandSections(host: HTMLElement, ...sections: Array<'active' | 'snoozed' | 'archived' | 'outputs'>) {
+  for (const section of sections) {
+    const button = host.querySelector(`[data-testid="companion.glance.section.${section}.toggle"]`) as HTMLButtonElement | null;
+    if (button?.getAttribute('aria-expanded') === 'false') {
+      await act(async () => { button.click(); });
+    }
+  }
+}
 
 it('pauses retained query reads without discarding layout data, then refreshes on activation', async () => {
   vi.useFakeTimers(); h.liveQuery = true;
@@ -140,7 +164,7 @@ it("lists only this teammate's finished deliverables, newest first, each opening
 
 import { CompanionGlanceSheet } from '@/session/CompanionGlanceSheet';
 
-it('uses project mute, active follow-up and group ownership when rendering the Inbox sections', async () => {
+it('hides active tasks in muted projects without treating them as archived', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount());
   root = createRoot(host);
@@ -149,6 +173,7 @@ it('uses project mute, active follow-up and group ownership when rendering the I
   const handledAt = '2026-12-08T12:00:00Z';
   h.queried = [
     { id: 'muted', title: 'Quiet project task', workingDir: '/muted', status: 'active', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived', title: 'Archived project task', workingDir: '/muted', status: 'archived', taskTeammate: { id: 'cindy-default' } },
     { id: 'following', title: 'Scheduled follow-up', workingDir: '/project', status: 'active', inboxHandledAt: handledAt, lastActivityAt: handledAt, taskTeammate: { id: 'cindy-default' } },
     { id: 'group', title: 'Default group task', workingDir: '/test/owners/u/bots/cindy-default/workspace', status: 'active' },
   ];
@@ -160,10 +185,12 @@ it('uses project mute, active follow-up and group ownership when rendering the I
   await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
     deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  await expandSections(host, 'active', 'archived');
   expect(host.textContent).not.toContain('devices.list.menu.inbox.inbox');
   expect(host.textContent).not.toContain('Default group task');
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.workingScheduled follow-up/);
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedQuiet project task/);
+  expect(host.textContent).not.toContain('Quiet project task');
+  expect(host.querySelector('[data-testid="companion.glance.section.active"]')?.textContent).toContain('Scheduled follow-up');
+  expect(host.querySelector('[data-testid="companion.glance.section.archived"]')?.textContent).toContain('Archived project task');
 });
 
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
@@ -182,6 +209,7 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
     deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={onOpenTask}
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  await expandSections(host, 'active', 'outputs');
   expect(host.textContent).not.toContain('Unrelated task');
   expect(host.querySelectorAll('[aria-label="devices.glance.unread"]')).toHaveLength(1);
   expect(host.querySelectorAll('[data-testid="companion.glance.pr"]')).toHaveLength(1);
@@ -189,10 +217,10 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
   const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
-  expect(taskButtons.map(b => b.textContent)).toEqual(['Task A', 'Task B']);
+  expect(taskButtons.map(b => b.textContent)).toEqual(['Task B', 'Task A']);
   expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
   expect(host.querySelector('[data-testid="mobile.taskGlyph.pendingUnread"]')).toBeTruthy();
-  await act(async () => taskButtons[1].click());
+  await act(async () => taskButtons[0].click());
   expect(onOpenTask).not.toHaveBeenCalled();
   await act(async () => h.closed?.());
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');
@@ -210,6 +238,7 @@ it('mixes PRs and files by time and expands all outputs together', async () => {
   await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
     deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  await expandSections(host, 'outputs');
   const rows = () => [...host.querySelectorAll('[data-testid="companion.glance.pr"], [data-testid="companion.glance.output"]')]
     .map(row => row.querySelector('span')?.textContent);
   expect(rows()).toEqual(['PR title 4', 'file-3.pdf', 'PR title 2']);
@@ -233,6 +262,7 @@ it('refreshes tasks in an open sheet and stops querying after closing it', async
     deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
     onOpenCindy={() => {}} onSwitchHome={() => {}} />;
   await act(async () => root.render(render(true)));
+  await expandSections(host, 'active');
   expect(host.textContent).toContain('Original task');
   h.queried = [task('old', 'Renamed task'), task('new', 'New task')];
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
@@ -263,6 +293,7 @@ it('keeps six computers compact, expands all copies and switches only after clos
     online cloudHome={false} onOpenTask={() => {}} onOpenCindy={onOpenCindy} onSwitchHome={() => {}} />));
   const more = () => host.querySelector('[data-testid="companion.glance.computer.more"]') as HTMLButtonElement;
   await render(true);
+  await expandSections(host, 'active');
   expect(host.textContent).toContain('Current computer');
   expect(host.textContent).toContain('Recent task stays available');
   expect(host.textContent).not.toContain('Computer 0');
@@ -283,4 +314,66 @@ it('keeps six computers compact, expands all copies and switches only after clos
   await render(true);
   expect(host.textContent).not.toContain('Computer 0');
   expect(host.textContent).toContain('Recent task stays available');
+});
+
+it('collapses all glance sections by default and persists manual toggles per account', async () => {
+  const host = document.createElement('div');
+  await act(async () => root.unmount()); root = createRoot(host);
+  h.queried = [
+    { id: 'active-task', title: 'Active task', status: 'active', taskTeammate: { id: 'cindy-default' } },
+    { id: 'snoozed-task', title: 'Snoozed task', status: 'active', snoozedUntil: '2099-12-07T00:00:00Z', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived-task', title: 'Archived task', status: 'archived', taskTeammate: { id: 'cindy-default' } },
+  ];
+  h.prs.set('active-task', {
+    ref: { sessionId: 'active-task', owner: 'example', repo: 'app', prNumber: 9, lastSeenAt: 1 },
+    status: { ok: true, status: 'open', title: 'Output PR' },
+  });
+  const renderSheet = (visible = true) => act(async () => root.render(
+    <CompanionGlanceSheet visible={visible} onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
+      deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
+      onOpenCindy={() => {}} onSwitchHome={() => {}} />,
+  ));
+  const toggleOf = (section: 'active' | 'snoozed' | 'archived' | 'outputs') =>
+    host.querySelector(`[data-testid="companion.glance.section.${section}.toggle"]`) as HTMLButtonElement;
+  const allSections: Array<'active' | 'snoozed' | 'archived' | 'outputs'> = ['active', 'snoozed', 'archived', 'outputs'];
+
+  await renderSheet(true);
+  for (const section of allSections) {
+    expect(toggleOf(section).getAttribute('aria-expanded')).toBe('false');
+  }
+  expect(host.querySelector('[data-testid="companion.glance.task"]')).toBeNull();
+  expect(host.querySelector('[data-testid="companion.glance.pr"]')).toBeNull();
+
+  await expandSections(host, 'active', 'archived', 'outputs');
+  expect(toggleOf('active').getAttribute('aria-expanded')).toBe('true');
+  expect(toggleOf('snoozed').getAttribute('aria-expanded')).toBe('false');
+  expect(toggleOf('archived').getAttribute('aria-expanded')).toBe('true');
+  expect(toggleOf('outputs').getAttribute('aria-expanded')).toBe('true');
+  expect(host.querySelectorAll('[data-testid="companion.glance.task"]')).toHaveLength(2);
+  expect(host.querySelectorAll('[data-testid="companion.glance.pr"]')).toHaveLength(1);
+
+  await act(async () => { toggleOf('archived').click(); });
+  expect(toggleOf('archived').getAttribute('aria-expanded')).toBe('false');
+
+  await act(async () => root.unmount());
+  __resetCompanionGlanceSectionPrefsForTests();
+  root = createRoot(host);
+  await renderSheet(true);
+  expect(toggleOf('active').getAttribute('aria-expanded')).toBe('true');
+  expect(toggleOf('snoozed').getAttribute('aria-expanded')).toBe('false');
+  expect(toggleOf('archived').getAttribute('aria-expanded')).toBe('false');
+  expect(toggleOf('outputs').getAttribute('aria-expanded')).toBe('true');
+
+  h.auth = { user: { id: 'other-user' }, accountGeneration: 2 };
+  await renderSheet(true);
+  for (const section of allSections) {
+    expect(toggleOf(section).getAttribute('aria-expanded')).toBe('false');
+  }
+
+  h.auth = { user: { id: 'u' }, accountGeneration: 3 };
+  await renderSheet(true);
+  expect(toggleOf('active').getAttribute('aria-expanded')).toBe('true');
+  expect(toggleOf('snoozed').getAttribute('aria-expanded')).toBe('false');
+  expect(toggleOf('archived').getAttribute('aria-expanded')).toBe('false');
+  expect(toggleOf('outputs').getAttribute('aria-expanded')).toBe('true');
 });

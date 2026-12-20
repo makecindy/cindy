@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, type PluginOperation } from './pluginRetirement.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -36,6 +37,7 @@ export interface FsSessionSnapshot {
 }
 
 export interface FsSlotDeps {
+  beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
   ownerKey?(): string;
   resolvePickedDirectory?(ghostId: string, ref: string): PickedDirectory | null;
@@ -92,6 +94,97 @@ export function workdirWriteVerdict(permissionMode: string, planModeEnabled: boo
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 const FS_PATH_MAX_SEGMENTS = 16;
+
+export const GHOST_FS_WATCH_IGNORED_DOT_ENTRIES = [
+  '.git',
+  '.svn',
+  '.hg',
+  '.next',
+  '.turbo',
+  '.cache',
+  '.vs',
+  '.idea',
+  '.cindy-worktrees',
+  '.DS_Store',
+  '.xdt-tmp',
+] as const;
+
+function caseInsensitiveGlobSegment(name: string): string {
+  return [...name]
+    .map((ch) => (/[A-Za-z]/.test(ch) ? `[${ch.toLowerCase()}${ch.toUpperCase()}]` : ch))
+    .join('');
+}
+
+export function buildGhostFsWatchIgnorePatterns(
+  entries: readonly string[] = GHOST_FS_WATCH_IGNORED_DOT_ENTRIES,
+): string[] {
+  return entries.map((entry) => `**/${caseInsensitiveGlobSegment(entry)}/**`);
+}
+
+export const GHOST_FS_WATCH_IGNORE_PATTERNS: readonly string[] =
+  buildGhostFsWatchIgnorePatterns();
+
+export interface GhostFsWatchEvent {
+  sequence: number;
+  path: string;
+  type: 'create' | 'update' | 'delete';
+}
+
+export const GHOST_FS_WATCH_BUFFER_CAPACITY = 256;
+
+export class GhostFsWatchRingBuffer {
+  private readonly slots: Array<GhostFsWatchEvent | undefined>;
+  private head = 0;
+  private count = 0;
+
+  constructor(readonly capacity = GHOST_FS_WATCH_BUFFER_CAPACITY) {
+    this.slots = new Array<GhostFsWatchEvent | undefined>(capacity);
+  }
+
+  get size(): number {
+    return this.count;
+  }
+
+  push(event: GhostFsWatchEvent): void {
+    if (this.count < this.capacity) {
+      this.slots[(this.head + this.count) % this.capacity] = event;
+      this.count += 1;
+      return;
+    }
+    this.slots[this.head] = event;
+    this.head = (this.head + 1) % this.capacity;
+  }
+
+  oldestSequence(): number | undefined {
+    if (this.count === 0) return undefined;
+    return this.slots[this.head]?.sequence;
+  }
+
+  since(cursor: number): GhostFsWatchEvent[] {
+    if (this.count === 0) return [];
+    const oldest = this.slots[this.head]!.sequence;
+    const newest = this.slots[(this.head + this.count - 1) % this.capacity]!.sequence;
+    if (cursor >= newest) return [];
+    let offset = cursor < oldest ? 0 : cursor - oldest + 1;
+    if (offset < 0) offset = 0;
+    if (offset >= this.count) return [];
+    if (this.slots[(this.head + offset) % this.capacity]!.sequence <= cursor) {
+      offset = 0;
+    }
+    const events: GhostFsWatchEvent[] = [];
+    for (let i = offset; i < this.count; i += 1) {
+      const item = this.slots[(this.head + i) % this.capacity]!;
+      if (item.sequence > cursor) events.push(item);
+    }
+    return events;
+  }
+
+  clear(): void {
+    this.slots.fill(undefined);
+    this.head = 0;
+    this.count = 0;
+  }
+}
 
 export function validateFsRelPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
@@ -160,10 +253,13 @@ function decodeContent(
   return { bytes };
 }
 
+const DIR_USAGE_STAT_CONCURRENCY = 16;
+
 async function dirUsage(root: string): Promise<{ files: number; bytes: number; tripped: boolean }> {
   let files = 0;
   let bytes = 0;
   const stack = [root];
+  const filePaths: string[] = [];
   const FUSE = GHOST_FS_DATA_MAX_FILES * 4;
   let visited = 0;
   while (stack.length > 0) {
@@ -180,12 +276,16 @@ async function dirUsage(root: string): Promise<{ files: number; bytes: number; t
       if (entry.isDirectory()) stack.push(full);
       else if (entry.isFile()) {
         files += 1;
-        try {
-          bytes += (await fs.promises.stat(full)).size;
-        } catch {
-        }
+        filePaths.push(full);
       }
     }
+  }
+  for (let index = 0; index < filePaths.length; index += DIR_USAGE_STAT_CONCURRENCY) {
+    const batch = filePaths.slice(index, index + DIR_USAGE_STAT_CONCURRENCY);
+    const sizes = await Promise.all(
+      batch.map((filePath) => fs.promises.lstat(filePath).then((st) => (st.isFile() ? st.size : 0)).catch(() => 0)),
+    );
+    for (const size of sizes) bytes += size;
   }
   return { files, bytes, tripped: false };
 }
@@ -195,11 +295,12 @@ const fail = (message: string): GhostPipeFsResult => ({ ok: false, message });
 export class GhostFsSlot {
   private readonly watches = new Map<string, {
     ghostId: string; callId: string; sessionId: string | null; path: string; current(): boolean;
-    sequence: number; events: Array<{ sequence: number; path: string; type: 'create' | 'update' | 'delete' }>;
+    sequence: number; events: GhostFsWatchRingBuffer;
     resetRequired: boolean; close(): void;
   }>();
   private readonly workdirGrants = new Set<string>();
   private readonly inFlightRequests = new Map<string, number>();
+  private taskInFlightRequests = 0;
 
   private sessionSnapshotResolver: FsSlotDeps['getSessionSnapshot'];
 
@@ -215,33 +316,59 @@ export class GhostFsSlot {
     return this.inFlightRequests.has(ghostId);
   }
 
+  inFlightCount(): number {
+    let count = this.taskInFlightRequests;
+    for (const active of this.inFlightRequests.values()) count += active;
+    return count;
+  }
+
   async handleTaskFsRequest(sessionId: string, instanceId: string | undefined, req: Record<string, unknown>,
     isCurrent: () => boolean, signal?: AbortSignal): Promise<GhostPipeFsResult> {
-    const owner = this.deps.ownerKey?.();
-    const session = await this.sessionSnapshotResolver(sessionId, instanceId);
-    if (!session || session.remoteHostId || !session.workingDir || req.directoryRef !== undefined) return fail('当前任务没有可用的本机工作目录');
-    const current = () => isCurrent() && session.isCurrent?.() !== false && this.deps.ownerKey?.() === owner && !signal?.aborted;
-    const mutation = req.op === 'write' || req.op === 'delete';
-    if (mutation && (session.planModeEnabled || session.permissionMode === 'plan')) return fail('计划模式不能修改文件');
-    const op = req.op as GhostFsOp;
-    if (!current() || !GHOST_FS_OPS.includes(op)) return fail('当前任务或文件操作已失效');
-    return this.handleDirectoryOperation(`task:${sessionId}`, op, req, { key: `task:${sessionId}:${instanceId ?? ''}`,
-      sessionId, session, root: await fs.promises.realpath(session.workingDir), current, signal, mutationApproved: true,
-      verify: async () => { if (!current()) throw new Error('TASK_AUTHORIZATION_EXPIRED'); },
-    });
+    this.taskInFlightRequests += 1;
+    try {
+      const owner = this.deps.ownerKey?.();
+      const session = await this.sessionSnapshotResolver(sessionId, instanceId);
+      if (!session || session.remoteHostId || !session.workingDir || req.directoryRef !== undefined) return fail('当前任务没有可用的本机工作目录');
+      const current = () => isCurrent() && session.isCurrent?.() !== false && this.deps.ownerKey?.() === owner && !signal?.aborted;
+      const mutation = req.op === 'write' || req.op === 'delete';
+      if (mutation && (session.planModeEnabled || session.permissionMode === 'plan')) return fail('计划模式不能修改文件');
+      const op = req.op as GhostFsOp;
+      if (!current() || !GHOST_FS_OPS.includes(op)) return fail('当前任务或文件操作已失效');
+      return await this.handleDirectoryOperation(`task:${sessionId}`, op, req, { key: `task:${sessionId}:${instanceId ?? ''}`,
+        sessionId, session, root: await fs.promises.realpath(session.workingDir), current, signal, mutationApproved: true,
+        verify: async () => { if (!current()) throw new Error('TASK_AUTHORIZATION_EXPIRED'); },
+      });
+    } finally {
+      this.taskInFlightRequests -= 1;
+    }
   }
 
   async handleFsRequest(ghostId: string, payload: unknown, pageCurrent: () => boolean = () => true): Promise<GhostPipeFsResult> {
     this.inFlightRequests.set(ghostId, (this.inFlightRequests.get(ghostId) ?? 0) + 1);
+    let operation: PluginOperation | undefined;
     try {
-      return await this.dispatch(ghostId, payload, pageCurrent);
+      const ghost = this.deps.getGhost(ghostId);
+      const owner = this.deps.ownerKey?.();
+      const token = ghost ? installedGhostMutationTargetToken(ghost, '') : null;
+      operation = this.deps.beginOperation?.(ghostId);
+      const current = () => {
+        if (!pageCurrent() || (operation && !operation.generationCurrent()) || this.deps.ownerKey?.() !== owner || token === null) return false;
+        const latest = this.deps.getGhost(ghostId);
+        return latest !== null && installedGhostMutationTargetToken(latest, '') === token;
+      };
+      if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
+      const result = await this.dispatch(ghostId, payload, current);
+      if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
+      return result;
     } catch (err) {
+      if (err instanceof PluginLifecycleInvalidated) return fail(err.message);
       this.deps.log?.warn('ghost fs-request unexpected failure', {
         ghostId,
         error: err instanceof Error ? err.message : String(err),
       });
       return fail('文件操作失败(主机内部错误)');
     } finally {
+      operation?.release();
       const remaining = this.inFlightRequests.get(ghostId)! - 1;
       if (remaining > 0) this.inFlightRequests.set(ghostId, remaining);
       else this.inFlightRequests.delete(ghostId);
@@ -272,10 +399,10 @@ export class GhostFsSlot {
     }
 
     if (root === 'data') return ['write', 'read', 'list', 'delete'].includes(op)
-      ? this.handleData(ghostId, op, req) : fail('私有目录不支持此操作');
-    if (root === 'save') return op === 'write' ? this.handleSaveWrite(ghostId, req) : fail('root:"save" 只支持 op:"write"');
-    if (op !== 'write') return this.handleWorkdirOperation(ghostId, ghost, op, req);
-    return this.handleWorkdirWrite(ghostId, ghost, req);
+      ? this.handleData(ghostId, op, req, pageCurrent) : fail('私有目录不支持此操作');
+    if (root === 'save') return op === 'write' ? this.handleSaveWrite(ghostId, req, pageCurrent) : fail('root:"save" 只支持 op:"write"');
+    if (op !== 'write') return this.handleWorkdirOperation(ghostId, ghost, op, req, pageCurrent);
+    return this.handleWorkdirWrite(ghostId, ghost, req, pageCurrent);
   }
 
   private async handlePickedDirectory(ghostId: string, ghost: InstalledGhost, op: GhostFsOp,
@@ -310,7 +437,7 @@ export class GhostFsSlot {
   }
 
   private async handleWorkdirOperation(
-    ghostId: string, ghost: InstalledGhost, op: GhostFsOp, req: Record<string, unknown>,
+    ghostId: string, ghost: InstalledGhost, op: GhostFsOp, req: Record<string, unknown>, pageCurrent: () => boolean,
   ): Promise<GhostPipeFsResult> {
     const callId = typeof req.callId === 'string' ? req.callId : '';
     const info = this.deps.inFlightCallInfo(callId);
@@ -324,6 +451,7 @@ export class GhostFsSlot {
       return fail('本次调用没有本机工作目录，SSH 目录不能在控制端读取');
     }
     const current = () => {
+      if (!pageCurrent()) return false;
       const live = this.deps.inFlightCallInfo(callId), latest = this.deps.getGhost(ghostId);
       return session.isCurrent?.() !== false && latest?.enabled === true && latest.dir === ghost.dir
         && installedGhostMutationTargetToken(latest, '') === installation && this.deps.ownerKey?.() === owner
@@ -351,8 +479,8 @@ export class GhostFsSlot {
       const cursor = req.cursor ?? 0;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > watcher.sequence) return fail('cursor 无效');
       return { ok: true, op, watchId, cursor: watcher.sequence,
-        events: watcher.events.filter(event => event.sequence > (cursor as number)),
-        resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events[0]?.sequence ?? 1) - 1 };
+        events: watcher.events.since(cursor as number),
+        resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events.oldestSequence() ?? 1) - 1 };
     }
     const rel = req.path === undefined && (op === 'list' || op === 'watch') ? '' : req.path;
     if (rel !== '') {
@@ -390,11 +518,12 @@ export class GhostFsSlot {
       let closed = false;
       const entry = {
         ghostId, callId, sessionId, path: relPath, current: () => current() && !signal?.aborted,
-        sequence: 0, events: [] as Array<{ sequence: number; path: string; type: 'create' | 'update' | 'delete' }>, resetRequired: false,
+        sequence: 0, events: new GhostFsWatchRingBuffer(), resetRequired: false,
         close: () => {
           if (closed) return;
           closed = true;
           this.watches.delete(watchId);
+          entry.events.clear();
           signal?.removeEventListener('abort', entry.close);
           if (release) void release().catch(() => this.deps.log?.warn('file watcher release failed', { ghostId }));
         },
@@ -408,7 +537,6 @@ export class GhostFsSlot {
           const relative = relPath ? `${relPath}/${event.path}` : event.path;
           if (validateFsRelPath(relative)) return;
           entry.events.push({ ...event, path: relative, sequence: ++entry.sequence });
-          if (entry.events.length > 256) entry.events.shift();
         }, () => { entry.resetRequired = true; });
         if (closed || !entry.current()) {
           if (closed) await release(); else entry.close();
@@ -458,8 +586,10 @@ export class GhostFsSlot {
     ghostId: string,
     op: GhostFsOp,
     req: Record<string, unknown>,
+    pageCurrent: () => boolean,
   ): Promise<GhostPipeFsResult> {
     const base = path.join(this.deps.dataRootDir(), ghostId);
+    const verify = () => { if (!pageCurrent()) throw new PluginLifecycleInvalidated(); };
 
     if (op === 'list') {
       const sub = req.path === undefined ? '' : String(req.path);
@@ -549,15 +679,19 @@ export class GhostFsSlot {
       try {
         const stat = await fs.promises.lstat(target);
         if (!stat.isFile()) return fail(`不是文件,不可删除:${relPath}`);
+        verify();
         await fs.promises.unlink(target);
-      } catch {
+      } catch (error) {
+        if (error instanceof PluginLifecycleInvalidated) throw error;
         return { ok: true, op: 'delete', path: relPath, existed: false };
       }
       let dir = path.dirname(target);
       while (isInsideDir(base, dir) && foldCase(dir) !== foldCase(path.resolve(base))) {
         try {
+          verify();
           await fs.promises.rmdir(dir);
-        } catch {
+        } catch (error) {
+          if (error instanceof PluginLifecycleInvalidated) throw error;
           break;
         }
         dir = path.dirname(dir);
@@ -567,6 +701,7 @@ export class GhostFsSlot {
 
     const decoded = decodeContent(req.content, req.encoding);
     if ('error' in decoded) return fail(decoded.error);
+    verify();
     await fs.promises.mkdir(base, { recursive: true });
     const realBase = await fs.promises.realpath(base);
     if (!(await deepestExistingAncestorInside(realBase, target))) return fail('path 越界');
@@ -594,13 +729,15 @@ export class GhostFsSlot {
     if (usage.bytes - existingSize + decoded.bytes.byteLength > GHOST_FS_DATA_MAX_TOTAL_BYTES) {
       return fail(`私有目录容量已达上限(${GHOST_FS_DATA_MAX_TOTAL_BYTES} 字节);请删除旧文件后再写`);
     }
+    verify();
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    verify();
     await fs.promises.writeFile(target, decoded.bytes);
     this.deps.log?.info('ghost fs write (data)', { ghostId, relPath, bytes: decoded.bytes.byteLength });
     return { ok: true, op: 'write', path: relPath, bytes: decoded.bytes.byteLength };
   }
 
-  private async handleSaveWrite(ghostId: string, req: Record<string, unknown>): Promise<GhostPipeFsResult> {
+  private async handleSaveWrite(ghostId: string, req: Record<string, unknown>, pageCurrent: () => boolean): Promise<GhostPipeFsResult> {
     const token = req.token;
     if (typeof token !== 'string' || token.length === 0) {
       return fail('root:"save" 需要 token(来自 ghost_call 顶层 save_dir 过户注入的 args.save_deposit.token)');
@@ -610,6 +747,7 @@ export class GhostFsSlot {
     const decoded = decodeContent(req.content, req.encoding);
     if ('error' in decoded) return fail(decoded.error);
     const fileName = (req.path as string).split('/').pop()!;
+    if (!pageCurrent()) throw new PluginLifecycleInvalidated();
     const written = await this.deps.writeSaveDeposit(ghostId, token, fileName, decoded.bytes);
     if (!written) return fail('save 票据无效或预算已用尽(过期/次数/字节;请主 agent 重新过户 save_dir)');
     this.deps.log?.info('ghost fs write (save)', { ghostId, fileName: written.fileName, bytes: decoded.bytes.byteLength });
@@ -620,14 +758,17 @@ export class GhostFsSlot {
     ghostId: string,
     ghost: InstalledGhost,
     req: Record<string, unknown>,
+    pageCurrent: () => boolean,
   ): Promise<GhostPipeFsResult> {
     const callId = req.callId;
+    if (!pageCurrent()) throw new PluginLifecycleInvalidated();
     if (typeof callId !== 'string' || callId.length === 0) {
       return fail('root:"workdir" 需要 callId(tool-call 下发的归因号;工作目录写入必须发生在派单调用链内)');
     }
     const info = this.deps.callInfo(callId);
     if (!info || info.ghostId !== ghostId) return fail('callId 无效或不属于本意识');
 
+    const verify = () => { if (!pageCurrent()) throw new PluginLifecycleInvalidated(); };
     let workdirSource: 'session' | 'script';
     let session: FsSessionSnapshot | null = null;
     let workingDir: string;
@@ -691,7 +832,9 @@ export class GhostFsSlot {
     }
 
     if (workdirSource === 'script') {
+      verify();
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      verify();
       await fs.promises.writeFile(target, decoded.bytes);
       this.deps.log?.info('ghost fs write (workdir)', {
         ghostId,
@@ -703,6 +846,17 @@ export class GhostFsSlot {
     }
     if (!session || !info.sessionId) return fail('本次调用无会话上下文,无法定位工作目录');
 
+    const stillHasLiveAgentWorkdirAuthorization = (): boolean => {
+      if (!pageCurrent() || session?.isCurrent?.() === false) return false;
+      const inFlight = this.deps.inFlightCallInfo(callId);
+      return inFlight?.ghostId === ghostId
+        && inFlight.channel === 'session'
+        && inFlight.sessionInstanceId === sessionInstanceId
+        && inFlight.sessionId === info.sessionId;
+    };
+    if (!stillHasLiveAgentWorkdirAuthorization()) {
+      return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+    }
     let verdict = workdirWriteVerdict(session.permissionMode, session.planModeEnabled);
     if (verdict === 'deny') {
       return fail('当前会话处于计划/只读模式,不允许写工作目录');
@@ -717,7 +871,7 @@ export class GhostFsSlot {
       } catch {
         decision = { verdict: 'ask', unavailable: true };
       }
-      if (session.isCurrent?.() === false) return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+      if (!stillHasLiveAgentWorkdirAuthorization()) return fail('调用已交卷或已过期,工作目录写盘授权已失效');
       if (decision.verdict === 'block') return fail(decision.reason ?? 'Automatic review denied this file write.');
       verdict = decision.verdict === 'allow' ? 'allow' : 'confirm';
     }
@@ -735,6 +889,7 @@ export class GhostFsSlot {
           items: [{ name: path.basename(target), absPath: target, size: decoded.bytes.byteLength }],
         });
         if (!decision.confirmed) {
+          if (decision.reason === 'lifecycle_invalidated') throw new PluginLifecycleInvalidated();
           this.deps.log?.info('ghost fs write (workdir) denied', { ghostId, relPath, reason: decision.reason });
           if (decision.reason === 'timeout') return fail('工作目录写入确认超时,用户未响应');
           if (decision.reason === 'cancelled') return fail('用户拒绝了本次工作目录写入');
@@ -744,21 +899,15 @@ export class GhostFsSlot {
       }
     }
 
-    const stillHasLiveAgentWorkdirAuthorization = (): boolean => {
-      if (session?.isCurrent?.() === false) return false;
-      const inFlight = this.deps.inFlightCallInfo(callId);
-      return inFlight?.ghostId === ghostId
-        && inFlight.channel === 'session'
-        && inFlight.sessionInstanceId === sessionInstanceId
-        && inFlight.sessionId === info.sessionId;
-    };
     if (!stillHasLiveAgentWorkdirAuthorization()) {
       return fail('调用已交卷或已过期,工作目录写盘授权已失效');
     }
+    verify();
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
     if (!stillHasLiveAgentWorkdirAuthorization()) {
       return fail('调用已交卷或已过期,工作目录写盘授权已失效');
     }
+    verify();
     await fs.promises.writeFile(target, decoded.bytes);
     if (confirmedMemoryKey) this.workdirGrants.add(confirmedMemoryKey);
     this.deps.log?.info('ghost fs write (workdir)', {

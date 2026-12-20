@@ -27,6 +27,7 @@ import { createHostIpcBindings } from './index.ts';
 
 const OWNER = 'bot-roster-owner';
 const LIST = 'local-db:bots:list';
+const GET = 'local-db:bots:get';
 const SCOPES = 'local-db:bots:workbench:follow-scopes';
 const READ = 'local-db:bots:read-state:get';
 const UPDATE = 'local-db:bots:read-state:update';
@@ -151,23 +152,37 @@ test('malformed modelOverride values are projected as null', async t => {
 test('directory IPC preserves valid private-chat topic roots and omits other roots', async t => {
   const h = await fixture(t);
   const root = { rootSessionId: 'private-chat', rootClientId: 'message:opening' };
-  for (const sessionId of [root.rootSessionId, 'private-topic', 'topic-without-root']) await addTask(h, sessionId);
+  for (const sessionId of [root.rootSessionId, 'private-topic', 'archived-topic', 'topic-without-root', 'topic-with-failed-root']) await addTask(h, sessionId);
+  await h.db.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'archived-topic')).run();
+  for (const [clientId, agentMeta] of [[root.rootClientId, null], ['older', null], ['failed', JSON.stringify({ failedSamplingAttempt: { threadId: 't', turnId: 'turn', attempt: 1, itemId: 'failed' } })]]) {
+    await h.db.insert(messages).values({ id: clientId, clientId, sessionId: root.rootSessionId,
+      role: 'assistant', content: JSON.stringify(clientId), createdAt: 1, agentMeta }).run();
+  }
   await addProfile(h, 'existing', { canonicalSessionId: root.rootSessionId });
-  for (const [sessionId, role, routeKey] of [
+  for (const [sessionId, role, routeKey, archivedAt] of [
     [root.rootSessionId, 'canonical', null],
     ['private-topic', 'thread', 'dm-thread:private-chat:message:opening'],
+    ['archived-topic', 'thread', 'dm-thread:private-chat:older', 2],
     ['topic-without-root', 'thread', 'dm-thread:private-chat:'],
+    ['topic-with-failed-root', 'thread', 'dm-thread:private-chat:failed'],
   ]) {
     await h.db.insert(botSessionLinks).values({
-      id: sessionId, botId: 'existing', sessionId, role, routeKey, createdAt: 1,
+      id: sessionId, botId: 'existing', sessionId, role, routeKey, archivedAt, createdAt: 1,
     }).run();
   }
 
   const [profile] = await h.invoke(LIST);
+  assert.deepEqual(await h.invoke(GET, 'existing'), profile);
+  await assert.rejects(h.invoke(GET, 'missing'), { code: 'NOT_FOUND' });
   const byId = new Map(profile.sessions.map(session => [session.id, session]));
   assert.deepEqual(byId.get('private-topic').threadRoot, root);
+  assert.deepEqual(byId.get('archived-topic').threadRoot, { ...root, rootClientId: 'older' });
+  assert.equal(byId.get('archived-topic').status, 'archived');
+  assert.equal(byId.has('topic-with-failed-root'), false);
+  assert.equal(Object.hasOwn(byId.get('archived-topic'), 'threadLinkArchived'), false);
+  assert.equal(Object.hasOwn(byId.get('private-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
-  assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);
+  assert.equal(byId.has('topic-without-root'), false);
   h.assertShape();
 });
 
@@ -211,6 +226,10 @@ test('held directory reads keep profiles and join 5B acknowledgement without rep
   assert.equal(current.sessions[0].runtimeSnapshot.status, 'applied');
   assert.deepEqual(current.invitation, { stage: 'welcome', avatarRequested: false });
   assert.equal(profiles.find(row => row.id === 'hidden-buddy').hiddenAt, 3);
+  const archived = await h.invoke(GET, 'hidden-buddy');
+  assert.equal(archived.status, 'archived');
+  assert.equal(archived.hiddenAt, 3);
+  assert.deepEqual((await h.invoke(GET, 'cin')).sessions, current.sessions);
   assert.deepEqual(h.profileFacts(), before);
   h.hold(false);
   await h.invoke(UPDATE, { ownerId: OWNER, mark: { cin: 1500 } });
@@ -270,14 +289,14 @@ test('an old owner with Bot history stays empty and is never offered a second de
   assert.deepEqual(h.changes, []);
 });
 
-test('either read straddling a switch is refused by the real route with HTTP 409', { timeout: 5_000 }, async t => {
-  for (const channel of [LIST, SCOPES]) await t.test(channel, async subtest => {
+test('directory reads straddling a switch are refused by the real route with HTTP 409', { timeout: 10_000 }, async t => {
+  for (const channel of [GET, LIST, SCOPES]) await t.test(channel, async subtest => {
     const h = await fixture(subtest);
     await addProfile(h, 'cin');
     writeScope(h, 'cin', { followed: responsibility() });
     const started = Promise.withResolvers(), release = Promise.withResolvers();
     const wait = async () => { started.resolve(); await release.promise; };
-    if (channel === LIST) h.useModelProjection(async () => { await wait(); return [ROUTE]; });
+    if (channel !== SCOPES) h.useModelProjection(async () => { await wait(); return [ROUTE]; });
     else {
       const read = fsp.readFile;
       subtest.mock.method(fsp, 'readFile', async (file, ...args) => {
@@ -285,7 +304,7 @@ test('either read straddling a switch is refused by the real route with HTTP 409
         return read(file, ...args);
       });
     }
-    const result = h.invoke(channel);
+    const result = channel === GET ? h.invoke(GET, 'cin') : h.invoke(channel);
     await started.promise;
     h.changeOwner();
     release.resolve();

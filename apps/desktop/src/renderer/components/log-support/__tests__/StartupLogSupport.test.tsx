@@ -31,8 +31,15 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   getLogUploadSettings: vi.fn(),
   writeText: vi.fn(),
+  requestPublicGroup: vi.fn(),
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => mocks.auth,
+  useOptionalAuthUser: () => (mocks.auth.isAuthenticated ? { id: 'user-1' } : null),
+}));
+vi.mock('@/features/bots/chatInviteQueue', () => ({
+  requestPublicGroup: mocks.requestPublicGroup,
+}));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));
 vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => mocks.env }));
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => mocks.handoff }));
@@ -200,6 +207,17 @@ describe('startup log support', () => {
     fireEvent.click(upload);
     expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
     expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('offers the official feedback group shortcut after log upload when signed in', async () => {
+    mocks.auth.isAuthenticated = true;
+    render(<UploadLogsRow />);
+    const upload = screen.getByRole<HTMLButtonElement>('button', { name: '上传' });
+    await waitFor(() => expect(upload.disabled).toBe(false));
+    fireEvent.click(upload);
+    expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.openOfficialGroup }));
+    expect(mocks.requestPublicGroup).toHaveBeenCalledExactlyOnceWith('cindy');
   });
 
   it('does not show the consent action for already-consented users in About', async () => {

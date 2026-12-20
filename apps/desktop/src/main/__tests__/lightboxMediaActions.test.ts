@@ -342,6 +342,25 @@ describe('collectStreamWithLimit', () => {
     expect([...buf]).toEqual([1, 2, 3]);
   });
 
+  it('preserves exact byte ranges for Uint8Array views with non-zero byteOffset and empty chunks', async () => {
+    const backing = new Uint8Array([99, 10, 11, 12, 88, 77, 20, 21, 66]);
+    const sliceA = backing.subarray(1, 4);
+    const sliceB = backing.subarray(6, 8);
+    const empty = backing.subarray(4, 4);
+    const buf = await collectStreamWithLimit(readerOf([sliceA, empty, sliceB]), 5);
+    backing.fill(0);
+    expect([...buf]).toEqual([10, 11, 12, 20, 21]);
+  });
+
+  it('detaches single non-zero byteOffset chunk from its backing buffer', async () => {
+    const backing = new Uint8Array([55, 1, 2, 3, 4, 66]);
+    const sub = backing.subarray(1, 5);
+    const buf = await collectStreamWithLimit(readerOf([sub]), 4);
+    backing.fill(9);
+    expect([...buf]).toEqual([1, 2, 3, 4]);
+    expect(buf.buffer).not.toBe(backing.buffer);
+  });
+
   it('throws as soon as accumulated bytes exceed the limit without draining the stream', async () => {
     let reads = 0;
     const endless = {
@@ -592,6 +611,26 @@ describe('cacheForSession', () => {
         }),
       ).cacheForSession({ url: 'xdt-image://s/i.png', sessionId: 'target' }),
     ).rejects.toThrow(/\[INTERNAL\] cache dir gone/);
+  });
+
+  it('falls back to percent-decoded local path on missing literal %20 while enforcing isPathAllowed', async () => {
+    const encoded = path.resolve('/tmp/Application%20Support/shot.png');
+    const decoded = path.resolve('/tmp/Application Support/shot.png');
+    const deps = makeDeps({
+      fileExists: vi.fn((p: string) => p === decoded),
+      realpath: vi.fn(async (p: string) => p),
+    });
+    const handlers = createLightboxMediaHandlers(deps);
+    await handlers.openWithDefaultApp({ url: localFileUrl(encoded) });
+    expect(deps.openPath).toHaveBeenCalledWith(decoded);
+
+    const deniedDeps = makeDeps({
+      fileExists: vi.fn((p: string) => p === decoded),
+      isPathAllowed: vi.fn((p: string) => p !== decoded),
+    });
+    await expect(
+      createLightboxMediaHandlers(deniedDeps).openWithDefaultApp({ url: localFileUrl(encoded) }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
   });
 });
 

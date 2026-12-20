@@ -63,12 +63,12 @@ const discordMock = vi.hoisted(() => {
   return { loginResults, MockDiscordClient };
 });
 
-vi.mock('discord.js', async () => {
+vi.mock('../sdk.js', async () => {
   const { createRequire } = await import('node:module');
   const desktopRequire = createRequire(new URL('../../../../../apps/desktop/package.json', import.meta.url));
   desktopRequire('undici');
   const actual = await vi.importActual<typeof import('discord.js')>('discord.js');
-  return {
+  const sdk = {
     DefaultRestOptions: actual.DefaultRestOptions,
     DefaultWebSocketManagerOptions: actual.DefaultWebSocketManagerOptions,
     SimpleShardingStrategy: actual.SimpleShardingStrategy,
@@ -97,6 +97,7 @@ vi.mock('discord.js', async () => {
     GatewayIntentBits: { DirectMessages: 4096, GuildMessages: 512, Guilds: 1 },
     Partials: { Channel: 1 },
   };
+  return { loadDiscord: () => sdk };
 });
 
 import { DefaultRestOptions } from 'discord.js';
@@ -124,6 +125,7 @@ import {
   mapDiscordLoginErrorToStatus,
 } from '../gateway.js';
 import type { DiscordGatewayOptions } from '../gateway.js';
+import { createIM } from '../../createIM.js';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -169,6 +171,28 @@ beforeEach(() => {
 });
 
 describe('discord gateway SDK integration', () => {
+  it('checks the original caller before handshake I/O and releases it after activation', async () => {
+    const login = Promise.withResolvers<string>();
+    discordMock.loginResults.push(login.promise);
+    let active = true;
+    const check = () => { if (!active) throw Error('retired'); };
+    const request = vi.fn<NonNullable<DiscordGatewayOptions['makeRequest']>>().mockRejectedValue(Error('offline fixture'));
+    const { gateway } = createGatewayHarness({ makeRequest: request });
+    const connected = gateway.connect('fixture', undefined, check);
+    const options = discordMock.MockDiscordClient.instances[0].options as unknown as ClientOptions;
+    const send = () => options.rest!.makeRequest!('https://discord.invalid/', { method: 'GET' });
+    active = false;
+    await expect(send()).rejects.toThrow('retired');
+    expect(request).not.toHaveBeenCalled();
+    active = true;
+    login.resolve('fixture');
+    await connected;
+    active = false;
+    await expect(send()).rejects.toThrow('offline fixture');
+    expect(request).toHaveBeenCalledTimes(1);
+    await gateway.destroy();
+  });
+
   async function withClient(run: (
     client: InstanceType<typeof actualDiscord.Client>,
     request: MockInstance<RESTOptions['makeRequest']>,
@@ -457,6 +481,27 @@ describe('discord gateway pure logic', () => {
 
     warn.mockRestore();
     await gateway.destroy();
+  });
+
+  it('retries the same SDK client close until it succeeds before confirming retirement', async () => {
+    const { gateway } = createGatewayHarness();
+    await gateway.connect('token');
+    const client = discordMock.MockDiscordClient.instances[0];
+    client.destroy.mockImplementationOnce(() => {
+      throw new Error('socket close failed');
+    });
+    const im = createIM([{ init: async () => {}, registerIpc() {}, dispose: () => gateway.destroy() }]);
+
+    await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    expect(client.destroyed).toBe(false);
+    expect(gateway.client).toBeNull();
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
+    expect(client.destroyed).toBe(true);
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a newer client when an older login rejects after reconnect', async () => {

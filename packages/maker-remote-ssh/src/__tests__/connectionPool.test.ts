@@ -23,6 +23,22 @@ function host(id: string, hostname = '192.0.2.1'): HostConfig {
 }
 
 describe('ConnectionPool.hydrate', () => {
+  it('restores an alias as a usable new connection when admission retires during disposal', async () => {
+    const refusedDial = new Error('fixture reached dial admission');
+    const pool = new ConnectionPool({ logger, captureDialAdmission: () => { throw refusedDial; } });
+    const config = host('restored');
+    const original = pool.add(config);
+    const dispose = original.dispose.bind(original);
+    let admitted = true;
+    vi.spyOn(original, 'dispose').mockImplementation(async () => { await dispose(); admitted = false; });
+    await expect(pool.hydrate([], () => { if (!admitted) throw new Error('retired'); })).rejects.toThrow('retired');
+    await pool.hydrate([config]);
+    const replacement = pool.get(config.id)!;
+    expect(replacement).not.toBe(original);
+    await expect(replacement.connect()).rejects.toBe(refusedDial);
+    await pool.dispose();
+  });
+
   it('validates duplicate ids before mutating the existing pool', async () => {
     const pool = new ConnectionPool({ logger });
     const existing = pool.add(host('keep'));

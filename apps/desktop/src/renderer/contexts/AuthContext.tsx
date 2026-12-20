@@ -131,6 +131,32 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const log = createLogger('AuthContext');
 
+type RestoredNoticeSession = {
+  userId: string;
+  dataOwnerId: string;
+  ownerGeneration: number;
+  passportId: string | null;
+};
+
+type RestoredNoticeFlight = {
+  boundary: number;
+  session: RestoredNoticeSession;
+};
+
+function sameRestoredNoticeSession(
+  a: RestoredNoticeSession | null,
+  b: RestoredNoticeSession | null,
+): boolean {
+  return (
+    a !== null
+    && b !== null
+    && a.userId === b.userId
+    && a.dataOwnerId === b.dataOwnerId
+    && a.ownerGeneration === b.ownerGeneration
+    && a.passportId === b.passportId
+  );
+}
+
 function publishDataOwnerGeneration(
   dataOwnerId: string | null,
   ownerGeneration?: number,
@@ -195,9 +221,30 @@ export function AuthProvider({
   const authStateVersionRef = useRef(0);
   const hasAppliedAuthStateRef = useRef(false);
   const pendingOwnerProjectionRef = useRef(false);
+  const mountedRef = useRef(true);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const restoredNoticeSessionRef = useRef<RestoredNoticeSession | null>(null);
+  const restoredNoticeBoundaryRef = useRef(0);
+  const restoredNoticeInFlightRef = useRef<RestoredNoticeFlight | null>(null);
+
+  const invalidateRestoredNotice = useCallback((clearSession = true) => {
+    if (clearSession) restoredNoticeSessionRef.current = null;
+    restoredNoticeBoundaryRef.current += 1;
+    restoredNoticeInFlightRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invalidateRestoredNotice(false);
+    };
+  }, [invalidateRestoredNotice]);
 
   const runDataOwnerBoundary = useCallback(async <T,>(operation: () => Promise<T>): Promise<T> => {
     publishDataOwnerGeneration(null, undefined, { finalizeSessions: false });
+    invalidateRestoredNotice();
     try {
       const result = await operation();
       return result;
@@ -216,7 +263,7 @@ export function AuthProvider({
       void preloadLocalCatalogSnapshot();
       throw error;
     }
-  }, []);
+  }, [invalidateRestoredNotice]);
 
   const applyIncomingUser = useCallback((incoming: User) => {
     if (activeUserIdRef.current !== incoming.id) {
@@ -305,6 +352,29 @@ export function AuthProvider({
         activeDataOwnerGenerationRef.current = state.ownerGeneration;
         hasAppliedAuthStateRef.current = true;
       }
+      const nextRestoredSession: RestoredNoticeSession | null =
+        state.isAuthenticated
+        && state.mode === 'cloud'
+        && state.user?.id
+        && state.dataOwnerId
+        && !state.ownerBoundaryPending
+        && !pendingSignedOutProjection
+          ? {
+            userId: state.user.id,
+            dataOwnerId: state.dataOwnerId,
+            ownerGeneration: state.ownerGeneration,
+            passportId: state.user.passportId ?? null,
+          }
+          : null;
+      if (
+        ownerBoundaryCommitted
+        || ownerRollbackProjection
+        || !sameRestoredNoticeSession(restoredNoticeSessionRef.current, nextRestoredSession)
+      ) {
+        restoredNoticeSessionRef.current = nextRestoredSession;
+        restoredNoticeBoundaryRef.current += 1;
+        restoredNoticeInFlightRef.current = null;
+      }
       setDataOwnerGenerationState(state.ownerGeneration);
       setNewMakerDraftOwner(state.dataOwnerId);
       setProviderModelMemoryOwner(state.dataOwnerId);
@@ -387,6 +457,7 @@ export function AuthProvider({
       .catch((error: unknown) => {
         if (disposed || authStateVersionRef.current !== initializeVersion) return;
         log.error('auth initialize failed, fall back to unauthenticated', error);
+        invalidateRestoredNotice();
         setIsAuthenticated(false);
         setIsCanary(false);
         setCanEnterApp(false);
@@ -406,27 +477,67 @@ export function AuthProvider({
 
     return () => {
       disposed = true;
+      loginOperationRef.current++;
       unsubscribe();
     };
-  }, [applyIncomingState]);
+  }, [applyIncomingState, invalidateRestoredNotice]);
 
   useEffect(() => {
-    if (!isAuthenticated || !accountDeletionRestored) return;
+    if (!isAuthenticated || mode !== 'cloud' || ownerBoundaryPending || !accountDeletionRestored) return;
     setAccountDeletionRestored(false);
     if (isSecondaryWindow() || isSidebarWindow()) return;
-    let disposed = false;
+    const session = restoredNoticeSessionRef.current;
+    if (
+      !mountedRef.current
+      || !session
+      || !user?.id
+      || !dataOwnerId
+      || session.userId !== user.id
+      || session.dataOwnerId !== dataOwnerId
+      || session.ownerGeneration !== dataOwnerGeneration
+      || session.passportId !== (user.passportId ?? null)
+    ) {
+      return;
+    }
+    const liveOwner = getDataOwnerGeneration();
+    if (liveOwner.dataOwnerId !== session.dataOwnerId || liveOwner.generation !== session.ownerGeneration) {
+      return;
+    }
+    if (restoredNoticeInFlightRef.current !== null) return;
+    const flight: RestoredNoticeFlight = {
+      boundary: restoredNoticeBoundaryRef.current,
+      session,
+    };
+    restoredNoticeInFlightRef.current = flight;
     void authServiceRef
       .current!.consumeAccountDeletionRestoredNotice()
       .then((shouldShow) => {
-        if (!disposed && shouldShow) {
-          toast.success(t('accountDeletion.restoredNotice'), { duration: 5000 });
+        const currentFlight = restoredNoticeInFlightRef.current === flight;
+        if (currentFlight) restoredNoticeInFlightRef.current = null;
+        if (!currentFlight || !shouldShow || !mountedRef.current || isSecondaryWindow() || isSidebarWindow()) {
+          return;
         }
+        if (
+          restoredNoticeBoundaryRef.current !== flight.boundary
+          || !sameRestoredNoticeSession(restoredNoticeSessionRef.current, flight.session)
+        ) {
+          return;
+        }
+        const currentOwner = getDataOwnerGeneration();
+        if (
+          currentOwner.dataOwnerId !== flight.session.dataOwnerId
+          || currentOwner.generation !== flight.session.ownerGeneration
+        ) {
+          return;
+        }
+        toast.success(tRef.current('accountDeletion.restoredNotice'), { duration: 5000 });
       })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-    };
-  }, [accountDeletionRestored, isAuthenticated, t]);
+      .catch(() => {
+        if (restoredNoticeInFlightRef.current === flight) {
+          restoredNoticeInFlightRef.current = null;
+        }
+      });
+  }, [accountDeletionRestored, dataOwnerGeneration, dataOwnerId, isAuthenticated, mode, ownerBoundaryPending, user]);
 
   useEffect(() => {
     if (!enableSessionExpiredPrompt) return;
@@ -435,6 +546,7 @@ export function AuthProvider({
       if (handling) return;
       handling = true;
       publishDataOwnerGeneration(null);
+      invalidateRestoredNotice();
       const descriptionKey =
         payload.reason && payload.reason !== 'unknown' && payload.reason !== 'expired'
           ? `logic.confirm.sessionExpiredReason.${payload.reason}`
@@ -461,7 +573,7 @@ export function AuthProvider({
         handling = false;
       });
     });
-  }, [confirm, enableSessionExpiredPrompt, t]);
+  }, [confirm, enableSessionExpiredPrompt, invalidateRestoredNotice, t]);
 
   const loadLoginState = useCallback(async (): Promise<DesktopLoginActionResult> => {
     const operation = ++loginOperationRef.current;
@@ -556,6 +668,9 @@ export function AuthProvider({
     if (operation === loginOperationRef.current) setLoginState(null);
   }, []);
 
+  const nativeLocalMode = !!window.electronAPI && (window.electronAPI.hostConnection?.client === undefined ||
+    window.electronAPI.hostConnection.client === 'desktop');
+
   const enterLocalMode = useCallback(async () => {
     const operation = ++loginOperationRef.current;
     try {
@@ -564,7 +679,9 @@ export function AuthProvider({
     } catch (error) {
       if (operation === loginOperationRef.current) {
         const ipcCode = extractIpcError(error)?.code;
-        if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
+        if (ipcCode === 'UNSUPPORTED_CAPABILITY') {
+          toast.error(t('logic.errors.remoteCapabilityUnavailable'));
+        } else if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
           setLoginState({
             step: 'error',
             code: 'SUBAGENT_BOUNDARY_BLOCKED',
@@ -578,12 +695,24 @@ export function AuthProvider({
       }
       throw error;
     }
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, t]);
 
   const exitLocalMode = useCallback(async () => {
-    const state = await runDataOwnerBoundary(() => authServiceRef.current!.exitLocalMode());
+    const delegated = window.electronAPI?.hostClientMode === true;
+    const operation = delegated ? ++loginOperationRef.current : undefined;
+    const generation = activeDataOwnerGenerationRef.current;
+    const service = authServiceRef.current;
+    if (!service || !nativeLocalMode) throw new Error('Native window required');
+    const state = await runDataOwnerBoundary(async () => {
+      const reply = await service.exitLocalMode();
+      if (service !== authServiceRef.current ||
+          (delegated && (operation !== loginOperationRef.current || reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
+          reply.ownerGeneration <= generation || reply.ownerGeneration < activeDataOwnerGenerationRef.current)))
+        throw new Error('Local mode exit was not confirmed');
+      return reply;
+    });
     applyIncomingState(state);
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, nativeLocalMode]);
 
   const getAccountDeletionAvailability = useCallback(
     () => authServiceRef.current!.getAccountDeletionAvailability(),
@@ -643,7 +772,7 @@ export function AuthProvider({
       switchAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
+      enterLocalMode: nativeLocalMode ? enterLocalMode : null,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
@@ -679,6 +808,7 @@ export function AuthProvider({
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode,
+      nativeLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,

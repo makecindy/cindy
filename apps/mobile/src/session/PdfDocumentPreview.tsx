@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { useWebViewLifetime } from "@/session/useWebViewLifetime";
 import { File } from "expo-file-system";
 import {
   ChevronLeft,
@@ -20,6 +21,11 @@ import {
 import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./PreviewChrome";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
+import {
+  getCachedPdfRuntime,
+  loadPdfRuntime,
+  type MobilePdfRuntime,
+} from "./webviewRuntimeAssets";
 
 export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
@@ -27,6 +33,9 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const styles = useThemedStyles(makeStyles);
   const web = useRef<WebView>(null);
   const [base64, setBase64] = useState<string | null>(null);
+  const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
+    getCachedPdfRuntime(),
+  );
   const [failure, setFailure] = useState(false);
   const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -48,22 +57,42 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     setStatus({ page: 1, pages: 0, zoom: 1 });
     setMatches(null);
     setQuery("");
-    void preparePdfPreviewSource(uri, abort.signal)
-      .then(async (source) => {
+    const releaseRetained = () => {
+      const fn = release;
+      release = undefined;
+      fn?.();
+    };
+    const sourcePromise = preparePdfPreviewSource(uri, abort.signal).then(
+      (source) => {
+        if (cancelled || abort.signal.aborted) {
+          source.release();
+          throw new Error("ABORTED");
+        }
         release = source.release;
+        return source;
+      },
+    );
+    void Promise.all([sourcePromise, loadPdfRuntime()])
+      .then(async ([source, runtime]) => {
         if (cancelled) {
-          release();
+          releaseRetained();
           return;
         }
         const file = new File(source.uri);
         if (file.size > 30 * 1024 * 1024) {
+          releaseRetained();
           setOversize(true);
           return;
         }
         const bytes = await file.base64();
-        if (!cancelled) setBase64(bytes);
+        if (!cancelled) {
+          setPdfRuntime(runtime);
+          setBase64(bytes);
+        }
       })
       .catch((error) => {
+        abort.abort();
+        releaseRetained();
         if (!cancelled) {
           if (error instanceof Error && error.message === "PDF_TOO_LARGE")
             setOversize(true);
@@ -73,18 +102,29 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     return () => {
       cancelled = true;
       abort.abort();
-      release?.();
+      releaseRetained();
     };
   }, [uri, retry]);
   const html = useMemo(
-    () => (base64 ? buildPdfWebViewHtml(base64, colors) : null),
-    [base64, colors.surface, colors.textPrimary],
+    () =>
+      base64 && pdfRuntime ? buildPdfWebViewHtml(base64, colors, pdfRuntime) : null,
+    [base64, pdfRuntime, colors.surface, colors.textPrimary],
   );
+  const renderer = useWebViewLifetime(html ? uri : null, retry);
+  const fail = () => {
+    if (!renderer.finish()) return;
+    setFailure(true);
+    setBase64(null);
+    setPasswordNeeded(false);
+    setPassword("");
+    setFind(false);
+  };
   const command = (value: Record<string, unknown>) =>
     web.current?.injectJavaScript(
       `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
     );
   const onMessage = (event: WebViewMessageEvent) => {
+    if (!renderer.isCurrent()) return;
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (
@@ -94,7 +134,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
         Number.isFinite(data.zoom)
       )
         setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
-      else if (data.type === "error") setFailure(true);
+      else if (data.type === "error") fail();
       else if (data.type === "password") setPasswordNeeded(true);
       else if (data.type === "search" && Number.isFinite(data.matches))
         setMatches(data.matches);
@@ -128,7 +168,8 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             request.url === "about:blank"
           }
           onMessage={onMessage}
-          onError={() => setFailure(true)}
+          onError={fail}
+          onRenderProcessGone={fail}
           onContentProcessDidTerminate={() => setFailure(true)}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

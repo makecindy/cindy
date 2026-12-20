@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { SystemCard } from '@/components/chat/SystemCard';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
@@ -11,11 +14,14 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { getComposerVimSnapshot, setComposerVimEnabled } from '../composerVim';
+import { shouldBrowserCommentHandleHostEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
@@ -69,7 +75,7 @@ vi.mock('@/features/bots/companionCloudStore', async original => ({
   ...await original<typeof import('@/features/bots/companionCloudStore')>(), useCompanionCloud: () => h.cloud,
 }));
 vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t }) }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
+vi.mock('react-router-dom', async original => ({ ...await original<typeof import('react-router-dom')>(), useNavigate: () => vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({ ...await original<typeof import('@/components/ui/confirm-dialog-provider')>(), useConfirmDialog: () => ({ confirm: h.confirm }) }));
 vi.mock('@/components/sidebar/SortableList', () => ({
   SortableList: ({
@@ -149,13 +155,13 @@ const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
-  if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
-  if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
+  if (key === 'getFilePath') return (file: File) => file.name === 'shot.png' ? '' : file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
   if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
   if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
@@ -254,6 +260,22 @@ it('reports a leading slash when pasted over selected draft text', async () => {
   } });
   expect(onComposerTyping).toHaveBeenCalledWith(true);
   expect(h.editor!.getText()).toBe('/help');
+});
+
+it('preserves text with a null image item and routes only actual clipboard files to attachments', async () => {
+  supplyRangeGeometry();
+  const { props } = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const paste = (file: File | null, text: string) => fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+    getData: (format: string) => format === 'text/plain' ? text : '',
+  } });
+  paste(null, 'keep me');
+  expect(h.editor!.getText()).toBe('keep me');
+  expect(props.attachmentState.addClipboardImage).not.toHaveBeenCalled();
+  const shot = new File([], 'shot.png', { type: 'image/png' });
+  paste(shot, '');
+  expect(props.attachmentState.addClipboardImage).toHaveBeenCalledWith(shot);
 });
 
 it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
@@ -582,7 +604,7 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   vi.useFakeTimers();
   try {
     act(() => { h.editor!.commands.insertContent('Newest draft'); });
-    expect(JSON.stringify(getDraft('composer-regression')?.text)).not.toContain('Newest draft');
+    expect(getDraft('composer-regression')?.text ?? null).toBeNull();
     const url = 'cindy-media://blobs/late-composer.png';
     await act(async () => { finishCache({ url }); await pending; });
     expect(h.editor!.getText()).toBe('Newest draft');
@@ -710,6 +732,35 @@ it('releases the native input session on a second lock and on switching drafts',
   expect(editor.isEditable).toBe(true);
   expect(editor.getText()).toBe('');
   expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Source dictation'));
+});
+
+it('moves typed text and local attachments into the next device draft when the new-task target changes', async () => {
+  const local: AttachedFile = {
+    id: 'local-shot', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png',
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/shot.png', remoteMediaUrl: 'cindy-media://blobs/remote-shot.png',
+  };
+  const onlyOnA: AttachedFile = {
+    id: 'from-phone', name: 'phone.png', path: '/remote/phone.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: rewriteToRemoteMedia('cindy-media://blobs/phone.png', 'mac-a'),
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/phone.png',
+  };
+  saveDraft('composer-regression', { text: null, attachments: [local, onlyOnA] });
+  saveDraft('dictation-destination', { text: plainTextToTiptapDoc('Earlier note'), attachments: [] });
+  const view = renderComposer({ moveDraftOnStorageKeyChange: true });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  act(() => { h.editor!.commands.setContent('<p>Typed before switching</p>'); });
+
+  view.rerender(<ChatInput {...view.props} draftKey="dictation-destination" />);
+
+  expect(h.editor!.getText({ blockSeparator: '\n' })).toBe('Earlier note\nTyped before switching');
+  const moved = getDraft('dictation-destination');
+  expect(moved?.attachments.map(file => file.id)).toEqual(['local-shot']);
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteTargetDeviceId');
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteStagedPath');
+  const left = getDraft('composer-regression');
+  expect(left?.text).toBeNull();
+  expect(left?.attachments.map(file => file.id)).toEqual(['from-phone']);
 });
 
 it('uses the normal Windows editor lock even when EditContext is available', async () => {
@@ -956,6 +1007,71 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 
+it.each(['idle', 'voice', 'at', 'slash', 'vim', 'vim-pending', 'queue', 'stop'] as const)(
+  'routes real composer Escape to page comments only when idle (%s)',
+  async (consumer) => {
+    supplyRangeGeometry();
+    const onStop = vi.fn();
+    const onQueueEditCancel = vi.fn();
+    if (consumer === 'voice') h.listening = true;
+    if (consumer === 'at') h.atPanelStandin = true;
+    renderComposer({
+      isStreaming: consumer === 'stop', onStop,
+      queueEditingClientId: consumer === 'queue' ? 'queued-message' : null,
+      onQueueEditCancel,
+    });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    if (consumer === 'at') {
+      fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+      await screen.findByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
+    }
+    if (consumer === 'slash') {
+      await act(async () => {
+        h.editor!.commands.setContent('<p>/unknown</p>');
+        h.editor!.commands.setTextSelection(9);
+      });
+      await screen.findByTestId('test-slash-palette');
+    }
+    if (consumer === 'vim' || consumer === 'vim-pending') {
+      act(() => setComposerVimEnabled(h.editor!.view, true));
+      expect(getComposerVimSnapshot(h.editor!.state).mode).toBe('insert');
+      if (consumer === 'vim-pending') {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', keyCode: 27 });
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'g' });
+        expect(getComposerVimSnapshot(h.editor!.state).pendingKeys).toBe('g');
+      }
+    }
+    h.editor!.view.dom.focus();
+    let browserHandlesEscape: boolean | undefined;
+    const listener = (event: KeyboardEvent) => {
+      browserHandlesEscape = shouldBrowserCommentHandleHostEscape(event, {
+        root: null, wrapper: null, chromeOverlayOpen: false,
+      });
+    };
+    document.addEventListener('keydown', listener);
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true,
+      });
+      await act(async () => { h.editor!.view.dom.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(browserHandlesEscape).toBe(consumer === 'idle');
+      expect(h.cancel).toHaveBeenCalledTimes(consumer === 'voice' ? 1 : 0);
+      expect(onStop).toHaveBeenCalledTimes(consumer === 'stop' ? 1 : 0);
+      expect(onQueueEditCancel).toHaveBeenCalledTimes(consumer === 'queue' ? 1 : 0);
+      if (consumer === 'slash') expect(screen.queryByTestId('test-slash-palette')).toBeNull();
+      if (consumer === 'at') expect(screen.queryByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' })).toBeNull();
+      if (consumer === 'vim' || consumer === 'vim-pending') {
+        expect(getComposerVimSnapshot(h.editor!.state).mode).toBe('normal');
+        expect(getComposerVimSnapshot(h.editor!.state).pendingKeys).toBe('');
+      }
+    } finally {
+      document.removeEventListener('keydown', listener);
+      h.atPanelStandin = false;
+    }
+  },
+);
+
 it('defers Escape on top-level surfaces and cancels voice once from the editor', async () => {
   h.listening = true;
   renderComposer();
@@ -1159,7 +1275,7 @@ it('shows the buddy Skill name and submits the selected invocation for each same
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
     if (invocation === buddyCommand) {
-      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent?.replaceAll('\u00a0', ' ')).toBe(`${buddyName}:`);
     } else {
       expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
     }
@@ -1586,3 +1702,37 @@ it('rechecks the built-in creator on every restored-task retry', async () => {
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(getDraft('composer-regression')?.builtInSkillIntent).toEqual(intent);
 });
+
+it('a review click in the original composer delivers once and refreshes the subscribed review card', async () => {
+  const { setupWindow, disposeWindow, checkWindowDelivery } = await import('../../../../preload/__tests__/windowReview.fixture');
+  await setupWindow();
+  try {
+    const draw = (data: Record<string, unknown>) => <MemoryRouter><SystemCard cardType="review" data={data} /></MemoryRouter>;
+    const card = render(draw({ status: 'running' }));
+    await checkWindowDelivery(async (f, submit) => {
+      setDataOwnerGeneration(f.owner.dataOwnerId, f.owner.ownerGeneration);
+      const capture = vi.fn(f.api.captureReviewAction);
+      window.electronAPI = new Proxy(api, { get: (target, key) => key === 'hostClientMode' ? true :
+        key === 'maker' ? new Proxy(api.maker, { get: (maker, prop) => prop === 'captureReviewAction' ? capture : prop === 'startReview' ? f.api[prop] : maker[prop] }) : target[key] });
+      supplyRangeGeometry();
+      const submitted = Promise.withResolvers<void>();
+      renderComposer({ sessionId: 'source', initialModel: 'gpt-5.4', runtimeAgentKind: 'codex', onSend: async (...args) => {
+        const captureReviewAction = args[6]?.captureReviewAction;
+        expect(captureReviewAction?.('other-session')).toBeNull();
+        expect(capture).not.toHaveBeenCalled();
+        const id = captureReviewAction?.('source');
+        if (!id) throw new Error('Review action missing');
+        expect(capture).toHaveBeenCalledExactlyOnceWith('source', f.owner.dataOwnerId, f.owner.ownerGeneration);
+        await submit(id).then(submitted.resolve, submitted.reject); return true;
+      } });
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>/review</p>'); });
+      const button = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(f.actions[0]?.step).toBe('describe'));
+      await act(async () => { await submitted.promise; });
+    }, message => card.rerender(draw({ ...message.agentMeta.reviewRun, result: message.content })));
+    expect(await screen.findByText('chat.systemCard.review.deliverySent')).toBeTruthy();
+  } finally { cleanup(); setDataOwnerGeneration(null); await disposeWindow(); }
+}, 120_000);

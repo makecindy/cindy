@@ -3,7 +3,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { cn } from '@/lib/utils';
 
@@ -22,6 +26,7 @@ import {
   memberStatusText,
   providerGroupAccountName,
   providerGroupDeviceVersion,
+  useProviderGroupQuotaExpansion,
 } from './providerGroupPresentation';
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -114,6 +119,9 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   const [memberFailed, setMemberFailed] = useState(false);
   const seq = useRef(0);
   const inFlight = useRef(false);
+  const directoryStoppedRef = useRef(false);
+  const directoryPermissionDeniedRef = useRef(false);
+  const statusRevisionRef = useRef(0);
   const snapshots = useRef(new Map<string, MemberSnapshot>());
   const [revision, setRevision] = useState(0);
   const changed = useCallback(() => setRevision(value => value + 1), []);
@@ -164,18 +172,32 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
     const owner = getDataOwnerGeneration();
     const requestedAt = { wall: Date.now(), mono: performance.now() };
     const canApply = () => current === seq.current && isDataOwnerGenerationCurrent(owner);
+    const statusRevAtStart = statusRevisionRef.current;
+    const canMutateDirectoryGate = () => canApply() && statusRevAtStart === statusRevisionRef.current;
     const readVersions = async () => {
+      if (directoryStoppedRef.current || directoryPermissionDeniedRef.current) return;
+      if (await isDeviceLinkDirectoryStopped()) {
+        if (!canMutateDirectoryGate()) return;
+        directoryStoppedRef.current = true;
+        setVersions(new Map());
+        return;
+      }
+      if (!canMutateDirectoryGate()) return;
       try {
         const { devices } = await window.electronAPI.deviceLink.listDevices();
-        if (!canApply()) return;
+        if (!canMutateDirectoryGate()) return;
         const next = new Map<string, string>();
         for (const device of devices) {
           const version = readProviderGroupAppVersion(device.appVersion);
           if (version) next.set(device.deviceId, version);
         }
         setVersions(next);
-      } catch {
-        if (canApply()) setVersions(new Map());
+      } catch (err) {
+        if (!canMutateDirectoryGate()) return;
+        if (isDeviceLinkPermissionDeniedError(err)) {
+          directoryPermissionDeniedRef.current = true;
+        }
+        setVersions(new Map());
       }
     };
     void readVersions();
@@ -224,6 +246,9 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
     clearExpiry();
     snapshots.current.clear();
     inFlight.current = false;
+    directoryStoppedRef.current = false;
+    directoryPermissionDeniedRef.current = false;
+    statusRevisionRef.current += 1;
     setMemberFailed(false);
     setView(null);
     setRetired(false);
@@ -247,10 +272,42 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
       windowHidden = hidden;
       syncVisibility();
     });
+    const offStatus = window.electronAPI.deviceLink?.onStatusChanged?.((p) => {
+      if (
+        p.dataPathChangedDeviceId &&
+        p.status !== 'stopped' &&
+        !directoryStoppedRef.current &&
+        !directoryPermissionDeniedRef.current
+      ) {
+        return;
+      }
+      statusRevisionRef.current += 1;
+      if (p.status === 'stopped') {
+        directoryStoppedRef.current = true;
+        setVersions(new Map());
+        return;
+      }
+      const wasBlocked = directoryStoppedRef.current || directoryPermissionDeniedRef.current;
+      directoryStoppedRef.current = false;
+      directoryPermissionDeniedRef.current = false;
+      if ((p.status === 'online' || wasBlocked) && !windowHidden && document.visibilityState !== 'hidden') {
+        void reload();
+      }
+    });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      seq.current += 1;
+      inFlight.current = false;
+      statusRevisionRef.current += 1;
+      directoryStoppedRef.current = false;
+      directoryPermissionDeniedRef.current = false;
+      setVersions(new Map());
+    });
     document.addEventListener('visibilitychange', syncVisibility);
     syncVisibility();
     return () => {
       offHidden?.();
+      offStatus?.();
+      offOwner();
       document.removeEventListener('visibilitychange', syncVisibility);
       window.clearInterval(timer);
       clearExpiry();
@@ -262,18 +319,23 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   return { view, versions, failed, memberFailed, expired, snapshots: snapshots.current };
 }
 
-export function RemoteProviderGroupMembers({
-  deviceId,
-  providerId,
-  config,
-}: {
+interface RemoteProviderGroupMembersProps {
   deviceId: string;
   providerId: string;
   config: ProviderGroupConfig;
-}) {
+}
+
+export function RemoteProviderGroupMembers(props: RemoteProviderGroupMembersProps) {
+  const scopeKey = JSON.stringify([props.deviceId, props.providerId]);
+  return <RemoteProviderGroupMembersContent key={scopeKey} {...props} />;
+}
+
+function RemoteProviderGroupMembersContent({ deviceId, providerId, config }: RemoteProviderGroupMembersProps) {
   const { t } = useTranslation();
   const { view, versions, failed, memberFailed, expired, snapshots } = useRemoteProviderGroupView(deviceId, providerId);
-  const members = expired ? config.members : view?.config?.members ?? config.members;
+  const roster = expired ? config : view?.config ?? config;
+  const members = roster.members;
+  const quota = useProviderGroupQuotaExpansion(roster, providerId, deviceId);
   const staleView = failed || expired || view?.providerContinuity?.stale === true;
   const statusOf = (member: ProviderGroupMember) => staleView
     ? undefined
@@ -295,6 +357,8 @@ export function RemoteProviderGroupMembers({
             <MemberRow
               key={member.key}
               member={member}
+              quotaOpen={quota.isOpen(member.key)}
+              onToggleQuota={() => quota.toggle(member.key)}
               status={statusOf(member)}
               appVersion={appVersionOf(member)}
               first={index === 0}
@@ -388,6 +452,8 @@ function DeviceHeader({
 
 function MemberRow({
   member,
+  quotaOpen,
+  onToggleQuota,
   status,
   appVersion,
   first,
@@ -395,6 +461,8 @@ function MemberRow({
   ownerDeviceId,
 }: {
   member: ProviderGroupMember;
+  quotaOpen: boolean;
+  onToggleQuota: () => void;
   status: ProviderGroupMemberStatus | undefined;
   appVersion?: string;
   first: boolean;
@@ -412,7 +480,6 @@ function MemberRow({
   const running = status?.running ?? 0;
   const appendRunning = running > 0 && status != null
     && (unreachableHere || (status.state !== 'available' && status.state !== 'full'));
-  const [quotaOpen, setQuotaOpen] = useState(false);
   const quotaId = useId();
   const selfDeviceId = useOptionalAuthDeviceId();
   const versionStatus = withAppVersion(status, appVersion);
@@ -477,7 +544,7 @@ function MemberRow({
         type="button"
         aria-expanded={quotaOpen}
         aria-controls={quotaOpen ? quotaId : undefined}
-        onClick={() => setQuotaOpen((open) => !open)}
+        onClick={onToggleQuota}
         className={cn(
           'group flex w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
           accountName === null ? 'items-center gap-3 px-3 py-2.5' : 'pl-3',

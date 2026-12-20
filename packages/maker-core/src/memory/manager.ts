@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
@@ -26,6 +28,62 @@ import type { Logger } from '../interfaces/logger.js';
 export type SqliteFactory = (filePath: string) => Database.Database;
 
 const REVIEW_ONE_SHOT_OPTS = { maxTokens: 800, timeoutMs: 60_000 } as const;
+const REVIEW_DUMP_MAX_CHARS = 48_000;
+const REVIEW_PREVIEW_MIN_CHARS = 2_048;
+const REVIEW_SEPARATOR = '\n\n---\n\n';
+const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
+
+function omissionNotice(count: number): string {
+  if (!count) return '';
+  return `${REVIEW_SEPARATOR}_(${count} ${count === 1 ? 'entry' : 'entries'} omitted due to review size budget)_`;
+}
+
+function reviewPreview(entry: string, limit: number): string {
+  if (entry.length <= limit) return entry;
+  let end = limit - TRUNCATION_NOTICE.length;
+  const last = entry.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return entry.slice(0, end) + TRUNCATION_NOTICE;
+}
+
+function buildReviewDump(entries: readonly string[]) {
+  const total = entries.reduce((sum, entry) => sum + entry.length, (entries.length - 1) * REVIEW_SEPARATOR.length);
+  if (total <= REVIEW_DUMP_MAX_CHARS) {
+    return { count: entries.length, summary: entries.join(REVIEW_SEPARATOR) };
+  }
+
+  const newestBudget = Math.min(entries[0].length, REVIEW_PREVIEW_MIN_CHARS);
+  const selected = new Map([[0, entries[0]]]);
+  let remaining = REVIEW_DUMP_MAX_CHARS - newestBudget;
+  const shortestFirst = [...entries.keys()].slice(1).sort((a, b) => entries[a].length - entries[b].length);
+  for (const i of shortestFirst) {
+    const cost = REVIEW_SEPARATOR.length + entries[i].length;
+    const omitted = entries.length - selected.size - 1;
+    if (cost + omissionNotice(omitted).length > remaining) break;
+    selected.set(i, entries[i]);
+    remaining -= cost;
+  }
+
+  const omitted = entries.length - selected.size;
+  const available = newestBudget + remaining;
+  const newestLimit = available - omissionNotice(omitted).length;
+  if (entries[0].length > newestLimit) {
+    selected.set(0, reviewPreview(entries[0], newestLimit));
+  } else if (omitted > 0) {
+    const limit = available - entries[0].length - REVIEW_SEPARATOR.length - omissionNotice(omitted - 1).length;
+    if (limit >= REVIEW_PREVIEW_MIN_CHARS) {
+      const i = entries.findIndex((_, index) => !selected.has(index));
+      selected.set(i, reviewPreview(entries[i], limit));
+    }
+  }
+
+  const chunks = [...selected.keys()].sort((a, b) => a - b).map(i => selected.get(i)!);
+  return {
+    count: chunks.length,
+    summary: chunks.join(REVIEW_SEPARATOR) + omissionNotice(entries.length - chunks.length),
+  };
+}
+
 export interface MakerMemoryManagerDeps {
   basePath: string;
   resolveBasePath?: () => string | null;
@@ -46,6 +104,7 @@ export interface MakerMemoryManagerDeps {
   logger: Logger;
   config?: Partial<MemoryConfig>;
   initialEnabled?: boolean;
+  maxOpenStores?: number;
 }
 
 export interface MakerMemoryState {
@@ -68,7 +127,7 @@ interface PooledEntry {
 
 const MEMORY_SUBDIR = 'maker-memory';
 const USER_MEMORY_SUBDIR = 'user-memory';
-const SUBSCOPE_MERGE_RECEIPT = '.cindy-memory-merged-v1.json';
+export const SUBSCOPE_MERGE_RECEIPT = '.cindy-memory-merged-v1.json';
 const FTS_DB_FILENAME = 'fts.db';
 export const MEMORY_STORAGE_MIGRATION_RECEIPT = '.cindy-memory-migration-v1.json';
 const STORAGE_MIGRATION_RECEIPT = MEMORY_STORAGE_MIGRATION_RECEIPT;
@@ -93,7 +152,7 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
     if (!entry.isFile() || !parseFilename(entry.name)) continue;
     const source = path.join(sourceDir, entry.name);
-    if (fsSync.lstatSync(source).isSymbolicLink()) continue;
+    if (fsSync.lstatSync(source, { bigint: true }).isSymbolicLink()) continue;
     const target = path.join(targetDir, entry.name);
     try {
       fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
@@ -106,7 +165,7 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
 function removeLinkedDatabaseFilesSync(dbPath: string): void {
   for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
     try {
-      if (fsSync.lstatSync(file).isSymbolicLink()) fsSync.unlinkSync(file);
+      if (fsSync.lstatSync(file, { bigint: true }).isSymbolicLink()) fsSync.unlinkSync(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -115,31 +174,58 @@ function removeLinkedDatabaseFilesSync(dbPath: string): void {
 
 const MAX_LEGACY_NAME_ATTEMPTS = 10_000;
 
+function publishLegacyShardSync(staged: string, target: string): void {
+  try {
+    fsSync.linkSync(staged, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOTSUP' && code !== 'EPERM' && code !== 'ENOSYS') throw error;
+    fsSync.copyFileSync(staged, target, fsSync.constants.COPYFILE_EXCL);
+  }
+}
+
+function matchesRegularShardSync(file: string, content: Buffer): boolean {
+  const stat = fsSync.lstatSync(file, { bigint: true });
+  if (!stat.isFile() || stat.size !== BigInt(content.length)) return false;
+  const fd = fsSync.openSync(file, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fsSync.fstatSync(fd, { bigint: true });
+    return opened.isFile() && opened.dev === stat.dev && opened.ino === stat.ino && fsSync.readFileSync(fd).equals(content);
+  } finally {
+    fsSync.closeSync(fd);
+  }
+}
+
 function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
   let merged = 0;
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
     const parsed = entry.isFile() ? parseFilename(entry.name) : null;
     if (!parsed) continue;
     const source = path.join(sourceDir, entry.name);
-    if (fsSync.lstatSync(source).isSymbolicLink()) continue;
+    if (fsSync.lstatSync(source, { bigint: true }).isSymbolicLink()) continue;
     const content = fsSync.readFileSync(source);
-    let settled = false;
-    for (let n = 1; n <= MAX_LEGACY_NAME_ATTEMPTS; n += 1) {
-      const suffix = n === 1 ? '' : `-${n}`;
-      const name = `${parsed.type}_${parsed.slug.slice(0, 64 - suffix.length)}${suffix}.md`;
-      const target = path.join(targetDir, name);
-      if (!fsSync.existsSync(target)) {
-        fsSync.writeFileSync(target, content);
-        merged += 1;
+    const staged = path.join(targetDir, `.cindy-merge-${randomUUID()}.tmp`);
+    fsSync.writeFileSync(staged, content, { flag: 'wx', mode: 0o600 });
+    try {
+      let settled = false;
+      for (let n = 1; n <= MAX_LEGACY_NAME_ATTEMPTS; n += 1) {
+        const suffix = n === 1 ? '' : `-${n}`;
+        const name = `${parsed.type}_${parsed.slug.slice(0, 64 - suffix.length)}${suffix}.md`;
+        const target = path.join(targetDir, name);
+        try {
+          publishLegacyShardSync(staged, target);
+          merged += 1;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!matchesRegularShardSync(target, content)) continue;
+        }
         settled = true;
         break;
       }
-      if (fsSync.readFileSync(target).equals(content)) {
-        settled = true;
-        break;
-      }
+      if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
+    } finally {
+      fsSync.unlinkSync(staged);
     }
-    if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
   }
   return merged;
 }
@@ -148,7 +234,7 @@ function hasLegacyShardsSync(dir: string): boolean {
   try {
     for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !parseFilename(entry.name)) continue;
-      if (fsSync.lstatSync(path.join(dir, entry.name)).isSymbolicLink()) continue;
+      if (fsSync.lstatSync(path.join(dir, entry.name), { bigint: true }).isSymbolicLink()) continue;
       return true;
     }
   } catch {
@@ -176,7 +262,17 @@ const WITHHELD_USER_INDEX = [
   '',
 ].join('\n');
 
+type MemoryRequestAdmission = (directory?: string, opening?: boolean) => void;
+const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission }>();
+
 export class MakerMemoryManager {
+  static async withRequestAdmission<T>(check: MemoryRequestAdmission, run: () => Promise<T>): Promise<T> {
+    const admission: { check?: typeof check } = { check };
+    check();
+    try { return await requestAdmission.run(admission, run); }
+    finally { admission.check = undefined; }
+  }
+
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
     if (!path.isAbsolute(scopeKey)) return undefined;
@@ -396,6 +492,7 @@ export class MakerMemoryManager {
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
+    requestAdmission.getStore()?.check?.();
     const createIfMissing = opts?.createIfMissing !== false;
     this.ensureOwnerScope();
     const scopePath = normalizeLocalMemoryPath(absWorkdir);
@@ -417,7 +514,11 @@ export class MakerMemoryManager {
     const storeKey = localMemoryPathIdentity(scopePath);
     const cached = this.stores.get(storeKey);
     if (cached) {
-      if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
+      if (cached.independent || cached.generation === this.poolGeneration) {
+        this.stores.delete(storeKey);
+        this.stores.set(storeKey, cached);
+        return cached.store;
+      }
       try {
         cached.db.close();
       } catch {
@@ -438,6 +539,8 @@ export class MakerMemoryManager {
       ? null
       : this.deps.resolveStorageDir?.(scopePath, rootAtEntry);
     const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
+    const checkDirectory = (opening = false) => requestAdmission.getStore()?.check?.(storageDir, opening);
+    checkDirectory(true);
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
     const fs = await import('node:fs');
@@ -449,6 +552,7 @@ export class MakerMemoryManager {
       throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
     }
 
+    checkDirectory();
     const storageDirExists = fs.existsSync(storageDir);
     const needsCustomMigration =
       storageDir !== legacyStorageDir
@@ -480,6 +584,9 @@ export class MakerMemoryManager {
       }
     }
 
+    checkDirectory(true);
+    if (needsCustomMigration) requestAdmission.getStore()?.check?.(legacyStorageDir, true);
+    for (const source of legacyMergePlan?.sources ?? []) requestAdmission.getStore()?.check?.(source, true);
     if (needsCustomMigration) {
       try {
         fs.mkdirSync(storageDir, { recursive: true });
@@ -517,12 +624,14 @@ export class MakerMemoryManager {
       ...(independentScope
         ? { config: { ...(this.deps.config ?? {}), hardIndexBytes: 0 } }
         : this.deps.config ? { config: this.deps.config } : {}),
-      ...(this.deps.ownerScopeKey
-        ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
-        : {}),
+      scopeCheck: () => {
+        checkDirectory();
+        if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
+      },
     });
     try {
       await store.init();
+      checkDirectory();
     } catch (e) {
       try {
         db.close();
@@ -580,6 +689,7 @@ export class MakerMemoryManager {
       } catch {
       }
     }
+    this.stores.delete(storeKey);
     this.stores.set(storeKey, {
       scopeKey: scopePath,
       store,
@@ -587,8 +697,41 @@ export class MakerMemoryManager {
       independent: independentScope,
       generation: this.poolGeneration,
     });
+    this.evictExcessStores(storeKey);
     this.logger.debug('memory store opened', { workdir: absWorkdir, sanitized });
     return store;
+  }
+
+  private evictExcessStores(keepKey: string): void {
+    const rawLimit = this.deps.maxOpenStores;
+    const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.floor(rawLimit)
+      : 32;
+    const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
+    while (this.stores.size > limit) {
+      let victimKey: string | undefined;
+      for (const candidate of this.stores.keys()) {
+        if (candidate === keepKey || candidate === userKey) continue;
+        victimKey = candidate;
+        break;
+      }
+      if (victimKey === undefined) {
+        for (const candidate of this.stores.keys()) {
+          if (candidate === keepKey) continue;
+          victimKey = candidate;
+          break;
+        }
+      }
+      if (victimKey === undefined) break;
+      const victim = this.stores.get(victimKey);
+      this.stores.delete(victimKey);
+      if (victim) {
+        try {
+          victim.db.close();
+        } catch {
+        }
+      }
+    }
   }
 
   memoryScopesFor(scopeKey: string): { user: string | null; project: string | null } {
@@ -715,6 +858,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${scopeIdentity}`;
     if (this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -727,6 +871,11 @@ export class MakerMemoryManager {
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
       if (localMemoryPathIdentity(dir) === storageIdentity) continue;
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath === null || !path.isAbsolute(absPath)) continue;
       if (this.deps.isIndependentScope?.(absPath) === true || this.deps.isProjectlessScope?.(absPath) === true) continue;
@@ -759,6 +908,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${USER_MEMORY_SCOPE_KEY}`;
     if (!isProjectless || this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -768,6 +918,11 @@ export class MakerMemoryManager {
     const sources: string[] = [];
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath !== null && isProjectless(absPath)) sources.push(dir);
     }
@@ -898,7 +1053,7 @@ export class MakerMemoryManager {
       const dir = path.join(memoryRoot, entry);
       let filenames: string[];
       try {
-        if (!(await fs.stat(dir)).isDirectory()) continue;
+        if (!(await fs.stat(dir, { bigint: true })).isDirectory()) continue;
         this.assertScopeUnchanged(scopeAtEntry);
         filenames = await fs.readdir(dir);
       } catch {
@@ -934,25 +1089,36 @@ export class MakerMemoryManager {
     return { removedCount: total };
   }
 
-  async resetAll(): Promise<{ removedCount: number }> {
+  async resetAll(assertWritable?: () => void): Promise<{ removedCount: number }> {
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    let total = 0;
+    let revoked: { error: unknown } | null = null;
+    const admitRemoval = () => {
+      try {
+        assertWritable?.();
+      } catch (error) {
+        revoked = { error };
+        this.logger.warn('resetAll: writer revoked; remaining directories kept', { removedCount: total });
+        throw error;
+      }
+    };
     this.resetInFlight += 1;
     try {
       this.closeResettableStores();
       const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
-      let total = 0;
       const fs = await import('node:fs/promises');
       this.assertScopeUnchanged(scopeAtEntry);
       const userDir = path.join(path.dirname(memoryRoot), USER_MEMORY_SUBDIR);
       try {
-        if ((await fs.stat(userDir)).isDirectory()) {
+        if ((await fs.stat(userDir, { bigint: true })).isDirectory()) {
           this.assertScopeUnchanged(scopeAtEntry);
+          admitRemoval();
           await fs.rm(userDir, { recursive: true, force: true });
           total += 1;
         }
       } catch (e) {
-        if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+        if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
         if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           this.logger.warn('resetAll: failed to remove user memory dir', { error: String(e) });
         }
@@ -969,15 +1135,16 @@ export class MakerMemoryManager {
       for (const entry of entries) {
         const dir = path.join(memoryRoot, entry);
         try {
-          const stat = await fs.stat(dir);
+          const stat = await fs.stat(dir, { bigint: true });
           if (!stat.isDirectory()) continue;
           const botOwned = await isLegacyBotMemoryDir(dir);
           this.assertScopeUnchanged(scopeAtEntry);
           if (botOwned) continue;
+          admitRemoval();
           await fs.rm(dir, { recursive: true, force: true });
           total += 1;
         } catch (e) {
-          if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+          if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
           this.logger.warn('resetAll: failed to remove workdir memory dir', {
             dir,
             error: String(e),
@@ -1021,34 +1188,16 @@ export class MakerMemoryManager {
     }
     this.assertScopeUnchanged(scopeAtEntry);
 
-    const REVIEW_DUMP_MAX_CHARS = 48_000;
-    const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
-    const sorted = [...records].sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt));
-    const chunks: string[] = [];
-    let usedChars = 0;
-    for (const r of sorted) {
-      const entry = `### ${r.filename} (scope: ${r.scope})\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`;
-      const sepLen = chunks.length > 0 ? 7 : 0;
-      if (usedChars + sepLen + entry.length > REVIEW_DUMP_MAX_CHARS) {
-        if (chunks.length === 0) {
-          const allowed = Math.max(0, REVIEW_DUMP_MAX_CHARS - TRUNCATION_NOTICE.length);
-          chunks.push(entry.slice(0, allowed) + TRUNCATION_NOTICE);
-          usedChars = chunks[0].length;
-        }
-        break;
-      }
-      chunks.push(entry);
-      usedChars += sepLen + entry.length;
-    }
-    const omitted = sorted.length - chunks.length;
-    const summary = chunks.join('\n\n---\n\n')
-      + (omitted > 0 ? `\n\n---\n\n_(${omitted} older entries omitted due to review size budget)_` : '');
+    const entries = records
+      .sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt))
+      .map(r => `### ${r.filename} (scope: ${r.scope})\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`);
+    const { count, summary } = buildReviewDump(entries);
     const prompt = [
       'You are reviewing a memory store for consistency.',
       'For each potential issue, classify as: contradiction / outdated / duplicate / fine.',
       'Output a concise plan (<= 200 words) listing which files to delete or merge and why.',
       '',
-      `Memory dump (${chunks.length}/${records.length} entries):`,
+      `Memory dump (${count}/${records.length} entries):`,
       '',
       summary,
     ].join('\n');

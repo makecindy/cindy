@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Select } from '@/components/ui/select';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -78,7 +79,7 @@ export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
           </Button> : null}
         </div>
       </div>
-      {error ? <p role="alert" className="mt-2 text-12 leading-[1.667] text-[var(--error-fg)]">{error}</p> : null}
+      {error ? <ErrorNotice role="alert" className="mt-2" message={error} /> : null}
     </section>
   );
 }

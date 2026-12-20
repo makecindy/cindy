@@ -85,7 +85,7 @@ describe('Projects sidebar section', () => {
 
   it('priority context merges remote activity (running / waiting / unread)', () => {
     expect(projectsSectionSource).toContain(
-      'const remoteActivityRevision = useRemoteSessionActivityRevision()',
+      "const remoteActivityRevision = useRemoteSessionActivityRevision('phase')",
     );
     expect(projectsSectionSource).toContain(
       'getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase',
@@ -103,6 +103,9 @@ describe('Projects sidebar section', () => {
     );
     expect(projectsSectionSource).toContain(
       'entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id))',
+    );
+    expect(projectsSectionSource.replace(/\s+/g, ' ')).toContain(
+      'foldExemptSessionIds={ lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id)) ? lampFoldExemptIds : undefined',
     );
   });
 

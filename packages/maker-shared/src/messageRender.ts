@@ -2,13 +2,13 @@ import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
 import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { isAnsweredAsyncQuestionClientId } from './interaction.js';
+import { isAgentTaskToolCall } from './messageNormalize.js';
 export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
   deriveAgentTaskStatus,
   findAgentTaskUpdate,
-  isAgentTaskToolName,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
 } from './agentTask';
@@ -60,6 +60,7 @@ export interface MessageRenderNormalizedMessage<
   secondaryBody?: string;
   createdAt: string;
   isStreaming?: boolean;
+  toolSettled?: boolean;
   settledAt?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
@@ -155,6 +156,7 @@ export interface MessageRenderWorkGroupItem<
   deferred?: import('./historyView.js').DeferredHistoryWork;
   durationMs?: number;
   isStreaming?: boolean;
+  hasRunningTools?: boolean;
   startedAtMs?: number;
   openTail?: number;
 }
@@ -292,11 +294,11 @@ function buildLinearItems<
         continue;
       }
       const toolName = toolNameOf(message.source);
-      if (isAgentTaskToolName(toolName)) {
+      const toolUseId = message.source.toolUseId ?? null;
+      const clientId = message.source.clientId ?? message.source.id ?? null;
+      const update = findAgentTaskUpdate(taskUpdates, toolUseId, clientId);
+      if (isAgentTaskToolCall(toolName, message.source, update)) {
         flushTools();
-        const toolUseId = message.source.toolUseId ?? null;
-        const clientId = message.source.clientId ?? message.source.id ?? null;
-        const update = findAgentTaskUpdate(taskUpdates, toolUseId, clientId);
         const linkKey = toolUseId ?? clientId ?? messageClientId(message);
         renderedTaskKeys.add(linkKey);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
@@ -454,6 +456,11 @@ export function isSubagentParentToolUseId(value: string): boolean {
   return isSubagentParentId(value);
 }
 
+export function isSubagentInternalMessage(message: Pick<MessageRenderSourceMessageLike, 'parentToolUseId'>): boolean {
+  const parent = message.parentToolUseId;
+  return typeof parent === 'string' && isSubagentParentToolUseId(parent);
+}
+
 function isSubagentParentId(value: string): boolean {
   const trimmed = value.trim();
   return SUBAGENT_PARENT_ID_RE.test(trimmed) || COMPAT_TOOL_USE_ID_RE.test(trimmed);
@@ -569,6 +576,152 @@ export function findLatestMessageTodoInsertion<TMessage extends MessageRenderSou
   options: MessageRenderTodoGroupingOptions = {},
 ): MessageRenderTodoInsertion | null {
   return getLatestMessageTodoState(messages, options).insertion;
+}
+
+export interface LivePlanTracker {
+  seedFromMessages(messages: readonly MessageRenderSourceMessageLike[]): void;
+  applyToolUse(toolName: string, input: unknown, toolUseId?: string): boolean;
+  applyToolResult(toolUseId: string | undefined, resultText: string): boolean;
+  applyTerminalSnapshot(plan: unknown): boolean;
+  getPlan(): MessageRenderTodoItem[] | null;
+}
+
+function sameTodoItems(
+  left: readonly MessageRenderTodoItem[] | null,
+  right: readonly MessageRenderTodoItem[] | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.content !== b.content || a.status !== b.status || a.activeForm !== b.activeForm) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function createLivePlanTracker(): LivePlanTracker {
+  const messages: MessageRenderSourceMessageLike[] = [];
+  const trackedTaskToolUseIds = new Set<string>();
+  let currentTurnStartIndex = 0;
+  let hasCurrentTurnPlanEvent = false;
+  let currentTodos: MessageRenderTodoItem[] | null = null;
+  let sequence = 0;
+  let seededHistory = false;
+
+  const recompute = (): boolean => {
+    if (!hasCurrentTurnPlanEvent) return false;
+    const state = getLatestMessageTodoState(messages);
+    const next = state.insertion && state.insertion.todos.length > 0
+      ? state.insertion.todos.map((item) => ({ ...item }))
+      : null;
+    if (sameTodoItems(currentTodos, next)) return false;
+    currentTodos = next;
+    return true;
+  };
+
+  const applyToolUse = (toolName: string, input: unknown, toolUseId?: string): boolean => {
+    if (!isAgentPlanToolName(toolName)) return false;
+    hasCurrentTurnPlanEvent = true;
+    const normalizedToolUseId =
+      typeof toolUseId === 'string' && toolUseId.length > 0 ? toolUseId : undefined;
+    const isTaskTool = TASK_PLAN_TOOL_NAMES.has(toolName);
+    if (isTaskTool && normalizedToolUseId) {
+      trackedTaskToolUseIds.add(normalizedToolUseId);
+    }
+    const nextMessage: MessageRenderSourceMessageLike = {
+      clientId: `live-plan-use-${++sequence}`,
+      role: 'tool_use',
+      toolName,
+      toolInput: input,
+      ...(normalizedToolUseId ? { toolUseId: normalizedToolUseId } : {}),
+    };
+    const lastIndex = messages.length - 1;
+    const lastMessage = lastIndex >= currentTurnStartIndex ? messages[lastIndex] : undefined;
+    if (
+      !isTaskTool &&
+      lastMessage &&
+      lastMessage.role === 'tool_use' &&
+      toolNameOf(lastMessage) === toolName
+    ) {
+      messages[lastIndex] = nextMessage;
+    } else {
+      messages.push(nextMessage);
+    }
+    return recompute();
+  };
+
+  return {
+    seedFromMessages(history: readonly MessageRenderSourceMessageLike[]): void {
+      if (seededHistory) return;
+      const liveTail = messages.slice(currentTurnStartIndex);
+      const livePlanToolUseIds = collectAgentPlanToolUseIds(liveTail);
+      const firstLiveIndex = history.findIndex(message =>
+        message.role === 'tool_use' &&
+        !hasSubagentParent(message) &&
+        livePlanToolUseIds.has(toolUseIdOf(message) ?? ''),
+      );
+      const historyEnd = firstLiveIndex < 0 ? history.length : firstLiveIndex;
+      const planToolUseIds = collectAgentPlanToolUseIds(history.slice(0, historyEnd));
+      for (const toolUseId of trackedTaskToolUseIds) planToolUseIds.add(toolUseId);
+      let keptAnyPlan = false;
+      const seeded: MessageRenderSourceMessageLike[] = [];
+      for (const [index, message] of history.entries()) {
+        if (isAgentPlanToolResult(message, planToolUseIds) && !hasSubagentParent(message)) {
+          seeded.push(message);
+          keptAnyPlan = true;
+          continue;
+        }
+        if (index >= historyEnd) continue;
+        if (isPlanUserBoundary(message)) {
+          seeded.push(message);
+          continue;
+        }
+        if (isAgentPlanToolName(toolNameOf(message)) && !hasSubagentParent(message)) {
+          seeded.push(message);
+          keptAnyPlan = true;
+        }
+      }
+      if (!keptAnyPlan) {
+        return;
+      }
+      messages.length = 0;
+      messages.push(...seeded, {
+        clientId: 'live-plan-turn-boundary',
+        role: 'user',
+        content: 'turn',
+      }, ...liveTail);
+      currentTurnStartIndex = seeded.length + 1;
+      seededHistory = true;
+      recompute();
+    },
+
+    applyToolUse,
+
+    applyToolResult(toolUseId: string | undefined, resultText: string): boolean {
+      if (!toolUseId || !trackedTaskToolUseIds.has(toolUseId)) return false;
+      messages.push({
+        clientId: `live-plan-result-${++sequence}`,
+        role: 'tool_result',
+        toolUseId,
+        content: { toolUseId, result: resultText },
+      });
+      return recompute();
+    },
+
+    applyTerminalSnapshot(plan: unknown): boolean {
+      if (!Array.isArray(plan)) return false;
+      if (plan.length === 0 && !hasCurrentTurnPlanEvent) return false;
+      return applyToolUse('update_plan', { plan });
+    },
+
+    getPlan(): MessageRenderTodoItem[] | null {
+      if (!hasCurrentTurnPlanEvent || !currentTodos || currentTodos.length === 0) return null;
+      return currentTodos.map((item) => ({ ...item }));
+    },
+  };
 }
 
 export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMessageLike>(
@@ -1338,6 +1491,7 @@ function isRunningAgentTaskItem<
         || subagentSpawnResultIndicatesRunning(
           toolNameOf(item.toolCall.source),
           item.toolCall.secondaryBody,
+          item.update?.provider,
         )),
   });
   return status === 'running';
@@ -1442,6 +1596,21 @@ function boundaryTimestamp<TMessage extends MessageRenderNormalizedMessage>(
   return itemTimestamp(item);
 }
 
+function workChildrenHaveRunningTool<TMessage extends MessageRenderNormalizedMessage>(
+  children: readonly MessageRenderWorkChildItem<TMessage>[],
+): boolean {
+  for (const child of children) {
+    if (child.type === 'tool_group') {
+      if (child.tools.some((tool) => tool.toolSettled === false)) return true;
+      continue;
+    }
+    if (child.type === 'work_group') {
+      if (child.hasRunningTools === true || workChildrenHaveRunningTool(child.children)) return true;
+    }
+  }
+  return false;
+}
+
 function createWorkGroup<
   TMessage extends MessageRenderNormalizedMessage,
 >(
@@ -1449,6 +1618,7 @@ function createWorkGroup<
   nextItem?: MessageRenderItem<TMessage>,
   isStreaming = false,
   previousBoundaryMs: number | null = null,
+  activeTurn = false,
 ): MessageRenderWorkGroupItem<TMessage> {
   const firstActivity = children.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
   const anchor = itemTimestamp(firstActivity ?? children[0]);
@@ -1465,12 +1635,14 @@ function createWorkGroup<
       ? itemTimestamp(nextItem)
       : workRunFallbackEnd(children);
   const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
+  const hasRunningTools = activeTurn && !isStreaming && workChildrenHaveRunningTool(children);
   return {
     type: 'work_group',
     key: `work-${workChildKey(firstActivity ?? children[0])}`,
     children,
     durationMs,
     isStreaming,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     ...(start !== null ? { startedAtMs: start } : {}),
   };
 }
@@ -1525,11 +1697,15 @@ function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
   const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
   const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
   const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  const foldedCount = Math.max(0, groupChildren.length - Math.max(0, state.openTail));
+  const hasRunningTools = state.activeTurn === true
+    && workChildrenHaveRunningTool(groupChildren.slice(0, foldedCount));
   return {
     ...outer,
     key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
     children: groupChildren,
     isStreaming: state.running,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     openTail: state.openTail,
   };
 }

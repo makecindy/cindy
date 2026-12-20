@@ -1,10 +1,17 @@
 import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
+import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserCheck, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
-import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import {
+  BOT_GROUP_NAME_MAX_CHARS, normalizeBotGroupSlowmodeSeconds,
+  resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission,
+  type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification,
+  type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData,
+  type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage,
+} from '@cindy/maker-shared/botGroupChat';
+import { buildMobileBotGroupSlowmodeChoices } from './botGroupSlowmode';
 import { chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMentionDisplayName } from './botGroupMentions';
@@ -23,6 +30,7 @@ import { BOT_GROUP_ROW_AVATAR_SIZE, BotGroupAvatar, BotGroupDuoAvatar, type BotG
 import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMenu } from './BotGroupMenu';
 import { botGroupActionErrorText } from './botGroupCopy';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
 import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 import { CompanionSheet } from './CompanionSheet';
@@ -35,6 +43,8 @@ import { useHostTeammates } from './useHostTeammates';
 import { useCloudGroupCandidates, type GroupSettingsActionId, type useBotGroupSettingsManagement } from './useBotGroupSettingsManagement';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 import { useTeammateNavigation } from './useTeammateNavigation';
+import { homeNavigationOwner } from './useHomeMode';
+import { unpinMobileBotGroup } from './teammatePinStore';
 
 type Access = 'none' | 'chat' | 'tools';
 const ACCESS: readonly Access[] = ['none', 'chat', 'tools'];
@@ -43,7 +53,7 @@ const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
 const AVATAR_LARGE = 72;
 
-type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' } | { kind: 'companion'; actorId: string };
+type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' | 'joinRequests' } | { kind: 'companion'; actorId: string };
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
 type Translate = (name: string, values?: Record<string, unknown>) => string;
 
@@ -80,13 +90,16 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const hostDecides = !direct && group.supportsSettingsManagement !== true;
   const manager = (membership.manager || hostDecides) && !dissolved;
   const canLeave = membership.canLeave && !dissolved;
-  const soleOwner = me?.role === 'owner' && group.members.length === 1;
+  const transferCandidates = dissolved ? [] : membership.transferCandidates;
+  const mustTransferToLeave = membership.mustTransferToLeave && !dissolved;
+  const mustDissolveToLeave = membership.mustDissolveToLeave && !dissolved;
   const ownBots = group.members.filter(member => member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true && !!member.actorId);
   const writable = manager && online && !archived && (!direct || management.editable);
   const selfWritable = direct && online && !archived && !dissolved && management.ready;
 
   const [page, setPage] = useState<Page>({ kind: 'home' });
   const [tab, setTab] = useState<'settings' | 'members'>('settings');
+  const [transferTargetId, setTransferTargetId] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
@@ -104,8 +117,16 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const companion = page.kind === 'companion' ? ownBots.find(member => member.actorId === page.actorId) : undefined;
   useEffect(() => {
     if ((page.kind === 'companion' && !companion) || ((page.kind === 'manage' || page.kind === 'edit') && !manager)
+      || (page.kind === 'joinRequests' && (!manager || !group.supportsJoinControl))
+      || (page.kind === 'transferLeave' && !mustTransferToLeave)
       || ((page.kind === 'profile' || page.kind === 'inviteBots') && dissolved)) setPage({ kind: 'home' });
-  }, [page.kind, companion, manager, dissolved]);
+  }, [page.kind, companion, manager, group.supportsJoinControl, mustTransferToLeave, dissolved]);
+  useEffect(() => {
+    if (page.kind !== 'transferLeave') return;
+    if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
+      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+    }
+  }, [page.kind, transferCandidates, transferTargetId]);
 
   async function run(write: () => Promise<unknown>, fallbackKey = 'groupChat.groupSettings.saveFailed') {
     if (busyRef.current) return false;
@@ -123,8 +144,22 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     if (!await showConfirm({ title, message, cancelLabel: t('devices.common.cancel'), confirmLabel, destructive: true }) || live.current !== captured) return;
     await run(write, 'groupChat.lifecycle.failed');
   }
-  const lifecycle = (action: 'dissolve' | 'leave' | 'hide') => void confirmed(t(`groupChat.lifecycle.${action}`), t(`groupChat.lifecycle.${action}Note`),
-    t(`groupChat.lifecycle.${action}`), () => act(action, action === 'dissolve' ? { expectedRevision: group.revision } : undefined));
+  const lifecycle = (action: 'dissolve' | 'leave' | 'hide' | 'leaveAndDissolve') => {
+    const serverAction = action === 'leaveAndDissolve' ? 'dissolve' : action;
+    void confirmed(
+      t(`groupChat.lifecycle.${action}`),
+      t(`groupChat.lifecycle.${action}Note`),
+      t(`groupChat.lifecycle.${action}`),
+      async () => {
+        await act(serverAction, serverAction === 'dissolve' ? { expectedRevision: group.revision } : undefined);
+        void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+      },
+    );
+  };
+  const openTransferLeave = () => {
+    setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+    setPage({ kind: 'transferLeave' });
+  };
   const removing = useRef<string | null>(null);
   async function removeMember(member: BotGroupMemberView) {
     const captured = live.current;
@@ -182,14 +217,56 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
 
   let title = t('groupChat.settings.title');
   let content: ReactNode;
-  let trailing: { label: string; onPress(): void; disabled?: boolean; busy?: boolean; testID?: string } | undefined;
+  let trailing: { label: string; onPress(): void; disabled?: boolean; busy?: boolean; testID?: string; tone?: 'primary' | 'danger-solid' } | undefined;
   let dirty = false;
-  if (page.kind === 'manage') {
+  if (page.kind === 'joinRequests') {
+    title = k('joinRequestsTitle');
+    content = <JoinRequestsPage
+      groupId={group.id}
+      k={k}
+      disabled={!writable || busy}
+      load={async () => {
+        const res = management
+          ? await management.act('list-join-requests', { limit: 50 })
+          : await act('list-join-requests', throughComputer({ limit: 50 }));
+        const pageData = (res as { result?: ChatJoinRequestPage } | null)?.result;
+        return pageData?.requests ?? [];
+      }}
+      decide={async (requestId, decision) => {
+        await (management
+          ? management.act('decide-join-request', { requestId, decision })
+          : act('decide-join-request', throughComputer({ requestId, decision })));
+      }}
+    />;
+  } else if (page.kind === 'manage') {
     title = k('manage');
     content = <ManagePage k={k} group={group} owner={owner} writable={writable} online={online} busy={busy} direct={direct}
-      settings={settings} lifecycle={lifecycle} rename={direct ? undefined : openEdit}
+      settings={settings} rename={direct ? undefined : openEdit}
+      openJoinRequests={() => setPage({ kind: 'joinRequests' })}
       archive={archive => void confirmed(k(archive ? 'archive' : 'unarchive'), k(archive ? 'archiveHint' : 'unarchiveHint'), k(archive ? 'archive' : 'unarchive'),
-        () => management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})))} />;
+        async () => {
+          await (management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})));
+          if (archive) void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+        })} />;
+  } else if (page.kind === 'transferLeave') {
+    title = k('transferLeaveTitle');
+    const selectedTarget = transferCandidates.find(candidate => candidate.actorId === transferTargetId)?.actorId ?? transferCandidates[0]?.actorId ?? '';
+    content = <TransferLeavePage k={k} candidates={transferCandidates} selectedId={selectedTarget} busy={busy}
+      identityOf={identityOf} avatar={avatar} onSelect={setTransferTargetId} />;
+    trailing = {
+      label: k('transferLeaveConfirm'),
+      tone: 'danger-solid',
+      busy,
+      disabled: !online || !selectedTarget,
+      testID: 'botGroup.settings.transferLeaveConfirm',
+      onPress: () => {
+        if (!selectedTarget) return;
+        void run(async () => {
+          await act('leave', { transferToActorId: selectedTarget });
+          void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+        }, 'groupChat.lifecycle.failed');
+      },
+    };
   } else if (page.kind === 'edit') {
     title = k('editTitle');
     const name = draft.name.trim();
@@ -240,7 +317,9 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     const roleLabel = me?.role === 'owner' ? k('youAreOwner') : me?.role === 'admin' ? k('youAreAdmin') : '';
     const maskRow = !!onMask && !!mask?.state && !archived && !dissolved;
     const maskCompanion = mask?.state?.companions.find(item => item.id === mask.state?.settings.companionId);
-    const canInviteBots = direct ? selfWritable : writable;
+    const canInviteBots = (direct ? selfWritable : writable) && group.canInviteBots !== false;
+    const showBotsInviteItem = direct ? selfWritable : writable;
+    const selfExternal = me?.external === true;
     content = <>
       {management && (management.loading || management.reason === 'unavailable') ? <View style={styles.status} testID="botGroup.settings.management">
         {management.loading ? <ActivityIndicator size="small" color={colors.textSecondary} testID="botGroup.settings.connecting" /> : null}
@@ -263,13 +342,13 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           <Text accessibilityRole="header" style={styles.heroName}>{group.name}</Text>
           <Text style={styles.heroMeta}>{[t('groupChat.memberCount', { count }), roleLabel].filter(Boolean).join(' · ')}</Text>
         </View>
-        {!dissolved && !archived && me?.actorId && (direct || canInviteBots) ? <BotGroupMenu title={k('inviteEntry')} accessibilityLabel={k('inviteEntry')}
+        {!dissolved && !archived && me?.actorId && (direct || showBotsInviteItem) ? <BotGroupMenu title={k('inviteEntry')} accessibilityLabel={k('inviteEntry')}
           disabled={!online || busy} testID="botGroup.settings.invite"
           sections={[{ id: 'invite', options: [
             ...(direct ? [{ id: 'friends', title: k('inviteFriendsItem'), subtitle: k(group.canInvite ? 'inviteFriendsItemHint' : 'inviteFriendsLocked'), disabled: !group.canInvite }] : []),
-            ...(canInviteBots ? [{ id: 'bots', title: k('inviteBotsItem'), subtitle: k('inviteBotsItemHint') }] : []),
+            ...(showBotsInviteItem ? [{ id: 'bots', title: k('inviteBotsItem'), subtitle: k(canInviteBots ? 'inviteBotsItemHint' : selfExternal ? 'inviteBotsLockedExternal' : 'inviteBotsLocked'), disabled: !canInviteBots }] : []),
           ] }]}
-          onSelect={id => { if (id === 'friends') void inviteFriends(); else setPage({ kind: 'inviteBots' }); }}>
+          onSelect={id => { if (id === 'friends') void inviteFriends(); else if (canInviteBots) setPage({ kind: 'inviteBots' }); }}>
           {open => <Pressable accessibilityRole="button" accessibilityLabel={k('inviteEntry')} onPress={open} disabled={!online || busy}
             style={({ pressed }) => [styles.invite, pressed && mobileInteractionStyles.pressed, (!online || busy) && styles.inactive]} testID="botGroup.settings.inviteButton">
             <UserPlus size={iconSize.md} color={colors.textPrimary} />
@@ -290,7 +369,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
         : <>
           {dissolved ? <Notice>{t('groupChat.lifecycle.dissolved')}</Notice> : null}
           {archived && !dissolved ? <Notice>{k('archived')}</Notice> : null}
-          {soleOwner && !archived && !dissolved ? <Notice>{k('soleOwnerHint')}</Notice> : null}
           <About k={k} group={group} canEdit={writable} canFill={direct} onEdit={openEdit} />
           {!dissolved && me?.actorId && (direct || maskRow || onMentionHistory || group.assistantComputers) ? <SettingsGroup title={k('me')} footer={maskRow ? k('maskHint') : null} testID="botGroup.settings.me">
             {direct ? <ActionInfoRow key="profile" lead={avatar(identityOf(me))} label={k('myProfile')} value={me.name} accessibilityLabel={k('myProfile')}
@@ -321,20 +399,40 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
               value={k(member.status === 'paused' ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])} accessibilityLabel={member.name}
               onPress={() => setPage({ kind: 'companion', actorId: member.actorId! })} testID={`botGroup.settings.teammate.${member.botId}`} />)}
           </SettingsGroup> : null}
-          {manager ? <SettingsGroup footer={k(owner ? 'manageHintOwner' : 'manageHintAdmin')} testID="botGroup.settings.manageGroup">
+          {manager ? <SettingsGroup footer={k('manageHintAdmin')} testID="botGroup.settings.manageGroup">
             <ActionInfoRow lead={<RowIcon><SlidersHorizontal size={iconSize.md} color={colors.textSecondary} /></RowIcon>} label={k('manage')}
               accessibilityLabel={k('manage')} onPress={() => setPage({ kind: 'manage' })} testID="botGroup.settings.manage" />
+            {group.supportsJoinControl ? <ActionInfoRow
+              lead={<RowIcon><UserCheck size={iconSize.md} color={colors.textSecondary} /></RowIcon>}
+              label={k('joinRequestsTitle')}
+              value={(group.pendingJoinRequestCount ?? 0) > 0 ? String(group.pendingJoinRequestCount) : undefined}
+              accessibilityLabel={k('joinRequestsTitle')}
+              onPress={() => setPage({ kind: 'joinRequests' })}
+              testID="botGroup.settings.joinRequests"
+            /> : null}
           </SettingsGroup> : null}
-          {group.supportsListRemoval ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup"
-            messages={[owner && !canLeave && !soleOwner && { text: k('leaveBlocked'), testID: 'botGroup.settings.leaveBlocked' }]}>
+          {!dissolved && (canLeave || mustTransferToLeave || mustDissolveToLeave || owner) ? <SettingsGroup
+            footer={mustDissolveToLeave ? k('leaveAndDissolveHint') : mustTransferToLeave ? k('transferLeaveRowHint') : k(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone')}
+            testID="botGroup.settings.leaveGroup">
+            {canLeave && group.supportsGroupLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
+              disabled={!online || busy} onPress={() => lifecycle('leave')} testID="botGroup.settings.leave" /> : null}
+            {mustTransferToLeave && group.supportsGroupLeave ? <ActionInfoRow destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
+              disabled={!online || busy} onPress={openTransferLeave} testID="botGroup.settings.leave" /> : null}
+            {mustDissolveToLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leaveAndDissolve')} accessibilityLabel={t('groupChat.lifecycle.leaveAndDissolve')}
+              disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('leaveAndDissolve')} testID="botGroup.settings.leaveAndDissolve" /> : null}
+            {owner && !mustDissolveToLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.dissolve')} accessibilityLabel={t('groupChat.lifecycle.dissolve')}
+              disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('dissolve')} testID="botGroup.settings.dissolve" /> : null}
+          </SettingsGroup> : null}
+          {group.supportsListRemoval && (dissolved || archived) ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup">
             <ActionInfoRow chevron={false} label={t('groupChat.lifecycle.hide')} accessibilityLabel={t('groupChat.lifecycle.hide')}
               disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide" />
           </SettingsGroup> : null}
-          {canLeave && group.supportsGroupLeave ? <SettingsGroup footer={k(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone')} testID="botGroup.settings.leaveGroup">
-            <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
-              disabled={!online || busy} onPress={() => lifecycle('leave')} testID="botGroup.settings.leave" />
-          </SettingsGroup> : null}
-          {!group.supportsListRemoval || (canLeave && !group.supportsGroupLeave)
+          {group.supportsListRemoval && !dissolved && !archived ? <Pressable accessibilityRole="button" accessibilityLabel={k('hideQuiet')}
+            disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide"
+            style={({ pressed }) => [styles.quietAction, pressed && mobileInteractionStyles.pressed, (!online || busy) && styles.inactive]}>
+            <Text style={styles.quietActionText}>{k('hideQuiet')}</Text>
+          </Pressable> : null}
+          {!group.supportsListRemoval || ((canLeave || mustTransferToLeave) && !group.supportsGroupLeave) || (owner && !group.supportsDissolve)
             ? <Text style={styles.note}>{t('groupChat.lifecycle.unavailable')}</Text> : null}
         </>}
     </>;
@@ -342,7 +440,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
 
   const footer = trailing ? <View style={styles.footer}>
     <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: home, testID: 'botGroup.settings.cancel' }} />
-    <MainWindowActionButton action={{ ...trailing, tone: 'primary' }} />
+    <MainWindowActionButton action={{ ...trailing, tone: trailing.tone ?? 'primary' }} />
   </View> : undefined;
   return <CompanionSheet visible={visible} title={title} onClose={() => { if (!dirty) onClose(); }} onClosed={onClosed} testID="botGroup.settings"
     preventDismiss={busy || dirty} onBack={page.kind !== 'home' ? home : undefined} footer={footer}>
@@ -402,8 +500,9 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
         ];
         const paused = !isActiveBotGroupMember(member);
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
+        const botOwner = bot && member.assistant !== true ? member.ownerName?.trim() : '';
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
-          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
+          ? `${botOwner ? k('companionOf', { name: botOwner }) : k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
@@ -431,11 +530,12 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   </>;
 }
 
-function ManagePage({ k, group, owner, writable, online, busy, direct, settings, lifecycle, archive, rename }: {
+function ManagePage({ k, group, owner, writable, online, busy, direct, settings, archive, rename, openJoinRequests }: {
   k: Translate; group: BotGroupRemoteChatData; owner: boolean; writable: boolean; online: boolean; busy: boolean; direct: boolean;
   settings(actionId: GroupSettingsActionId, input: Record<string, unknown>): Promise<boolean>;
-  lifecycle(action: 'dissolve'): void; archive(archive: boolean): void;
+  archive(archive: boolean): void;
   rename?(): void;
+  openJoinRequests(): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -446,32 +546,191 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
       {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
         disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
     </BotGroupMenu>;
+  const slowmodeChoice = (label: string, currentSeconds: number | undefined, field: 'slowmodeSeconds' | 'topicPostSlowmodeSeconds', testID: string) => {
+    const normalized = normalizeBotGroupSlowmodeSeconds(currentSeconds);
+    const value = String(normalized);
+    const options = buildMobileBotGroupSlowmodeChoices(normalized, t);
+    return <BotGroupMenu title={label} accessibilityLabel={label} disabled={!writable || busy} testID={testID}
+      sections={[{ id: field, options: options.map(option => ({ ...option, selected: option.id === value })) }]}
+      onSelect={id => {
+        const next = normalizeBotGroupSlowmodeSeconds(Number(id));
+        if (next !== normalized) void settings('update', { [field]: next });
+      }}>
+      {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
+        disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
+    </BotGroupMenu>;
+  };
   if (group.archived) return <>
     <Notice>{k('archived')}</Notice>
     {online && direct ? <SettingsGroup footer={k('unarchiveRowHint')}>
       <ActionInfoRow chevron={false} label={k('unarchive')} accessibilityLabel={k('unarchive')} disabled={busy} onPress={() => archive(false)} testID="botGroup.settings.unarchive" />
     </SettingsGroup> : null}
   </>;
+  const topicMode = group.chatMode === 'topic';
+  const toggleTopicMode = (enabled: boolean) => {
+    if (!enabled) {
+      void settings('update', { chatMode: 'standard' });
+      return;
+    }
+    if (group.replyMode === 'all') {
+      void (async () => {
+        if (!await showConfirm({
+          title: t('groupChat.settings.topicModeSwitchTitle'),
+          message: t('groupChat.settings.topicModeSwitchMessage'),
+          cancelLabel: t('devices.common.cancel'),
+          confirmLabel: t('groupChat.settings.topicModeSwitchConfirm'),
+        })) return;
+        await settings('update', { chatMode: 'topic', replyMode: 'mentioned' });
+      })();
+      return;
+    }
+    void settings('update', { chatMode: 'topic' });
+  };
+  const isOrgGroup = Boolean(group.orgName);
+  const joinScope: BotGroupJoinScope = group.joinScope === 'org_only' ? 'org_only' : 'any';
+  const joinVerification: BotGroupJoinVerification = group.joinVerification ?? 'open';
+  const memberInvitePermission = resolveBotGroupMemberInvitePermission({
+    memberInvitePermission: group.memberInvitePermission,
+    allowMemberInvites: group.allowMemberInvites,
+  });
+  const botInvitePermission = resolveBotGroupBotInvitePermission({
+    botInvitePermission: group.botInvitePermission,
+    isOrgGroup,
+  });
+  const joinScopeLocked = group.orgPolicyLocks?.joinScope === 'org_only';
+  const minExternalVerification = group.orgPolicyLocks?.minExternalVerification;
+  const verificationOptions: Array<{ id: BotGroupJoinVerification; title: string }> = [
+    ...(!minExternalVerification || joinScope === 'org_only' ? [{ id: 'open' as const, title: k('joinVerificationOpen') }] : []),
+    ...(isOrgGroup && joinScope === 'any' && minExternalVerification !== 'approval_required'
+      ? [{ id: 'external_approval' as const, title: k('joinVerificationExternalApproval') }]
+      : []),
+    { id: 'approval_required', title: k('joinVerificationApprovalRequired') },
+    { id: 'closed', title: k('joinVerificationClosed') },
+  ];
+  const invitePermissionOptions: Array<{ id: BotGroupInvitePermission; title: string }> = [
+    { id: 'managers_only', title: k('invitePermissionManagers') },
+    ...(isOrgGroup ? [{ id: 'org_members' as const, title: k('invitePermissionOrgMembers') }] : []),
+    { id: 'all_members', title: k('invitePermissionAllMembers') },
+  ];
+  const changeJoinScope = (nextScope: BotGroupJoinScope) => {
+    if (nextScope === joinScope) return;
+    const nextVerification = nextScope === 'org_only' && joinVerification === 'external_approval' ? 'open' : undefined;
+    if (nextScope === 'org_only') {
+      const externalCount = group.members.filter(member => member.actorKind === 'human' && member.external === true).length;
+      const hasPublicAddress = Boolean(group.publicAddress);
+      if (externalCount > 0 || hasPublicAddress) {
+        void (async () => {
+          const message = [
+            externalCount > 0 ? k('joinScopeOrgOnlyExistingExternal', { count: externalCount }) : '',
+            hasPublicAddress ? k('joinScopeOrgOnlyDisablePublicAddress') : '',
+          ].filter(Boolean).join('\n\n');
+          if (!await showConfirm({
+            title: k('joinScopeOrgOnlyConfirmTitle'),
+            message,
+            cancelLabel: t('devices.common.cancel'),
+            confirmLabel: k('confirm'),
+          })) return;
+          await settings('update', {
+            joinScope: nextScope,
+            ...(nextVerification ? { joinVerification: nextVerification } : {}),
+            ...(hasPublicAddress ? { disablePublicAddress: true } : {}),
+          });
+        })();
+        return;
+      }
+    }
+    void settings('update', {
+      joinScope: nextScope,
+      ...(nextVerification ? { joinVerification: nextVerification } : {}),
+    });
+  };
   return <>
     {rename ? <SettingsGroup>
       <ActionInfoRow label={k('name')} value={group.name} accessibilityLabel={k('name')} disabled={!writable || busy} onPress={rename} testID="botGroup.settings.rename" />
     </SettingsGroup> : null}
-    {group.supportsMemberInvites ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
+    {group.supportsJoinControl ? <SettingsGroup
+      title={k('joinControlSection')}
+      footer={joinScopeLocked ? k('orgPolicyLockedHint') : k(
+        joinVerification === 'closed' ? 'joinVerificationClosedHint'
+          : joinVerification === 'approval_required' ? 'joinVerificationApprovalRequiredHint'
+          : joinVerification === 'external_approval' ? 'joinVerificationExternalApprovalHint'
+          : 'joinVerificationOpenHint',
+      )}
+    >
+      <ActionInfoRow
+        label={k('joinRequestsTitle')}
+        value={(group.pendingJoinRequestCount ?? 0) > 0 ? String(group.pendingJoinRequestCount) : undefined}
+        accessibilityLabel={k('joinRequestsTitle')}
+        disabled={busy}
+        onPress={openJoinRequests}
+        testID="botGroup.settings.manageJoinRequests"
+      />
+      {isOrgGroup ? <BotGroupMenu
+        title={k('joinScope')}
+        accessibilityLabel={k('joinScope')}
+        disabled={!writable || busy || joinScopeLocked}
+        testID="botGroup.settings.joinScope"
+        sections={[{
+          id: 'joinScope',
+          options: [
+            { id: 'any', title: k('joinScopeAny'), selected: joinScope === 'any' },
+            { id: 'org_only', title: k('joinScopeOrgOnly'), selected: joinScope === 'org_only' },
+          ],
+        }]}
+        onSelect={id => changeJoinScope(id as BotGroupJoinScope)}
+      >
+        {open => <ActionInfoRow
+          label={k('joinScope')}
+          value={k(joinScope === 'org_only' ? 'joinScopeOrgOnly' : 'joinScopeAny')}
+          accessibilityLabel={k('joinScope')}
+          disabled={!writable || busy || joinScopeLocked}
+          onPress={open}
+          testID="botGroup.settings.joinScope.row"
+        />}
+      </BotGroupMenu> : null}
+      {choice(k('joinVerification'), joinVerification, verificationOptions, 'joinVerification', 'botGroup.settings.joinVerification')}
+      {choice(k('memberInvitePermission'), memberInvitePermission, invitePermissionOptions, 'memberInvitePermission', 'botGroup.settings.memberInvitePermission')}
+      {choice(k('botInvitePermission'), botInvitePermission, invitePermissionOptions, 'botInvitePermission', 'botGroup.settings.botInvitePermission')}
+    </SettingsGroup> : null}
+    {group.supportsTopicMode ? <SettingsGroup title={t('groupChat.settings.topicModeSection')} footer={t('groupChat.settings.topicModeHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.topicMode')} value={topicMode}
+        disabled={!writable || busy} switchTestID="botGroup.settings.topicMode"
+        onValueChange={toggleTopicMode} />
+      {topicMode ? choice(t('groupChat.settings.topicPostPermission'), group.topicPostPermission ?? 'all', [
+        { id: 'all', title: t('groupChat.settings.topicPostPermissionAll') },
+        { id: 'managers', title: t('groupChat.settings.topicPostPermissionManagers') },
+      ], 'topicPostPermission', 'botGroup.settings.topicPostPermission') : null}
+    </SettingsGroup> : null}
+    {group.supportsSlowmode ? <SettingsGroup
+      title={t('groupChat.settings.slowmodeSection')}
+      footer={t(topicMode ? 'groupChat.settings.topicPostSlowmodeHint' : 'groupChat.settings.messageSlowmodeHint')}
+    >
+      {topicMode ? <>
+        {slowmodeChoice(t('groupChat.settings.topicPostSlowmode'), group.topicPostSlowmodeSeconds, 'topicPostSlowmodeSeconds', 'botGroup.settings.topicPostSlowmode')}
+        {slowmodeChoice(t('groupChat.settings.topicReplySlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.topicReplySlowmode')}
+      </> : slowmodeChoice(t('groupChat.settings.messageSlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.messageSlowmode')}
+    </SettingsGroup> : null}
+    {group.supportsMemberInvites && !group.supportsJoinControl ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}
         disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberInvites"
         onValueChange={allowMemberInvites => { void settings('update', { allowMemberInvites }); }} />
     </SettingsGroup> : null}
-    {group.supportsMemberMentionAll ? <SettingsGroup title={group.supportsMemberInvites ? undefined : k('memberPermissions')} footer={t('groupChat.settings.allowMemberMentionAllHint')}>
+    {group.supportsMemberMentionAll ? <SettingsGroup title={(group.supportsMemberInvites && !group.supportsJoinControl) ? undefined : k('memberPermissions')} footer={t('groupChat.settings.allowMemberMentionAllHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberMentionAll')} value={group.allowMemberMentionAll === true}
         disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberMentionAll"
         onValueChange={allowMemberMentionAll => { void settings('update', { allowMemberMentionAll }); }} />
     </SettingsGroup> : null}
     <SettingsGroup title={k('replies')} footer={group.replyMode === 'all'
-      ? t(group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
+      ? t(topicMode ? 'groupChat.settings.replyModeTopicAllNote' : group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
       {choice(t('groupChat.settings.replyMode'), group.replyMode, [
         { id: 'mentioned', title: t('groupChat.settings.replyModeMentioned') }, { id: 'all', title: t('groupChat.settings.replyModeAll') },
       ], 'replyMode', 'botGroup.settings.replyMode')}
     </SettingsGroup>
+    {group.supportsBotReplyInThread && !topicMode ? <SettingsGroup footer={t('groupChat.settings.botReplyInThreadHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.botReplyInThread')} value={group.botReplyInThread === true}
+        disabled={!writable || busy || group.revision === undefined} switchTestID="botGroup.settings.botReplyInThread"
+        onValueChange={botReplyInThread => { void settings('update', { botReplyInThread }); }} />
+    </SettingsGroup> : null}
     {group.supportsGroupAssistant && typeof group.assistantEnabled === 'boolean' ? <SettingsGroup footer={k('assistantHint')}>
       <SettingsSwitchRow label={k('assistant')} value={group.assistantEnabled}
         disabled={!writable || busy || (!direct && !group.supportsAssistantManagement) || group.revision === undefined} switchTestID="botGroup.settings.assistant"
@@ -494,11 +753,135 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
     <SettingsGroup footer={k('archiveRowHint')}>
       <ActionInfoRow chevron={false} label={k('archive')} accessibilityLabel={k('archive')} disabled={!writable || busy} onPress={() => archive(true)} testID="botGroup.settings.archive" />
     </SettingsGroup>
-    {owner ? group.supportsDissolve ? <SettingsGroup footer={k('dissolveRowHint')}>
-      <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.dissolve')} accessibilityLabel={t('groupChat.lifecycle.dissolve')}
-        disabled={!online || busy} onPress={() => lifecycle('dissolve')} testID="botGroup.settings.dissolve" />
-    </SettingsGroup> : <Text style={styles.note}>{t('groupChat.lifecycle.unavailable')}</Text> : null}
     <Text style={[styles.note, styles.centered]}>{k('manageCaption')}</Text>
+  </>;
+}
+
+function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
+  groupId: string;
+  k: Translate;
+  disabled: boolean;
+  load(): Promise<ChatJoinRequestItem[]>;
+  decide(requestId: string, decision: ChatJoinRequestDecision): Promise<void>;
+}) {
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [requests, setRequests] = useState<ChatJoinRequestItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorValue, setErrorValue] = useState<unknown>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    mounted.current = true;
+    setLoading(true);
+    setErrorValue(null);
+    void loadRef.current().then(
+      items => { if (mounted.current) { setRequests(items); setLoading(false); } },
+      err => { if (mounted.current) { setErrorValue(err); setLoading(false); } },
+    );
+    return () => { mounted.current = false; };
+  }, [groupId]);
+
+  const handle = async (request: ChatJoinRequestItem, decision: ChatJoinRequestDecision) => {
+    if (decidingId || disabled) return;
+    setDecidingId(request.id);
+    setErrorValue(null);
+    try {
+      await decide(request.id, decision);
+      if (mounted.current) setRequests(current => current.filter(item => item.id !== request.id));
+    } catch (err) {
+      if (mounted.current) {
+        if (/\bJOIN_REQUEST_ALREADY_DECIDED\b/.test(formatRemoteError(err))) {
+          setRequests(current => current.filter(item => item.id !== request.id));
+        }
+        setErrorValue(err);
+      }
+    } finally {
+      if (mounted.current) setDecidingId(null);
+    }
+  };
+
+  const error = errorValue ? botGroupActionErrorText(t, errorValue, 'groupChat.groupSettings.saveFailed') : '';
+
+  if (loading) return <ActivityIndicator size="small" color={colors.textSecondary} style={styles.spinner} testID="botGroup.joinRequests.loading" />;
+  return <>
+    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    {requests.length === 0
+      ? <Text style={styles.empty} testID="botGroup.joinRequests.empty">{k('joinRequestsEmpty')}</Text>
+      : <SettingsGroup title={k('joinRequestsTitle')} testID="botGroup.joinRequests.list">
+        {requests.map(request => {
+          const itemBusy = decidingId === request.id || disabled;
+          const meta = [
+            request.department || request.orgName || '',
+            request.sourceKind === 'public_address'
+              ? t('groupChat.invitation.publicGroup')
+              : request.inviterName
+                ? t('groupChat.invitation.invitedBy', { name: request.inviterName })
+                : '',
+            Number.isFinite(Date.parse(request.createdAt)) ? new Date(request.createdAt).toLocaleString(i18n.language) : '',
+          ].filter(Boolean).join(' · ');
+          return <View key={request.id} style={styles.requestRow} testID={`botGroup.joinRequest.${request.id}`}>
+            <View style={styles.nameLine}>
+              <Text numberOfLines={1} style={styles.rowTitle}>{request.displayName}</Text>
+              {request.external ? <BotGroupExternalBadge /> : null}
+            </View>
+            {meta ? <Text style={styles.rowMeta}>{meta}</Text> : null}
+            {request.note ? <Text style={styles.aboutText}>{request.note}</Text> : null}
+            <View style={styles.requestActions}>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'reject_and_ban')}
+                style={({ pressed }) => [styles.requestSecondaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.ban`}>
+                <Text style={styles.requestSecondaryText}>{k('joinRequestRejectAndBan')}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'reject')}
+                style={({ pressed }) => [styles.requestSecondaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.reject`}>
+                <Text style={styles.requestSecondaryText}>{k('joinRequestReject')}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={itemBusy} onPress={() => void handle(request, 'approve')}
+                style={({ pressed }) => [styles.requestPrimaryBtn, pressed && mobileInteractionStyles.pressed, itemBusy && styles.inactive]}
+                testID={`botGroup.joinRequest.${request.id}.approve`}>
+                <Text style={styles.requestPrimaryText}>{k('joinRequestApprove')}</Text>
+              </Pressable>
+            </View>
+          </View>;
+        })}
+      </SettingsGroup>}
+  </>;
+}
+
+function TransferLeavePage({ k, candidates, selectedId, busy, identityOf, avatar, onSelect }: {
+  k: Translate; candidates: readonly BotGroupMemberView[]; selectedId: string; busy: boolean;
+  identityOf(member: BotGroupMemberView): BotGroupIdentity; avatar(identity: BotGroupIdentity): ReactNode;
+  onSelect(actorId: string): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  return <>
+    <Notice>{k('transferLeaveDescription')}</Notice>
+    <SettingsGroup title={k('transferLeaveLabel')} testID="botGroup.settings.transferLeaveList">
+      {candidates.map(member => {
+        const displayName = botGroupMentionDisplayName(member);
+        const actorId = member.actorId!;
+        const selected = actorId === selectedId;
+        const roleLabel = t(`groupChat.settings.roles.${member.role ?? 'member'}`);
+        return <Pressable key={actorId} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: busy }}
+          accessibilityLabel={`${displayName}, ${roleLabel}`} disabled={busy} onPress={() => onSelect(actorId)}
+          testID={`botGroup.settings.transferCandidate.${actorId}`}
+          style={({ pressed }) => [styles.choiceRow, pressed && mobileInteractionStyles.pressed, busy && styles.inactive]}>
+          {avatar(identityOf(member))}
+          <View style={styles.flex}>
+            <Text numberOfLines={1} style={styles.rowTitle}>{displayName}</Text>
+            <Text numberOfLines={1} style={styles.rowMeta}>{roleLabel}</Text>
+          </View>
+          {selected ? <Check size={iconSize.lg} color={colors.textPrimary} /> : null}
+        </Pressable>;
+      })}
+    </SettingsGroup>
   </>;
 }
 
@@ -682,5 +1065,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   spinner: { paddingVertical: spacing.md },
   empty: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center', paddingVertical: spacing.lg },
   note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
+  quietAction: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
+  quietActionText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
+  requestRow: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  requestActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.xs },
+  requestSecondaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  requestSecondaryText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
+  requestPrimaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.cta, alignItems: 'center', justifyContent: 'center' },
+  requestPrimaryText: { color: colors.ctaText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
 });

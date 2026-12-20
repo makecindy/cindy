@@ -1,10 +1,18 @@
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 
+import { utilityProcess } from 'electron';
+import { decodeDashedPath } from '../importDirectoryProcess';
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
@@ -22,7 +30,7 @@ import { factoryAdapter } from '../sources/factory';
 import { geminiAdapter } from '../sources/gemini';
 import { gooseAdapter } from '../sources/goose';
 import { kimiAdapter } from '../sources/kimi';
-import { opencodeAdapter } from '../sources/opencode';
+import { opencodeAdapter, parseOpenCodeMessage } from '../sources/opencode';
 import { orcaAdapter } from '../sources/orca';
 import { paseoAdapter } from '../sources/paseo';
 import { piAdapter } from '../sources/pi';
@@ -41,6 +49,17 @@ async function put(rel: string, content: string | unknown[]): Promise<string> {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, Array.isArray(content) ? content.map((l) => JSON.stringify(l)).join('\n') + '\n' : content);
   return file;
+}
+
+function mockProjectDecoder(onRequest: (project: string) => string | null | undefined) {
+  class Child extends EventEmitter {
+    kill = vi.fn(() => true);
+    postMessage(request: { encodedProject: string }) {
+      const cwd = onRequest(request.encodedProject);
+      if (cwd !== undefined) queueMicrotask(() => this.emit('message', cwd));
+    }
+  }
+  return vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
 }
 
 async function readAll(adapter: SourceAdapter) {
@@ -121,7 +140,7 @@ describe('foreign source adapters', () => {
       const env = { ...defaultClassifyEnv({ appDataDir: null, dialogueRoots: [] }), homeDir: home };
       const groups = [1, 2, 4].map((n) => {
         const s = byId.get(id(n))!;
-        return groupFor(s.cwd, s.dialogue === true, env, () => null);
+        return groupFor(s.cwd, s.dialogue === true, env);
       });
       expect.soft(groups.map((g) => g.groupName)).toEqual(['my-app', 'another-app', '']);
       expect.soft(groups[2]!.dialogue).toBe(true);
@@ -209,6 +228,9 @@ describe('foreign source adapters', () => {
   });
 
   it('OpenCode reads its SQLite store, counts subtask sessions and drops reverted messages', async () => {
+    vi.stubEnv('XDG_DATA_HOME', undefined);
+    vi.stubEnv('OPENCODE_DB', undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     await mkdir(path.join(home, '.local/share/opencode'), { recursive: true });
     const db = new Database(path.join(home, '.local/share/opencode/opencode.db'));
     db.exec(`
@@ -239,6 +261,50 @@ describe('foreign source adapters', () => {
       'tool_use:{"toolUseId":"t1","toolName":"write","input":{"path":"a"}}',
       'tool_result:ok',
       'assistant:done',
+    ]);
+  });
+
+  it('OpenCode decodes local file URLs with spaces and escapes on Windows and POSIX while rejecting non-local, plain, and malformed URLs', () => {
+    const winPath = 'D:\\work space\\repo\\image #1.png';
+    const winMsgs = parseOpenCodeMessage({
+      id: 'm-win',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(winPath, { windows: true }).href },
+        { type: 'file', mime: 'image/png', url: 'file://localhost/D:/work%20space/repo/image%20%231%2520copy.png' },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/nul%00.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/image.png?v=1' },
+        { type: 'file', mime: 'image/png', url: winPath },
+      ],
+    }, { windows: true });
+    expect(winMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: winPath },
+      { mimeType: 'image/png', filePath: 'D:\\work space\\repo\\image #1%20copy.png' },
+    ]);
+
+    const posixPath = '/tmp/work space/repo/image #1.png';
+    const posixMsgs = parseOpenCodeMessage({
+      id: 'm-posix',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(posixPath, { windows: false }).href },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///tmp/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: posixPath },
+      ],
+    }, { windows: false });
+    expect(posixMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: posixPath },
     ]);
   });
 
@@ -331,10 +397,34 @@ describe('foreign source adapters', () => {
     }, ['user:compare cloud prices', 'tool_use', 'tool_result:results', 'assistant:here is a table']],
   ] as const)('%s lists real conversations only and reads them in order', async (_name, adapter, setup, expected) => {
     await setup();
-    const { listed, messages } = await readAll(adapter);
+    const decoder = mockProjectDecoder(decodeDashedPath);
+    const { listed, messages } = await readAll(adapter).finally(() => decoder.mockRestore());
     expect(listed.sessions).toHaveLength(1);
     expect(path.resolve(listed.sessions[0]!.cwd!)).toBe(project());
     expect(brief(Object.values(messages)[0]!).map((m) => (m.startsWith('tool_use') ? 'tool_use' : m))).toEqual(expected);
+  });
+
+  it('bounds a silent mapped-drive decoder at the Cursor adapter entry', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const dir = path.join(sandbox, '.cursor', 'projects', 'Z-repo', 'agent-transcripts');
+    await mkdir(dir, { recursive: true });
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    await Promise.all(['one', 'two'].map(id => writeFile(path.join(dir, id + '.jsonl'), line)));
+    const started = Promise.withResolvers<string>();
+    const decoder = mockProjectDecoder(name => { started.resolve(name); return undefined; });
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const listing = cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null });
+      expect(await started.promise).toBe('Z-repo');
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await listing;
+      expect(result.sessions.filter(s => ['one', 'two'].includes(s.sourceSessionId)).map(s => s.cwd)).toEqual([null, null]);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
   });
 
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
@@ -661,7 +751,7 @@ describe('foreign source adapters', () => {
         { adapter: { id: 't3', label: 'T3 Code' }, result: t3.listed, error: null },
         { adapter: { id: 'paseo', label: 'Paseo' }, result: paseo.listed, error: null },
       ] as const;
-      const mergeOptions = { env, resolveWorktree: (cwd: string) => cwd };
+      const mergeOptions = { env };
       const merged = mergeScannedSessions({
         ...mergeOptions,
         settled: [

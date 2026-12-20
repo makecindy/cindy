@@ -62,6 +62,7 @@ export interface ActiveRemoteDesktopSummary {
   peer: string;
   displayId: string;
   controlling: boolean;
+  privacyActive?: true;
   connectedAt: number;
 }
 
@@ -74,6 +75,12 @@ export type RemoteDaemonEdgeRevokeReason =
   | 'disabled'
   | 'user';
 
+export interface DesktopTurnGrant {
+  baseUrl: string;
+  grantId: string;
+  expiresAt: number;
+}
+
 export type RemoteDaemonEdgeConfig =
   | {
       mode: 'agent-net';
@@ -83,6 +90,7 @@ export type RemoteDaemonEdgeConfig =
       rootPublicKey: string;
       signingPrivateKey: string;
       transportPrivateKey: string;
+      desktopTurn?: DesktopTurnGrant;
       fallbackWsUrl?: string;
       fallbackAuthorizationScheme?: 'Bearer' | 'CindyRelay';
       fallbackRelayIdentity?: { relayId: string; deviceId: string; ownerPublicKey: string; signingSeed: string };
@@ -168,6 +176,7 @@ export type UpstreamToDaemonMessage =
       appVersion: string;
       pid: number;
       desktopVideoIce?: true;
+      desktopStandby?: true;
       capabilities?: string[];
     }
   | {
@@ -206,6 +215,7 @@ export type UpstreamToDaemonMessage =
       payload: InvokePayload;
       timeoutMs?: number;
       requirePreSend?: boolean;
+      trackRequestWritten?: boolean;
     }
   | {
       type: 'outbound-pre-send-check-result';
@@ -246,6 +256,8 @@ export type UpstreamToDaemonMessage =
 export type DaemonToUpstreamMessage =
   | {
       type: 'welcome';
+      revokeScope?: string;
+      durableRevocation?: boolean;
       protocolVersion: number;
       daemonVersion: string;
       instanceId: string;
@@ -255,6 +267,7 @@ export type DaemonToUpstreamMessage =
       inboundLinks?: DaemonInboundLinkSnapshot[];
       presenceSnapshots?: PresenceSnapshot[];
       outboundPreSendCheck?: boolean;
+      desktopSession?: string;
     }
   | {
       type: 'invoke';
@@ -289,6 +302,11 @@ export type DaemonToUpstreamMessage =
       result?: InvokeResultPayload;
       errorCode?: string;
       error?: string;
+      requestWritten?: boolean;
+    }
+  | {
+      type: 'outbound-request-written';
+      id: string;
     }
   | {
       type: 'outbound-pre-send-check';

@@ -89,9 +89,10 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
 }));
+const unsupportedToast = vi.hoisted(() => vi.fn());
 const restoredToast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({
-  toast: { success: restoredToast },
+  toast: { success: restoredToast, error: unsupportedToast },
 }));
 
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
@@ -479,6 +480,26 @@ describe('AuthContext session cache boundaries', () => {
     expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledTimes(2);
   });
 
+  it('applies a completed native local exit even when a login action starts before it returns', async () => {
+    mocks.service.initialize.mockResolvedValue(localAuthState());
+    const exited = { ...authState(null), ownerGeneration: 4 };
+    const reply = Promise.withResolvers<typeof exited>();
+    mocks.service.exitLocalMode.mockImplementationOnce(() => reply.promise);
+    Object.assign(mocks.service, { cancelAddAccount: vi.fn(async () => undefined) });
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.dataOwnerId).toBe('local-v1'));
+
+    let exit!: Promise<void>;
+    act(() => { exit = view.result.current.exitLocalMode(); });
+    await act(async () => { await view.result.current.cancelAddAccount(); });
+    reply.resolve(exited);
+    await act(async () => { await exit; });
+
+    expect(view.result.current.mode).toBe('signed-out');
+    expect(view.result.current.dataOwnerId).toBeNull();
+    expect(getDataOwnerGeneration()).toEqual({ dataOwnerId: null, generation: 4 });
+  });
+
   it('does not consume the rollback marker on a same-owner push during teardown', async () => {
     let rejectLogout!: (error: Error) => void;
     mocks.service.logout.mockReturnValueOnce(
@@ -753,6 +774,18 @@ describe('AuthContext session cache boundaries', () => {
     expect(mocks.reset).not.toHaveBeenCalled();
   });
 
+  it('keeps the login page and reports a Host without local mode support', async () => {
+    mocks.service.initialize.mockResolvedValue(authState(null));
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.mode).toBe('signed-out'));
+    mocks.service.enterLocalMode.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] The Host request failed'));
+    await act(async () => {
+      await expect(view.result.current.enterLocalMode!()).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    });
+    expect(unsupportedToast).toHaveBeenCalledWith('logic.errors.remoteCapabilityUnavailable');
+    expect(view.result.current.mode).toBe('signed-out');
+  });
+
   it('clears an in-progress login flow when entering local mode', async () => {
     mocks.service.initialize.mockResolvedValue(authState(null));
     mocks.service.getLoginState.mockResolvedValueOnce({
@@ -899,6 +932,137 @@ describe('AuthContext session cache boundaries', () => {
     resetEnginePrefs();
     resetRecentModels();
     window.localStorage.clear();
+  });
+
+  it('shows a restored notice once when the Host clears the flag before the consume reply', async () => {
+    const reply = Promise.withResolvers<boolean>();
+    mocks.service.consumeAccountDeletionRestoredNotice.mockReturnValueOnce(reply.promise);
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
+    act(() => mocks.emitAuth(authState('account-a')));
+    expect(restoredToast).not.toHaveBeenCalled();
+    await act(async () => {
+      reply.resolve(true);
+      await reply.promise;
+    });
+    expect(restoredToast).toHaveBeenCalledTimes(1);
+    expect(restoredToast).toHaveBeenCalledWith('accountDeletion.restoredNotice', { duration: 5000 });
+    expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps restored notice consumption single-flight across duplicate true events for the same session', async () => {
+    const reply = Promise.withResolvers<boolean>();
+    mocks.service.consumeAccountDeletionRestoredNotice.mockReturnValueOnce(reply.promise);
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      reply.resolve(true);
+      await reply.promise;
+    });
+    expect(restoredToast).toHaveBeenCalledTimes(1);
+    expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no restored notice when consume returns false or rejects', async () => {
+    const falseReply = Promise.withResolvers<boolean>();
+    const failedReply = Promise.withResolvers<boolean>();
+    mocks.service.consumeAccountDeletionRestoredNotice
+      .mockReturnValueOnce(falseReply.promise)
+      .mockReturnValueOnce(failedReply.promise)
+      .mockResolvedValueOnce(true);
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    await act(async () => {
+      falseReply.resolve(false);
+      await falseReply.promise;
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    await act(async () => {
+      failedReply.reject(new Error('ipc failed'));
+      await failedReply.promise.catch(() => undefined);
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    await waitFor(() => expect(restoredToast).toHaveBeenCalledTimes(1));
+  });
+
+  it('discards late restored notice replies on account switch, generation advance, same-value switch-back, and unmount', async () => {
+    const switchReply = Promise.withResolvers<boolean>();
+    const genReply = Promise.withResolvers<boolean>();
+    const roundTripReply = Promise.withResolvers<boolean>();
+    const unmountReply = Promise.withResolvers<boolean>();
+    mocks.service.consumeAccountDeletionRestoredNotice
+      .mockReturnValueOnce(switchReply.promise)
+      .mockReturnValueOnce(genReply.promise)
+      .mockReturnValueOnce(roundTripReply.promise)
+      .mockReturnValueOnce(unmountReply.promise);
+
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+    act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 2 }));
+    await act(async () => {
+      switchReply.resolve(true);
+      await switchReply.promise;
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+
+    act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 2, accountDeletionRestored: true }));
+    act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 3 }));
+    await act(async () => {
+      genReply.resolve(true);
+      await genReply.promise;
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), ownerGeneration: 4, accountDeletionRestored: true }));
+    act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 5 }));
+    act(() => mocks.emitAuth({ ...authState('account-a'), ownerGeneration: 4 }));
+    await act(async () => {
+      roundTripReply.resolve(true);
+      await roundTripReply.promise;
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+
+    act(() => mocks.emitAuth({ ...authState('account-a'), ownerGeneration: 4, accountDeletionRestored: true }));
+    view.unmount();
+    await act(async () => {
+      unmountReply.resolve(true);
+      await unmountReply.promise;
+    });
+    expect(restoredToast).not.toHaveBeenCalled();
+  });
+
+  it('does not consume or toast restored notices in secondary or sidebar windows', async () => {
+    const originalUrl = window.location.href;
+    try {
+      for (const query of ['/?secondaryWindow=1', '/?sidebarWindow=1']) {
+        window.history.replaceState(null, '', query);
+        const view = renderHook(() => useAuth(), { wrapper });
+        await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+        act(() => mocks.emitAuth({ ...authState('account-a'), accountDeletionRestored: true }));
+        expect(mocks.service.consumeAccountDeletionRestoredNotice).not.toHaveBeenCalled();
+        expect(restoredToast).not.toHaveBeenCalled();
+        expect(view.result.current.accountDeletionRestored).toBe(false);
+        view.unmount();
+      }
+    } finally {
+      window.history.replaceState(null, '', originalUrl);
+    }
   });
 
   it('consumes the restored account-deletion notice once', async () => {

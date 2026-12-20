@@ -1,12 +1,51 @@
 # 客户端日志上报与脱敏（红线）
 
 > **读取时机**：修改客户端日志采集、脱敏、上报、崩溃补传或手机诊断卡之前
-> **适用路径**：`apps/desktop/src/main/log-upload/**`、`apps/desktop/src/main/{logger,lifecycle}.ts`、`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`、`apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`、`apps/mobile/src/session/PhoneDiagnosticCard.tsx`
+> **适用路径**：`apps/desktop/src/main/log-upload/**`、`apps/desktop/src/main/{logger,lifecycle}.ts`、`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`、`apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`、`apps/mobile/src/session/PhoneDiagnosticCard.tsx`、`apps/desktop/src/renderer/lib/structuredDiagnostics.ts`
 
 - **记录边界**：续行必须前置空格转义，且读侧仅信任第 0 字节为格式哨兵的文件（防止日志正文伪造放行头）。
 - **白名单只收不放（deny-by-default）**：未知来源一律丢弃，`console` 永不放行；含用户内容的子 scope 拆出精准白名单，绝不整根放行。
 - **脱敏只增不减且顺序敏感**：`proxy` 日志须逐标量字段白名单重建，不原样搬 `msg`/`body`。
 - **授权与单区烘焙**：状态不可读按 `unknown` 保留待补传标记不清空；手动上传不读崩溃开关；日志目标仅构建期单区注入并运行期交叉校验 region。
+
+## 结构化诊断事件
+
+- **通道分离**：自动结构化事件走 `@cindy/maker-shared/diagnostic-events` 共享核心，经 `encodeDiagnosticBatchForSls` 以 `__topic__: 'cindy-diag-event'` 写入同一单区日志目标；崩溃补传与手动日志仍走 `cindy-client-log`，两者不得混用 topic。编码前必须满足 `target.region === region` 且上传编号前缀与 region 一致。
+- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令与 disposition，不记 blockedURI；媒体只记错误码与体积分档，不记文件名；同步与 TURN 只记分类码。不得在客户端另开放行口子。
+- **开关与默认值**：正式版默认关闭，Beta、Canary 与预发布版本默认开启；用户显式设置永远优先，且始终以隐私同意为前提。手动日志上传与一次性「发送错误摘要」不读自动开关。
+- **清空与保留**：关闭开关、隐私同意明确为否、退出登录或切换账号时立即清空队列与落盘文件；隐私同意、设置文件或更新渠道与 Canary 标记不可读按 `unknown` 处理，保留队列与待补传标记，不新增记录也不上传。登录态未就绪时账号范围按 `auth-pending` 处理，不得删除上一轮事件；账号范围只用不可逆摘要，禁止直传原始账号 ID。
+- **重试**：崩溃补传断网时按 15s/60s/300s 退避，联网或唤醒立即重试，防重入并在退出时清理计时器；断网与上传限流只等待、不消耗重试次数，退出后不再排新重试。结构化事件尊重 413 与 `Retry-After`，失败不丢队列。
+- **渲染进程触发的上传**：记录、崩溃回执、状态快照、一次性摘要与联网通知共用主进程限流，强制上传各有冷却；崩溃回执只引用确实包含该事件的批次编号，否则显示待发送。
+
+### 排查手机端等待和卡顿
+
+手机本地记录和自动结构化事件的采样周期、阈值与限频不同。先在手机诊断日志中查 `automatic diagnostics status` 的配置、开关、联网状态、待发条数和距上次成功的时间。这个状态只写本地，无法证明某一条已送达。再按事件时间、平台、事件写入时的 `buildVersion` 和错误码核对云端记录。上传批次的版本可能来自升级后的客户端，同一原生构建也可能加载不同的热更新。
+
+| 事件 | 记录条件 |
+| --- | --- |
+| `JS_STALL_SEVERE` | 前台每秒检查一次，超期至少 5 秒，过滤疑似挂起和时钟偏差 |
+| `JS_STALL_BURST` | 同一段前台活动中，60 秒内 3 次超期至少 1 秒且低于严重阈值，间隔至少 2 分钟再报 |
+| `MOBILE_HEAP_HIGH` | 前台每 30 秒最多采一次，连续两次 JS 已分配量达到 1 GiB 或单次达到 1.5 GiB，间隔至少 5 分钟再报。消息缓存为估算量，不能据此断言泄漏 |
+| `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录 |
+| `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
+| `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量 |
+
+新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
+
+### 排查 Android 进程退出
+
+在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
+
+- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
+- `meta.kind` 区分 `java_frames`、`anr_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
+- 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
+
+- `meta.component` 是退出进程的版本、build、OTA UUID（去掉短横线）或 embedded，附带进程启动估算时间 start、现场采样时间 sample、首份摘要生成时间 summary。事件 ts 是退出时间，reportMs 是本轮编码尝试时间，均为 Unix 毫秒。unknown、u 或字段缺失表示不可用。批次版本是补报上下文，不能回填退出版本。自动结构化事件沿用入队 11 项、发送 12 项的元数据预算。优先保留退出标识、版本、异常类、原因、状态、现场及证据分类。发送时保留本次 reportMs 和已有 repeatCount，满额时先省略 source，再省略 sizeBucket，手动诊断日志仍可查看这两项。
+- `meta.phase` 为资源线索。cpu 的两项是同进程 CPU 时间增量和对应的单调观测时长，bg 是采样时已连续观察到的后台时长。svc 是本进程聊天、后台工作、上传服务的观察结果，link 是设备连接状态。win 是 JS 工作窗口时长。q 给出采样开启后观察到的 HistoryDiskStore 未完成写请求数和窗口峰值，rc 是中继重连成功数，retry 是连接失败并返回正重试间隔的次数。io 是已完成的缓存文件写入和替换的最大观测耗时，to 仅计明确的超时错误，没有完成写入时两者都未知。不能依据资源超限原因或 PSS 推算 CPU。
+- 上述资源数值取分桶下界。时长桶（毫秒）为 0、1、10、100、1000、5000、15000、60000、300000、1800000，计数桶为 0、1、2、4、8、16、32、64、128、256。窗口不等长，不用两个下界计算精确占用率。
+- `meta.stage` 只随系统 ANR 记录。trace 区分 available、missing、failed、truncated（原始读取上限 192 KiB）。timeout 来自系统描述前缀，wait 来自主线程明确等待线索。只有同一进程段明确指向的持锁线程才标 owner=matched，并以 `owner: at` 区分其栈帧。系统有 trace 也可能提取不到安全帧。旧记录缺少可信标志时不解析原文，JS 卡顿不作为 ANR。
+- 手动诊断日志对应字段为 origin、summaryMs、work、anr、scene 和 trace。原始系统描述和 trace 不上传。自动上传还会过滤线程名和源文件名，读取旧记录和跨账号切换时重新检查授权与记录归属。
 
 ## 手机诊断日志
 

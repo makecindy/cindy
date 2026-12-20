@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
+import { clearRecapCache } from '@/recap/library';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkStatus } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   clearUsageWidgetState,
   onUsageWidgetBackgroundRefresh,
@@ -14,7 +16,8 @@ const REFRESH_MS = 5 * 60_000;
 const BACKGROUND_BUDGET_MS = 25_000;
 
 export function UsageWidgetBridge() {
-  const { invoke, readDeviceList, status, holdBackgroundConnection } = useDeviceLink();
+  const { invoke, readDeviceList, holdBackgroundConnection } = useDeviceLinkActions();
+  const status = useDeviceLinkStatus();
   const { initialized, isAuthenticated, accountGeneration, user } = useAuth();
   const userId = user?.id ?? null;
   const refreshId = useRef(0);
@@ -23,8 +26,10 @@ export function UsageWidgetBridge() {
 
   useEffect(() => {
     if (!initialized) return;
-    if (!isAuthenticated) clearUsageWidgetState();
-    else if (userId) {
+    if (!isAuthenticated) {
+      clearUsageWidgetState();
+      clearRecapCache();
+    } else if (userId) {
       const stored = readUsageWidgetStore();
       if (stored && stored.accountId !== userId) clearUsageWidgetState();
     }

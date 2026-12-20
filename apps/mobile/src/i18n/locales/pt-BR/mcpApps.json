@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "Tarefas comuns",
   "sessionSource_plugins": "Tarefas de plug-ins",
   "sessionOffline": "O computador que fornece esta página está offline.",
-  "sharedTaskReadOnly": "Apenas o proprietário da sessão pode interagir com este cartão.",
+  "sharedTaskReadOnly": "Apenas o proprietário da tarefa pode interagir com este cartão.",
   "retry": "Recarregar",
   "viewLimit": "Há muitas páginas abertas. Role outra página para fora da tela ou recolha-a para que esta abra automaticamente.",
   "pluginRevoked": "O plugin foi desativado ou alterado. Esta página não está mais disponível.",
@@ -19,6 +19,7 @@
   "serverId": "ID do servidor MCP: {{id}}",
   "exitFullscreen": "Sair da tela cheia",
   "mobileUpdateRequired": "Atualize Cindy neste celular para abrir este cartão.",
+  "webViewUpdateRequired": "Atualize o Android System WebView na loja de aplicativos para abrir esta página.",
   "openOnPluginComputer": "Abra esta página no computador que está executando este plugin.",
   "filesOnExecutionComputer": "Ver o conteúdo do arquivo no computador de execução",
   "source": {

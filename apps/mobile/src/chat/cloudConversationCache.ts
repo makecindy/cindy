@@ -3,7 +3,7 @@ import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDis
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import type { ChatMessage } from './chatServerClient';
 
-export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string }
+export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string; clearedAtMs?: number | null }
 const namespace = 'cloud-companion';
 const SHRINK_CLOUD_MESSAGE_COUNTS = [100, 50, 20, 10, 5, 1] as const;
 
@@ -13,6 +13,8 @@ function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCl
     messages: page.messages,
     before: page.before,
     ...(page.historyRevision !== undefined ? { historyRevision: page.historyRevision } : {}),
+    ...(typeof page.clearedAtMs === 'number' && Number.isSafeInteger(page.clearedAtMs) && page.clearedAtMs > 0
+      ? { clearedAtMs: page.clearedAtMs } : {}),
   };
   if (historyValueBytes(lean, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return lean;
   for (const keep of SHRINK_CLOUD_MESSAGE_COUNTS) {
@@ -29,38 +31,143 @@ function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCl
   return lean;
 }
 
+export const MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES = 16;
+export const MAX_CLOUD_CONVERSATION_REVISIONS = 128;
+type Authority = ReturnType<typeof historyDiskAuthority>;
 let owner = getMobileAuthOwner();
+let ownerEpoch = 0;
 const pages = new Map<string, CachedCloudConversation>();
+let revisions = new Map<string, number>();
+let activeReads = new Map<string, number>();
+let pendingWriteValues = new Map<string, { value: CachedCloudConversation; authority: Authority; token: number }>();
+let revisionCounter = 0;
+let writeToken = 0;
 const invalidated = new Set<(actorId: string) => void>();
+export const __testing = {
+  revisionCount: () => revisions.size,
+  activeReadCount: () => activeReads.size,
+  pendingWriteCount: () => pendingWriteValues.size,
+};
+function pruneRevisions(): void {
+  if (revisions.size <= MAX_CLOUD_CONVERSATION_REVISIONS) return;
+  for (const key of revisions.keys()) {
+    if (revisions.size <= MAX_CLOUD_CONVERSATION_REVISIONS) break;
+    if (pages.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) continue;
+    revisions.delete(key);
+  }
+}
+function readRevision(actorId: string): number {
+  const rev = revisions.get(actorId) ?? 0;
+  revisions.delete(actorId);
+  revisions.set(actorId, rev);
+  pruneRevisions();
+  return rev;
+}
+function bumpRevision(actorId: string): void {
+  revisionCounter += 1;
+  revisions.delete(actorId);
+  revisions.set(actorId, revisionCounter);
+  pruneRevisions();
+}
+function beginActiveRead(actorId: string): () => void {
+  const epoch = ownerEpoch;
+  const reads = activeReads;
+  reads.set(actorId, (reads.get(actorId) ?? 0) + 1);
+  return () => {
+    const remaining = (reads.get(actorId) ?? 1) - 1;
+    if (remaining <= 0) reads.delete(actorId);
+    else reads.set(actorId, remaining);
+    if (epoch === ownerEpoch) pruneRevisions();
+  };
+}
+function readPendingCloudConversation(actorId: string): CachedCloudConversation | null {
+  const pending = pendingWriteValues.get(actorId);
+  return pending && pending.authority.current() ? pending.value : null;
+}
+function rememberCloudConversation(actorId: string, page: CachedCloudConversation): void {
+  pages.delete(actorId);
+  pages.set(actorId, page);
+  while (pages.size > MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES) {
+    const oldest = pages.keys().next().value;
+    if (oldest === undefined) break;
+    pages.delete(oldest);
+  }
+  pruneRevisions();
+}
 export function subscribeCloudConversationInvalidation(listener: (actorId: string) => void) {
   invalidated.add(listener); return () => { invalidated.delete(listener); };
 }
-function own() { if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); pages.clear(); } }
-export function peekCloudConversation(actorId: string) { own(); return owner.accountId ? pages.get(actorId) ?? null : null; }
+function own() {
+  if (!isMobileAuthOwnerCurrent(owner)) {
+    owner = getMobileAuthOwner();
+    ownerEpoch += 1;
+    pages.clear();
+    revisions = new Map();
+    activeReads = new Map();
+    pendingWriteValues = new Map();
+    revisionCounter = 0;
+  }
+}
+export function peekCloudConversation(actorId: string) {
+  own();
+  if (!owner.accountId) return null;
+  const cached = pages.get(actorId) ?? null;
+  if (cached) {
+    rememberCloudConversation(actorId, cached);
+    return cached;
+  }
+  return readPendingCloudConversation(actorId);
+}
 export async function readCloudConversation(actorId: string) {
   own();
   const cached = peekCloudConversation(actorId);
   if (cached) return cached;
   const authority = historyDiskAuthority(namespace, actorId);
-  const saved = await readConversationDisk(authority, (value): value is CachedCloudConversation => {
-    const page = value as CachedCloudConversation | null;
-    return !!page && typeof page.roomId === 'string' && (page.before === null || typeof page.before === 'string')
-      && Array.isArray(page.messages) && page.messages.every(message => message && typeof message.id === 'string'
-        && /^\d{1,30}$/.test(message.seq) && typeof message.authorId === 'string' && !!message.author
-        && typeof message.author.name === 'string' && Array.isArray(message.content));
-  });
-  if (saved && authority.current() && !pages.has(actorId)) pages.set(actorId, saved);
-  return authority.current() ? peekCloudConversation(actorId) : null;
+  if (!authority.current()) return null;
+  const epoch = ownerEpoch;
+  const endRead = beginActiveRead(actorId);
+  try {
+    const rev = readRevision(actorId);
+    const saved = await readConversationDisk(authority, (value): value is CachedCloudConversation => {
+      const page = value as CachedCloudConversation | null;
+      return !!page && typeof page.roomId === 'string' && (page.before === null || typeof page.before === 'string')
+        && (page.clearedAtMs === undefined || page.clearedAtMs === null
+          || (typeof page.clearedAtMs === 'number' && Number.isSafeInteger(page.clearedAtMs) && page.clearedAtMs > 0))
+        && Array.isArray(page.messages) && page.messages.every(message => message && typeof message.id === 'string'
+          && /^\d{1,30}$/.test(message.seq) && typeof message.authorId === 'string' && !!message.author
+          && typeof message.author.name === 'string' && Array.isArray(message.content));
+    });
+    if (epoch !== ownerEpoch || !authority.current()) return null;
+    if (rev !== (revisions.get(actorId) ?? 0)) return peekCloudConversation(actorId);
+    if (saved && !pages.has(actorId)) rememberCloudConversation(actorId, saved);
+    return peekCloudConversation(actorId);
+  } finally {
+    endRead();
+  }
 }
 export async function cacheCloudConversation(actorId: string, page: CachedCloudConversation) {
   own();
   const authority = historyDiskAuthority(namespace, actorId);
   if (!authority.current()) return;
-  pages.set(actorId, page);
-  await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
+  const epoch = ownerEpoch;
+  const pendingMap = pendingWriteValues;
+  const token = ++writeToken;
+  bumpRevision(actorId);
+  rememberCloudConversation(actorId, page);
+  pendingMap.set(actorId, { value: page, authority, token });
+  try {
+    await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
+  } finally {
+    if (pendingMap.get(actorId)?.token === token) pendingMap.delete(actorId);
+    if (epoch === ownerEpoch) pruneRevisions();
+  }
 }
 export function forgetCloudConversation(actorId: string) {
-  own(); pages.delete(actorId);
+  own();
+  bumpRevision(actorId);
+  pages.delete(actorId);
+  pendingWriteValues.delete(actorId);
+  pruneRevisions();
   invalidated.forEach(listener => listener(actorId));
   return clearHistoryDisk(namespace, actorId);
 }

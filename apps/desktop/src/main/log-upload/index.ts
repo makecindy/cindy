@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, net } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,8 +25,12 @@ import { isFatalShutdownReason, onFatalShutdown, onQuit } from '../lifecycle';
 import { createLogger, getLogDir } from '../logger';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { getPreviousRunReports } from '../startup-diagnostics';
+import { getActiveAttachedClientData, resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
+import { recoveryFailure } from '../handoverFailureCore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { collectLogsFromDisk } from './collectRuntime';
 import {
   crashAtFromMarker,
@@ -52,11 +56,30 @@ import { runUpload, type UploadOutcome } from './uploadRunner';
 import { activeOwnerScopeKey } from '../appSessionState';
 import type { TraceReport } from '../performance-trace/report';
 import { submitPerformanceReport } from '../performance-trace/upload';
+import { readAutoDiagnosticsDefaultForDisplay } from './autoDiagnosticsDefault';
+import type { AutoDiagnosticsPolicy } from './structuredDiagnostics';
+import {
+  getDesktopStructuredDiagnostics,
+  initDesktopStructuredDiagnostics,
+} from './structuredDiagnosticsRuntime';
+
+export { noteStructuredDiagnosticsAuthSettled } from './structuredDiagnosticsRuntime';
 
 const log = createLogger('log-upload');
 
 const STARTUP_BACKFILL_DELAY_MS = 15_000;
 const MANUAL_PREVIEW_TTL_MS = 10 * 60 * 1000;
+export const CRASH_BACKFILL_RETRY_DELAYS_MS: readonly number[] = [15_000, 60_000, 300_000];
+export const CRASH_BACKFILL_MAX_RETRIES = 6;
+const RETRYABLE_BACKFILL_OUTCOMES = new Set<CrashBackfillOutcome>([
+  'offline',
+  'failed',
+  'error',
+  'skipped-consent-unknown',
+  'skipped-throttled',
+]);
+
+type CrashBackfillOutcome = UploadOutcome['kind'] | 'none' | 'offline';
 
 interface CachedManualPreview {
   token: string;
@@ -69,6 +92,11 @@ let ipcRegistered = false;
 let markerStore: PendingMarkerStore | null = null;
 let manualUploadInFlight = false;
 let startupBackfillTimer: ReturnType<typeof setTimeout> | null = null;
+let crashBackfillRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let crashBackfillRunning = false;
+let crashBackfillRetries = 0;
+let crashBackfillAwaitingRetry = false;
+let crashBackfillQuitting = false;
 let cachedManualPreview: CachedManualPreview | null = null;
 let manualPreviewExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let manualPreviewGeneration = 0;
@@ -84,7 +112,7 @@ const markerFs: MarkerFs = {
   writeFileSync: (file, data) => fs.writeFileSync(file, data),
   renameSync: (from, to) => fs.renameSync(from, to),
   unlinkSync: (file) => fs.unlinkSync(file),
-  statMtimeMs: (file) => fs.statSync(file).mtimeMs,
+  statMtimeMs: (file) => Number(fs.statSync(file, { bigint: true }).mtimeMs),
 };
 
 function ensureMarkerStore(): PendingMarkerStore {
@@ -127,8 +155,11 @@ const gateDeps: ConsentGateDeps = {
   },
 };
 
+const MANUAL_CONSENT_FILE = 'manual-log-upload-consent.json';
+const MAX_MANUAL_CONSENT_BYTES = 4096;
+
 function manualConsentPath(): string {
-  return path.join(app.getPath('userData'), 'manual-log-upload-consent.json');
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), MANUAL_CONSENT_FILE);
 }
 
 function parseManualConsent(content: string): boolean {
@@ -139,7 +170,9 @@ function parseManualConsent(content: string): boolean {
 
 async function readManualConsent(): Promise<boolean | null> {
   try {
-    return parseManualConsent(await fs.promises.readFile(manualConsentPath(), 'utf8'));
+    const bytes = readBoundedFileNoFollowSync(manualConsentPath(), MAX_MANUAL_CONSENT_BYTES);
+    if (bytes === null) return null;
+    return parseManualConsent(bytes.toString('utf8'));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
   }
@@ -153,11 +186,82 @@ async function evaluateManualConsent(): Promise<GateVerdict> {
   return consent ? { kind: 'allowed' } : { kind: 'denied', reason: 'no-consent' };
 }
 
+function directoryScopeDigest(dir: string, stat: fs.BigIntStats): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([dir, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]))
+    .digest('hex');
+}
+
 async function persistManualConsent(version: string): Promise<void> {
   const file = manualConsentPath();
+  const verifyTarget = () => {
+    if (manualConsentPath() !== file) throw recoveryFailure('DIRECTORY');
+  };
+  const layout = getActiveAttachedClientData();
+  if (layout) {
+    const dir = path.dirname(file);
+    const expected = fs.lstatSync(dir, { bigint: true });
+    if (
+      !expected.isDirectory()
+      || expected.isSymbolicLink()
+      || expected.ino === 0n
+      || directoryScopeDigest(dir, expected) !== layout.scope
+    ) {
+      throw recoveryFailure('DIRECTORY');
+    }
+    const pinned = pinDirectory(dir, dir);
+    const destination = path.join(pinned.path, MANUAL_CONSENT_FILE);
+    const temp = `${destination}.${crypto.randomUUID()}.tmp`;
+    const verifyPinnedTarget = () => {
+      verifyTarget();
+      if (
+        !pinned.stat.isDirectory()
+        || pinned.stat.ino === 0n
+        || pinned.stat.dev !== expected.dev
+        || pinned.stat.ino !== expected.ino
+        || directoryScopeDigest(dir, pinned.stat) !== layout.scope
+      ) {
+        throw recoveryFailure('DIRECTORY');
+      }
+      const current = fs.lstatSync(dir, { bigint: true });
+      if (
+        !current.isDirectory()
+        || current.isSymbolicLink()
+        || current.ino === 0n
+        || current.dev !== pinned.stat.dev
+        || current.ino !== pinned.stat.ino
+      ) {
+        throw recoveryFailure('DIRECTORY');
+      }
+    };
+    let tempCreated = false;
+    try {
+      verifyPinnedTarget();
+      await fs.promises.writeFile(temp, JSON.stringify(version), { flag: 'wx', mode: 0o600 });
+      tempCreated = true;
+      const stat = fs.lstatSync(temp, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || !stat.ino) {
+        throw recoveryFailure('DIRECTORY');
+      }
+      verifyPinnedTarget();
+      await replacePinnedSibling(temp, destination, stat.ino, false);
+      tempCreated = false;
+    } catch (err) {
+      if (tempCreated) {
+        await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      pinned.close();
+    }
+    return;
+  }
   const temp = `${file}.${crypto.randomUUID()}.tmp`;
   try {
+    verifyTarget();
     await fs.promises.writeFile(temp, JSON.stringify(version), { flag: 'wx', mode: 0o600 });
+    verifyTarget();
     await fs.promises.rename(temp, file);
   } catch (err) {
     await fs.promises.rm(temp, { force: true }).catch(() => undefined);
@@ -285,17 +389,22 @@ export async function uploadPerformanceTraceReport(
 }
 
 async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
+  refreshAnalyticsSettingsFromDisk();
+  refreshLogUploadSettingsFromDisk();
   const targetConfigured = currentTarget() !== null;
   const privacyConsentAccepted = readAnalyticsSettings().privacyConsentAccepted;
   const privacyConsent = targetConfigured && !privacyConsentAccepted
     ? await readAnalyticsConsentFromDisk()
     : null;
   const manualConsent = privacyConsent === false ? await readManualConsent() : null;
+  const channelDefault = readAutoDiagnosticsDefaultForDisplay();
   return {
     targetConfigured,
     privacyConsentAccepted,
-    crashAutoUploadEnabled: isCrashAutoUploadEnabled(),
+    crashAutoUploadEnabled: isCrashAutoUploadEnabled(channelDefault),
     crashAutoUploadCustomized: isCrashAutoUploadCustomized(),
+    autoDiagnosticsDefaultEnabled: channelDefault.enabled,
+    autoDiagnosticsDefaultSource: channelDefault.source,
     manualUploadAvailable: targetConfigured &&
       (privacyConsentAccepted || privacyConsent === true || manualConsent === true),
     manualUploadConsentRequired: manualConsent === false,
@@ -351,10 +460,10 @@ function backfillMarkersFromPostmortem(): void {
   }
 }
 
-async function runStartupBackfill(): Promise<void> {
+async function runStartupBackfill(): Promise<CrashBackfillOutcome> {
   const store = ensureMarkerStore();
   const claimed = store.claimAll();
-  if (claimed.length === 0) return;
+  if (claimed.length === 0) return 'none';
   const anchors = claimed.map((c) => c.marker.crashAtMs);
   log.info(`startup log-upload backfill: ${claimed.length} pending crash marker(s)`);
   const grouping = selectBackfillGrouping(claimed);
@@ -366,6 +475,83 @@ async function runStartupBackfill(): Promise<void> {
     crashAtMs: grouping.crashAtMs,
   });
   log.info(`startup log-upload backfill outcome=${outcome.kind}`);
+  return outcome.kind;
+}
+
+function isNetworkOnline(): boolean {
+  try {
+    return net.isOnline();
+  } catch {
+    return true;
+  }
+}
+
+function clearCrashBackfillRetry(): void {
+  if (crashBackfillRetryTimer) {
+    clearTimeout(crashBackfillRetryTimer);
+    crashBackfillRetryTimer = null;
+  }
+  crashBackfillAwaitingRetry = false;
+}
+
+export function crashBackfillRetryDelayMs(retryIndex: number): number {
+  return CRASH_BACKFILL_RETRY_DELAYS_MS[Math.min(retryIndex, CRASH_BACKFILL_RETRY_DELAYS_MS.length - 1)];
+}
+
+function scheduleCrashBackfillRetry(outcome: CrashBackfillOutcome): void {
+  if (crashBackfillQuitting) {
+    clearCrashBackfillRetry();
+    return;
+  }
+  const waitingForNetwork = outcome === 'offline' || outcome === 'skipped-throttled';
+  if (!waitingForNetwork && crashBackfillRetries >= CRASH_BACKFILL_MAX_RETRIES) {
+    log.warn(`crash log backfill gave up after ${crashBackfillRetries} retries; markers stay for next launch`);
+    clearCrashBackfillRetry();
+    return;
+  }
+  const delay = waitingForNetwork
+    ? CRASH_BACKFILL_RETRY_DELAYS_MS[CRASH_BACKFILL_RETRY_DELAYS_MS.length - 1]
+    : crashBackfillRetryDelayMs(crashBackfillRetries);
+  if (!waitingForNetwork) crashBackfillRetries += 1;
+  crashBackfillAwaitingRetry = true;
+  if (crashBackfillRetryTimer) clearTimeout(crashBackfillRetryTimer);
+  crashBackfillRetryTimer = setTimeout(() => {
+    crashBackfillRetryTimer = null;
+    void attemptCrashBackfill('retry');
+  }, delay);
+  crashBackfillRetryTimer.unref?.();
+}
+
+async function attemptCrashBackfill(trigger: 'startup' | 'retry' | 'online'): Promise<CrashBackfillOutcome> {
+  if (crashBackfillRunning) return 'none';
+  crashBackfillRunning = true;
+  crashBackfillAwaitingRetry = false;
+  if (crashBackfillRetryTimer) {
+    clearTimeout(crashBackfillRetryTimer);
+    crashBackfillRetryTimer = null;
+  }
+  let outcome: CrashBackfillOutcome;
+  try {
+    outcome = isNetworkOnline() ? await runStartupBackfill() : 'offline';
+  } catch (err) {
+    log.warn('startup log-upload backfill failed (non-fatal)', err);
+    outcome = 'error';
+  } finally {
+    crashBackfillRunning = false;
+  }
+  if (RETRYABLE_BACKFILL_OUTCOMES.has(outcome) && ensureMarkerStore().countPending() > 0) {
+    log.info(`crash log backfill will retry trigger=${trigger} outcome=${outcome} retries=${crashBackfillRetries}`);
+    scheduleCrashBackfillRetry(outcome);
+  } else {
+    clearCrashBackfillRetry();
+    crashBackfillRetries = 0;
+  }
+  return outcome;
+}
+
+export function notifyCrashBackfillNetworkOnline(): void {
+  if (!crashBackfillAwaitingRetry || crashBackfillRunning) return;
+  void attemptCrashBackfill('online');
 }
 
 export function scheduleStartupBackfill(): void {
@@ -377,11 +563,37 @@ export function scheduleStartupBackfill(): void {
     } catch (err) {
       log.warn('postmortem marker backfill failed (non-fatal)', err);
     }
-    void runStartupBackfill().catch((err) => {
-      log.warn('startup log-upload backfill failed (non-fatal)', err);
-    });
+    void attemptCrashBackfill('startup');
   }, STARTUP_BACKFILL_DELAY_MS);
   startupBackfillTimer.unref?.();
+}
+
+function evaluateAutoDiagnosticsPolicy(): AutoDiagnosticsPolicy {
+  const verdict = evaluateGate(gateDeps, 'crash-backfill');
+  if (verdict.kind === 'unknown') return 'unknown';
+  return verdict.kind === 'allowed' ? 'on' : 'off';
+}
+
+function refreshStructuredDiagnosticsPolicy(): void {
+  try {
+    getDesktopStructuredDiagnostics()?.refreshPolicy();
+  } catch (err) {
+    log.warn('refresh structured diagnostics policy failed (non-fatal)', err);
+  }
+}
+
+export function initStructuredDiagnosticsService(): void {
+  try {
+    initDesktopStructuredDiagnostics({
+      evaluatePolicy: evaluateAutoDiagnosticsPolicy,
+      evaluateManualConsent,
+      resolveTarget: currentTarget,
+      countPendingCrashMarkers: () => ensureMarkerStore().countPending(),
+      onNetworkOnline: notifyCrashBackfillNetworkOnline,
+    });
+  } catch (err) {
+    log.warn('structured diagnostics init failed (non-fatal)', err);
+  }
 }
 
 function throwForOutcome(outcome: UploadOutcome): never {
@@ -430,11 +642,13 @@ export function initLogUploadService(): void {
       return throwIpcError('INTERNAL', 'failed to persist log upload settings');
     }
     if (!enabled) {
+      clearCrashBackfillRetry();
       const removed = ensureMarkerStore().clearAll();
       if (removed > 0) {
         log.info(`crash auto-upload disabled — cleared ${removed} pending marker(s)`);
       }
     }
+    refreshStructuredDiagnosticsPolicy();
     const payload = await logUploadSettingsPayload();
     broadcastSettingsChange(payload);
     return payload;
@@ -448,7 +662,17 @@ export function initLogUploadService(): void {
       log.error('clear log-upload override failed', err);
       return throwIpcError('INTERNAL', 'failed to reset log upload settings');
     }
-    if (!isCrashAutoUploadEnabled()) ensureMarkerStore().clearAll();
+    try {
+      if (!isCrashAutoUploadEnabled()) {
+        clearCrashBackfillRetry();
+        ensureMarkerStore().clearAll();
+      }
+    } catch (err) {
+      log.warn('reset log upload settings could not resolve the channel default', err);
+      refreshStructuredDiagnosticsPolicy();
+      return throwIpcError('INTERNAL', 'failed to read log upload settings');
+    }
+    refreshStructuredDiagnosticsPolicy();
     const payload = await logUploadSettingsPayload();
     broadcastSettingsChange(payload);
     return payload;
@@ -599,21 +823,35 @@ export function initLogUploadService(): void {
     }
   });
 
-  onQuit('log-upload', () => {
-    ipcRegistered = false;
-    clearCachedManualPreview();
-    if (startupBackfillTimer) {
-      clearTimeout(startupBackfillTimer);
-      startupBackfillTimer = null;
-    }
-  });
+  onQuit('log-upload', shutdownLogUpload);
+}
+
+function shutdownLogUpload(): void {
+  ipcRegistered = false;
+  clearCachedManualPreview();
+  crashBackfillQuitting = true;
+  clearCrashBackfillRetry();
+  if (startupBackfillTimer) {
+    clearTimeout(startupBackfillTimer);
+    startupBackfillTimer = null;
+  }
 }
 
 export const __testing = {
   handleFatalShutdown,
   backfillMarkersFromPostmortem,
   runStartupBackfill,
+  attemptCrashBackfill,
+  shutdownLogUpload,
+  evaluateAutoDiagnosticsPolicy,
   isFatalShutdownReason,
+  crashBackfillState(): { retries: number; awaitingRetry: boolean; timerArmed: boolean } {
+    return {
+      retries: crashBackfillRetries,
+      awaitingRetry: crashBackfillAwaitingRetry,
+      timerArmed: crashBackfillRetryTimer !== null,
+    };
+  },
   hasCachedManualPreviewForTests(): boolean {
     return cachedManualPreview !== null;
   },
@@ -623,6 +861,10 @@ export const __testing = {
     manualUploadInFlight = false;
     clearCachedManualPreview();
     manualPreviewGeneration = 0;
+    clearCrashBackfillRetry();
+    crashBackfillRetries = 0;
+    crashBackfillRunning = false;
+    crashBackfillQuitting = false;
     if (startupBackfillTimer) {
       clearTimeout(startupBackfillTimer);
       startupBackfillTimer = null;

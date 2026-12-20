@@ -1,3 +1,4 @@
+import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -34,6 +35,8 @@ export type MainListEntry =
 
 export interface MainListPriorityContext {
   runningSessionIds: ReadonlySet<string>;
+  runningActivityAtByRow?: ReadonlyMap<string, number>;
+  remoteRunningRows?: ReadonlySet<string>;
   remotePriorityByRow?: ReadonlyMap<string, number>;
   remoteUnreadScheduleRows?: ReadonlySet<string>;
   remoteWaitingRows?: ReadonlySet<string>;
@@ -123,12 +126,43 @@ export function holdViewedPriorityRank(
   state.heldPriorityRanks.set(sessionId, viewedPriorityRank(natural, held));
 }
 
-export function sessionPriorityRecencyMs(session: Session, ctx: MainListPriorityContext): number {
-  if (sessionPriorityRank(session, ctx) !== LIVE_TASK_PRIORITY.rest) {
-    return sessionActivityMs(session);
+function isSessionCurrentlyRunning(session: Session, ctx: MainListPriorityContext): boolean {
+  if (session.deviceLinkDeviceId) {
+    const rowKey = sessionRowKey(session);
+    if (ctx.remoteRunningRows !== undefined) {
+      return ctx.remoteRunningRows.has(rowKey);
+    }
+    const remotePriority = ctx.remotePriorityByRow?.get(rowKey);
+    if (remotePriority !== undefined) return remotePriority === LIVE_TASK_PRIORITY.running;
+    return ctx.runningSessionIds.has(session.id);
+  }
+  return ctx.runningSessionIds.has(session.id);
+}
+
+export function sessionRecencyMs(
+  session: Session,
+  ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
+): number {
+  const persisted = sessionActivityMs(session);
+  if (!isSessionCurrentlyRunning(session, ctx)) return persisted;
+  const liveRunningAt = ctx.runningActivityAtByRow?.get(sessionRowKey(session));
+  if (typeof liveRunningAt !== 'number' || !Number.isFinite(liveRunningAt) || liveRunningAt <= 0) {
+    return persisted;
+  }
+  return Math.max(persisted, liveRunningAt);
+}
+
+export function sessionPriorityRecencyMs(
+  session: Session,
+  ctx: MainListPriorityContext,
+  rank = sessionPriorityRank(session, ctx),
+): number {
+  const recency = sessionRecencyMs(session, ctx);
+  if (rank !== LIVE_TASK_PRIORITY.rest) {
+    return recency;
   }
   const viewedAt = ctx.recentlyViewedAtMs?.get(session.id) ?? 0;
-  return Math.max(sessionActivityMs(session), viewedAt);
+  return Math.max(recency, viewedAt);
 }
 
 export function getMainListEntrySessions(entry: MainListEntry): readonly Session[] {
@@ -146,50 +180,48 @@ export function getMainListEntrySessions(entry: MainListEntry): readonly Session
   return [entry.session];
 }
 
-function entryTimeMs(entry: MainListEntry, sortBy: FilterSortBy = 'recency'): number {
+function entryTimeMs(
+  entry: MainListEntry,
+  sortBy: FilterSortBy = 'recency',
+  ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
+): number {
   const sessions = getMainListEntrySessions(entry);
   let max = 0;
   for (const s of sessions) {
-    const ms = sortBy === 'created' ? sessionCreatedMs(s) : sessionActivityMs(s);
+    const ms = sortBy === 'created' ? sessionCreatedMs(s) : sessionRecencyMs(s, ctx);
     if (ms > max) max = ms;
   }
   return max;
 }
 
-function sessionGroupPriorityRecencyMs(
-  sessions: readonly Session[],
-  ctx: MainListPriorityContext,
-): number {
-  let max = 0;
-  for (const s of sessions) {
-    const ms = sessionPriorityRecencyMs(s, ctx);
-    if (ms > max) max = ms;
-  }
-  return max;
+interface PriorityKey {
+  rank: number;
+  time: number;
 }
 
-function sessionGroupPriorityRank(
-  sessions: readonly Session[],
-  ctx: MainListPriorityContext,
-): number {
-  let min: number = LIVE_TASK_PRIORITY.rest;
-  for (const s of sessions) {
-    const rank = sessionPriorityRank(s, ctx);
-    if (rank < min) min = rank;
-    if (min === LIVE_TASK_PRIORITY.waiting) break;
-  }
-  return min;
+function comparePriorityKeys(a: PriorityKey, b: PriorityKey): number {
+  return a.rank - b.rank || b.time - a.time;
 }
 
-export function compareSessionGroupsByPriority(
-  a: readonly Session[],
-  b: readonly Session[],
+export function createGroupPriorityComparator<T>(
+  sessionsFor: (group: T) => readonly Session[],
   ctx: MainListPriorityContext,
-): number {
-  return (
-    sessionGroupPriorityRank(a, ctx) - sessionGroupPriorityRank(b, ctx) ||
-    sessionGroupPriorityRecencyMs(b, ctx) - sessionGroupPriorityRecencyMs(a, ctx)
-  );
+): (a: T, b: T) => number {
+  const keys = new Map<T, PriorityKey>();
+  const keyFor = (group: T): PriorityKey => {
+    const cached = keys.get(group);
+    if (cached) return cached;
+    const key: PriorityKey = { rank: LIVE_TASK_PRIORITY.rest, time: 0 };
+    for (const session of sessionsFor(group)) {
+      const rank = sessionPriorityRank(session, ctx);
+      const time = sessionPriorityRecencyMs(session, ctx, rank);
+      if (rank < key.rank) key.rank = rank;
+      if (time > key.time) key.time = time;
+    }
+    keys.set(group, key);
+    return key;
+  };
+  return (a, b) => comparePriorityKeys(keyFor(a), keyFor(b));
 }
 
 export function sortSessionsForMainList(
@@ -198,13 +230,14 @@ export function sortSessionsForMainList(
   ctx: MainListPriorityContext = EMPTY_PRIORITY_CONTEXT,
 ): Session[] {
   if (sortBy === 'priority') {
+    if (sessions.length < 2) return sessions.slice();
     return sessions
-      .slice()
-      .sort(
-        (a, b) =>
-          sessionPriorityRank(a, ctx) - sessionPriorityRank(b, ctx) ||
-          sessionPriorityRecencyMs(b, ctx) - sessionPriorityRecencyMs(a, ctx),
-      );
+      .map((session) => {
+        const rank = sessionPriorityRank(session, ctx);
+        return { session, rank, time: sessionPriorityRecencyMs(session, ctx, rank) };
+      })
+      .sort(comparePriorityKeys)
+      .map(({ session }) => session);
   }
   if (sortBy === 'created') {
     return sessions
@@ -218,7 +251,7 @@ export function sortSessionsForMainList(
       .map(({ session }) => session);
   }
   return sessions
-    .map((session, index) => ({ session, index, activityAt: sessionActivityMs(session) }))
+    .map((session, index) => ({ session, index, activityAt: sessionRecencyMs(session, ctx) }))
     .sort((a, b) => b.activityAt - a.activityAt || a.index - b.index)
     .map(({ session }) => session);
 }
@@ -232,9 +265,11 @@ export interface BuildMainListEntriesInput {
   groupAutomation?: boolean;
   groupIm?: boolean;
   groupPlugin?: boolean;
+  hideEmptyProjects?: boolean;
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
   manualProjectOrder: readonly string[];
+  projectKeyScope?: ProjectKeyComparisonScope;
   priorityContext?: MainListPriorityContext;
   notifications?: ReadonlySet<string>;
   scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
@@ -309,7 +344,7 @@ export function partitionAutomationSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,
@@ -345,7 +380,7 @@ export function partitionImSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions, groupByProject);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,
@@ -400,9 +435,11 @@ export function buildMainListEntries({
   groupAutomation = false,
   groupIm = false,
   groupPlugin = false,
+  hideEmptyProjects = false,
   sortBy,
   projectOrder = 'activity',
   manualProjectOrder,
+  projectKeyScope = '',
   priorityContext = EMPTY_PRIORITY_CONTEXT,
   notifications = EMPTY_SESSION_ID_SET,
   scheduleSessionIndex,
@@ -511,11 +548,11 @@ export function buildMainListEntries({
         });
       }
     }
-    return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, ctx);
+    return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
   }
 
   for (const project of projects) {
-    if (isHiddenEmptyTeammateProject(project)) continue;
+    if ((hideEmptyProjects && project.sessions.length === 0) || isHiddenEmptyTeammateProject(project)) continue;
     entries.push({
       kind: 'project',
       project: withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx)),
@@ -539,27 +576,31 @@ export function buildMainListEntries({
     ...buildFlatSessionEntries(unclassified, sortBy, ctx, notifications, scheduleSessionIndex),
   );
 
-  return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, ctx);
+  return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
 }
 
-function compareEntriesBySortBy(
-  a: MainListEntry,
-  b: MainListEntry,
+function createEntryComparator(
   sortBy: FilterSortBy,
   ctx: MainListPriorityContext,
-): number {
+): (a: MainListEntry, b: MainListEntry) => number {
   if (sortBy === 'priority') {
-    return compareSessionGroupsByPriority(
-      getMainListEntrySessions(a),
-      getMainListEntrySessions(b),
-      ctx,
-    );
+    return createGroupPriorityComparator(getMainListEntrySessions, ctx);
   }
-  const timeDifference = entryTimeMs(b, sortBy) - entryTimeMs(a, sortBy);
-  if (timeDifference !== 0 || sortBy !== 'created') return timeDifference;
-  return (getMainListEntrySessions(a)[0]?.id ?? '').localeCompare(
-    getMainListEntrySessions(b)[0]?.id ?? '',
-  );
+  const times = new Map<MainListEntry, number>();
+  const timeFor = (entry: MainListEntry) => {
+    const cached = times.get(entry);
+    if (cached !== undefined) return cached;
+    const time = entryTimeMs(entry, sortBy, ctx);
+    times.set(entry, time);
+    return time;
+  };
+  return (a, b) => {
+    const timeDifference = timeFor(b) - timeFor(a);
+    if (timeDifference !== 0 || sortBy !== 'created') return timeDifference;
+    return (getMainListEntrySessions(a)[0]?.id ?? '').localeCompare(
+      getMainListEntrySessions(b)[0]?.id ?? '',
+    );
+  };
 }
 
 function sortMainListEntries(
@@ -567,8 +608,11 @@ function sortMainListEntries(
   sortBy: FilterSortBy,
   projectOrder: FilterProjectOrder,
   manualProjectOrder: readonly string[],
+  projectKeyScope: ProjectKeyComparisonScope,
   ctx: MainListPriorityContext,
 ): MainListEntry[] {
+  if (entries.length < 2) return entries.slice();
+  const compare = createEntryComparator(sortBy, ctx);
   const makeGroups = entries.filter((entry) => entry.kind === 'cindy-make-group');
   entries = entries.filter((entry) => entry.kind !== 'cindy-make-group');
   if (projectOrder === 'custom') {
@@ -577,29 +621,27 @@ function sortMainListEntries(
         (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
       )
       .map((entry) => entry.project.projectKey);
-    const normalized = normalizeManualProjectOrder(manualProjectOrder, projectKeys);
-    const rank = new Map(normalized.map((key, index) => [key, index]));
+    const identity = (key: string) => projectKeyComparisonKey(key, projectKeyScope) ?? key;
+    const normalized = normalizeManualProjectOrder(manualProjectOrder, projectKeys, projectKeyScope);
+    const rank = new Map(normalized.map((key, index) => [identity(key), index]));
     const sorted = entries.slice().sort((a, b) => {
       const aProject = a.kind === 'project';
       const bProject = b.kind === 'project';
       if (aProject !== bProject) return aProject ? -1 : 1;
       if (aProject && bProject) {
         return (
-          (rank.get((a as Extract<MainListEntry, { kind: 'project' }>).project.projectKey) ??
+          (rank.get(identity((a as Extract<MainListEntry, { kind: 'project' }>).project.projectKey)) ??
             Number.MAX_SAFE_INTEGER) -
-          (rank.get((b as Extract<MainListEntry, { kind: 'project' }>).project.projectKey) ??
+          (rank.get(identity((b as Extract<MainListEntry, { kind: 'project' }>).project.projectKey)) ??
             Number.MAX_SAFE_INTEGER)
         );
       }
-      return compareEntriesBySortBy(a, b, sortBy, ctx);
+      return compare(a, b);
     });
     return [...makeGroups, ...sorted];
   }
 
-  return [
-    ...makeGroups,
-    ...entries.slice().sort((a, b) => compareEntriesBySortBy(a, b, sortBy, ctx)),
-  ];
+  return [...makeGroups, ...entries.slice().sort(compare)];
 }
 
 export interface MainListDeviceSection {
@@ -646,6 +688,7 @@ export function splitEntriesByDevice(
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
+    projectKeyScope?: ProjectKeyComparisonScope;
     priorityContext?: MainListPriorityContext;
   } = {},
 ): MainListDeviceSection[] {
@@ -695,6 +738,7 @@ export function splitEntriesByDevice(
       sections.delete(id);
     }
   }
+  const restCtx = options.priorityContext ?? EMPTY_PRIORITY_CONTEXT;
   const rest = [...sections.entries()]
     .filter(([, sectionEntries]) => sectionEntries.length > 0)
     .map(([deviceId, sectionEntries]) => ({
@@ -703,8 +747,8 @@ export function splitEntriesByDevice(
     }))
     .sort(
       (a, b) =>
-        Math.max(...b.entries.map((entry) => entryTimeMs(entry, options.sortBy))) -
-        Math.max(...a.entries.map((entry) => entryTimeMs(entry, options.sortBy))),
+        Math.max(...b.entries.map((entry) => entryTimeMs(entry, options.sortBy, restCtx))) -
+        Math.max(...a.entries.map((entry) => entryTimeMs(entry, options.sortBy, restCtx))),
     );
   result.push(...rest);
   return result;
@@ -716,6 +760,7 @@ function sortSectionEntries(
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
+    projectKeyScope?: ProjectKeyComparisonScope;
     priorityContext?: MainListPriorityContext;
   },
 ): MainListEntry[] {
@@ -725,6 +770,7 @@ function sortSectionEntries(
     options.sortBy,
     options.projectOrder ?? 'activity',
     options.manualProjectOrder ?? [],
+    options.projectKeyScope ?? '',
     options.priorityContext ?? EMPTY_PRIORITY_CONTEXT,
   );
 }

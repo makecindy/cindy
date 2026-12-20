@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import { deliverHostPluginPush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
+import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView } from '../../shared/sessionImport';
+import {
+  MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+  MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+} from '../../../../../packages/maker-shared/src/hostMarketInstallProtocol';
+import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
 
@@ -15,7 +20,7 @@ type Overrides = Partial<{
   channel: string;
   payload: unknown;
   ownerStamp: unknown;
-  activeOwner: typeof activeOwner;
+  activeOwner: { dataOwnerId: string | null; ownerGeneration: number };
   boundaryPending: boolean;
 }>;
 
@@ -33,6 +38,56 @@ function deliver(windows: Fixture[], overrides: Overrides = {}): number {
 }
 
 describe('deliverHostPluginPush', () => {
+  const importJob: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
+  it.each([
+    [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
+    ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
+  ])('routes %s only to trusted windows in the active account generation', (channel, payload) => {
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+    MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+  ])('routes %s only to trusted windows in the active owner generation', channel => {
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload: undefined, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload: undefined })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, undefined);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
   it('delivers a Host ghost push once to each trusted window of the same owner generation', () => {
     const trusted = [windowFixture(true), windowFixture(true)];
     const untrusted = windowFixture(false);
@@ -131,6 +186,58 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
+
+  it.each(['pause', 'resume'])('routes a Host companion %s only to trusted windows of the active owner generation', action => {
+    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
+    const event = { channel: 'maker:bot-lifecycle:changed', payload: { botId: 'cindy-default', action } };
+    const signedOut = { dataOwnerId: null, ownerGeneration: 7 };
+    expect(isHostActiveOwnerPush(event.channel)).toBe(true);
+    expect(isHostActiveOwnerPush(event.channel + ':other')).toBe(false);
+    expect(deliver(windows, { ...event, activeOwner: signedOut, ownerStamp: signedOut })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(2);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[2].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a task change card in every trusted window only on the producing owner generation', () => {
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const event = {
+      channel: 'maker:turn-change-set:updated',
+      payload: { sessionId: 'task-fixture', summary: { id: 'change-fixture', sessionId: 'task-fixture', workspaceState: 'undone' } },
+    };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    const signedOut = { dataOwnerId: null, ownerGeneration: activeOwner.ownerGeneration };
+    expect(deliver(windows, { ...event, activeOwner: signedOut, ownerStamp: signedOut })).toBe(0);
+    expect(deliver(windows, event)).toBe(2);
+    expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(secondary.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps bot-group outbox changes in the matching trusted window owner scope', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    const event = {
+      channel: 'maker:bot-group:outbox-changed',
+      payload: { owner: { dataOwnerId: activeOwner.dataOwnerId, generation: activeOwner.ownerGeneration }, instanceId: 'host-1', revision: 2 },
+    };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('deliverHostSkillhubRefresh', () => {
@@ -156,5 +263,39 @@ describe('deliverHostSkillhubRefresh', () => {
     deliverHostSkillhubRefresh({ channel: SKILLHUB_LOCAL_STATE_CHANGED, ownerStamp, activeOwner,
       windows: [window], isTrusted: candidate => candidate.trusted, boundaryPending });
     expect(window.webContents.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('native preference mirrors', () => {
+  const worker = 'maker:worker-creation-prefs:apply';
+  const branch = 'maker:new-maker-worktree-branch:changed';
+  const prior = { ...activeOwner, ownerGeneration: 5 };
+  const reset = { workerPermissionMode: null, ownerStamp: activeOwner };
+  it.each([worker, branch])('delivers %s once per trusted window only on the producing generation', channel => {
+    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
+    const payload = channel === worker ? reset : { baseRepo: '/repo', sourceBranch: 'main', revision: 7 };
+    const push = (stamp: unknown, current: typeof activeOwner | null) =>
+      deliverHostPreferencePush(channel, payload, stamp, windows, w => w.trusted, () => current);
+    push(undefined, activeOwner);
+    push(prior, activeOwner);
+    push(activeOwner, null);
+    push(activeOwner, { ...activeOwner, dataOwnerId: 'other' });
+    push(activeOwner, activeOwner);
+    for (const w of windows.slice(0, 2))
+      expect(w.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    expect(windows[2]!.webContents.send).not.toHaveBeenCalled();
+  });
+  it('refuses unknown channels and absent or conflicting worker stamps, rechecking between sends', () => {
+    const windows = [windowFixture(true), windowFixture(true)];
+    let current = activeOwner;
+    const send = (channel: string, payload: unknown) =>
+      deliverHostPreferencePush(channel, payload, activeOwner, windows, w => w.trusted, () => current);
+    send(worker + ':other', reset);
+    send(worker, {});
+    send(worker, { ...reset, ownerStamp: prior });
+    vi.mocked(windows[0]!.webContents.send).mockImplementation(() => { current = { ...activeOwner, ownerGeneration: 9 }; });
+    send(worker, reset);
+    expect(windows[0]!.webContents.send).toHaveBeenCalledExactlyOnceWith(worker, reset, activeOwner);
+    expect(windows[1]!.webContents.send).not.toHaveBeenCalled();
   });
 });

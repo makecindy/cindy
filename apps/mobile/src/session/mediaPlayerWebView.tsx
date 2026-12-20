@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AppState, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
 import {
   buildMediaPlayerWebViewCommand,
   buildMediaPlayerWebViewHtml,
@@ -58,7 +59,14 @@ export function RemoteMediaPlayerWebView({
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   const mountedRef = useRef(true);
   const [reloadGeneration, setReloadGeneration] = useState(0);
-  useEffect(() => registerMobileMessageWebView('media'), []);
+  const renderer = useWebViewLifetime(source, reloadGeneration);
+  const [terminated, setTerminated] = useState(false);
+  const renderProcessRetried = useRef(false);
+  useLayoutEffect(() => {
+    renderProcessRetried.current = false;
+    setTerminated(false);
+  }, [kind, url]);
+  useEffect(() => terminated ? undefined : registerMobileMessageWebView('media'), [terminated]);
   const lastLoggedStateRef = useRef<string | null>(null);
   const loggedAudioProgress = useRef(false);
   const loadStartedAtRef = useRef(Date.now());
@@ -146,7 +154,7 @@ export function RemoteMediaPlayerWebView({
 
   return (
     <View style={style} testID={testID}>
-      <WebView
+      {!terminated && <WebView
         key={reloadGeneration}
         ref={webViewRef}
         allowsInlineMediaPlayback
@@ -154,34 +162,46 @@ export function RemoteMediaPlayerWebView({
         javaScriptEnabled
         mediaPlaybackRequiresUserAction={false}
         onLoadEnd={() => {
+          if (!renderer.isCurrent()) return;
           lifecycleRef.current.onLoadEnd();
           if (externalAudioControls) webViewRef.current?.postMessage(buildMediaPlayerWebViewCommand('status'));
         }}
         onLoadStart={() => {
+          if (!renderer.isCurrent()) return;
           lifecycleRef.current.onLoadStart();
           if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'waiting', paused: true });
         }}
         onError={(event) => {
+          if (!renderer.isCurrent()) return;
           logPlayerFailure('media player load error', {
             code: event.nativeEvent.code, domain: event.nativeEvent.domain,
             description: sanitizeDiagnosticText(String(event.nativeEvent.description ?? '')),
           });
-          if (kind === 'audio') onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onContentProcessDidTerminate={() => {
           logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          if (externalAudioControls || kind === 'video') {
+            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          }
         }}
-        onRenderProcessGone={externalAudioControls ? () => {
+        onRenderProcessGone={() => {
+          if (!renderer.finish()) return;
           logPlayerFailure('media player process terminated', {});
+          if (kind === 'video' && !renderProcessRetried.current) {
+            renderProcessRetried.current = true;
+            setReloadGeneration(generation => generation + 1);
+            return;
+          }
+          setTerminated(true);
           onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-        } : undefined}
-        onMessage={handleMessage}
+        }}
+        onMessage={event => { if (renderer.isCurrent()) handleMessage(event); }}
         originWhitelist={['*']}
         scrollEnabled={false}
         source={source}
         style={{ backgroundColor: 'transparent', flex: 1 }}
-      />
+      />}
     </View>
   );
 }

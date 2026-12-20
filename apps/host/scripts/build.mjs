@@ -1,23 +1,31 @@
+import { acquireLocalWorkBudget, isWorkBudgetCI } from '../../../scripts/shared/local-work-budget.mjs';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire, isBuiltin } from 'node:module';
-import { createHash } from 'node:crypto';
-import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { WEB_SHIM_DEFINE } from '../src/web-client-build.mjs';
 import { chromium } from 'playwright-core';
+import { require as tsxRequire } from 'tsx/cjs/api';
 import { tsImport } from 'tsx/esm/api';
 import { clientMigrationContract } from '../src/client-migration-contract.mjs';
 import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
-const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
+
+const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
+const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
+const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
+const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -37,6 +45,7 @@ await fs.mkdir(path.dirname(output), { recursive: true });
 const staging = await fs.mkdtemp(path.join(path.dirname(output), '.cindy-host-build-'));
 const hostRequire = createRequire(path.join(host, 'package.json'));
 const desktopRequire = createRequire(path.join(desktop, 'package.json'));
+const imRequire = createRequire(path.join(repo, 'packages/lizi-im/package.json'));
 const platformKey = `${process.platform}-${process.arch}`;
 const readJson = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const packageName = specifier => specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
@@ -105,6 +114,7 @@ async function copyPackage(source, parent, ancestors = new Map()) {
   const optional = new Set(Object.keys(manifest.optionalDependencies ?? {}));
   const peers = new Set(Object.keys(manifest.peerDependencies ?? {}));
   for (const name of new Set([...required, ...optional, ...peers])) {
+    if (shouldSkipHostRuntimeDependency(name, { isOptional: optional.has(name) && !required.has(name) })) continue;
     let dependency;
     try { dependency = packageRoot(name, require); }
     catch (error) {
@@ -124,24 +134,22 @@ async function copyPackage(source, parent, ancestors = new Map()) {
 }
 
 function createNodePlugins(dependencies) { return [
-  { name: 'runtime-dependencies', setup(builder) {
-    builder.onResolve({ filter: /^[^./]/ }, args => {
-      if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
-      if (isBuiltin(args.path)) return { path: args.path, external: true };
-      if (args.path === 'electron' || args.path.startsWith('electron/')) {
-        throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
-      }
-      const name = packageName(args.path);
-      if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
-      if (name === 'esbuild') return { path: args.path, external: true };
-      const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
-      if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
-          && !source.split(path.sep).includes('node_modules')) return;
-      if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
-      dependencies.set(name, source);
-      return { path: args.path, external: true };
-    });
-  } },
+  runtimeDependencyPlugin(args => {
+    if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
+    if (isBuiltin(args.path)) return { path: args.path, external: true };
+    if (isElectronPackage(args.path)) {
+      throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
+    }
+    const name = packageName(args.path);
+    if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
+    if (name === 'esbuild') return { path: args.path, external: true };
+    const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
+    if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
+        && !source.split(path.sep).includes('node_modules')) return;
+    if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
+    dependencies.set(name, source);
+    return { path: args.path, external: true };
+  }),
   { name: 'raw-assets', setup(builder) {
     builder.onResolve({ filter: /\?raw$/ }, async args => {
       const bare = args.path.slice(0, -4);
@@ -156,12 +164,20 @@ function createNodePlugins(dependencies) { return [
 ]; }
 const nodePlugins = createNodePlugins(packages);
 
+let budget;
 try {
+  budget = await acquireLocalWorkBudget({
+    label: 'host-build', requested: 4,
+    onWait: () => console.error('[host-build] 正在等待本机其他测试或编译释放并发额度…'),
+  });
+  if (!process.env.GOMAXPROCS && !isWorkBudgetCI()) {
+    process.env.GOMAXPROCS = String(budget.workers);
+  }
   const web = values['web-dir'] ? path.resolve(values['web-dir']) : path.join(desktop, '.vite/renderer/main_window');
   await fs.access(path.join(web, 'index.html'));
   assertWebRegion(web, devEndpoints ? 'dev' : region);
   const metadata = {
-    version: (await readJson(path.join(desktop, 'package.json'))).version, region,
+    ...releaseIdentity(process.env, (await readJson(path.join(desktop, 'package.json'))).version), region,
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
@@ -170,6 +186,21 @@ try {
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  await fs.mkdir(path.join(resources, 'ssh-managers'));
+  for (const [name, file] of [['maker-cc-manager', 'cc-mgr.mjs'], ['maker-pi-manager', 'pi-manager.mjs']]) {
+    const cwd = path.join(repo, 'packages', name);
+    execFileSync(process.execPath, ['build.mjs'], { cwd, stdio: 'inherit' });
+    await fs.copyFile(path.join(cwd, 'dist', file), path.join(resources, 'ssh-managers', file));
+  }
+  if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
+  const bootHelper = path.join(bin, 'cindy-boot');
+  if (process.platform === 'darwin') {
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', ...(region === 'cn' ? ['-D', 'CINDY_CN'] : []),
+      path.join(host, 'native/CindyBoot.swift'), '-o', bootHelper], { stdio: 'inherit' });
+  } else if (process.platform === 'linux') {
+    const script = await fs.readFile(path.join(host, 'native/cindy-boot.py'), 'utf8');
+    await fs.writeFile(bootHelper, script.replace('@REGION@', region), { mode: 0o755 });
+  }
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
@@ -190,7 +221,10 @@ try {
   }
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   await fs.mkdir(path.join(resources, 'native'));
-  await fs.copyFile(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec), path.join(resources, 'native', vec));
+  await stageSqliteVec(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec),
+    path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
+  await stageHostTreeObserver({ destination: path.join(resources, 'native', 'cindy-tree-observer'),
+    platform: process.platform, arch: process.arch });
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {
@@ -199,30 +233,36 @@ try {
     });
   }
   if (process.platform === 'win32') {
-    const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
-    if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
-    const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
+    const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
+    buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
-    await fs.mkdir(helperRoot, { recursive: true });
-    execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
-      path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'), '--edition=2021',
-      '-C', 'opt-level=s', '-C', 'panic=abort', '--target', target,
-      '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
-    ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+    const cacheDir = process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
+      ? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR)
+      : path.join(host, 'node_modules', '.cache', 'windows-atomic-rename');
+    await stageWindowsAtomicRenameHelper({
+      source: path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
+      destination: path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
+      cacheDir,
+      arch: process.arch,
+    });
   }
+  const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
+  const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };
   const browserExecutable = chromium.executablePath();
   const browserRoot = process.platform === 'darwin'
     ? path.resolve(browserExecutable, '../../../..') : path.dirname(browserExecutable);
   await fs.access(browserExecutable, syncFs.constants.X_OK);
-  await fs.cp(browserRoot, path.join(resources, 'chromium'), { recursive: true, dereference: true });
+  await fs.cp(browserRoot, path.join(resources, 'chromium'), runtimeCopy);
   metadata.chromiumExecutable = path.join('resources', 'chromium', path.relative(browserRoot, browserExecutable));
   if (process.platform === 'darwin' || process.platform === 'win32') {
     const executable = desktopRequire('electron');
     const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);
-    await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), { recursive: true, dereference: true });
+    await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), runtimeCopy);
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
+    await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
+      outfile: path.join(bin, 'profile-singleton.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }
@@ -231,9 +271,13 @@ try {
       __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
     } };
-  await build({ ...common, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
+  const entry = await build({ ...common, ...hostAsciiOptions, write: false, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
+  const [bundle] = entry.outputFiles;
+  const { code, notices } = asciiHostEntry(bundle.text);
+  await fs.writeFile(bundle.path, code);
+  if (notices) await fs.writeFile(bundle.path + '.licenses.txt', notices);
   const hostLocalesOut = path.join(bin, 'i18n-locales');
   await fs.mkdir(hostLocalesOut, { recursive: true });
   const desktopLocalesRoot = path.join(desktop, 'src', 'renderer', 'i18n', 'locales');
@@ -244,10 +288,13 @@ try {
       await fs.copyFile(commonPath, path.join(hostLocalesOut, `${entry.name}.json`));
     }
   }
+  await buildReviewPdfEntries(bin, common);
   for (const [entry, name] of [
     ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
+    ['apps/desktop/src/main/session-import/importDirectoryProcess.ts', 'session-import-probe.cjs'],
     ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
     ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
+    ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
     ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
   ]) await build({ ...common, entryPoints: [entry], outfile: path.join(bin, name), format: name.endsWith('.mjs') ? 'esm' : 'cjs' });
   execFileSync(process.execPath, [path.join(repo, 'packages/agent-net-core/build.mjs')], { cwd: path.join(repo, 'packages/agent-net-core'), stdio: 'inherit' });
@@ -261,12 +308,16 @@ try {
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',
     format: 'iife', globalName: 'CindyPluginBridge', target: 'es2022' });
+  packages.set('discord.js', packageRoot('discord.js', imRequire));
   packages.set('node-machine-id', packageRoot('node-machine-id', hostRequire));
   packages.set('node-pty', packageRoot('node-pty', desktopRequire));
   packages.set('sharp', packageRoot('sharp', desktopRequire));
   packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
   packages.set('semver', packageRoot('semver', desktopRequire));
   packages.set('picomatch', packageRoot('picomatch', desktopRequire));
+  if (process.platform === 'win32') {
+    packages.set('koffi', packageRoot('koffi', desktopRequire));
+  }
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);
@@ -276,6 +327,7 @@ try {
   for (const relative of dependencyRecords.keys()) {
     if (!syncFs.existsSync(path.join(staging, relative))) dependencyRecords.delete(relative);
   }
+  pruneHostPackagedRuntime(staging, { platform: process.platform, arch: process.arch });
   await fs.copyFile(process.execPath, path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node'));
   await fs.copyFile(path.join(repo, 'LICENSE'), path.join(staging, 'LICENSE'));
   await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: '@cindy/host-release', version: metadata.version, private: true, type: 'commonjs' }, null, 2) + '\n');
@@ -283,23 +335,27 @@ try {
     ? '@echo off\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n'
     : '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\n';
   await fs.writeFile(path.join(staging, process.platform === 'win32' ? 'cindy-host.cmd' : 'cindy-host'), launcher, { mode: 0o755 });
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    await fs.copyFile(path.join(host, 'native/unattended-assistant.mjs'), path.join(bin, 'unattended-assistant.mjs'));
+    for (const action of ['enable', 'disable']) {
+      const entry = `#!/bin/sh
+set -eu
+unset NODE_OPTIONS NODE_PATH CDPATH
+cd -P "$(/usr/bin/dirname "$0")"
+exec ./bin/node ./bin/unattended-assistant.mjs ${action}
+`;
+      await fs.writeFile(path.join(staging, action + '-unattended.command'), entry, { mode: 0o755 });
+    }
+  }
   await fs.writeFile(path.join(staging, 'runtime-dependencies.json'), JSON.stringify(Object.fromEntries(dependencyRecords), null, 2) + '\n');
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
-  const checksums = {};
-  async function inventory(dir) {
-    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-      const file = path.join(dir, item.name);
-      if (item.isDirectory()) await inventory(file);
-      else if (item.isFile()) checksums[path.relative(staging, file).split(path.sep).join('/')] = createHash('sha256').update(await fs.readFile(file)).digest('hex');
-      else throw new Error(`Unexpected link or special file in release: ${file}`);
-    }
-  }
-  await inventory(staging);
-  await fs.writeFile(path.join(staging, 'SHA256SUMS.json'), JSON.stringify(checksums, null, 2) + '\n');
+  await writeChecksums(staging, preserveBundles);
   await fs.rename(staging, output);
   console.log(`Built Cindy Host ${metadata.version} for ${platformKey}: ${output}`);
 } catch (error) {
   await fs.rm(staging, { recursive: true, force: true });
   throw error;
+} finally {
+  await budget?.release();
 }

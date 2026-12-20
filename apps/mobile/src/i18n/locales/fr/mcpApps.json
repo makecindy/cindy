@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "Tâches ordinaires",
   "sessionSource_plugins": "Tâches de plugins",
   "sessionOffline": "L’ordinateur qui fournit cette page est hors ligne.",
-  "sharedTaskReadOnly": "Seul le propriétaire de la session peut interagir avec cette carte.",
+  "sharedTaskReadOnly": "Seul le propriétaire de la tâche peut interagir avec cette carte.",
   "retry": "Recharger",
   "viewLimit": "Trop de pages sont ouvertes. Faites défiler ou repliez une autre page pour que celle-ci s’ouvre automatiquement.",
   "pluginRevoked": "Le plugin a été désactivé ou modifié. Cette page n'est plus disponible.",
@@ -19,6 +19,7 @@
   "serverId": "ID du serveur MCP : {{id}}",
   "exitFullscreen": "Quitter le plein écran",
   "mobileUpdateRequired": "Mettez à jour Cindy sur ce téléphone pour ouvrir cette carte.",
+  "webViewUpdateRequired": "Mettez à jour Android System WebView dans votre boutique d’applications pour ouvrir cette page.",
   "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
   "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
   "source": {

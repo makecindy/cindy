@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   openFileInBrowser: vi.fn(async () => undefined),
   openDefault: vi.fn(),
   openRemoteChatFile: vi.fn(),
+  openCindyPackageFile: vi.fn(async () => true),
   reveal: vi.fn(async () => ({ success: true })),
   download: vi.fn(async () => undefined),
   saveAttachment: vi.fn(async () => undefined),
@@ -49,6 +50,9 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(),
   openExternalFileInSidebarFileBrowser: vi.fn(),
   openFileInSidebarFileBrowser: vi.fn(),
+}));
+vi.mock('@/cindy-brain/importCindyFile', () => ({
+  openCindyPackageFile: mocks.openCindyPackageFile,
 }));
 vi.mock('@/lib/remoteFileOpen', () => ({
   copyRemoteChatFile: vi.fn(),
@@ -255,6 +259,37 @@ describe('file chip Copy Location action', () => {
     await openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'chat.media.openWithApp' }));
     await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/repo/src/example.ts'));
+  });
+
+  it('offers in-app installation for .cindy packages instead of opening with an external app', async () => {
+    mocks.getAbsPath.mockResolvedValue('/repo/eval-lab-1.0.0.cindy');
+    render(<FileReference fileName="eval-lab-1.0.0.cindy" />);
+    const button = screen.getByRole('button', { name: 'file reference' });
+    fireEvent.contextMenu(button);
+    const installItem = await screen.findByRole('menuitem', { name: 'cindyFiles.installInCindy' });
+    expect(screen.queryByRole('menuitem', { name: /chat.media.openWithApp/ })).toBeNull();
+    fireEvent.click(installItem);
+    await waitFor(() =>
+      expect(mocks.openCindyPackageFile).toHaveBeenCalledWith(
+        '/repo/eval-lab-1.0.0.cindy',
+        mocks.context,
+        expect.anything(),
+      ),
+    );
+    expect(mocks.openPath).not.toHaveBeenCalled();
+
+    fireEvent.click(button, { shiftKey: true });
+    await waitFor(() => expect(mocks.openCindyPackageFile).toHaveBeenCalledTimes(2));
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(mocks.openRemoteChatFile).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a directory ending with .cindy as an installable package', async () => {
+    mocks.getAbsPath.mockResolvedValue('/repo/folder.cindy');
+    render(<FileReference fileName="folder.cindy" directory />);
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'file reference' }));
+    await screen.findByRole('menuitem', { name: 'chat.markdownRenderer.copyFilePath' });
+    expect(screen.queryByRole('menuitem', { name: 'cindyFiles.installInCindy' })).toBeNull();
   });
 
   it('keeps normal clicks in the preview and sends modifier clicks to the default application', async () => {

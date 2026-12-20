@@ -12,8 +12,9 @@ import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
-import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
+import { assertScheduledCompanionModelSupported, assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
+import { effectiveScheduledTargetModel } from '../../shared/scheduledCompanionModel';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { ProjectAutomationLoader } from './project-automation-loader';
 import type { TeammateProjectState } from './ownTeammateProject';
@@ -61,11 +62,14 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
+  runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
+  didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  modelGroupExists?: (groupId: string) => boolean;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
@@ -195,7 +199,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             });
             if (ended) {
               deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
-              return { sessionId: '', skipped: true, resultText: ended };
+              return { sessionId: '', skipped: true, resultText: ended, preRunCheckSucceeded: true };
             }
             ctx.assertFireContext?.();
           }
@@ -227,7 +231,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,
+      runInBackground: (work) => runtime.runInBackground(work),
       canTick: runtime.canTick,
+      didSystemSuspendSince: runtime.didSystemSuspendSince,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,
       noteMutationCommitted: runtime.noteMutationCommitted,
@@ -264,6 +270,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (isReviewSessionSource(row?.source)) {
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
+        if (row && row.status !== 'deleted' && selection.modelGroup?.trim()) {
+          selection = effectiveScheduledTargetModel(selection, runtime.modelGroupExists?.(selection.modelGroup.trim()) ?? false);
+        }
+        assertScheduledCompanionModelSupported(row ? { ...row, agentKind: dbToMakerEngineKind(row.agentKind) } : null,
+          selection);
         if (selection.modelAgentKind === 'acp') {
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');
@@ -289,7 +300,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         } : null, selection.modelAgentKind, selection.modelAgentDeviceId === undefined
           ? undefined : selection.modelAgentDeviceId || null, selection.providerId);
       },
-      notifyForcedFailure: async ({ scheduleId, runId, errorMsg }) => {
+      notifyForcedFailure: async ({ scheduleId, runId, errorMsg, autoPaused }) => {
         const schedule = await storage.get(scheduleId);
         if (!schedule) return;
         const run = (await storage.listRuns(scheduleId, 20)).find((r) => r.id === runId);
@@ -298,6 +309,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           runId,
           errorMsg,
           run,
+          ...(autoPaused ? { autoPaused: true } : {}),
           now: Date.now(),
           notifier,
           touchUserSendInDb: runtime.touchUserSendInDb,
@@ -345,13 +357,18 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
+    expectedRunId?: string,
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
+  }
+
+  async function canPrecheckBusyPrWatch(schedule: Schedule): Promise<boolean> {
+    return await _promptRunner?.canPrecheckBusyPrWatch(schedule) ?? false;
   }
 
   function getSchedulerIfInitialized(): Scheduler | null {
@@ -402,5 +419,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

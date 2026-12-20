@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import { createLogger } from '../../logger.js';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
@@ -16,6 +17,9 @@ export const CC_BASH_MAX_OUTPUT_CHARS = 30_000;
 const RUN_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const KILL_GRACE_MS = 2_000;
 const MAX_BACKGROUND_JOBS = 32;
+const OUTPUT_OPEN_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOSPC', 'EMFILE', 'ENFILE', 'EEXIST', 'ENOENT', 'EISDIR', 'EROFS', 'EIO',
+]);
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -119,10 +123,13 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
 
 function terminate(child: ChildProcess): void {
   const pid = child.pid;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid))) return;
   killTree(child, 'SIGTERM');
   const timer = setTimeout(() => {
     if (process.platform !== 'win32' && pid !== undefined) {
-      killProcessGroup(pid, 'SIGKILL');
+      if (isProcessGroupAlive(pid)) killProcessGroup(pid, 'SIGKILL');
+      return;
     }
     killTree(child, 'SIGKILL');
   }, KILL_GRACE_MS);
@@ -327,6 +334,7 @@ interface BackgroundJob {
 }
 
 export interface ShellSessionOptions {
+  env?: () => NodeJS.ProcessEnv;
   workingDir: string;
   isAllowedCwd: (cwd: string) => boolean;
   tempDir?: string;
@@ -348,6 +356,7 @@ export function normalizeShellCwd(cwd: string): string {
 export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
+  private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
   private reportedWork = 0;
@@ -365,6 +374,13 @@ export class ShellSession {
     return this.tempDir;
   }
 
+  runForeground(script: string, options: RunOptions): Promise<RunResult> {
+    const signal = options.signal
+      ? AbortSignal.any([this.foregroundAbort.signal, options.signal])
+      : this.foregroundAbort.signal;
+    return runOnce(script, { ...options, signal });
+  }
+
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
@@ -377,7 +393,7 @@ export class ShellSession {
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal });
+      result = await this.runForeground(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -438,12 +454,22 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
+    } catch (error) {
+      await file.cleanup();
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      createLogger('remote-agent-executor').warn('Background command start failed', {
+        stage: 'open-output', code: code && OUTPUT_OPEN_CODES.has(code) ? code : 'UNKNOWN',
+      });
+      return { text: 'Failed to open background command output.', isError: true };
+    }
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {
         cwd: file.dir,
-        env: process.env,
+        env: this.opts.env?.() ?? process.env,
         stdio: ['ignore', out, out],
         detached: process.platform !== 'win32',
         windowsHide: true,
@@ -740,6 +766,7 @@ export class ShellSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.foregroundAbort.abort();
     this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
       if (job.timeoutTimer) {

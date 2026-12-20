@@ -7,6 +7,7 @@ import {
   createScheduleBackgroundInterval,
   currentScheduleSignal,
   noteScheduledRunPersisted,
+  runOutsideScheduleCallContext,
   runWithScheduleSignal,
   runWithScheduleWriteGuard,
   waitForSchedulerReady,
@@ -100,4 +101,22 @@ test('background intervals do not inherit either an active or an accepted reques
       clearInterval(timer);
     }
   }
+});
+
+test('runOutsideScheduleCallContext detaches synchronous and async work without clearing the caller context', () => {
+  const controller = new AbortController();
+  controller.abort();
+  const guard = {
+    assertOwner: () => { throw new Error('owner changed'); },
+    assertHold: () => {},
+  };
+  runWithScheduleSignal(controller.signal, () => runWithScheduleWriteGuard(guard, () => {
+    runOutsideScheduleCallContext(() => {
+      assert.equal(currentScheduleSignal(), undefined);
+      assertScheduleWriteAdmitted();
+      assertScheduleFileCleanupAdmitted();
+    });
+    assert.equal(currentScheduleSignal(), controller.signal);
+    assert.throws(assertScheduleWriteAdmitted, /owner changed/);
+  }));
 });

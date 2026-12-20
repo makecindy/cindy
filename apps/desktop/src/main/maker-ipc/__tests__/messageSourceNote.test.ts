@@ -1,7 +1,6 @@
-import { bindTaskActionInput } from '../taskActionAuthorization.js';
+import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { HOST_ONLY_AGENT_PREFIX, buildMakerUserMessage, sanitizeQueuedMessageForPersistence } from '../../../shared/agentInputQueue';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
@@ -109,6 +108,19 @@ describe('buildWireMessageSourceNote', () => {
     expect(pi).toContain('tool="call_tool"');
     expect(pi).toContain('target_session_id":"s-1"');
     expect(buildWireMessageSourceNote(source)).not.toContain('send_to_session');
+  });
+
+  it('tells a dispatched task that its local initiator already sees its status', () => {
+    const line = '发起方能在派出任务一览里看到你的状态，进度不用发回。';
+    const hint = { agentKind: 'claude-code' as const, supportsRemote: true, initiatorSessionId: 's-1' };
+    expect(buildWireMessageSourceNote({ origin: taskOrigin }, { sendToSession: hint })).toContain(line);
+    expect(buildWireMessageSourceNote({ origin: taskOrigin }, { sendToSession: { ...hint, agentKind: 'pi' } })).toContain(line);
+    const other = buildWireMessageSourceNote({ origin: { ...taskOrigin, senderSessionId: 's-2' } }, { sendToSession: hint });
+    expect(other).toContain('需要回复时再用');
+    expect(other).not.toContain(line);
+    expect(buildWireMessageSourceNote({ origin: { ...taskOrigin, senderSessionId: 'studio::s-1' } },
+      { sendToSession: { ...hint, initiatorSessionId: 'studio::s-1' } })).not.toContain(line);
+    expect(buildWireMessageSourceNote({ origin: { ...taskOrigin, senderBotId: 'filo' } }, { sendToSession: hint })).not.toContain(line);
   });
 
   it('keeps qualified cross-device source ids and never adds the hint to a handoff summary', () => {
@@ -269,22 +281,15 @@ describe('delivery-path wiring (source contract)', () => {
   });
 
   it.each(['receipt', 'group-peer', 'user'])('preserves %s queue visibility and final model content', async kind => {
-    const builder = between(
-      register,
-      'async function buildSessionControlInputItem',
-      'const orcaInterAgentDispatcher',
-    );
-    const js = ts.transpileModule(`${builder}\nreturn buildSessionControlInputItem;`, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-    const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput', js)(
-      async () => ({ model: 'fixture', workingDir: '/fixture', permissionMode: 'ask' }),
-      (mode: string) => mode, UI_ACTION_TRIGGER_PREFIX, HOST_ONLY_AGENT_PREFIX, bindTaskActionInput);
+    const build = createSessionControlInputBuilder({
+      model: 'fixture', workingDir: '/fixture', permissionMode: 'ask',
+    });
     const body = 'Delivery body';
     const message = kind === 'group-peer' ? '[Group source: Design (group-1); lane: lane-1]\n\n' + body : body;
     const persistedContent = kind === 'user' ? body : UI_ACTION_TRIGGER_PREFIX + body;
     const queued = await build({ targetSessionId: 'target', meta: {}, message, persistedContent,
       clientId: kind === 'group-peer' ? 'bot-dm:fixture' : 'fixture' });
+    expect(queued).not.toHaveProperty('durableDelivery');
     expect(queued.text).toBe(persistedContent);
     expect(queued.agentOmitsTriggerPrefix).toBe(kind === 'user' ? undefined : true);
     expect(buildMakerUserMessage(queued)).toEqual({ type: 'user', content: message });

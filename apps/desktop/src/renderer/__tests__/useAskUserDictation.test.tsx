@@ -235,6 +235,16 @@ describe('useAskUserDictation', () => {
     expect(hook.result.current.state).toBe('submitting');
 
     act(() => onEvent?.({
+      type: 'refinement-preview',
+      runId: 'run-1',
+      text: '补',
+      segment: { id: 'seg-1', text: '补', basedOnText: '补充', source: 'mic', status: 'draft', updatedAt: 3 },
+      range: { id: 'range-1', segmentIds: ['seg-1'], startOffset: 2, endOffset: 4, userTouched: false },
+    }));
+    expect(hook.result.current.liveText).toBe('已有补充');
+    expect(text).toBe('已有补充');
+
+    act(() => onEvent?.({
       type: 'refined',
       runId: 'run-1',
       text: '补充说明',
@@ -280,6 +290,41 @@ describe('useAskUserDictation', () => {
     expect(playVoiceInputStartCue).toHaveBeenCalledOnce();
     expect(muteSystemAudio).toHaveBeenCalledOnce();
     await act(async () => { await hook.result.current.cancel(); });
+    hook.unmount();
+  });
+
+  it('cancels an already-started ASR run immediately when cancel runs while capture is still pending', async () => {
+    let resolveCapture!: (value: { ok: true; drainPendingChunks: () => void }) => void;
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce((options) => {
+      options.setEngine({ drainBufferedAudio: async () => undefined, stop: async () => undefined } as never);
+      return new Promise((resolve) => { resolveCapture = resolve; });
+    });
+    const cancel = vi.fn(async () => ({ ok: true }));
+    window.electronAPI = {
+      platform: 'darwin',
+      voiceInput: {
+        onEvent: () => () => undefined,
+        getDataSnapshot: () => ({ settings: { playInteractionSound: false, muteSystemAudio: false, refinementEnabled: false, dictionaryEntries: [], language: 'auto', refinementInstructions: '' } }),
+        getHistoryForRefinement: () => [],
+        start: async () => ({ ok: true, runId: 'ask-stalled-run' }),
+        cancel,
+        drainAudioQueue: async () => ({ ok: true }),
+        muteSystemAudio: async () => ({ ok: true }),
+        restoreSystemAudio: async () => ({ ok: true }),
+      },
+    } as unknown as typeof window.electronAPI;
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { expect(hook.result.current.start()).toBe(true); });
+    expect(cancel).not.toHaveBeenCalled();
+
+    await act(async () => { await hook.result.current.cancel(); });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-stalled-run' });
+
+    await act(async () => { resolveCapture({ ok: true, drainPendingChunks: () => undefined }); });
+    expect(cancel).toHaveBeenCalledTimes(1);
     hook.unmount();
   });
 });

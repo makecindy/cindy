@@ -75,7 +75,22 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('keeps the display awake and covers after absence even with no task running', async () => {
+  it('keeps automatic masks in place when display demand drops, then reacquires the display for work', async () => {
+    let demand = false;
+    const { state, away, guard } = setup({ needsDisplay: () => demand });
+    await away(AWAY_MS);
+    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(true);
+    demand = true;
+    await away(1000);
+    expect(state.awake).toBe(true);
+    demand = false;
+    await away(1000);
+    expect(state.awake).toBe(false);
+    expect(state.events).toEqual(['show']);
+  });
+
+  it('keeps the display awake and covers after absence without a demand source', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS - 1_000);
     expect(state.awake).toBe(true);
@@ -270,7 +285,7 @@ describe('AwayGuardController', () => {
       await away(AWAY_GUARD_PREVIEW_MS * 3);
       expect(state.events).toEqual(['show']);
       expect(guard.inputShielded).toBe(true);
-      expect(state.awake).toBe(enabled);
+      expect(state.awake).toBe(true);
       expect(state.enabled).toBe(enabled);
       guard.masksEnded();
       await guard.tick();
@@ -312,14 +327,42 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('keeps remote exit covered with automatic protection off until the system locks', async () => {
+  it('locks a shown cover on request and reports when there is no cover to lock', async () => {
+    const { state, guard } = setup();
+    expect(await guard.lockCover('lock-key')).toBe(false);
+    expect(state.events).toEqual([]);
+    await guard.activate();
+    expect(await guard.lockCover('lock-key')).toBe(true);
+    expect(state.events).toEqual(['show', 'lock']);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+  });
+
+  it('waits for a cover that is still appearing before locking it', async () => {
+    let reveal = () => {};
+    const shown = new Promise<void>((resolve) => { reveal = resolve; });
+    const { state, guard } = setup({
+      showMasks: async () => {
+        await shown;
+        state.events.push('show');
+      },
+    });
+    const covering = guard.activate();
+    const locking = guard.lockCover('lock-key');
+    reveal();
+    await covering;
+    expect(await locking).toBe(true);
+    expect(state.events).toEqual(['show', 'lock']);
+  });
+
+  it('keeps remote exit covered and the display awake with automatic protection off until the system locks', async () => {
     const { state, guard, away } = setup();
     state.enabled = false;
     await guard.coverRemoteExit();
-    expect(state.awake).toBe(false);
+    expect(state.awake).toBe(true);
     await away(AWAY_GUARD_PREVIEW_MS + AWAY_MS);
     expect(state.events).toEqual(['show']);
-    expect(state.awake).toBe(false);
+    expect(state.awake).toBe(true);
     expect(guard.inputShielded).toBe(true);
     state.locked = true;
     await guard.tick();
@@ -355,7 +398,7 @@ describe('AwayGuardController', () => {
     expect(shows).toBe(1);
     expect(guard.inputShielded).toBe(true);
     expect(state.events).toEqual([]);
-    expect(state.awake).toBe(false);
+    expect(state.awake).toBe(true);
   });
 
   it('reports a failed remote cover for the caller to lock and permits a later retry', async () => {

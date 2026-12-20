@@ -476,6 +476,19 @@ test('maker-runtime-routes: api-key present and claude-session-route get', { tim
   h.assertNoResultMismatch();
 });
 
+test('maker-model-settings: reasoning changes require a current owner and an eligible custom model', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = { id: 'local', name: 'Local', efforts: [], userModelConfig: { id: 'local', name: 'Local' } };
+  const provider = { id: 'custom-local', name: 'Custom', source: 'user', models: { codex: [model] }, auth: { method: 'none' } };
+  const h = await setupBatch3Harness(t, { extraProviders: [provider] });
+  const target = { providerId: provider.id, agent: 'codex', modelId: 'local' };
+  const stamp = h.ownerStamp();
+  const channel = 'maker:model-reasoning:set';
+  await assert.rejects(h.invoke(channel, target, 'low-high', { ...stamp, ownerGeneration: stamp.ownerGeneration + 1 }));
+  await assert.rejects(h.invoke(channel, { ...target, modelId: 'missing' }, 'low-high', stamp));
+  assert.deepEqual(await h.invoke(channel, target, 'low-high', stamp), { ok: true });
+  assert.deepEqual(await h.invoke(channel, target, null, stamp), { ok: true });
+});
+
 test('maker-model-settings: model-disable, image-input, price-override, visibility, order, presentation, remote-access, run-location, and mid-queue profileHold abort', { timeout: TEST_TIMEOUT_MS }, async t => {
   let holdGateCount = 0;
   let releaseFirst;
@@ -828,6 +841,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(history.todayKey, today);
   assert.ok(Array.isArray(history.days));
   assert.ok(history.totals.todayTokens >= 1800);
+  assert.equal(history.providersByYear, undefined);
+  const annual = await h.invoke('maker:usage:history', { days: 'all', modelDays: 'all' });
+  assert.deepEqual(annual.providersByYear, { [today.slice(0, 4)]: { count: 0, partial: true } });
 
   const capacity = await h.invoke('maker:usage:subscription-capacity', {
     providerId: 'openai',

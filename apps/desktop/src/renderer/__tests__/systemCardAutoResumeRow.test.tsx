@@ -3,11 +3,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}(${JSON.stringify(vars)})` : key,
@@ -33,6 +34,7 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 }));
 
 import { SystemCard } from '@/components/chat/SystemCard';
+import { foldAutoResumedErrors } from '@/lib/autoResumePresentation';
 
 afterEach(() => {
   cleanup();
@@ -227,5 +229,253 @@ describe('SystemCard auto-resume 行', () => {
     expect(slot?.className).toContain('h-[18px]');
     expect(slot?.className).toContain('ml-auto');
     expect(slot?.querySelector('svg')).toBeNull();
+  });
+});
+
+describe('SystemCard 自动续跑行按中断原因写', () => {
+  const recovered = (data: Record<string, unknown>) => ({
+    reason: 'network-recovery',
+    attempt: 1,
+    maxAttempts: 3,
+    sessionTotal: 0,
+    outcome: 'succeeded',
+    ...data,
+  });
+  const labelWithAttempt = (key: string) =>
+    `chat.systemCard.autoResume.labelWithAttempt(${JSON.stringify({ label: key, attempt: 1, total: 3 })})`;
+
+  it.each([
+    {
+      name: '上游在回复中途断流',
+      data: { interruptionReason: 'upstream-stream-interrupted', error: 'The request failed during streaming.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '旧记录没有原因码时按原始报错认出断流',
+      data: { error: 'stream disconnected before completion: stream closed before response.completed' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: 'Claude Code 旧记录保留中途断流原因',
+      data: { error: 'API Error: Server error mid-response. The response above may be incomplete.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '长时间没有回复',
+      data: { interruptionReason: 'upstream_response_idle_timeout', error: 'No response from upstream' },
+      key: 'chat.systemCard.autoResume.labelNoResponse',
+    },
+    {
+      name: '服务端出错',
+      data: { interruptionReason: 'upstream-server-error', error: 'Internal server error' },
+      key: 'chat.systemCard.autoResume.labelServerError',
+    },
+    {
+      name: '网络确实断过',
+      data: { error: 'TypeError: fetch failed' },
+      key: 'chat.systemCard.autoResume.labelNetworkRecovered',
+    },
+  ])('$name', ({ data, key }) => {
+    render(<SystemCard cardType="auto-resume" data={recovered(data)} />);
+    const row = screen.getByRole('button');
+    expect(row.textContent).toBe(labelWithAttempt(key));
+  });
+
+  it.each([
+    { cardType: 'auto-resume-pending', role: 'assistant', reason: 'upstream-stream-interrupted',
+      label: 'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":3})' },
+    { cardType: 'auto-resume', role: 'user', reason: undefined,
+      label: 'chat.systemCard.autoResume.labelNeutral' },
+  ] as const)('$cardType 并入的报错只在展开后可见', ({ cardType, role, reason, label }) => {
+    const error = 'The request failed during streaming.';
+    const [continuation] = foldAutoResumedErrors([
+      { clientId: 'error', role: 'error', content: error, isStreaming: false, errorReason: reason },
+      { clientId: 'resume', role, content: '', isStreaming: false, systemCardType: cardType,
+        systemCardData: { attempt: 1, maxAttempts: 3 } },
+    ]);
+    const onDiagnoseError = vi.fn();
+    render(<SystemCard cardType={cardType} data={continuation?.systemCardData} onDiagnoseError={onDiagnoseError} />);
+
+    const row = screen.getByRole('button', { expanded: false });
+    expect(row.textContent).toBe(label);
+    fireEvent.click(row);
+    expect(screen.getByText(error)).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({ message: label, details: error, reason });
+  });
+
+  it('展开后给出脱敏的原始报错和诊断入口，诊断带上中断原因', () => {
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={recovered({
+          interruptionReason: 'upstream-stream-interrupted',
+          error: 'The request failed during streaming. Authorization: Bearer sk-live-abcdef123456',
+        })}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+    expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const detail = screen.getByText(/The request failed during streaming\./);
+    expect(detail.textContent).not.toContain('sk-live-abcdef123456');
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({
+      message: labelWithAttempt('chat.systemCard.autoResume.labelStreamInterrupted'),
+      details: detail.textContent,
+      reason: 'upstream-stream-interrupted',
+    });
+  });
+});
+
+describe('成功切机后的来源错误展示', () => {
+  const sourceError = '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+  const switchedRow = (outcome: 'succeeded' | 'failed') => ({
+    clientId: 'switch-resume',
+    role: 'user' as const,
+    content: '',
+    isStreaming: false,
+    systemCardType: 'auto-resume' as const,
+    systemCardData: {
+      agentSwitch: { from: 'local', to: 'remote', cause: 'unavailable' },
+      error: sourceError,
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      outcome,
+    },
+  });
+
+  it.each(['succeeded', 'failed'] as const)(
+    'keeps the switch status (%s) without the previous device error suffix or diagnosis',
+    (outcome) => {
+      const [row] = foldAutoResumedErrors([switchedRow(outcome)]);
+      const onDiagnoseError = vi.fn();
+      render(
+        <SystemCard
+          cardType="auto-resume"
+          data={row?.systemCardData}
+          onDiagnoseError={onDiagnoseError}
+        />,
+      );
+
+      const status = screen.getByRole('button');
+      expect(status.textContent).toContain('local');
+      expect(status.textContent).toContain('remote');
+      expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      fireEvent.click(status);
+      expect(document.body.textContent).not.toContain(sourceError);
+      expect(screen.queryByText('chat.systemCard.autoResume.detail.reason')).toBeNull();
+      expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+      expect(screen.getByText(/chat\.systemCard\.autoResume\.detail\.attempt/)).toBeTruthy();
+      expect(onDiagnoseError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not fold an earlier source error back into the recovered switch row', () => {
+    const folded = foldAutoResumedErrors([
+      { clientId: 'source-error', role: 'error', content: sourceError, isStreaming: false },
+      switchedRow('succeeded'),
+    ]);
+    const [row] = folded;
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={row?.systemCardData}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+
+    expect(folded).toHaveLength(1);
+    expect(row?.clientId).toBe('switch-resume');
+    expect(screen.getByRole('button').textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+    fireEvent.click(screen.getByRole('button'));
+    expect(document.body.textContent).not.toContain(sourceError);
+    expect(screen.queryByText('chat.systemCard.autoResume.detail.reason')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+    expect(onDiagnoseError).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real failure that arrives after the recovered switch row', () => {
+    const targetError = '403 Forbidden: This model is not available for this remote task.';
+    const folded = foldAutoResumedErrors([
+      { clientId: 'source-error', role: 'error', content: sourceError, isStreaming: false },
+      switchedRow('succeeded'),
+      { clientId: 'target-error', role: 'error', content: targetError, isStreaming: false },
+    ]);
+
+    expect(folded.map((message) => message.clientId)).toEqual(['switch-resume', 'target-error']);
+    expect(folded[1]?.content).toBe(targetError);
+  });
+
+  it('hides the source error on a live switch row while keeping switch status visible', () => {
+    render(
+      <SystemCard
+        cardType="auto-resume-pending"
+        data={{
+          agentSwitch: { from: 'local', to: 'remote', cause: 'unavailable' },
+          error: sourceError,
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+        }}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).toContain('local');
+    expect(status.textContent).toContain('remote');
+    expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+  });
+
+  it('keeps the actionable interruption detail while the source failure is not yet recovered', () => {
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume-pending"
+        data={{
+          error: sourceError,
+          recoveryAction: 'switch-source',
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+        }}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+    fireEvent.click(status);
+    expect(screen.getByText(sourceError)).toBeTruthy();
+    expect(screen.getByText('chat.systemCard.autoResume.detail.reason')).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({
+      message: expect.any(String),
+      details: sourceError,
+      reason: undefined,
+    });
+  });
+
+  it('uses the source-unavailable switch copy instead of the auth copy', () => {
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={{
+          agentSwitch: { from: 'local', to: 'remote', cause: 'source-unavailable' },
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+          outcome: 'succeeded',
+        }}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).toContain('chat.systemCard.autoResume.agentSwitch.source-unavailable');
+    expect(status.textContent).toContain('{"from":"local","to":"remote"}');
+    expect(status.textContent).not.toContain('chat.systemCard.autoResume.agentSwitch.auth');
   });
 });

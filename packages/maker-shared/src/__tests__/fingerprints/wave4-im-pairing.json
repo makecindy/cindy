@@ -1,0 +1,23 @@
+{
+  "botImConnection:add": "9cc81dd829396c0c",
+  "botImConnection:adopt": "6a9e5b432b98f8ec",
+  "botImConnection:feishu-registration-begin": "2c8f16b1ded8bf28",
+  "botImConnection:feishu-registration-cancel": "2d8462c2900ff122",
+  "botImConnection:list": "59c13ed6e3bf72b8",
+  "botImConnection:list-adoptable": "e0208a635b74b3b1",
+  "botImConnection:list-discord-channels": "861af841aa83da2c",
+  "botImConnection:list-groups": "587d1e835186d708",
+  "botImConnection:remove": "b592d559c2bf3c41",
+  "botImConnection:set-discord-channel-access": "ebc25b77427ee186",
+  "botImConnection:update-imessage-config": "fcc4c424a4c1fd9f",
+  "discordBot:check-session-auth": "cf4837a1d9d9d12b",
+  "imPersonalChannel:get": "58fa309d12b16d38",
+  "imPersonalChannel:set-companion": "ed84c2de9c350809",
+  "imPersonalChannel:set-project": "6d32480b901648f4",
+  "maker:hook-control:cancel-pending-bind": "8daa051900e39d01",
+  "maker:hook-control:provider-bind-cancel": "a202ad9c8f6b4df8",
+  "maker:hook-control:provider-bind-select": "38b74202917e84fc",
+  "maker:hook-control:provider-bind-start": "0ae1530045d9c73d",
+  "maker:hook-control:telegram-groups-list": "28fc039f7ce95dbf",
+  "telegramBot:check-session-auth": "6d1d7ea35cd63978"
+}

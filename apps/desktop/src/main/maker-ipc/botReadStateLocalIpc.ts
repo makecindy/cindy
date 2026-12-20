@@ -1,31 +1,17 @@
-import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
+import { app, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { createBotWindowAccess as createAccess, runBotReadState } from './botReadStateCore.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
-export function createBotWindowAccess(deps: {
-  mainWindow: () => BrowserWindow | null;
-  isSecondary: (window: BrowserWindow) => boolean;
-  isTrustedWindow: (window: BrowserWindow) => boolean;
-  assertTrustedSender: (event: IpcMainInvokeEvent) => void;
-  windowFromSender: (sender: WebContents) => BrowserWindow | null;
-}) {
-  const accepts = (window: BrowserWindow | null): window is BrowserWindow => Boolean(window
-    && (window === deps.mainWindow() || deps.isSecondary(window)) && deps.isTrustedWindow(window));
-  return {
-    accepts,
-    assertSender(event: IpcMainInvokeEvent): void {
-      deps.assertTrustedSender(event);
-      if (!accepts(deps.windowFromSender(event.sender))) throwIpcError('PERMISSION_DENIED', '此操作仅限 Cindy 完整应用窗口');
-    },
-  };
-}
+export const createBotWindowAccess = createAccess<BrowserWindow, IpcMainInvokeEvent, WebContents>;
 
 export function createBotReadStateIpc(
   assertTrustedSender: (event: IpcMainInvokeEvent) => void,
   storage: ReturnType<typeof createBotReadStateStorage>,
 ) {
-  return (event: IpcMainInvokeEvent, input: unknown) => {
-    assertTrustedSender(event);
-    return storage.access(input);
-  };
+  return (event: IpcMainInvokeEvent, input: unknown) =>
+    runBotReadState(storage, input, () => assertTrustedSender(event), () => {
+      if (input && typeof input === 'object' && 'action' in input && input.action === 'merge'
+        && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1' && !app.isPackaged) throwIpcError('PRECONDITION_FAILED', 'Profile is read only');
+    });
 }

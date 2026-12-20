@@ -8,6 +8,14 @@ export const HOST_PACKAGE_PR_INPUTS = [
   HOST_PACKAGE_SHIM,
   HOST_PACKAGE_RENDERER_CONFIG,
   ...HOST_PACKAGE_ENDPOINTS,
+  'apps/host/native/cindy-boot.py',
+  'apps/host/native/CindyBoot.swift',
+  'apps/host/native/unattended-assistant.mjs',
+  'apps/host/src/unattended/cli.ts',
+  'apps/host/src/unattended/desktop.ts',
+  'apps/desktop/src/main/unattendedHostCore.ts',
+  'apps/host/src/agent/production-cutover.ts',
+  'apps/host/src/unattended/vault.ts',
   'apps/host/src/background.mjs',
   'apps/host/src/control.mjs',
   'apps/host/src/profile-path.mjs',
@@ -18,3 +26,7 @@ export const HOST_PACKAGE_PR_INPUTS = [
   'apps/host/src/web-client-build.mjs',
   'scripts/shared/client-endpoint-build-env.mjs',
 ] as const;
+
+export function isElectronPackage(specifier: string): boolean {
+  return specifier === 'electron' || specifier.startsWith('electron/');
+}

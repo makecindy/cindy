@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, linkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,11 @@ import { MakerMemoryManager } from './manager.js';
 import { loadMemoryContext } from './context.js';
 import { buildBotMemoryScopeKey, memoryScopeDirName, USER_MEMORY_SCOPE_KEY } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
+
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, linkSync: vi.fn(fs.linkSync) };
+});
 
 const noopLogger: Logger = {
   trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
@@ -113,7 +118,29 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       const ordinary = await loadMemoryContext({ manager, scopeKey: path.join(rootB, 'ordinary'), snapshot: 'ordinary index' });
       expect(ordinary.index).toBe('ordinary index');
       expect(ordinary.rules).toContain('cindy_memory');
+      expect(ordinary.rules).not.toContain('consult project notes');
     } finally { manager.dispose(); }
+  });
+  it('guides on-demand recall from a path-only project index without inlining the notes', async () => {
+    const projectDirectory = path.join(rootA, '.cindy', 'memory');
+    const input = { scopeKey: rootA, projectDirectory, snapshot: '' };
+    const empty = await loadMemoryContext(input);
+    await mkdir(path.join(projectDirectory, 'history'), { recursive: true });
+    const index = '- history/session-01.md';
+    await writeFile(path.join(projectDirectory, 'MEMORY.md'), index);
+    await writeFile(path.join(projectDirectory, 'history', 'session-01.md'), 'I prefer a quiet room.');
+
+    const local = await loadMemoryContext(input);
+    expect(local.index).toBe(index);
+    expect(local.rules).toContain('personalized advice');
+    expect(local.rules).toContain('search by topic only within this folder');
+    expect(local.rules).toContain('at most two relevant notes');
+    expect(local.rules).toContain("current speaker's own preferences");
+    expect(local.rules).toBe(empty.rules);
+    expect(local.rules).not.toContain('cindy_memory');
+    const hosted = await loadMemoryContext({ ...input, hosted: true, snapshot: '- Prefers short answers' });
+    expect(hosted.index).toBe('- Prefers short answers');
+    expect(hosted.rules).toBe(local.rules);
   });
   it('preserves authored MEMORY.md, injects bounded core index, and indexes freeform project markdown', async () => {
     const workdir = path.join(rootA, 'project-freeform');
@@ -994,6 +1021,43 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect(await manager.listScopes()).toEqual([{ scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 0 }]);
   });
 
+  it('preserves concurrent winners and linked destinations and reuses an identical shard on retry', async () => {
+    const legacy = new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger, initialEnabled: true,
+    });
+    try {
+      await legacy.write(DIALOGUE_DIR, record('project', 'from-dialogue'));
+    } finally {
+      legacy.dispose();
+    }
+    const src = path.join(rootA, 'maker-memory', memoryScopeDirName(DIALOGUE_DIR));
+    const original = await readFile(path.join(src, 'project_from-dialogue.md'));
+    const account = path.join(rootA, 'user-memory');
+    await mkdir(account);
+    const external = path.join(rootA, 'link-target');
+    await mkdir(external);
+    await writeFile(path.join(external, 'keep'), 'unchanged');
+    await symlink(external, path.join(account, 'project_from-dialogue-2.md'), process.platform === 'win32' ? 'junction' : 'dir');
+    const { linkSync: publish } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(linkSync).mockImplementationOnce((staged, destination) => {
+      writeFileSync(destination, 'another writer', { flag: 'wx' });
+      publish(staged, destination);
+    });
+    await manager.getPromptIndex(DIALOGUE_DIR);
+    const receipt = path.join(src, '.cindy-memory-merged-v1.json');
+    expect(JSON.parse(await readFile(receipt, 'utf8')).mergedInto).toBe(USER_MEMORY_SCOPE_KEY);
+    expect(await readFile(path.join(account, 'project_from-dialogue.md'), 'utf8')).toBe('another writer');
+    expect(await readFile(path.join(account, 'project_from-dialogue-3.md'))).toEqual(original);
+    expect(await readFile(path.join(src, 'project_from-dialogue.md'))).toEqual(original);
+    expect(await readFile(path.join(external, 'keep'), 'utf8')).toBe('unchanged');
+    await rm(receipt);
+    manager.dispose();
+    manager = createManager();
+    await manager.getPromptIndex(DIALOGUE_DIR);
+    expect(existsSync(receipt)).toBe(true);
+    expect(existsSync(path.join(account, 'project_from-dialogue-4.md'))).toBe(false);
+  });
+
   it('同名分片的后缀 -2…-99 都被占用时继续找空名, 不丢分片也不提前写回执', async () => {
     const legacy = new MakerMemoryManager({
       basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger, initialEnabled: true,
@@ -1172,5 +1236,30 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     await manager.write(coldWorkdir, record('project', 'first'));
     expect(existsSync(path.join(coldStorageDir, 'project_first.md'))).toBe(true);
     expect(existsSync(userStorageDir)).toBe(false);
+  });
+
+  it('evicts least-recently-used SQLite memory stores beyond maxOpenStores and closes their handles', async () => {
+    const tracker = trackingSqlite();
+    const bounded = new MakerMemoryManager({
+      basePath: rootB,
+      sqliteFactory: tracker.factory,
+      agents: {},
+      logger: noopLogger,
+      initialEnabled: true,
+      maxOpenStores: 2,
+    });
+    try {
+      const dir1 = path.join(rootB, 'proj-1');
+      const dir2 = path.join(rootB, 'proj-2');
+      const dir3 = path.join(rootB, 'proj-3');
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir2);
+      expect(tracker.closes).toHaveLength(0);
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir3);
+      expect(tracker.closes).toHaveLength(1);
+    } finally {
+      bounded.dispose();
+    }
   });
 });

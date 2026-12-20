@@ -438,7 +438,6 @@ describe('buildUnifiedListSections', () => {
         recentModels: [recentOf({ providerId: 'openai', modelId: 'gpt-5.5' })],
         query: '',
         rail: { kind: 'recent' },
-        recommendation: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.5' },
       });
       expect(sections.map((section) => section.kind)).toEqual(['recent']);
       expect(sections[0].rows[0].anchor).toEqual({
@@ -1056,9 +1055,10 @@ describe('档位绝对色', () => {
     expect(effortTierColor(cappedTop)).not.toBe(EFFORT_TIER_COLORS.max);
   });
 
-  it('minimal 与 low 同绿、ultra 与 max 同紫(规格 §1.3)', () => {
+  it('minimal 与 low 同绿、ultra/persistent 与 max 同紫(规格 §1.3)', () => {
     expect(effortTierColor('minimal')).toBe(effortTierColor('low'));
     expect(effortTierColor('ultra')).toBe(effortTierColor('max'));
+    expect(effortTierColor('persistent')).toBe(EFFORT_TIER_COLORS.ultra);
   });
 
   it('未知档位回落中间档色,不谎报顶档', () => {
@@ -1296,7 +1296,7 @@ describe('Magpie stored model identity', () => {
     const favorites = entries.map((entry, i) => favoriteOf({ uid: `fav-${i}`, providerId: 'magpie', modelId: entry.enginePreferenceId!, agent: 'codex' }));
     const recentModels = favorites.map(item => ({ ...item, usedAt: 1 }));
     const rows = buildUnifiedListSections({ entries, favorites, recentModels, query: '', rail: { kind } })[0].rows;
-    expect(rows.map(row => resolveFavoriteRowConfig({ entry: row.entry, item: row.favorite ?? row.recent! }).wireModelId)).toEqual(entries.map(entry => entry.modelId));
+    expect(rows.map(row => row.boundPluginOnly ? null : resolveFavoriteRowConfig({ entry: row.entry, item: row.favorite ?? row.recent! }).wireModelId)).toEqual(entries.map(entry => entry.modelId));
     for (const entry of entries) {
       expect(resolveUnifiedRowConfig({ entry }).storedModelId).toBe(entry.enginePreferenceId);
     }
@@ -1340,7 +1340,9 @@ describe('alias identity and saved preferences', () => {
       query: '', rail: { kind } }).flatMap((section) => section.rows);
     expect(rows).toHaveLength(1);
     expect(rows[0].entry).toBe(entry);
-    const config = resolveFavoriteRowConfig({ entry: rows[0].entry, item: rows[0].favorite ?? rows[0].recent! });
+    const resolved = rows[0];
+    if (resolved.boundPluginOnly) throw new Error('Expected a built-in model shortcut');
+    const config = resolveFavoriteRowConfig({ entry: resolved.entry, item: resolved.favorite ?? resolved.recent! });
     expect(config.wireModelId).toBe('flash-old');
     expect(config.effort).toBe('high');
     expect(JSON.stringify({ favorite, recent })).toBe(before);

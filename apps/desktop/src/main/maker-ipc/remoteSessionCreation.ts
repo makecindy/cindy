@@ -8,6 +8,7 @@ import { resolveSendToSessionPluginEngineConfig } from './sendToSessionExecution
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
+import { runCancellableHandoffWorktree } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
@@ -112,7 +113,7 @@ export function createRemoteSessionOpener(deps: {
   resolveExecution(options: RemoteSessionCreation): Promise<Execution>;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   localOnlyModelGroup?: boolean;
-  prepareWorktree(id: string, directory: string, baseRef?: string): Promise<
+  prepareWorktree(id: string, directory: string, baseRef?: string, signal?: AbortSignal): Promise<
     { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
   discardWorktree(id: string, path: string, assertOwner: () => void): Promise<unknown>;
   preflightWorktree?: (directory: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
@@ -120,24 +121,35 @@ export function createRemoteSessionOpener(deps: {
     sessionId: string;
     baseRepo: string;
     workingDir: string;
+    sourceRef?: string;
+    signal?: AbortSignal;
   }) => Promise<
     | { state: 'ready'; path: string; baseRef?: string; staleBaseReason?: string }
-    | { state: 'failed'; message: string }
+    | { state: 'failed'; message: string; cancelled?: true }
     | { state: 'provisioning' }
   >;
-  rollbackUnsentSession?: (id: string) => Promise<void>;
+  rollbackUnsentSession?: (id: string) => Promise<boolean>;
   broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal;
+      onLocalSessionAllocationChanged?: (sessionId: string | null) => void },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
+    const signal = options?.signal;
+    const cancelledFailure = (): Failure => ({
+      ok: false,
+      errorCode: 'REQUEST_CANCELLED',
+      message: 'Task creation cancelled by caller.',
+    });
+    if (signal?.aborted) return cancelledFailure();
     const assertOwner = deps.captureOwner();
     const check = async () => { assertOwner(); await guard(); assertOwner(); };
     try { return await deps.withSessionLock(id, async () => {
       await check();
+      if (signal?.aborted) return cancelledFailure();
       if (await deps.sessionExists(id)) return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
         message: 'This task ID already exists. Inspect its history and queue; do not create another task.' };
       const checkedBase = checkWorktreeBaseRefArg(input.baseRef, input.useWorktree);
@@ -206,19 +218,29 @@ export function createRemoteSessionOpener(deps: {
       let worktreeStatus: 'provisioning' | undefined;
       let persistenceStarted = false;
       const useAsyncWorktree = Boolean(
-        input.useWorktree && !baseRef && deps.preflightWorktree && deps.beginAsyncWorktree,
+        input.useWorktree && deps.preflightWorktree && deps.beginAsyncWorktree,
       );
       let asyncBaseRepo: string | undefined;
       try {
+        if (signal?.aborted) return cancelledFailure();
         if (input.useWorktree) {
           if (!workingDir) return { ok: false, errorCode: 'INVALID_ARGS', message: 'use_worktree requires a project or working_dir on the destination.' };
           if (useAsyncWorktree) {
             const preflight = await deps.preflightWorktree!(workingDir);
             await check();
+            if (signal?.aborted) return cancelledFailure();
             if (!preflight.ok) return preflight;
             asyncBaseRepo = preflight.baseRepo;
           } else {
-            const tree = await deps.prepareWorktree(id, workingDir, baseRef);
+            const prepared = await runCancellableHandoffWorktree(
+              () => signal
+                ? deps.prepareWorktree(id, workingDir!, baseRef, signal)
+                : deps.prepareWorktree(id, workingDir!, baseRef),
+              signal,
+              (late) => deps.discardWorktree(id, late.path, assertOwner),
+            );
+            if (prepared.aborted) return cancelledFailure();
+            const tree = prepared.result;
             if (!tree.ok) return baseRef === undefined ? tree
               : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
             worktreePath = tree.path;
@@ -228,7 +250,19 @@ export function createRemoteSessionOpener(deps: {
             };
             workingDir = tree.path;
             await check();
+            if (signal?.aborted) {
+              await deps.discardWorktree(id, worktreePath, assertOwner).catch(() => undefined);
+              worktreePath = null;
+              return cancelledFailure();
+            }
           }
+        }
+        if (signal?.aborted) {
+          if (worktreePath) {
+            await deps.discardWorktree(id, worktreePath, assertOwner).catch(() => undefined);
+            worktreePath = null;
+          }
+          return cancelledFailure();
         }
         const { row } = await deps.openSession({ id, assertCurrent: assertOwner,
           ...(useAsyncWorktree ? { deferGitInit: true } : {}),
@@ -246,8 +280,10 @@ export function createRemoteSessionOpener(deps: {
           },
         }, async (row, assertCurrent) => {
           await check(); assertCurrent();
+          if (signal?.aborted) throw Object.assign(new Error('Task creation cancelled by caller.'), { code: 'REQUEST_CANCELLED' });
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          options?.onLocalSessionAllocationChanged?.(row.id);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
           }
@@ -255,17 +291,31 @@ export function createRemoteSessionOpener(deps: {
         assertOwner();
         let finalWorkingDir = row.workingDir ?? '';
         if (useAsyncWorktree && asyncBaseRepo) {
+          const rollback = async () => {
+            assertOwner();
+            if (await deps.rollbackUnsentSession?.(id)) options?.onLocalSessionAllocationChanged?.(null);
+          };
+          if (signal?.aborted) {
+            await rollback().catch(() => undefined);
+            return cancelledFailure();
+          }
           const outcome = await deps.beginAsyncWorktree!({
             sessionId: id,
             baseRepo: asyncBaseRepo,
             workingDir: workingDir!,
+            ...(baseRef ? { sourceRef: baseRef } : {}),
+            ...(signal ? { signal } : {}),
           });
           if (outcome.state === 'failed') {
-            if (deps.rollbackUnsentSession) {
-              await deps.rollbackUnsentSession(id);
-              return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: outcome.message };
-            }
-            return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: outcome.message };
+            await rollback();
+            if (outcome.cancelled) return cancelledFailure();
+            return {
+              ok: false,
+              errorCode: 'WORKTREE_UNAVAILABLE',
+              message: baseRef
+                ? `Could not create the worktree from base_ref "${baseRef}": ${outcome.message}`
+                : outcome.message,
+            };
           }
           if (outcome.state === 'ready') {
             worktreePath = outcome.path;
@@ -291,6 +341,9 @@ export function createRemoteSessionOpener(deps: {
           agentDeviceId: row.agentDeviceId ?? null };
       } catch (error) {
         if (worktreePath && !persistenceStarted) await deps.discardWorktree(id, worktreePath, assertOwner).catch(() => undefined);
+        if (!persistenceStarted && error && typeof error === 'object' && 'code' in error && error.code === 'REQUEST_CANCELLED') {
+          return cancelledFailure();
+        }
         if (persistenceStarted) return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
           message: 'Creation may have completed. Inspect this task ID before sending or creating again.' };
         throw error;

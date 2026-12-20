@@ -1,4 +1,5 @@
-import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
+import { confirmSessionRoute } from './confirmSessionRoute';
+import type { ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -11,12 +12,11 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
-import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
-import { useProviders } from '@/hooks/useProviders';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
@@ -38,11 +38,21 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
+  type ModelGroupSourceRouteEdit,
+  type ModelGroupSourceRowEdit,
+  SOURCE_ROUTE_METADATA_FIELDS,
   type ModelGroupSourceRoute,
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
 } from '../../../shared/modelGroups';
 import { getDeviceModelGroupSwitchOffer, type ModelGroupStageOutcome } from './remoteModelGroups';
+import {
+  useModelGroupsTarget,
+  useRouteDevicesProviders,
+  useRouteProviders,
+  useRouteReceivedShares,
+  type ModelGroupsView,
+} from './modelGroupsTarget';
 
 const log = createLogger('model-groups');
 
@@ -194,7 +204,25 @@ function retainModelGroupsSubscription(): () => void {
   };
 }
 
-export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<ModelGroupsConfig> {
+export function sourceRouteEdits(previous: ModelGroupsConfig, next: ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): ModelGroupSourceRouteEdit[] {
+  if (!next.sourceRoutes || next.sourceRoutes === previous.sourceRoutes) return [];
+  const before = new Map((previous.sourceRoutes ?? []).filter(route => !route.auto).map(route => [route.id, route]));
+  const edits: ModelGroupSourceRouteEdit[] = [];
+  for (const route of next.sourceRoutes) {
+    if (route.auto) continue;
+    const original = before.get(route.id);
+    before.delete(route.id);
+    if (route !== original) edits.push(rowEdit?.id === route.id ? rowEdit : {
+      id: route.id,
+      change: route.sources === original?.sources ? 'metadata' : 'members',
+      ...(original ? { metadataFields: SOURCE_ROUTE_METADATA_FIELDS.filter(key => route[key] !== original[key]) } : {}),
+    });
+  }
+  for (const id of before.keys()) edits.push({ id, change: 'remove' });
+  return edits;
+}
+
+export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<ModelGroupsConfig> {
   const { dataOwnerId: owner, generation } = getDataOwnerGeneration();
   const run = saving.then(async () => {
     if (
@@ -205,9 +233,10 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
     ) {
       throw new Error('model groups are not loaded for this account');
     }
-    const next = change(cached.config);
-    if (next === cached.config) return cached.config;
-    const saved = await window.electronAPI.modelGroups.set(next);
+    const previous = cached.config;
+    const next = change(previous);
+    if (next === previous) return previous;
+    const saved = await window.electronAPI.modelGroups.set({ ...next, sourceRouteEdits: sourceRouteEdits(previous, next, rowEdit) });
     publish(owner, generation, saved);
     return saved;
   });
@@ -233,24 +262,29 @@ export function useAccountsRoute(providerId: string | null | undefined): ModelGr
   return useMemo(() => (providerId ? accountsRouteOf(config, providerId) : null), [config, providerId]);
 }
 
-export function useModelGroups(
-  enabled = true,
-  options: { includeHidden?: boolean } = {},
-): { config: ModelGroupsConfig; loaded: boolean; loadFailed: boolean } {
+function subscribeModelGroups(listener: () => void): () => void {
+  listeners.add(listener);
+  const offOwner = subscribeDataOwnerGeneration(listener);
+  return () => {
+    listeners.delete(listener);
+    offOwner();
+  };
+}
+
+const subscribeNoModelGroups = () => () => undefined;
+
+export function useModelGroups(enabled = true, options: { includeHidden?: boolean } = {}): ModelGroupsView {
+  return (useModelGroupsTarget()?.useConfig ?? useLocalModelGroups)(enabled, options);
+}
+
+function useLocalModelGroups(enabled: boolean, options: { includeHidden?: boolean }): ModelGroupsView {
   const ownerState = useSyncExternalStore(
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
     getDataOwnerGeneration,
   );
   const config = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      const offOwner = subscribeDataOwnerGeneration(listener);
-      return () => {
-        listeners.delete(listener);
-        offOwner();
-      };
-    },
+    enabled ? subscribeModelGroups : subscribeNoModelGroups,
     options.includeHidden ? currentConfig : currentVisible,
     () => MODEL_GROUPS_DEFAULTS,
   );
@@ -329,22 +363,18 @@ export async function bindModelGroupSession(
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
   options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
-): Promise<void> {
-  const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
-    !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (!route) return;
-  const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
-    sessionId,
-    selection,
-    route: {
-      agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-      ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-      ...(route.accountId ? { accountId: route.accountId } : {}),
-    },
-    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
-    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
-  }).catch((err: unknown) => log.warn('model group session binding failed', err));
-  if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
+): Promise<boolean> {
+  try {
+    const confirmed = await confirmSessionRoute(
+      sessionId, selection, result, options,
+      request => window.electronAPI.modelGroups.bindSession(request),
+    );
+    if (confirmed && result && 'outcome' in result) commitModelGroupDecision(result);
+    return confirmed;
+  } catch (err) {
+    log.warn('model group session binding failed', err);
+    return false;
+  }
 }
 
 export async function stageSessionModelGroup(
@@ -386,23 +416,75 @@ export async function getModelGroupSessionBinding(sessionId: string): Promise<Mo
   }
 }
 
+export interface ModelGroupLocationNameOptions {
+  shareName?: (agentDeviceId: string) => string | null;
+  isReceivedShare?: (agentDeviceId: string) => boolean;
+  remoteLocations?: readonly { deviceId: string; name?: string | null }[];
+}
+
+export function deviceLinkNameSources(
+  list: readonly DeviceLinkDeviceView[] | null | undefined,
+): { deviceId: string; name: string }[] {
+  if (!list) return [];
+  return list
+    .filter((device) => !isMobilePlatform(device.platform))
+    .map((device) => ({
+      deviceId: device.deviceId,
+      name: device.isSelf ? device.selfName || device.name : device.name,
+    }));
+}
+
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
-  shareName?: (agentDeviceId: string) => string | null,
+  shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
 ): ModelGroupLocationName {
-  return (agentDeviceId) => shareName?.(agentDeviceId) ?? deviceDisplayName(agentDeviceId, undefined, devices);
+  const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
+    ? { shareName: shareNameOrOptions }
+    : (shareNameOrOptions ?? {});
+  return (agentDeviceId) => {
+    const received = options.isReceivedShare?.(agentDeviceId);
+    if (received !== false) {
+      const shared = options.shareName?.(agentDeviceId);
+      if (shared) return shared;
+    }
+    const knownDevice = devices.find((device) => device.deviceId === agentDeviceId);
+    const knownDeviceName = knownDevice?.name?.trim();
+    if (knownDeviceName && knownDeviceName !== agentDeviceId) {
+      return deviceDisplayName(agentDeviceId, knownDeviceName, devices);
+    }
+    const remote = options.remoteLocations?.find((device) => device.deviceId === agentDeviceId);
+    const remoteName = remote?.name?.trim();
+    if (remoteName && remoteName !== agentDeviceId) {
+      return remoteName;
+    }
+    if (received === false) {
+      const fallbackShare = options.shareName?.(agentDeviceId);
+      if (fallbackShare) return fallbackShare;
+    }
+    return deviceDisplayName(agentDeviceId, undefined, []);
+  };
 }
 
 export function useModelGroupLocationName(): ModelGroupLocationName {
-  const { devices } = useSelectableDevices();
-  const { nameFor } = useProviderShareAgentDevices();
-  return useMemo(() => modelGroupLocationNameFrom(devices, nameFor), [devices, nameFor]);
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const { devices: selectableDevices } = useSelectableDevices();
+  const shares = useRouteReceivedShares();
+  const { nameFor, isReceived } = useProviderShareAgentDevices(undefined, null, shares);
+  const allDevices = useMemo(
+    () => (deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices),
+    [deviceDirectory, selectableDevices],
+  );
+  return useMemo(
+    () => modelGroupLocationNameFrom(allDevices, { shareName: nameFor, isReceivedShare: isReceived }),
+    [allDevices, nameFor, isReceived],
+  );
 }
 
 type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
 
 export interface ModelGroupCandidateNames {
   provider: ProviderView | undefined;
+  remoteCatalog?: { providers: readonly ProviderView[]; retained?: boolean };
   pluginEngine?: PluginEngineChoice;
   modelName: string;
   sourceName: string;
@@ -414,18 +496,19 @@ export interface ModelGroupCandidateNames {
 
 export function useModelGroupCandidateNames(
   candidates: readonly CandidateRef[],
+  { includeRemoteCatalog = false }: { includeRemoteCatalog?: boolean } = {},
 ): (candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => ModelGroupCandidateNames {
   const { t } = useTranslation();
-  const { providers } = useProviders();
-  const { received: receivedShares } = useProviderShareReceived();
+  const { providers } = useRouteProviders();
+  const { received: receivedShares } = useRouteReceivedShares();
   const locationName = useModelGroupLocationName();
   const remoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind !== 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const remoteIds = useMemo(() => (remoteKey ? remoteKey.split('\n') : []), [remoteKey]);
-  const catalogs = useDevicesProviders(remoteIds);
+  const catalogs = useRouteDevicesProviders(remoteIds, { retainDisplaySnapshot: includeRemoteCatalog });
   const hasAcp = candidates.some((candidate) => candidate.agentKind === 'acp');
   const acpRemoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind === 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const acpRemoteIds = useMemo(() => (acpRemoteKey ? acpRemoteKey.split('\n') : []), [acpRemoteKey]);
-  const pluginEngines = usePickerPluginEngines({ enabled: hasAcp, rememberedDeviceIds: acpRemoteIds });
+  const pluginEngines = usePickerPluginEngines({ enabled: hasAcp, rememberedDeviceIds: acpRemoteIds, hostDeviceId: useModelGroupsTarget()?.deviceId });
   return useCallback((candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => {
     if (candidate.agentKind === 'acp') {
       const exactEngine = pluginEngines.findEngine(candidate.providerId, candidate.agentDeviceId);
@@ -459,7 +542,7 @@ export function useModelGroupCandidateNames(
     }
     const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
     const catalog = candidate.agentDeviceId ? catalogs.get(candidate.agentDeviceId) : undefined;
-    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog?.providers ?? []) : providers;
+    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog && !catalog.retained ? catalog.providers : []) : providers;
     const provider = list.find((item) => item.id === candidate.providerId);
     const model = provider?.models[agent]?.find((item) => item.id === candidate.model);
     const everywhere = [providers, ...[...catalogs.values()].map((item) => item.providers ?? [])];
@@ -473,6 +556,7 @@ export function useModelGroupCandidateNames(
         ? fallback.sourceName : knownProvider?.name ?? fallback?.sourceName ?? candidate.providerId);
     return {
       provider,
+      ...(includeRemoteCatalog && catalog ? { remoteCatalog: catalog } : {}),
       modelName: model?.name ?? (fallback?.modelName && fallback.modelName !== candidate.model
         ? fallback.modelName : knownModel?.name ?? fallback?.modelName ?? candidate.model),
       sourceName,
@@ -481,7 +565,7 @@ export function useModelGroupCandidateNames(
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };
-  }, [catalogs, locationName, pluginEngines, providers, receivedShares, t]);
+  }, [catalogs, includeRemoteCatalog, locationName, pluginEngines, providers, receivedShares, t]);
 }
 
 export function useModelGroupSwitchOffer(
@@ -491,14 +575,18 @@ export function useModelGroupSwitchOffer(
   modelKey: string,
   deviceId?: string | null,
   providerGroupExhausted = false,
+  excludeCurrentModel = false,
 ): ModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<{ key: string; value: ModelGroupSwitchOffer } | null>(null);
   const key = enabled && sessionId
-    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}` : null;
+    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}\u0000${excludeCurrentModel ? 1 : 0}` : null;
   useEffect(() => {
     if (!key || !sessionId) return;
     let cancelled = false;
-    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
+    const hint = {
+      ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+    };
     const request = deviceId
       ? getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
       : window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
@@ -506,7 +594,7 @@ export function useModelGroupSwitchOffer(
       .then((value) => { if (!cancelled) setOffer(value ? { key, value } : null); })
       .catch((err: unknown) => log.warn('model group switch offer unavailable', err));
     return () => { cancelled = true; };
-  }, [key, sessionId, deviceId, providerGroupExhausted]);
+  }, [key, sessionId, deviceId, providerGroupExhausted, excludeCurrentModel]);
   return offer && offer.key === key ? offer.value : null;
 }
 
@@ -515,14 +603,21 @@ export async function isModelGroupSwitchOfferCurrent(
   offer: ModelGroupSwitchOffer,
   deviceId?: string | null,
   providerGroupExhausted = false,
+  excludeCurrentModel = false,
 ): Promise<boolean> {
   try {
-    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
+    const hint = {
+      ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+    };
     const latest = deviceId
       ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
       : await window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     return !!latest && latest.agentKind === offer.agentKind && latest.providerId === offer.providerId && latest.model === offer.model
       && (latest.agentDeviceId ?? null) === (offer.agentDeviceId ?? null)
+      && (latest.accountId ?? null) === (offer.accountId ?? null)
+      && (latest.effort ?? null) === (offer.effort ?? null) && (latest.fastMode ?? false) === (offer.fastMode ?? false)
+      && (latest.selection.deviceId ?? null) === (offer.selection.deviceId ?? null)
       && latest.selection.type === offer.selection.type && latest.selection.id === offer.selection.id;
   } catch (err) {
     log.warn('model group switch offer recheck failed', err);

@@ -20,6 +20,11 @@ describe('settings search anchor contract', () => {
         eager: true,
         import: 'default',
       }),
+      import.meta.glob<string>('../../../features/device-link/SharedTaskGuestDelegationSetting.tsx', {
+        query: '?raw',
+        eager: true,
+        import: 'default',
+      }),
     );
     const productionSources = Object.entries(sources)
       .filter(([path]) => !path.includes('__tests__') && !path.endsWith('/SettingsSearchBox.tsx'))
@@ -44,7 +49,7 @@ describe('settings search anchor contract', () => {
             definitions.set(local, namespace[exported] as Record<string, SettingsSearchEntry>);
         }
       }
-      for (const match of text.matchAll(/\b(?:id|titleId)=\{(?:`\$\{idPrefix\}\$\{)?(\w+)\.(\w+)\.targetId\}(?:`\})?/g)) {
+      for (const match of text.matchAll(/\b(?:id|titleId)=\{(?:\w+\s*\?\s*)?(?:`\$\{idPrefix\}\$\{)?(\w+)\.(\w+)\.targetId(?:\s*:\s*undefined)?\}(?:`\})?/g)) {
         const definition = definitions.get(match[1])?.[match[2]];
         if (definition) definitionTargets.add(definition.targetId);
       }
@@ -69,7 +74,7 @@ describe('settings search anchor contract', () => {
       if (target === 'personal-im-wechat') continue;
       if (target) {
         const dynamicProviderAnchor =
-          /^cindy-im-(slack|telegram|x|feishu|discord)$/.test(target) &&
+          /^cindy-im-(slack|telegram|x|feishu|discord|wecom|dingtalk)$/.test(target) &&
           source.includes('id={`cindy-im-${provider}`}');
         const dynamicGroupAnchor =
           /^im-bot-group-(cindy|personal|plugins)$/.test(target) &&

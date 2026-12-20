@@ -7,14 +7,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandNeedsRemoteSession, parseMobileLocalSystemCommand } from '@/session/systemCard';
 import { parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
+import { hasUncreatedHostSession } from '@/session/durableOutbox';
+import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, type DeviceLinkStateSnapshot, type DeviceLinkStateStore } from '@/device-link/deviceLinkStateStore';
 
 const h = vi.hoisted(() => ({
   get: vi.fn(),
   language: "en", focused: true,
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
+  entry: {} as { sessionEntry?: string; taskListEntry?: string },
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
-  store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn() },
+  store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
   onCanonicalRedirect: vi.fn(),
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
@@ -29,7 +32,7 @@ vi.mock('expo-router', async () => {
   return {
     useIsFocused: () => h.focused,
     useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]),
-    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId }),
+    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId, ...h.entry }),
     useRouter: () => h.router,
   };
 });
@@ -71,12 +74,27 @@ function Probe({ canMarkRead }: { canMarkRead: boolean }) {
   const { resource } = result;
   return typeof resource?.display.title === 'string' ? resource.display.title : null;
 }
-async function render(canMarkRead = false) {
+async function render(canMarkRead = false, store?: DeviceLinkStateStore) {
   if (!root) { container = document.createElement('div'); root = createRoot(container); }
-  await act(async () => root!.render(createElement(Probe, { canMarkRead })));
+  const probe = createElement(Probe, { canMarkRead });
+  await act(async () => root!.render(store ? createElement(DeviceLinkStateStoreContext.Provider, { value: store }, probe) : probe));
   result.markReadThrough(200);
 }
-beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
+function peerSnapshot(
+  status: DeviceLinkStateSnapshot['status'],
+  targetStatus: DeviceLinkStateSnapshot['status'],
+  targetEpoch: number,
+  available: boolean | null = true,
+): DeviceLinkStateSnapshot {
+  return {
+    status, connectionEpoch: 1,
+    getConnectionState: (id) => id === 'mac'
+      ? { status: targetStatus, connectionEpoch: targetEpoch, connectionIssue: null }
+      : { status, connectionEpoch: 1, connectionIssue: null },
+    getPresenceAvailability: (id) => id === 'mac' ? available : null,
+  };
+}
+beforeEach(() => { vi.clearAllMocks(); h.entry = {}; h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
@@ -134,6 +152,15 @@ describe('companion task visibility refresh', () => {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+  });
+  it.each(['NOT_FOUND', 'ACCESS_REVOKED'])('keeps the drill-down entry when resource access fails with %s', async (code) => {
+    h.entry = { sessionEntry: 'drillDown' };
+    h.get.mockRejectedValue(Object.assign(new Error('Resource unavailable'), { code }));
+    await render();
+    expect(h.router.replace).toHaveBeenCalledExactlyOnceWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+      collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+      sessionEntry: 'drillDown',
+    } });
   });
   it('keeps the deletion settings mounted until the Host responds', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
@@ -244,10 +271,14 @@ it('never exposes a cached prior-account identity while the new account lookup i
   expect(container.textContent).toBe(''); expect(result.ready).toBe(false);
 });
 it('keeps invitation preparation in its existing recovery screen, with no controls or read receipt', async () => {
+  h.entry = { sessionEntry: 'taskList', taskListEntry: 'sidebar' };
   h.get.mockResolvedValue({ links: [], display: { title: 'Preparing' }, blocks: [{ id: 'invitation', primitive: 'status', data: { stage: 'skills' } }] });
   await render(true);
   expect(result.ready).toBe(false); expect(h.markRead).not.toHaveBeenCalled();
-  expect(h.router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/resources/[collectionId]/[resourceId]' }));
+  expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+    collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+    sessionEntry: 'taskList', taskListEntry: 'sidebar',
+  } });
 });
 
 it('drops a late response when switching companions and fences a disconnected/reconnected entry', async () => {
@@ -265,8 +296,64 @@ it('drops a late response when switching companions and fences a disconnected/re
   await render(true); expect(result.ready).toBe(false);
 });
 
-it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].map(status => ({ ready, status }))))(
-  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status)', ({ ready, status }) => {
+it('validates the companion through its retained target path when relay signaling is offline', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('connecting', 'online', 7));
+  h.reportRead.mockResolvedValue({ effects: [] });
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Direct', lastReadAt: 100 } });
+  await render(true, store);
+  expect(result.ready).toBe(true);
+  expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
+  await act(async () => store.publish({ ...peerSnapshot('online', 'online', 7), connectionEpoch: 2 }));
+  expect(h.get).toHaveBeenCalledTimes(1);
+});
+
+it('preserves offline drafts and rejects late read receipts when only the companion target becomes unavailable', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+  const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Last known companion', lastReadAt: 100 } };
+  h.get.mockResolvedValue(profile);
+  h.reportRead.mockResolvedValue({ effects: [] });
+  await render(true, store);
+  const delayedRead = result.markReadThrough;
+  h.markRead.mockClear();
+  h.reportRead.mockClear();
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7, false)));
+  expect(result.ready).toBe(false);
+  expect(result.canCompose).toBe(true);
+  expect(container.textContent).toBe('Last known companion');
+  delayedRead(250);
+  expect(h.markRead).not.toHaveBeenCalled();
+  expect(h.reportRead).not.toHaveBeenCalled();
+  let resolveProfile!: (value: typeof profile) => void;
+  h.get.mockReturnValueOnce(new Promise(resolve => { resolveProfile = resolve; }));
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7)));
+  expect(result.ready).toBe(false);
+  delayedRead(260);
+  expect(h.markRead).not.toHaveBeenCalled();
+  expect(h.get).toHaveBeenCalledTimes(2);
+  await act(async () => resolveProfile(profile));
+  expect(result.ready).toBe(true);
+  result.markReadThrough(300);
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 300);
+});
+
+it('revalidates companion readiness when just the target connection epoch changes', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+  const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Companion' } };
+  let resolveOldProfile!: (value: typeof profile) => void;
+  h.get.mockReturnValueOnce(new Promise(resolve => { resolveOldProfile = resolve; }));
+  await render(false, store);
+  h.get.mockResolvedValue({ ...profile, display: { title: 'Reconnected companion' } });
+  await act(async () => store.publish(peerSnapshot('online', 'online', 8)));
+  await act(async () => resolveOldProfile(profile));
+  expect(result.ready).toBe(true);
+  expect(h.get).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe('Reconnected companion');
+});
+
+it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
+  [undefined, 'running', 'create-failed'].map(status => ({ ready, status, cancelling })))))(
+  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status, cancelling=$cancelling)', ({ ready, status, cancelling }) => {
   const expressions = new Map<string, string>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.initializer) expressions.set(node.name.getText(screen), node.initializer.getText(screen));
@@ -275,15 +362,134 @@ it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].m
   visit(screen);
   const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
-  const gates = new Function('ready', 'creationTask', `
+  const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
+    const useMemo = compute => compute();
     const companionEntry = { ready, canCompose: true }, sessionOperationLayout = { canUseComposer: true }, sessionResourceCards = { blocked: false };
     const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false, loading = false;
-    ${code}
+    ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}
     return { canUseComposer, remoteRealtimeControlsUnavailable, outboxConnectionState };
-  `)(ready, status ? { status } : undefined);
-  expect(gates.canUseComposer).toBe(status !== 'create-failed');
+  `)(ready, status ? { status } : undefined, cancelling);
+  expect(gates.canUseComposer).toBe(!cancelling && status !== 'create-failed');
   expect(gates.remoteRealtimeControlsUnavailable).toBe(!ready);
   expect(gates.outboxConnectionState.autoRecoveringError).toBe(!ready);
+});
+
+it.each(['confirming', 'failed'])('keeps new input untouched when send races a restored %s cancellation', async state => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const setSending = vi.fn();
+  const acquireSessionMessageWork = vi.fn(() => { throw new Error('send-handoff-started'); });
+  const record = { deviceId: 'host', item: { sessionId: 'task' }, state, cancelRequested: true, creation: {} };
+  let records = [record];
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  await expect(send({ independentText: 'Keep this input' })).resolves.toBeUndefined();
+  expect(setSending).not.toHaveBeenCalled();
+  expect(acquireSessionMessageWork).not.toHaveBeenCalled();
+  records = [{ ...record, deviceId: 'another-host' }];
+  await expect(send({ independentText: 'Allowed input' })).rejects.toThrow('send-handoff-started');
+  expect(acquireSessionMessageWork).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the composer document when cancellation begins during the native input flush', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  let finishFlush!: (document: object) => void;
+  const input = { flushDocument: vi.fn(() => new Promise<object>(resolve => { finishFlush = resolve; })) };
+  let records: object[] = [];
+  const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
+    canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
+    holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
+    composerInputRef: { current: input }, queueEditingRef: { current: null },
+    params: {}, readRouteParam: () => undefined,
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send();
+  expect(input.flushDocument).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishFlush({ version: 1, nodes: [{ type: 'text', text: 'Keep this input' }] });
+  await expect(sending).resolves.toBeUndefined();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(setSending).toHaveBeenLastCalledWith(false);
+  expect(scope.sendInFlightRef.current).toBe(false);
+});
+
+it('does not save or clear a follow-up when cancellation starts during message reference hydration', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const document = { version: 1, nodes: [{ type: 'session-link', messageClientId: 'quoted-message' }] };
+  let finishHydration!: (document: object) => void;
+  const hydrate = vi.fn(() => new Promise<object>(resolve => { finishHydration = resolve; }));
+  let records: object[] = [];
+  const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
+    composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' }, slashCommandsRef: { current: [] },
+    params: {}, readRouteParam: () => undefined,
+    composerDocumentProjectedText: () => 'Keep this quoted follow-up',
+    serializeComposerDocument: () => ({ text: 'Keep this quoted follow-up' }),
+    voiceDictationScope: () => 'scope', voiceDictationMarks: { has: () => false }, canUseComposer: true,
+    attachments: [], pendingUploads: [], currentSession: { id: 'task', permissionMode: 'auto' },
+    status: 'online', holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend),
+    outboxConnectionBlockedNow: () => true, invalidateHistoryRecoveryNavigation: vi.fn(),
+    getPendingCompanionReplyQuote: () => null, pendingReplyScope: 'scope', getPendingUploadCount: () => 0,
+    attachmentsRef: { current: [] }, pendingSkillSelectionRef: { current: null },
+    parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null, hasPastePlaceholders: () => false,
+    readSessionRowNow: () => null, canConfigureSessionModel: false, commandNeedsRemoteSession: () => false,
+    extractMobileSessionReferences: () => [], outboxDispatchBlockedNow: () => true, runtimeOptions: null,
+    permissionModeOrAsk: () => 'auto', setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() },
+    createOutboxClientId: () => 'follow-up', dismissPromptRecommendation: vi.fn(), taskAutoArchive: { cancelPending: vi.fn() },
+    emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
+    composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
+    resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send({ documentOverride: document });
+  expect(hydrate).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishHydration(document);
+  await expect(sending).resolves.toBeUndefined();
+  expect(add).not.toHaveBeenCalled();
+  expect(applyComposerDocument).not.toHaveBeenCalled();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(scope.sendInFlightRef.current).toBe(false);
 });
 
 it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
@@ -384,6 +590,22 @@ it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED', 'NOT_FOUND'])('closes local queuin
   expect(h.get).toHaveBeenCalledTimes(1);
 });
 
+it('rebinds a canonical bot redirect when the session was previously cached on another computer, and rejects non-bot conflicts', async () => {
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { title: 'Moved bot' } });
+  h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
+  h.store.getSessionDeviceId.mockReturnValue('old-mac');
+  h.store.rebindCompanionSessionDevice.mockReturnValueOnce(true);
+  await render(true);
+  expect(h.store.rebindCompanionSessionDevice).toHaveBeenCalledExactlyOnceWith('mac', 'My Mac', { id: 'task-2', source: 'bot' });
+  expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
+
+  h.router.setParams.mockClear();
+  h.store.rebindCompanionSessionDevice.mockReturnValueOnce(false);
+  await act(async () => result.retry());
+  expect(h.router.setParams).not.toHaveBeenCalled();
+  expect(result.error).toContain('devices.resources.noConversation');
+});
+
 it.each(['/context', '/learn keep this', '/help', 'keep this message'])('preserves offline command drafts without blocking local text: %s', draft => {
   let guard: ts.IfStatement | undefined;
   const visit = (node: ts.Node) => {
@@ -426,10 +648,10 @@ it.each([true, false])('keeps a searched historical transcript read-only after v
 });
 
 it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
-  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'old-main'; h.resourceThreadRootClientId = 'root-1';
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
   h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
-    threadRoot: { rootSessionId: 'task-1', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
+    threadRoot: { rootSessionId: 'old-main', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
   await render(true);
   expect(result.ready).toBe(matches);
   expect(result.canCompose).toBe(matches);

@@ -27,6 +27,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['ghost_info', 'Inspect a Cindy plugin and its tools.'],
     ['ghost_call', 'Call a Cindy plugin tool.'],
     ['ghost_manual', 'Read a Cindy plugin manual.'],
+    ['ghost_market_search', 'Search plugin market.'],
     ['ghost_list', 'List installed Cindy plugins.'],
     ['connect_account', 'Show the sign-in button for a plugin or service account.'],
   ],
@@ -35,18 +36,44 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['create_workers', 'Create multiple Workers with initial tasks.'],
     ['send_to_worker', 'Send a message to a Worker.'],
     ['list_workers', 'List the team\'s Workers.'],
+    ['read_report', 'Read one Worker report by report_id.'],
     ['read_worker', 'Read a Worker\'s latest output.'],
     ['list_available_models', 'List available Worker models.'],
     ['set_worker_runtime', 'Change a Worker runtime.'],
   ],
   orca_worker_bridge: [['send_to_lead', 'Report to the Lead.'], ['read_lead'], ['lead_status']],
   cindy_helper: [
-    ['list_tools', 'Find Cindy controls and capabilities; returns the next call.'],
-    ['ask_user_question_async'],
+    ['list_tools', 'Find tools and task models.'],
+    ['ask_user_question_async', 'Ask without waiting.'],
     ['call_tool', 'Call a tool that list_tools returned.'],
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  cindy_im: [
+    ['list_targets', 'List IM chats, capabilities, and formatting guides.'],
+    ['send_message', 'Send a message to an IM target_id.'],
+    ['send_file', 'Send an authorized local file to an IM target_id.'],
+    ['edit_message', 'Edit a bot-sent IM message in place.'],
+    ['delete_message', 'Retract/delete one or more bot-sent IM messages.'],
+    ['set_reaction', 'Add or remove an emoji reaction on an IM message.'],
+    ['pin_message', 'Pin or unpin an IM message.'],
+    ['read_messages', 'Read recent messages from an IM target_id.'],
+    ['send_poll', 'Send a native poll to a supported IM chat.'],
+  ],
+};
+const GATEWAY_GUIDES: Record<string, Record<string, string[]>> = {
+  cindy_browser: {
+    call_tool: [
+      'Browser: call_tool({name:"browser",args:{action,...}}). Read text: {action:"read",url} or pages:[urls]. '
+        + 'Interact: {action:"open",url,afterSnapshot:{}} then {action:"act",targetId,request:{kind:"click"|"type"|"press"|"select"|"scroll",ref}} with refs from the latest snapshot. '
+        + 'Known steps: {action:"batch",targetId,steps:[...]}. Wait: act kind "wait". Login, recipes, upload, proxy: list_tools.',
+      'Browser: args.action read{url} | open{url,afterSnapshot:{}} | act{targetId,request:{kind,ref}} | batch{steps}. More: list_tools.',
+    ],
+    list_tools: [
+      'Browser rules: no args returns core rules and topics; {topic} returns one topic (login, recipes, upload, proxy...).',
+      'Browser rules; {topic} for details.',
+    ],
+  },
 };
 const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 
@@ -111,8 +138,12 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   const sum = (list: Tool[]) => list.reduce((total, tool) => total + declarationBytes(tool), 0);
 
   if (own.every(tool => GATEWAY_NAME.test(tool.name))) {
-    const gateways = own.map(tool => compact(tool, summaries.get(tool.name), ''));
-    if (sum(gateways) <= budgetBytes) return { tools: gateways, hidden: [] };
+    const guides = GATEWAY_GUIDES[serverName] ?? {};
+    const tiers = Math.max(0, ...Object.values(guides).map(list => list.length));
+    for (let tier = 0; tier <= tiers; tier += 1) {
+      const gateways = own.map(tool => compact(tool, guides[tool.name]?.[tier] ?? summaries.get(tool.name), ''));
+      if (sum(gateways) <= budgetBytes) return { tools: gateways, hidden: [] };
+    }
   }
   const compacted = own.map(tool => compact(tool, summaries.get(tool.name)));
   if (sum(compacted) + declarationBytes(describeDeclaration) <= budgetBytes) {
@@ -125,6 +156,32 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   };
   const candidates = compacted.filter(tool => Number.isFinite(rank(tool.name)))
     .sort((a, b) => rank(a.name) - rank(b.name));
+  if (serverName === 'cindy_helper') {
+    const gateway = candidates.filter(tool => tool.name === 'list_tools' || tool.name === 'call_tool');
+    const questions = candidates.filter(tool => tool.name === 'ask_user_question_async');
+    const fallback = [describeDeclaration, runDeclaration];
+    if (sum([...gateway, ...questions, ...fallback]) > budgetBytes) {
+      const selected: Tool[] = [];
+      let remaining = budgetBytes;
+      for (const group of [fallback, questions, gateway]) {
+        const minimal = group.map(tool => ({ ...tool, description: undefined }));
+        const bytes = sum(minimal);
+        if (bytes > remaining) break;
+        remaining -= bytes;
+        selected.unshift(...minimal);
+      }
+      for (const tool of selected) {
+        const description = summaries.get(tool.name) ?? fallback.find(entry => entry.name === tool.name)?.description;
+        const extra = declarationBytes({ ...tool, description }) - declarationBytes(tool);
+        if (extra <= remaining) {
+          tool.description = description;
+          remaining -= extra;
+        }
+      }
+      const declared = new Set(selected.map(tool => tool.name));
+      return { tools: selected, hidden: own.filter(tool => !declared.has(tool.name)).map(tool => tool.name) };
+    }
+  }
   let used = declarationBytes(describeDeclaration) + declarationBytes(runDeclaration);
   const direct = new Set<string>();
   for (const tool of candidates) {
@@ -289,8 +346,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   private localResult(name: unknown, args: Record<string, unknown>) {
     if (name === DESCRIBE_TOOL) {
       if (args.name === undefined) {
+        const preferred = this.serverName === 'cindy_helper' ? PREFERRED.cindy_helper : undefined;
         return textResult(JSON.stringify([...this.definitions.values()].map(tool => ({
-          name: tool.name, summary: summarize(tool.description), declared: !this.hidden.has(tool.name),
+          name: tool.name,
+          summary: preferred?.find(([name]) => name === tool.name)?.[1] ?? summarize(tool.description),
+          declared: !this.hidden.has(tool.name),
         }))));
       }
       const definition = typeof args.name === 'string' ? this.definitions.get(args.name) : undefined;
@@ -316,7 +376,21 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      const forwarded = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
+      let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
+      if (typeof forwarded === 'string') {
+        try {
+          forwarded = JSON.parse(forwarded);
+        } catch {
+          forwarded = undefined;
+        }
+      }
+      if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+        void this.send({
+          jsonrpc: '2.0', id: message.id,
+          result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
+        }).catch(error => this.onerror?.(error as Error));
+        return;
+      }
       return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
     });
   }
@@ -336,6 +410,13 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       return super.send({ ...message, result: { ...message.result, tools: projection.tools } }, options);
     }
     return super.send(message, options);
+  }
+
+  override close(): Promise<void> {
+    this.definitions.clear();
+    this.hidden.clear();
+    this.helpers = false;
+    return super.close();
   }
 }
 

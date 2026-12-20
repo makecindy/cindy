@@ -1274,3 +1274,46 @@ it('keeps remote Anthropic pool devices in auto:anthropic when subscriptionAccou
     { providerId: 'anthropic', accountId: 'acc-3' },
   ]);
 });
+
+it('applies autoName overrides to automatic smart providers and expanded children, and reverts when cleared', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const custom = effective({ routes: [], autoName: { 'auto:openai': '工作池 (2)' } }, views);
+  const autoRoute = custom.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(autoRoute).toMatchObject({ id: 'auto:openai', name: '工作池 (2)', auto: true, customName: true });
+  expect(childrenOf(custom, 'auto:openai')[0]?.parent).toMatchObject({ id: 'auto:openai', name: '工作池 (2)' });
+  expect(modelGroupsConfigForRemote(custom, { includeSourceRoutes: true }).sourceRoutes?.[0]).toMatchObject({
+    id: 'auto:openai',
+    name: '工作池 (2)',
+    customName: true,
+  });
+
+  const reverted = effective({ routes: [] }, views);
+  const defaultRoute = reverted.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(defaultRoute).toMatchObject({ id: 'auto:openai', name: 'OpenAI', auto: true });
+  expect(defaultRoute?.customName).toBeUndefined();
+});
+
+it('propagates autoReservePercent and manual source route reservePercent onto expanded children and remote payloads', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const out = effective({
+    routes: [],
+    autoReservePercent: { 'auto:openai': 15 },
+    sourceRoutes: [{
+      id: 'sr-manual',
+      name: 'Manual OpenAI',
+      strategy: 'order',
+      reservePercent: 20,
+      sources: [{ providerId: 'openai' }],
+    }],
+  }, views);
+  expect(out.sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+  expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
+  expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
+  expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});

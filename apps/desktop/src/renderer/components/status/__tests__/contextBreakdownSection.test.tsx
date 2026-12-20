@@ -351,4 +351,25 @@ describe('ContextBreakdownSection', () => {
       });
     });
   });
+
+  it('clears the previous preview if the attached Host no longer supports this read', async () => {
+    mockGetContextBreakdown.mockResolvedValueOnce(sampleBreakdown).mockRejectedValueOnce(new Error('unsupported'));
+    const props = { sessionId: sampleBreakdown.sessionId, contextTokens: 250, contextWindow: 200000 };
+    const view = render(<ContextBreakdownSection {...props} inspectTrigger={1} />);
+    await screen.findByTestId('context-breakdown-section');
+    view.rerender(<ContextBreakdownSection {...props} inspectTrigger={2} />);
+    await waitFor(() => expect(screen.queryByTestId('context-breakdown-section')).toBeNull());
+  });
+
+  it('keeps the new preview when an earlier inspection fails late', async () => {
+    let rejectOlder!: (error: Error) => void;
+    mockGetContextBreakdown.mockImplementationOnce(() => new Promise((_, reject) => { rejectOlder = reject; }))
+      .mockResolvedValueOnce(sampleBreakdown);
+    const props = { sessionId: sampleBreakdown.sessionId, contextTokens: 250, contextWindow: 200000 };
+    const view = render(<ContextBreakdownSection {...props} inspectTrigger={1} />);
+    view.rerender(<ContextBreakdownSection {...props} inspectTrigger={2} />);
+    await screen.findByText('pnpm test:run');
+    await act(async () => rejectOlder(new Error('unsupported')));
+    expect(screen.getByText('pnpm test:run')).toBeDefined();
+  });
 });

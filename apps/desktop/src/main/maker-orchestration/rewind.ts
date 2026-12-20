@@ -1,14 +1,16 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
 import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
-import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
+import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/nativeHistoryBackup.js';
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
-import { listMessagesForAgentHandoff, type MessageDeletedPayload } from '../localDb/ipc/messages.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
+import type { MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -16,47 +18,28 @@ import {
   type DataOwnerBroadcastScope,
 } from '../device-link/broadcast-tap.js';
 import type { RewindCommitArgs } from '../localDb/client/tx/types';
-import { getMaker, withRehydrateCloseSuppressed } from '../maker-host/index.js';
+import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { syncBackgroundCommandWork } from '../maker-host/claude-background-command-work-sync.js';
 import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
-import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-import type { RewindFilesResult } from '@cindy/maker-core';
+import type { Maker, RewindFilesResult } from '@cindy/maker-core';
 
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
-import { setLastAssistantTranscriptUuid } from '../messagePersistBroadcaster.desktop.js';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
 import { isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor } from './fork';
-import {
-  buildCodexFileRewindPlan,
-  CodexFileRewindPlanError,
-  type CodexFileRestorePlan,
-  type CodexRewindPlan,
-  type CodexRewindSavepoint,
-  type CodexRewindUserMessage,
-} from '../git-snapshot/codexFileRewindPlanner';
-import {
-  executeCodexFileRewindPlanWithThreadRollback,
-} from '../git-snapshot/codexFileRewindExecutor';
-import {
-  executeCodexFileRestorePlanWithThreadRollback,
-} from '../git-snapshot/codexFileRestoreExecutor';
+import type { CodexFileRestorePlan, CodexRewindPlan, CodexRewindUserMessage } from '../git-snapshot/codexFileRewindPlanner';
+import { buildSessionRewindPlan, collectRestoreAffectedPaths, executeSessionRewindPlan } from './sessionRewindWorkspaceCore.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 import {
   chunkPathspecArgs,
-  getCurrentBranch,
-  getHead,
-  listShadowSavepoints,
-  listSnapshots,
   listUnprotectedPaths,
   writeWorktreeTreeForPaths,
-  type SnapshotEntry,
 } from '../git-snapshot/gitSnapshotService';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { gitExec } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec } from '../worktree/gitExec';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import {
   loadClaudeTranscriptAnchorIndex,
@@ -65,6 +48,12 @@ import {
 } from './claudeTranscriptAnchors';
 
 const log = createLogger('maker-orchestration/rewind');
+
+export interface RewindOrchestrationPorts {
+  getMaker(): Pick<Maker, 'getSession' | 'getSessionMeta' | 'closeSession'>;
+  resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
+  setLastAssistantTranscriptUuid(sessionId: string, uuid: string | undefined): void;
+}
 const messageRowid = sql<number>`rowid`;
 
 export type RewindErrorCode =
@@ -212,13 +201,14 @@ async function loadTailUserTurns(
 }
 
 async function loadRewindContext(
+  ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
   opts?: { requireLatestUser?: boolean },
 ): Promise<RewindContext> {
   const db = getDbClient().drizzle;
 
-  const maker = getMaker();
+  const maker = ports.getMaker();
   const makerSession = maker.getSession(sessionId);
   let detached = false;
   let detachedResetEngine: 'codex' | 'pi' | undefined;
@@ -483,17 +473,28 @@ async function loadRewindContext(
   };
 }
 
-export async function previewRewindAtMessage(
+async function previewRewindAtMessage(
+  ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
+  check?: () => void,
+  verifyAnchor?: (messageId: string, clientId: string, createdAt: number) => void,
 ): Promise<RewindPreviewResult> {
-  const ctx = await loadRewindContext(sessionId, clientId);
-  const result = await previewRewindContext(sessionId, ctx.targetClientId, ctx);
+  check?.();
+  const ctx = await loadRewindContext(ports, sessionId, clientId);
+  const assertCurrent = () => {
+    check?.();
+    verifyAnchor?.(ctx.targetMessageId, ctx.targetClientId, ctx.targetCreatedAt);
+  };
+  assertCurrent();
+  const preview = () => previewRewindContext(ports, sessionId, ctx.targetClientId, ctx);
+  const result = await (check ? withWorktreeGitAdmission(assertCurrent, preview) : preview());
+  assertCurrent();
   return { ...result, ...(ctx.queuedBatchMessages ? { queuedBatchMessages: ctx.queuedBatchMessages } : {}) };
 }
 
-async function previewRewindContext(sessionId: string, clientId: string, ctx: RewindContext): Promise<RewindFilesResult> {
-  const makerSession = getMaker().getSession(sessionId);
+async function previewRewindContext(ports: RewindOrchestrationPorts, sessionId: string, clientId: string, ctx: RewindContext): Promise<RewindFilesResult> {
+  const makerSession = ports.getMaker().getSession(sessionId);
   if (ctx.rebuildNativeContext) {
     const workDir = makerSession?.workDir ?? ctx.workDir;
     if (!workDir) {
@@ -555,6 +556,12 @@ async function previewCodexFileRewindPlan(plan: CodexRewindPlan): Promise<Rewind
   return { canRewind: true, filesChanged: [...files], insertions, deletions };
 }
 
+const isolatedPreview = new AsyncLocalStorage<boolean>();
+
+export function withIsolatedRewindPreview<T>(run: () => Promise<T>): Promise<T> {
+  return isolatedPreview.run(true, run);
+}
+
 async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<RewindFilesResult> {
   return enqueueGitRepoWrite(plan.repoRoot, async () => {
     const affectedPaths = await collectRestoreAffectedPaths(plan);
@@ -575,38 +582,22 @@ async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<
       };
     }
     const affectedPathspecs = affectedPaths.map((p) => `:(literal)${p}`);
-    const worktreeTree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
-    const files = new Set<string>(); let insertions = 0; let deletions = 0;
-    for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
-      const { stdout } = await gitExec(
-        ['diff', '--numstat', '--no-renames', '-z', worktreeTree, plan.baselineCommit, '--', ...chunk],
-        plan.repoRoot,
-      );
-      for (const record of stdout.split('\0')) {
-        const [added, deleted, file] = record.split('\t');
-        if (!file) continue;
-        files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+    const inspect = async (tree: string, diff: (args: string[]) => Promise<string>) => {
+      const files = new Set<string>(); let insertions = 0; let deletions = 0;
+      for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
+        const stdout = await diff(['--numstat', '--no-renames', '-z', tree, plan.baselineCommit, '--', ...chunk]);
+        for (const record of stdout.split('\0')) {
+          const [added, deleted, file] = record.split('\t');
+          if (!file) continue;
+          files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+        }
       }
-    }
-    return { canRewind: true, filesChanged: [...files], insertions, deletions };
+      return { canRewind: true, filesChanged: [...files], insertions, deletions };
+    };
+    if (isolatedPreview.getStore()) return writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths, inspect);
+    const tree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
+    return inspect(tree, async args => (await gitExec(['diff', ...args], plan.repoRoot)).stdout);
   });
-}
-
-async function collectRestoreAffectedPaths(plan: CodexFileRestorePlan): Promise<string[]> {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const entry of plan.restoreCommitsNewestFirst) {
-    const { stdout } = await gitExec(
-      ['diff', '--name-only', '--no-renames', '-z', entry.baselineCommit, entry.commit],
-      plan.repoRoot,
-    );
-    for (const rawPath of stdout.split('\0')) {
-      if (!rawPath || seen.has(rawPath)) continue;
-      seen.add(rawPath);
-      out.push(rawPath);
-    }
-  }
-  return out;
 }
 
 function parseNumstat(value: string): number {
@@ -614,65 +605,7 @@ function parseNumstat(value: string): number {
 }
 
 async function buildCodexFilePlanForSession(sessionId: string, targetMessageClientId: string, userMessages: readonly CodexRewindUserMessage[], makerSession: { workDir: string; remoteHostId?: string | null }) {
-  try {
-    const attempts = new SnapshotAttemptStore(ownerScopedUserDataPath()).read(sessionId);
-    const [repo, snapshotAttempts] = await Promise.all([loadCodexFileRewindRepoContext(makerSession, sessionId), attempts]);
-    return buildCodexFileRewindPlan({ sessionId, targetMessageClientId, userMessages, repo, snapshotAttempts });
-  } catch (err) {
-    if (err instanceof CodexFileRewindPlanError) {
-      if (err.code === 'MESSAGE_NOT_FOUND') throw rewindError('MESSAGE_NOT_FOUND', err.message);
-      throw rewindError('REWIND_UNSUPPORTED_HISTORY', err.message);
-    }
-    throw err;
-  }
-}
-
-function toPlannerSavepoint(snapshot: SnapshotEntry): CodexRewindSavepoint {
-  return {
-    commit: snapshot.commit,
-    sessionId: snapshot.sessionId,
-    kind: snapshot.kind,
-    source: snapshot.source === 'cindy' ? 'shadow' : 'legacy',
-    branch: snapshot.branch ?? '',
-    parentCount: snapshot.parentCount,
-    ...(snapshot.anchor ? { anchor: snapshot.anchor } : {}),
-    ...(snapshot.label ? { label: snapshot.label } : {}),
-    ...(snapshot.baselineCommit ? { baselineCommit: snapshot.baselineCommit } : {}),
-    ...(snapshot.attemptId ? { attemptId: snapshot.attemptId } : {}),
-  };
-}
-
-async function loadCodexFileRewindRepoContext(makerSession: { workDir: string; remoteHostId?: string | null }, sessionId: string) {
-  if (makerSession.remoteHostId) return { kind: 'remote-session' as const };
-  const cwd = await detectCwd(makerSession.workDir);
-  if (!cwd.gitInstalled || !cwd.isGitRepo || !cwd.repoRoot || cwd.isInsideWorktree) return { kind: 'non-git-workdir' as const };
-
-  const repoRoot = cwd.repoRoot;
-  return enqueueGitRepoWrite(repoRoot, async () => {
-    const [shadowResult, legacySnapshots] = await Promise.all([
-      listShadowSavepoints(repoRoot, sessionId),
-      listSnapshots(repoRoot),
-    ]);
-    const savepointsNewestFirst = [
-      ...shadowResult.entries.map(toPlannerSavepoint),
-      ...legacySnapshots.map(toPlannerSavepoint),
-    ];
-    if (savepointsNewestFirst.length === 0 && !shadowResult.truncated) return { kind: 'local-git' as const, repoRoot, currentHead: '', currentBranch: '', savepointsNewestFirst: [] };
-
-    const [currentHead, currentBranch] = await Promise.all([
-      getHead(repoRoot).catch(() => ''),
-      getCurrentBranch(repoRoot).catch(() => ''),
-    ]);
-
-    return {
-      kind: 'local-git' as const,
-      repoRoot,
-      currentHead,
-      currentBranch,
-      savepointsNewestFirst,
-      ...(shadowResult.truncated ? { shadowSavepointsTruncated: true } : {}),
-    };
-  });
+  return buildSessionRewindPlan(ownerScopedUserDataPath(), detectCwd, sessionId, targetMessageClientId, userMessages, makerSession);
 }
 
 async function readSessionClearedAt(sessionId: string): Promise<number | null> {
@@ -718,6 +651,7 @@ async function assertClearGenerationUnchanged(
 }
 
 async function loadCodexRewindNativeBoundary(
+  ports: RewindOrchestrationPorts,
   sessionId: string,
   ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid'>,
   liveSdkSessionId: string | undefined,
@@ -728,7 +662,7 @@ async function loadCodexRewindNativeBoundary(
   rewindsToNativeThreadStart?: true;
   expectedClearedAt: number | null;
 }> {
-  const currentSessionMeta = await getMaker().getSessionMeta(sessionId);
+  const currentSessionMeta = await ports.getMaker().getSessionMeta(sessionId);
   const sdkSessionId =
     activeSdkSessionId(liveSdkSessionId) ??
     activeSdkSessionId(currentSessionMeta?.sdkSessionId ?? undefined);
@@ -787,11 +721,12 @@ async function loadCodexRewindNativeBoundary(
     : { sdkSessionId, expectedClearedAt: clearedAt };
 }
 
-async function buildNativeContextReset(
+export async function buildNativeContextReset(
+  ports: RewindOrchestrationPorts,
   sessionId: string,
   ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'agentKind'>,
 ): Promise<NonNullable<RewindCommitArgs['nativeContextReset']>> {
-  const kept = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay', {
+  const { messages: kept, complete } = await readReplayHistoryPage(sessionId, {
     createdAt: ctx.targetCreatedAt, rowid: ctx.targetRowid,
   });
   const label =
@@ -802,10 +737,10 @@ async function buildNativeContextReset(
         : ctx.agentKind === 'acp'
           ? 'the plugin engine'
           : 'Claude Code';
-  const hasUserHistory = kept.some((message) => message.role === 'user');
-  const route = hasUserHistory ? await getMaker().getSessionMeta(sessionId) : null;
+  const needsReplay = !complete || kept.some((message) => message.role === 'user');
+  const route = needsReplay ? await ports.getMaker().getSessionMeta(sessionId) : null;
   let targetContextWindow: number | null = null;
-  if (hasUserHistory) {
+  if (needsReplay) {
     if (ctx.agentKind === 'acp') {
       const [row] = await getDbClient()
         .drizzle.select({ contextWindow: sessions.contextWindow })
@@ -814,14 +749,15 @@ async function buildNativeContextReset(
         .limit(1);
       targetContextWindow = row?.contextWindow && row.contextWindow > 0 ? row.contextWindow : null;
     } else if (route) {
-      targetContextWindow = await resolveDesktopHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
+      targetContextWindow = await ports.resolveHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
     }
   }
-  const replay = hasUserHistory ? buildHandoff(kept, {
+  const replay = needsReplay ? buildHandoff(kept, {
         fromLabel: label,
         toLabel: label,
         targetContextWindow,
         sessionId,
+        sqlTruncated: !complete,
         reason: 'message-rewind',
       })
     : { handoff: '' };
@@ -837,9 +773,9 @@ async function buildNativeContextReset(
   };
 }
 
-async function closeSessionForNativeRestart(sessionId: string, clientId: string): Promise<undefined> {
+async function closeSessionForNativeRestart(ports: RewindOrchestrationPorts, sessionId: string, clientId: string): Promise<undefined> {
   await runTaskActionRewindBoundary(sessionId, clientId, 'native-close', () =>
-    withRehydrateCloseSuppressed(sessionId, () => getMaker().closeSession(sessionId)));
+    withRehydrateCloseSuppressed(sessionId, () => ports.getMaker().closeSession(sessionId)));
   return undefined;
 }
 
@@ -850,7 +786,8 @@ export interface RewindCommitOptions {
   confirmedBatchClientIds?: readonly string[];
 }
 
-export async function commitRewindAtMessage(
+async function commitRewindAtMessage(
+  ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
   opts?: RewindCommitOptions,
@@ -858,7 +795,7 @@ export async function commitRewindAtMessage(
   await assertTaskActionCurrent(sessionId, clientId);
   const dbClient = getDbClient();
   const ownerScope = opts?.ownerScope ?? captureDataOwnerBroadcastScope();
-  const ctx = await loadRewindContext(sessionId, clientId, opts);
+  const ctx = await loadRewindContext(ports, sessionId, clientId, opts);
   if (ctx.queuedBatchMessages && (ctx.queuedBatchMessages.length !== opts?.confirmedBatchClientIds?.length ||
     !ctx.queuedBatchMessages.every((row, index) => row.clientId === opts?.confirmedBatchClientIds?.[index]))) {
     throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'Preview and confirm every message of this queued turn before rewinding');
@@ -869,7 +806,7 @@ export async function commitRewindAtMessage(
   }
   await assertTaskActionCurrent();
 
-  const makerSession = getMaker().getSession(sessionId);
+  const makerSession = ports.getMaker().getSession(sessionId);
   if (!makerSession && !ctx.detached) {
     throw rewindError('NO_LIVE_QUERY', '会话未激活');
   }
@@ -881,11 +818,11 @@ export async function commitRewindAtMessage(
   if (ctx.rebuildNativeContext) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
-    nativeContextReset = await buildNativeContextReset(sessionId, ctx);
+    nativeContextReset = await buildNativeContextReset(ports, sessionId, ctx);
     const workDir = makerSession?.workDir ?? ctx.workDir;
     const commitConversationRewind = async () => {
       await assertTaskActionCurrent();
-      if (makerSession) await closeSessionForNativeRestart(sessionId, clientId);
+      if (makerSession) await closeSessionForNativeRestart(ports, sessionId, clientId);
       return undefined;
     };
     if (opts?.allowFileRestore === false || !workDir) {
@@ -903,22 +840,12 @@ export async function commitRewindAtMessage(
           error: compErr instanceof Error ? compErr.message : String(compErr),
         });
       };
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitConversationRewind, onCompensationError);
     }
   } else if (!makerSession) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
-    nativeContextReset = await buildNativeContextReset(sessionId, ctx);
+    nativeContextReset = await buildNativeContextReset(ports, sessionId, ctx);
   } else if (ctx.agentKind === 'codex' || ctx.agentKind === 'pi') {
     const {
       sdkSessionId: previousSdkSessionId,
@@ -926,7 +853,7 @@ export async function commitRewindAtMessage(
       ...nativeBoundary
     } =
       ctx.agentKind === 'codex'
-        ? await loadCodexRewindNativeBoundary(sessionId, ctx, makerSession.sdkSessionId)
+        ? await loadCodexRewindNativeBoundary(ports, sessionId, ctx, makerSession.sdkSessionId)
         : { expectedClearedAt: await rereadSessionClearedAt(sessionId) };
     expectedClearedAt = codexExpectedClearedAt ?? null;
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
@@ -934,7 +861,7 @@ export async function commitRewindAtMessage(
       await assertTaskActionCurrent();
       return makerSession.commitRewindFiles('', '', { tailTurnsToDrop: ctx.tailTurnsToDrop, ...nativeBoundary });
     };
-    const logCompensationError = (compErr: unknown, rollbackCommit: string | null) => {
+    const onCompensationError = (compErr: unknown, { rollbackCommit }: { rollbackCommit: string | null }) => {
       log.error(`[rewind commit] ${ctx.agentKind} file rewind compensation failed`, {
         sessionId,
         rollbackCommit,
@@ -946,19 +873,7 @@ export async function commitRewindAtMessage(
     } else {
       const filePlan = await buildCodexFilePlanForSession(sessionId, clientId, ctx.codexUserMessages ?? [], makerSession);
       await assertTaskActionCurrent();
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback,
-              onCompensationError: (compErr, execution) =>
-                logCompensationError(compErr, execution.rollbackCommit),
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback,
-              onCompensationError: (compErr, execution) =>
-                logCompensationError(compErr, execution.rollbackCommit),
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitThreadRollback, onCompensationError);
     }
     if (
       ctx.agentKind === 'codex' &&
@@ -971,11 +886,11 @@ export async function commitRewindAtMessage(
   } else if (ctx.savepointRewind) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
-    if (!ctx.assistantUuid) nativeContextReset = await buildNativeContextReset(sessionId, ctx);
+    if (!ctx.assistantUuid) nativeContextReset = await buildNativeContextReset(ports, sessionId, ctx);
     const priorAssistantUuid = ctx.assistantUuid;
     const commitConversationRewind = async () => {
       await assertTaskActionCurrent();
-      return priorAssistantUuid ? makerSession.commitRewindFiles('', priorAssistantUuid) : closeSessionForNativeRestart(sessionId, clientId);
+      return priorAssistantUuid ? makerSession.commitRewindFiles('', priorAssistantUuid) : closeSessionForNativeRestart(ports, sessionId, clientId);
     };
     if (opts?.allowFileRestore === false) {
       rewindResult = await commitConversationRewind();
@@ -989,27 +904,17 @@ export async function commitRewindAtMessage(
           error: compErr instanceof Error ? compErr.message : String(compErr),
         });
       };
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitConversationRewind, onCompensationError);
     }
   } else if (!ctx.assistantUuid) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
-    nativeContextReset = await buildNativeContextReset(sessionId, ctx);
+    nativeContextReset = await buildNativeContextReset(ports, sessionId, ctx);
     await assertTaskActionCurrent();
     if (ctx.userUuid && opts?.allowFileRestore !== false) {
       await makerSession.commitRewindFiles(ctx.userUuid, '', { rewindsToNativeThreadStart: true });
     }
-    await closeSessionForNativeRestart(sessionId, clientId);
+    await closeSessionForNativeRestart(ports, sessionId, clientId);
   } else {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
@@ -1046,8 +951,8 @@ export async function commitRewindAtMessage(
       ...(nativeForkAnchorSessionMap ? { nativeForkAnchorSessionMap } : {}),
       ...(nativeContextReset ? { nativeContextReset } : {}),
     });
-    if (ctx.assistantUuid || nativeContextReset) {
-      setLastAssistantTranscriptUuid(sessionId, ctx.assistantUuid);
+    if ((ctx.assistantUuid || nativeContextReset) && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+      ports.setLastAssistantTranscriptUuid(sessionId, ctx.assistantUuid);
     }
   } catch (err) {
     if (err instanceof Error && err.message.includes('CLEAR_GENERATION_CHANGED')) {
@@ -1094,6 +999,20 @@ export async function commitRewindAtMessage(
     throw new Error('Rewind session 更新后查询失败');
   }
   const session = sessionToCamel({ ...row, messageCount: 0 });
-  void recomputePrRefsForSession(sessionId).catch(() => undefined);
+  if (isDataOwnerBroadcastScopeCurrent(ownerScope)) void recomputePrRefsForSession(sessionId).catch(() => undefined);
   return session;
+}
+
+type BoundToPorts<F> = F extends (ports: RewindOrchestrationPorts, ...args: infer A) => infer R ? (...args: A) => R : never;
+
+export interface RewindOrchestration {
+  previewRewindAtMessage: BoundToPorts<typeof previewRewindAtMessage>;
+  commitRewindAtMessage: BoundToPorts<typeof commitRewindAtMessage>;
+}
+
+export function createRewindOrchestration(ports: RewindOrchestrationPorts): RewindOrchestration {
+  return {
+    previewRewindAtMessage: (...args) => previewRewindAtMessage(ports, ...args),
+    commitRewindAtMessage: (...args) => commitRewindAtMessage(ports, ...args),
+  };
 }

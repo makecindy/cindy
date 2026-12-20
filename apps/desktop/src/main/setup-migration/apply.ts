@@ -13,6 +13,8 @@ import type {
 } from '../../shared/setupMigration.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
+import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
   finalizeSetupTransferStep,
@@ -23,11 +25,22 @@ import {
 
 export interface InstalledGhostRef {
   instanceKey: string;
+  version?: string;
+  pluginId?: string;
   enabled: boolean;
   approval: string;
 }
 
+export function hostSetupPluginEnable(client: { request(path: string, body: unknown): Promise<unknown> }) {
+  return async (ghost: InstalledGhostRef, enabled: boolean) => {
+    await client.request('/api/ghosts/set-enabled', {
+      id: ghost.instanceKey, enabled, expectedInstalledApproval: ghost.approval,
+    });
+  };
+}
+
 export interface SetupApplyDeps {
+  execution?: SetupExecution;
   marketNames(): Promise<Set<string>>;
   addMarketSource(source: SetupSnapshotMarketSource): Promise<void>;
   pluginDetail(pluginId: string): Promise<{ releaseId: string; manifest: GhostManifest }>;
@@ -35,13 +48,16 @@ export interface SetupApplyDeps {
     pluginId: string,
     options: { expectedReleaseId: string; expectedManifest?: GhostManifest },
     prompt: GhostInstallConsentPrompt,
+    writer?: SetupWriter,
   ): Promise<InstalledGhostRef>;
   findGhost(ghostId: string, namespace: string | null): InstalledGhostRef | null;
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
   windowPrompt: GhostInstallConsentPrompt;
-  installSkill(name: string, catalogScope: 'market' | 'team' | null): Promise<{ absolutePath: string }>;
-  setSkillEnabled(absolutePath: string, enabled: boolean): Promise<void>;
-  findSkill(name: string): Promise<{ absolutePath: string; enabled: boolean } | null>;
+  installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
+  setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
+  findSkill(name: string): Promise<{
+    absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
+  } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
   pluginSetupMissing(instanceKey: string): string[] | null;
   assertCurrent(): void;
@@ -83,7 +99,9 @@ export async function applySetupPlan(
   input: SetupApplyInput,
   deps: SetupApplyDeps,
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
-  const { plan, snapshot, keys } = input;
+  const { plan, snapshot } = input;
+  const { keys, results, targets } = await reconcileSetupSelection(input, deps);
+  const handled = results.filter(item => isRendererOwnedKey(item.key)).map(item => item.key);
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
   const skills = plan.skills.filter(
     (item) => keys.has(item.key) && item.state === 'ready' && item.localTransfer !== true,
@@ -91,9 +109,12 @@ export async function applySetupPlan(
   const settings = plan.settings.filter((item) => keys.has(item.key) && item.state === 'ready');
   const total =
     plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys).length : 0);
-  const results: SetupMigrationResult[] = [];
+  const { execution } = deps;
+  const effect = <T>(key: string, work: (...writer: [] | [SetupWriter]) => Promise<T>) =>
+    execution ? execution.effect(key, work, targets.get(key)) : work();
   let completed = 0;
   const run = async (key: string, task: () => Promise<'done' | 'skipped'>, recordResult = true) => {
+    await execution?.check();
     input.emit({ planId: plan.planId, key, phase: 'running', completed, total });
     let result: SetupMigrationResult;
     try {
@@ -102,6 +123,7 @@ export async function applySetupPlan(
     } catch (error) {
       result = { key, outcome: 'failed', code: errorCode(error) };
     }
+    await execution?.check();
     completed += 1;
     if (recordResult) results.push(result);
     input.emit({ planId: plan.planId, key, phase: result.outcome, completed, total });
@@ -109,7 +131,8 @@ export async function applySetupPlan(
   };
 
   const SKILL_INSTALL_CONCURRENCY = 3;
-  const preparedTransfer = deps.transfer
+  const transferDeps = deps.transfer && { ...deps.transfer, execution, assertCurrent: () => deps.assertCurrent() };
+  const preparedTransfer = transferDeps
     ? await prepareSetupTransferStep(
         {
           plan,
@@ -120,7 +143,7 @@ export async function applySetupPlan(
           onCodeCleared: (key) =>
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total }),
         },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : null;
@@ -140,7 +163,7 @@ export async function applySetupPlan(
       }
       try {
         deps.assertCurrent();
-        await deps.addMarketSource(source);
+        await effect('market:' + name, () => deps.addMarketSource(source));
       } catch (error) {
         marketErrors.set(name, errorCode(error));
       }
@@ -159,30 +182,37 @@ export async function applySetupPlan(
       const existing = deps.findGhost(item.ghostId, item.namespace);
       if (existing) {
         if (existing.enabled === item.enabledOnSource) return 'skipped';
-        await deps.setPluginEnabled(existing, item.enabledOnSource);
+        await effect(item.key, () => deps.setPluginEnabled(existing, item.enabledOnSource));
         return 'done';
       }
       if (!item.pluginId) return 'skipped';
       const marketError = item.marketName ? marketErrors.get(item.marketName) : undefined;
       if (marketError) throw Object.assign(new Error(marketError), { code: marketError });
-      const detail = await deps.pluginDetail(item.pluginId);
+      const pluginId = item.pluginId;
+      const detail = await deps.pluginDetail(pluginId);
+      await execution?.check();
       const expected = approved.get(item.key);
       const prompt: GhostInstallConsentPrompt = async (request) => {
+        await execution?.check();
         if (expected && request.purpose === undefined && !request.runningEngineTurnCount && consentFingerprint(request.facts) === expected) {
           return true;
         }
-        return deps.windowPrompt(request);
+        const allowed = await deps.windowPrompt(request);
+        await execution?.check();
+        return allowed;
       };
-      const installed = await deps.installPlugin(
-        item.pluginId,
+      deps.assertCurrent();
+      const installed = await effect(item.key, (...writer) => deps.installPlugin(
+        pluginId,
         {
           expectedReleaseId: detail.releaseId,
           ...(item.source === 'custom-market' ? { expectedManifest: detail.manifest } : {}),
         },
-        prompt,
-      );
+        prompt, ...writer,
+      ));
       if (!item.enabledOnSource && installed.enabled) {
-        await deps.setPluginEnabled(installed, false);
+        deps.assertCurrent();
+        await effect('disable:' + item.key, () => deps.setPluginEnabled(installed, false));
       }
       return 'done';
     });
@@ -190,8 +220,8 @@ export async function applySetupPlan(
 
   let nextSkill = 0;
   const skillResults = new Array<SetupMigrationResult>(skills.length);
-  await Promise.all(
-    Array.from({ length: Math.min(SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
+  const workers = await Promise.allSettled(
+    Array.from({ length: Math.min(execution ? 1 : SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
       while (nextSkill < skills.length) {
         const idx = nextSkill++;
         const item = skills[idx];
@@ -199,13 +229,18 @@ export async function applySetupPlan(
           item.key,
           async () => {
             const local = await deps.findSkill(item.name);
+            await execution?.check();
+            deps.assertCurrent();
             if (local) {
               if (local.enabled === item.enabledOnSource) return 'skipped';
-              await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
+              await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
               return 'done';
             }
-            const installed = await deps.installSkill(item.name, item.catalogScope);
-            if (!item.enabledOnSource) await deps.setSkillEnabled(installed.absolutePath, false);
+            const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
+            deps.assertCurrent();
+            if (!item.enabledOnSource) {
+              await effect('disable:' + item.key, (...writer) => deps.setSkillEnabled(installed.absolutePath, false, ...writer));
+            }
             return 'done';
           },
           false,
@@ -213,6 +248,9 @@ export async function applySetupPlan(
       }
     }),
   );
+  for (const worker of workers) {
+    if (worker.status === 'rejected') throw worker.reason;
+  }
   results.push(...skillResults);
 
   for (const item of settings) {
@@ -220,16 +258,22 @@ export async function applySetupPlan(
       const group = deps.settingsGroup(item.id);
       const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
       if (!group || !values) return 'skipped';
-      const written = await group.applyPatch((customizedHere) => splitSettingsValues(values, customizedHere).apply);
+      const written = await effect(item.key, (...writer) => group.applyPatch(
+        customizedHere => {
+          const { apply } = splitSettingsValues(values, customizedHere);
+          writer[0]?.recordWritten(Object.keys(apply));
+          return apply;
+        }, deps.assertCurrent, writer[0]?.publishLocked,
+      ));
       return written ? 'done' : 'skipped';
     });
   }
 
-  const transfer = deps.transfer
+  const transfer = transferDeps
     ? await finalizeSetupTransferStep(
         preparedTransfer,
         { snapshot },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : {
@@ -259,7 +303,7 @@ export async function applySetupPlan(
   return {
     results,
     checklist: mergedChecklist,
-    handledKeys: transfer.handledKeys,
+    handledKeys: [...handled, ...transfer.handledKeys],
   };
 }
 

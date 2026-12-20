@@ -1,3 +1,6 @@
+import { attachmentFailureKey, attachmentRetryKey } from "./attachmentFailure";
+import { NativePreviewModal } from "./NativePreviewModal";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { TextDocumentPreview } from "./TextDocumentPreview";
 import {
@@ -5,8 +8,7 @@ import {
   useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react-native';
-import { ActivityIndicator,
-  Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -37,7 +39,7 @@ type PreviewState =
   | { status: 'loading' }
   | { status: 'ready'; text: string }
   | { status: 'empty' }
-  | { status: 'failed' }
+  | { status: 'failed'; reason?: ReturnType<typeof attachmentFailureKey> }
   | { status: 'too-large' }
   | { status: 'binary' };
 
@@ -60,7 +62,8 @@ export function botGroupTextAttachmentPreviewKind(name: string): BotGroupTextAtt
 
 export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, resolve,
   resolveDeviceMedia,
-  deviceSource, onClose }: {
+  deviceSource, onClose, embedded }: {
+  embedded?: boolean;
   attachmentId: string;
   fileName: string;
   kind: BotGroupTextAttachmentPreviewKind;
@@ -82,11 +85,11 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
 
   const deviceRef = useRef(resolveDeviceMedia);
   deviceRef.current = resolveDeviceMedia;
-  const authorizedSource = async (signal?: AbortSignal) => {
+  const authorizedSource = async (signal?: AbortSignal, forceRefresh = false) => {
     if (deviceRef.current && deviceSource)
       return deviceRef.current(
         { kind: "file", url: deviceSource, previewable: false },
-        { front: true, signal },
+        { front: true, signal, ...(forceRefresh ? { forceRefresh } : {}) },
       );
     if (!resolveRef.current) throw new Error("ATTACHMENT_RESOLVER_MISSING");
     const attachment = await resolveRef.current(attachmentId, signal);
@@ -97,14 +100,14 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const authorizedRef = useRef(authorizedSource);
   authorizedRef.current = authorizedSource;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefresh = false) => {
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
     setState({ status: 'loading' });
     let tooLarge = false;
     try {
-      const attachment = await authorizedRef.current(request.signal);
+      const attachment = await authorizedRef.current(request.signal, forceRefresh);
       if (request.signal.aborted) return;
       const result = await withDownloadedRemoteMediaFile<ReadResult>(
         attachment.url,
@@ -126,8 +129,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
       setState(result.kind === 'binary'
         ? { status: 'binary' }
         : result.text.length === 0 ? { status: 'empty' } : { status: 'ready', text: result.text });
-    } catch {
-      if (!request.signal.aborted) setState({ status: 'failed' });
+    } catch (error) {
+      if (!request.signal.aborted) setState({ status: 'failed', reason: deviceRef.current ? attachmentFailureKey(error) : undefined });
     }
   }, [attachmentId]);
 
@@ -177,7 +180,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         await Sharing.shareAsync(uri, { mimeType: attachment.mimeType });
     } catch {
       if (!request?.signal.aborted)
-        Alert.alert(t("groupChat.server.attachmentFailed"));
+        presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
     } finally {
       if (uri) {
         try {
@@ -191,16 +194,14 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
-  return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <SafeAreaProvider>
+  const content = (
         <SafeAreaView
           edges={canvas ? [] : ['bottom', 'left', 'right']}
           style={[styles.fill, { backgroundColor: colors.surface,
               paddingTop: canvas ? 0 : previewChrome.documentContentTop,
               paddingBottom: 0,
             }]}>
-          <PreviewHeader
+          <PreviewHeader quickShare
             name={fileName}
             onClose={onClose}
             actions={[
@@ -235,10 +236,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
           ) : null}
           {state.status === 'failed' || state.status === 'too-large' || state.status === 'binary' || state.status === 'empty' ? (
             <View style={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
-              <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{message}</Text>
+              <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
               {state.status === 'failed' || state.status === 'too-large' ? (
-                <Pressable accessibilityRole="button" onPress={() => { void load(); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
-                  <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewRetry')}</Text>
+                <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
+                  <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t(state.status === 'failed' && state.reason ? attachmentRetryKey(state.reason) : 'groupChat.server.attachmentPreviewRetry')}</Text>
                 </Pressable>
               ) : null}
               {!resolveDeviceMedia &&
@@ -254,10 +255,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             <DiagramDocumentPreview source={state.text} name={fileName} />
           ) : null}
           {state.status === "ready" && !source && kind === 'html' ? (
-            <HtmlFileReader html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
+            <HtmlFileReader onFailure={() => setState({ status: 'failed' })} html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
           ) : null}
           {state.status === 'ready' && !source && kind === 'markdown' ? (
-            <MarkdownFileReader markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
+            <MarkdownFileReader onFailure={() => setState({ status: 'failed' })} markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
           ) : null}
           {state.status === 'ready' &&
           (source || kind === "json" || kind === "text") ? (
@@ -265,8 +266,12 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
               ) : null}
               <PreviewFooter />
         </SafeAreaView>
-      </SafeAreaProvider>
-    </Modal>
+  );
+  if (embedded) return content;
+  return (
+    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" supportedOrientations={['portrait', 'landscape']} onRequestClose={onClose}>
+      <SafeAreaProvider>{content}</SafeAreaProvider>
+    </NativePreviewModal>
   );
 }
 

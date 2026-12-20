@@ -24,7 +24,12 @@ describe('remote file preview pager wiring', () => {
 
   it.each(['app/files/[sessionId].tsx', 'app/files/preview/[sessionId].tsx'])('passes the route device ID into the source gate for %s', (path) => {
     const routeSource = readSource(path).split('export default function ')[1]?.split('\n}\n')[0] ?? '';
-    expect(routeSource).toContain('const { sessionId, deviceId } = useLocalSearchParams<');
+    if (path.includes('/preview/')) {
+      expect(routeSource).toContain('const params = useLocalSearchParams<PreviewRouteParams>()');
+      expect(routeSource).toContain('const { sessionId, deviceId, relPath, absPath } = params');
+    } else {
+      expect(routeSource).toContain('const { sessionId, deviceId } = useLocalSearchParams<');
+    }
     expect(routeSource).toContain('deviceId={readRouteString(deviceId) ?? undefined}');
   });
 
@@ -65,7 +70,7 @@ describe('remote file preview pager wiring', () => {
     expect(reader).toContain('key={`${uri}:${retry}`}');
     expect(reader).toContain('source={{ html }}');
     const document = reader.slice(reader.indexOf('const html = useMemo('), reader.indexOf('const command ='));
-    expect(document).toContain('[base64, colors.surface, colors.textPrimary]');
+    expect(document).toContain('[base64, pdfRuntime, colors.surface, colors.textPrimary]');
     expect(document).not.toMatch(/\b(?:status|zoom|page)\b/);
   });
 
@@ -256,7 +261,7 @@ describe('导航门:只放行同文档锚点与首份文档加载(review P1)', (
   });
 
   it('闩由 onLoadEnd 合上,换 html 时重置(渲染期比对,不用弱 key)', () => {
-    expect(source_reader).toContain('onLoadEnd={() => { documentSettledRef.current = true; }}');
+    expect(source_reader).toContain('onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}');
     expect(source_reader).toContain('lastHtmlRef.current !== guardedHtml');
     expect(source_reader).toContain('documentSettledRef.current = false');
     expect(source_reader).not.toContain('key={guardedHtml.length}');

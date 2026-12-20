@@ -191,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察內容更新",
-    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝。",
+    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝；亦可在 TestFlight 啟「自動更新」，靜候後台自升。",
     "testFlightNoContentUpdate": "今無可用之內容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察內容更新。",
     "googlePlayUpdateManaged": "新版請於 Google Play 中更新。",
@@ -243,7 +243,10 @@
     "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
     "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
     "liveActivityOpenSystem": "啟系統設定",
-    "liveActivitySaveFailed": "此番已生效，然未能存之。"
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "於鎖屏及狀態列示方行之差事。與訊告分設，兩不相涉。",
+    "liveUpdatesSystemOff": "Android 設定已闔 {{appName}} 之「即時更新」，須於系統設定啟之，方得顯示。"
   },
   "about": {
     "sectionTitle": "關於此手機",
@@ -632,7 +635,44 @@
     "unmuteNotifications": "許訊告",
     "muteNotificationsHint": "此業下諸差事悉默：常成不報、不點綠標、不入待理；遇錯或待君裁奪則仍告之。",
     "muteFailed": "改此業免擾未成，請重試。",
-    "mutedBadge": "已免擾"
+    "mutedBadge": "已免擾",
+    "startingClone": "正在啟動複製…",
+    "shallowClone": "淺層複製",
+    "shallowCloneHint": "僅下載最新一次提交（--depth 1），大型儲存庫複製更快。",
+    "importCompletedToast": "專案「{{name}}」已就緒",
+    "importStatus": {
+      "failed": "失敗"
+    },
+    "importActions": {
+      "cancel": "取消複製",
+      "cancelFailed": "無法取消複製",
+      "retry": "重新複製",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在連線…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "列舉物件",
+        "counting": "計算物件",
+        "compressing": "壓縮物件",
+        "receiving": "接收資料",
+        "resolving": "解析差異",
+        "checkout": "簽出檔案",
+        "filtering": "下載檔案"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "複製超過 5 分鐘無進展，已自動中止。",
+      "timeout": "複製逾時。",
+      "authFailed": "Git 驗證失敗，請檢查憑證或 SSH 金鑰。",
+      "notFound": "找不到儲存庫或無權存取。",
+      "networkError": "複製儲存庫時發生網路錯誤。",
+      "diskFull": "磁碟空間不足，無法複製此儲存庫。",
+      "directoryNotEmpty": "目標資料夾已存在且非空。",
+      "tooManyImports": "同時進行的複製工作過多，請等待完成或取消其中一項。",
+      "unknown": "無法複製儲存庫，請檢查網址與 Git 存取權限。"
+    }
   },
   "navigation": {
     "unavailable": "未能開啟彼機設定。請驗其在線且已允遠控；版本舊則先更新 Cindy。"
@@ -695,5 +735,123 @@
     "sectionTitle": "群賢",
     "officialGroupLabel": "Cindy 議事群",
     "officialGroupHint": "於 Cindy 中入官群，與同道商榷得失、陳言獻策。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診斷與問疾",
+    "toggle": "自遣崩潰與異常之診",
+    "footer": "正式之版默閉，TestFlight、Beta、Canary 諸試版默啟，可隨時閉之。僅遣去敏後之誤類、誤碼與計數，不上呈言談、附件及手機所存之詳錄。",
+    "unconfigured": "此版未設診斷上呈。",
+    "status": {
+      "idle": "無待遣之診",
+      "uploading": "方遣…",
+      "pending": "待遣 {{n}} 條",
+      "lastUpload": "近呈於 {{time}}",
+      "lastUploadCode": "近呈於 {{time}} · #{{code}}",
+      "waitingNetwork": "待聯網後自補遣"
+    },
+    "snapshot": "遣今時狀態之摹",
+    "upload": "上呈診斷記錄",
+    "sending": "方遣…",
+    "enabledFeedback": "已啟，遇崩潰或異常則自遣其診。",
+    "disabledFeedback": "已閉，手機待遣之診已清。",
+    "saveFailed": "設定未能存，重啟後或復原值。",
+    "result": {
+      "uploaded": "已遣，編號 #{{code}}",
+      "uploadedCopied": "已遣，編號 #{{code}} 已錄",
+      "uploadedNoCode": "已遣",
+      "queuedOffline": "網路不通，聯網後自補遣。",
+      "queuedRetry": "暫未遣成，稍後自再試。",
+      "offline": "網路不通，請聯網後再試。",
+      "unconfigured": "此版未設診斷上呈。",
+      "consentRequired": "上呈診斷前，須同意隱私政策。",
+      "consentUnknown": "暫不能明隱私之許，請稍後再試。",
+      "authPending": "方驗登入之狀，請稍後再試。",
+      "busy": "方遣，請稍候。",
+      "disabled": "請先啟自遣崩潰與異常之診。",
+      "failed": "遣而未成，請稍後再試。"
+    }
+  },
+  "mcp": {
+    "title": "MCP 司署",
+    "description": "遙理線上桌面電腦所設自定 HTTP / SSE MCP 司署。",
+    "refresh": "重新整理",
+    "retry": "重試",
+    "loading": "方載 MCP 司署…",
+    "deviceOffline": "此電腦今離線。",
+    "emptyDevices": "暫無可理之電腦。",
+    "emptyServers": "尚未設自定 MCP 司署。",
+    "badges": {
+      "token": "已置符節",
+      "headers": "{{count}} 項首部"
+    },
+    "actions": {
+      "addServer": "增設自定 MCP 司署",
+      "add": "增設",
+      "save": "保存",
+      "edit": "修繕司署",
+      "setToken": "置 Bearer 符節",
+      "replaceToken": "易 Bearer 符節",
+      "removeToken": "撤 Bearer 符節",
+      "addHeader": "增易首部",
+      "removeHeader": "撤首部",
+      "removeNamedHeader": "撤首部：{{header}}",
+      "delete": "刪司署"
+    },
+    "editor": {
+      "addTitle": "增設 MCP 司署",
+      "editTitle": "修繕 MCP 司署",
+      "tokenTitle": "Bearer 符節",
+      "headerTitle": "自定首部"
+    },
+    "fields": {
+      "url": "司署址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名號",
+      "namePlaceholder": "吾之 MCP 司署",
+      "transport": "傳輸之制",
+      "token": "Bearer 符節",
+      "tokenPlaceholder": "貼入 Bearer 符節",
+      "headerName": "首部名",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "首部值",
+      "headerValuePlaceholder": "錄首部值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "易司署址乎？",
+      "endpointChangeBody": "易址之後，此司署將改連新址。",
+      "removeTokenTitle": "撤 Bearer 符節乎？",
+      "removeTokenBody": "確欲撤「{{name}}」所存 Bearer 符節乎？",
+      "removeHeaderTitle": "撤首部乎？",
+      "removeHeaderBody": "確欲自「{{name}}」撤首部「{{header}}」乎？",
+      "deleteTitle": "刪 MCP 司署乎？",
+      "deleteBody": "確欲自此電腦刪「{{name}}」乎？"
+    },
+    "feedback": {
+      "added": "已增設 MCP 司署。",
+      "saved": "已更新 MCP 司署。",
+      "tokenSaved": "已更新 Bearer 符節。",
+      "tokenRemoved": "已撤 Bearer 符節。",
+      "headerSaved": "已存首部。",
+      "headerRemoved": "已撤首部。",
+      "deleted": "已刪 MCP 司署。"
+    },
+    "errors": {
+      "loadDevicesFailed": "未能載電腦之目。",
+      "hostUnsupported": "無頭 Host 暫不支援遙理自定 MCP。",
+      "updateRequired": "請先新此電腦之 Cindy，乃可遙理 MCP 司署。",
+      "revoked": "此電腦未啟遙控，或已撤其授。",
+      "unavailable": "暫未能讀此電腦之 MCP 司署。",
+      "changed": "此電腦 MCP 配置已變，已重新整理列表，請核而重試。",
+      "expired": "此覽已逾時，已重新整理列表，請重試。",
+      "clearCredentialsFirst": "易址之前，請先撤 Bearer 符節與自定首部。",
+      "invalidInput": "所錄不合制，請查而重試。",
+      "invalidUrl": "請錄合式之 http:// 或 https:// 址（勿含名密與 #）。",
+      "nameRequired": "請錄司署名號。",
+      "tokenRequired": "請錄 Bearer 符節。",
+      "invalidHeaderName": "請錄合式之 HTTP 首部名。",
+      "headerValueRequired": "請錄首部值。",
+      "unknownOutcome": "未及驗復而連斷，已重新整理列表以核實情。",
+      "actionFailed": "未能更新 MCP 司署，請重試。"
+    }
   }
 }

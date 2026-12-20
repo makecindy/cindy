@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,7 +31,22 @@ const mocks = vi.hoisted(() => ({
   logWarn: vi.fn(),
   send: vi.fn(),
   userData: '',
+  lockDepth: 0,
+  lockWaitMs: 12_000,
+  writesOutsideLock: [] as string[],
 }));
+
+vi.mock('../sshDirectoryWriterLockCore.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sshDirectoryWriterLockCore.js')>();
+  const path = await import('node:path');
+  return {
+    ...actual,
+    withSshDirectoryWriterLock: <T>(work: () => Promise<T>) => actual.withSshDirectoryWriterLock(async () => {
+      mocks.lockDepth++;
+      try { return await work(); } finally { mocks.lockDepth--; }
+    }, { lockPath: path.join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock'), waitMs: mocks.lockWaitMs }),
+  };
+});
 
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -81,6 +97,12 @@ vi.mock('@cindy/maker-remote-ssh', async (importOriginal) => {
     removeManagedHost: mocks.removeManagedHost,
   };
 });
+
+vi.mock('../../appSessionState.js', async (original) => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
+  peekCommittedAppSession: () => ({ generation: 1, dataOwnerId: 'fixture-owner' }),
+  isAppSessionBoundaryPending: () => false,
+}));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -138,6 +160,7 @@ vi.mock('../../maker-host/index.js', () => ({
 }));
 
 import {
+  addRemoteSshHost,
   ensureRemoteHostReady,
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
@@ -146,14 +169,17 @@ import {
   setRemoteSshDeviceHostResolver,
   updateRemoteSshHost,
   upsertPinnedDeviceHost,
+  renamePinnedDeviceHost,
   removeRemoteSshHost,
   REMOTE_SSH_PUSH,
   probeRemoteWorkingDirectory,
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   REMOTE_SSH_INVOKE,
   type PinnedDeviceHostSpec,
 } from '../index.js';
 import { listSetupSshHosts } from '../setupMigrationSsh.js';
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 
 it('exports the current setup pin after another process rotates it', async () => {
   const config = host('setup-export', { hostname: 'setup.fixture' });
@@ -208,10 +234,13 @@ function failedRead(): ReadSshConfigResult {
   };
 }
 
+const fixtureFrame = {};
+const fixtureEvent = { senderFrame: fixtureFrame, sender: Object.assign(new EventEmitter(), { mainFrame: fixtureFrame }) };
+
 function handler(channel: string): (...args: any[]) => Promise<any> {
   const registered = mocks.handlers.get(channel);
   if (!registered) throw new Error(`handler not registered: ${channel}`);
-  return async (...args: any[]) => registered(...args);
+  return async (event: object, ...args: any[]) => registered(Object.keys(event).length ? event : fixtureEvent, ...args);
 }
 
 let initialListResult: {
@@ -232,13 +261,20 @@ afterAll(() => {
   if (mocks.userData) rmSync(mocks.userData, { recursive: true, force: true });
 });
 
+afterEach(() => {
+  expect(mocks.writesOutsideLock).toEqual([]);
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.readSshConfigDetailed.mockReset();
   mocks.rollbackAdd.mockReset().mockResolvedValue(true);
-  mocks.addManagedHostWithInclude.mockResolvedValue({ rollback: mocks.rollbackAdd });
-  mocks.updateManagedHostFields.mockReset().mockResolvedValue(undefined);
-  mocks.removeManagedHost.mockReset().mockResolvedValue(undefined);
+  mocks.writesOutsideLock = [];
+  mocks.lockWaitMs = 12_000;
+  const insideLock = (name: string) => { if (mocks.lockDepth !== 1) mocks.writesOutsideLock.push(name); };
+  mocks.addManagedHostWithInclude.mockImplementation(async () => { insideLock('add'); return { rollback: mocks.rollbackAdd }; });
+  mocks.updateManagedHostFields.mockReset().mockImplementation(async () => { insideLock('update'); });
+  mocks.removeManagedHost.mockReset().mockImplementation(async () => { insideLock('remove'); });
   mocks.invalidateMcpEndpoint.mockReset();
   mocks.dbLimit.mockReset().mockResolvedValue([]);
   mocks.getDbClient.mockReturnValue({
@@ -361,6 +397,7 @@ describe('remote SSH mutation runtime semantics', () => {
     await getRemoteSshPool().hydrate([host('worker-dir')]);
     const remote = getRemoteSshPool().get('worker-dir')!;
     const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
     const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
       exitCode: 0, signal: null, stdout, stderr: '',
     });
@@ -373,6 +410,7 @@ describe('remote SSH mutation runtime semantics', () => {
         expect.objectContaining({ timeoutMs: 10_000 }));
     } finally {
       exec.mockRestore();
+      identity.mockRestore();
       status.mockRestore();
     }
   });
@@ -474,7 +512,7 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
       expect.objectContaining({ identityFile: current.identityFile }),
       expect.any(String),
-      'a'.repeat(64),
+      'a'.repeat(64), expect.any(Function),
     );
     expect(result.host.config).toMatchObject({
       identityFileConfigured: true,
@@ -1076,5 +1114,203 @@ describe('hosts for the person\'s own devices', () => {
     await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
     expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
     connectSpy.mockRestore();
+  });
+  it('still disconnects and refreshes committed update and remove edits if the calling window closes mid-flight', async () => {
+    const initial = host('close-update', { hostname: '192.0.2.61' });
+    const updated = host('close-update', { hostname: '192.0.2.62' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = () => {};
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(successfulRead([updated]));
+    mocks.updateManagedHostFields.mockImplementationOnce(async () => {
+      windowOpen = false;
+    });
+    await expect(updateRemoteSshHost(updated, {}, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(disconnect).toHaveBeenCalled();
+    expect(getRemoteSshPool().get(initial.id)?.config.hostname).toBe('192.0.2.62');
+    expect(mocks.patchPref).toHaveBeenCalledWith(initial.id, expect.objectContaining({ displayName: initial.id }));
+
+    const target = host('close-remove', { hostname: '192.0.2.63' });
+    await getRemoteSshPool().hydrate([target]);
+    const removeHost = getRemoteSshPool().get(target.id)!;
+    const removeDisconnect = vi.spyOn(removeHost, 'disconnect').mockResolvedValue();
+    const removedListener = vi.fn();
+    const stopListener = onRemoteSshHostRemoved(removedListener);
+    windowOpen = true;
+    try {
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([target]))
+        .mockResolvedValueOnce(successfulRead([]));
+      mocks.removeManagedHost.mockImplementationOnce(async () => {
+        windowOpen = false;
+      });
+      await expect(removeRemoteSshHost({ id: target.id }, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(removeDisconnect).toHaveBeenCalled();
+      expect(getRemoteSshPool().get(target.id)).toBeUndefined();
+      expect(mocks.removePref).toHaveBeenCalledWith(target.id);
+      expect(removedListener).toHaveBeenCalledExactlyOnceWith(target.id);
+    } finally {
+      stopListener();
+    }
+  });
+
+  it('passes scopeCurrent as the add rollback guard and rolls back ownership conflicts after window closure', async () => {
+    const added = host('close-add', { hostname: '192.0.2.67' });
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = vi.fn();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([]))
+      .mockResolvedValueOnce(successfulRead([host(added.id, { managedByCindy: false })]));
+    mocks.addManagedHostWithInclude.mockImplementationOnce(async (_cfg, _main, _managed, _assertCurrent, assertRollback) => {
+      windowOpen = false;
+      return {
+        rollback: async () => {
+          assertRollback?.();
+          return mocks.rollbackAdd();
+        },
+      };
+    });
+    await expect(addRemoteSshHost(added, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledWith(
+      expect.objectContaining({ id: added.id }),
+      '/virtual/.ssh/config',
+      '/virtual/.ssh/cindy.conf',
+      expect.any(Function),
+      ownerCheck,
+    );
+    expect(ownerCheck).toHaveBeenCalled();
+    expect(mocks.rollbackAdd).toHaveBeenCalledTimes(1);
+    expect(mocks.patchPref).not.toHaveBeenCalled();
+  });
+
+  it('throws SSH_CONFIG_RELOAD_REQUIRED after disconnecting when refresh fails on a live window', async () => {
+    const initial = host('reload-err', { hostname: '192.0.2.64' });
+    const updated = host('reload-err', { hostname: '192.0.2.65' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(failedRead());
+    await expect(updateRemoteSshHost(updated, {}, () => {}, () => {})).rejects.toMatchObject({
+      code: 'SSH_CONFIG_RELOAD_REQUIRED',
+    });
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [REMOTE_SSH_INVOKE.STAT_REMOTE_PATH, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.MKDIR_P_REMOTE, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.LIST_REMOTE_DIR, 'SSH_REMOTE_LS_FAILED'],
+  ])('%s preserves SSH_NOT_CONNECTED and PERMISSION_DENIED instead of rewrapping them', async (channel, wrappedCode) => {
+    const target = host('path-codes', { hostname: '192.0.2.66' });
+    await getRemoteSshPool().hydrate([target]);
+    const poolHost = getRemoteSshPool().get(target.id)!;
+
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'SSH_NOT_CONNECTED',
+    });
+
+    const closingFrame = {};
+    const closingSender = Object.assign(new EventEmitter(), { mainFrame: closingFrame });
+    const closingEvent = { senderFrame: closingFrame, sender: closingSender };
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockImplementationOnce(async () => {
+      closingSender.emit('destroyed');
+      return { fingerprint: 'SHA256:fixture', assertCurrent: () => {} };
+    });
+    await expect(handler(channel)(closingEvent, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockResolvedValueOnce({
+      fingerprint: 'SHA256:fixture',
+      assertCurrent: () => {},
+    });
+    vi.spyOn(poolHost, 'exec').mockResolvedValueOnce({ stdout: '', stderr: 'boom', exitCode: 1, signal: null });
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: wrappedCode,
+    });
+  });
+});
+
+describe('inline install command', () => {
+  it('is registered by its own window registrar and checks the sender', async () => {
+    expect(mocks.handlers.has(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)).toBe(false);
+    registerRemoteSshInstallCommandIpc();
+    registerRemoteSshInstallCommandIpc();
+    const event = { sender: {} };
+    const result = await handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)(event, {
+      user: ' dev ', hostname: ' box.fixture ', pubkeyPath: '/keys/id.pub', port: 70000,
+    });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+    expect(result).toEqual({ command: expect.stringContaining('box.fixture'), platform: process.platform });
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)({ sender: {} }, {
+      user: 'dev', hostname: 'box.fixture', pubkeyPath: '/keys/id.pub',
+    })).rejects.toThrow('untrusted');
+  });
+});
+
+describe('~/.ssh writes shared with an attached Host', () => {
+  it('runs every SSH directory writer inside the cross-process lock and writes nothing while another process holds it', async () => {
+    const target = host('locked-target');
+    await getRemoteSshPool().hydrate([target]);
+    mocks.readSshConfigDetailed.mockImplementation(async () => successfulRead([target]));
+    const store = getRemoteSshHostKeyStore();
+    const before = await store.readSnapshot();
+    const actual = await vi.importActual<typeof import('../sshDirectoryWriterLockCore.js')>('../sshDirectoryWriterLockCore.js');
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>(resolve => { entered = resolve; });
+    const holder = actual.withSshDirectoryWriterLock(async () => {
+      entered();
+      await new Promise<void>(resolve => { release = resolve; });
+    }, { lockPath: join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock') });
+    await held;
+    mocks.lockWaitMs = 50;
+    const device = {
+      alias: 'cindy-locked', displayName: 'Locked', previousDisplayName: null, hostname: '203.0.113.20', port: 22,
+      user: 'ubuntu', identityFile: '/profile/ssh-access/id_ed25519', hostKeyAlias: 'cindy-device-locked',
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts', hostKeyFingerprint: 'SHA256:locked',
+    } satisfies PinnedDeviceHostSpec;
+    try {
+      for (const write of [
+        () => addRemoteSshHost({ id: 'locked-new', hostname: '192.0.2.50', user: 'developer' }),
+        () => updateRemoteSshHost({ ...target, hostname: '192.0.2.51', displayName: target.id }),
+        () => removeRemoteSshHost({ id: target.id }),
+        () => upsertPinnedDeviceHost(device, { expectPresent: false }),
+        () => renamePinnedDeviceHost(target.id, device),
+      ]) await expect(write()).rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+    } finally {
+      release();
+      await holder;
+    }
+    expect(mocks.addManagedHostWithInclude).not.toHaveBeenCalled();
+    expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+    expect(mocks.removeManagedHost).not.toHaveBeenCalled();
+    expect(mocks.patchPref).not.toHaveBeenCalled();
+    expect(mocks.removePref).not.toHaveBeenCalled();
+    expect(await store.readSnapshot()).toEqual(before);
+    expect(getRemoteSshPool().get(target.id)?.config).toEqual(target);
+
+    mocks.lockWaitMs = 12_000;
+    const pinned = host(device.alias, { hostname: device.hostname, user: device.user, authMethod: 'key',
+      identityFile: device.identityFile, hostKeyAlias: device.hostKeyAlias, strictHostKeyChecking: true });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([target]))
+      .mockResolvedValueOnce(successfulRead([target, pinned]));
+    await expect(upsertPinnedDeviceHost(device, { expectPresent: false })).resolves.toBe('created');
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledOnce();
+    expect(await store.get(device.hostKeyAlias)).toBe(device.hostKeyFingerprint);
   });
 });

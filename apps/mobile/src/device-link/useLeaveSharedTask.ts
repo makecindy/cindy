@@ -52,7 +52,7 @@ export function useLeaveSharedTask({ deviceId, enabled, onLeft, onError }: {
       remoteSessionStore.removeDevice(deviceId);
       onLeft();
     } catch (error) {
-      if (current()) onError(t(sharedTaskErrorKey(error)));
+      if (current()) onError(t(sharedTaskErrorKey(error, 'operation', api.transportPolicy?.())));
     } finally {
       if (pending.current === request) { pending.current = null; setBusy(false); }
     }

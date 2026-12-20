@@ -10,7 +10,7 @@ import { providerReadInputSchema, providerShareMembersInputSchema, providerShare
   projectSubscriptionUsageError, type ProviderSharingRequest } from '@cindy/mcps';
 
 import type { GhostToolCallResult } from '../../shared/ghost.js';
-import { hasDeliveryNamespace, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { validateFsRelPath } from '../cindy-brain/fsSlot.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy';
 import { isManagedScheduledTarget } from './restore-target';
@@ -19,13 +19,18 @@ import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrati
 import { runSubscriptionUsageRequest, type SubscriptionUsageRemotePorts } from '../mcp-integrations/subscriptionUsageRemote.js';
 import type { ProviderGroupLocalCommand } from '../../shared/providerGroup.js';
 import type { ScriptCapabilityBroker, ScriptCapabilityCall } from './script-runner.desktop';
+import {
+  FEISHU_SCRIPT_GHOST_IDS, JIRA_SCRIPT_GHOST_IDS, resolveScriptGhost, scriptGhostUnavailableMessage,
+  type ScriptGhostIds, type ScriptGhostResolverRuntime,
+} from './script-capability-ghosts.js';
 
-export interface SchedulerScriptRuntime {
+export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   tryGetOrcaCollabService: () => Pick<NonNullable<ReturnType<typeof import('../maker-ipc/register.js').tryGetOrcaCollabService>>, 'sendToSession'> | null;
   sessionDispatchAvailable?: () => boolean;
+  readInputDeliveryReceipts?: typeof import('../localDb/agentInputQueueSnapshots.js').readInputDeliveryReceipts;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   settings?: {
@@ -39,7 +44,7 @@ export interface SchedulerScriptRuntime {
   };
 }
 
-type DispatchEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+type DispatchEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 interface BrokerError extends Error {
   code: string;
@@ -83,19 +88,14 @@ function rejectHostOwnedParams(params: Record<string, unknown>, keys: string[]):
 
 async function callGhostForScript(
   runtime: SchedulerScriptRuntime,
-  request: { ghostId: string; tool: string; args: Record<string, unknown> },
+  request: { ghostIds: ScriptGhostIds; tool: string; args: Record<string, unknown> },
   schedule: Pick<Schedule, 'workingDir'>,
   runId: string,
   active: Map<string, Set<string>>,
   writePath: string | null,
 ): Promise<GhostToolCallResult> {
-  const ghost = runtime.findTrustedXdGhostForScript(request.ghostId);
-  const pendingLegacy = ghost?.namespaceState === 'pending'
-    && !hasDeliveryNamespace(ghost) && ghost.approval.state === 'approved';
-  if (!ghost || ghost.manifest.id !== request.ghostId || ghost.namespaceState === 'unconfirmed' ||
-      (ghost.namespace !== 'xd' && !pendingLegacy)) {
-    fail('GHOST_NOT_FOUND', 'XD plugin ' + request.ghostId + ' is not available in the current session');
-  }
+  const ghost = resolveScriptGhost(runtime, request.ghostIds).dispatchTarget;
+  if (!ghost) fail('GHOST_NOT_FOUND', scriptGhostUnavailableMessage(request.ghostIds));
   const ghostId = installedGhostStoragePart(ghost);
   const callId = randomUUID();
   const rawWorkdir = typeof schedule.workingDir === 'string' ? schedule.workingDir : '';
@@ -116,7 +116,9 @@ async function callGhostForScript(
   }
   bucket.add(callId);
   try {
-    return await runtime.getGhostPipeDispatcher().callGhostTool({ ...request, ghostId, callId });
+    return await runtime.getGhostPipeDispatcher().callGhostTool({
+      ghostId, tool: request.tool, args: request.args, callId,
+    });
   } finally {
     bucket.delete(callId);
     if (bucket.size === 0) active.delete(runId);
@@ -143,7 +145,7 @@ async function callFeishu(
 ): Promise<unknown> {
   const result = await callGhostForScript(
     runtime,
-    { ghostId: 'xd-feishu', tool: 'call_tool', args: { name, args } },
+    { ghostIds: FEISHU_SCRIPT_GHOST_IDS, tool: 'call_tool', args: { name, args } },
     schedule,
     runId,
     active,
@@ -164,7 +166,7 @@ async function callJira(
 ): Promise<unknown> {
   const result = await callGhostForScript(
     runtime,
-    { ghostId: 'xd-atlassian', tool: 'jira_issues', args },
+    { ghostIds: JIRA_SCRIPT_GHOST_IDS, tool: 'jira_issues', args },
     schedule,
     runId,
     active,
@@ -192,6 +194,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'jira.add_comment', capability: 'jira.comment', params: '{issue_key, body_text | body_adf}', description: '向 Jira issue 添加评论;body_text 纯文本与 body_adf(ADF 文档对象,支持 @mention)恰好二选一' },
   { method: 'feishu.recent_chats', capability: 'feishu.read', params: '{count?≤50}', description: '按活跃时间倒序列最近飞书会话' },
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
+  { method: 'sessions.delivery_status', capability: 'sessions.dispatch', params: '{idempotency_key, target_session_id?, delivery_id?}', description: '只读查询本自动化向指定任务投递的记录，unknown 不代表可以重发' },
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
 ];
 
@@ -260,6 +263,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
+              && (entry.method !== 'sessions.delivery_status' || !!this.runtime.readInputDeliveryReceipts)
               && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
           })),
         };
@@ -423,6 +427,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           ...(startTime === undefined ? {} : { start_time: String(startTime) }),
         }, context.schedule, runId, this.activeScriptCallIds);
       }
+      case 'sessions.delivery_status':
       case 'sessions.dispatch': {
         requireCapability(granted, 'sessions.dispatch');
         if (this.runtime.sessionDispatchAvailable?.() === false)
@@ -440,8 +445,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           'use_worktree',
           'working_dir',
         ]);
-        const service = this.runtime.tryGetOrcaCollabService();
-        if (!service) fail('HOST_NOT_READY', 'session dispatch service is not ready');
         const schedule = context.schedule;
         const requestedTarget = typeof params.target_session_id === 'string'
           && params.target_session_id.trim() ? params.target_session_id : undefined;
@@ -449,17 +452,29 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           fail('INVALID_ARGS', 'bound scripts can only dispatch to their target session');
         }
         const targetSessionId = schedule.targetSessionId ?? requestedTarget;
+        const deliveryKey = params.idempotency_key;
+        if (deliveryKey !== undefined && (typeof deliveryKey !== 'string' || !deliveryKey.trim() || deliveryKey.length > 512 || !targetSessionId))
+          fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
+        const deliveryClientId = typeof deliveryKey === 'string'
+          ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
+        if (request.method === 'sessions.delivery_status') {
+          if (!targetSessionId || !deliveryClientId || (params.delivery_id !== undefined && params.delivery_id !== deliveryClientId)) {
+            fail('INVALID_ARGS', 'A matching target and idempotency_key are required');
+          }
+          if (!this.runtime.readInputDeliveryReceipts) fail('UNSUPPORTED_CAPABILITY', 'Delivery status is unavailable on this device');
+          const [receipt] = await this.runtime.readInputDeliveryReceipts(targetSessionId, [deliveryClientId], {
+            readOnly: true, supportsUnsentInputs: true,
+          });
+          return { target_session_id: targetSessionId, delivery_id: deliveryClientId, state: receipt?.state ?? 'unknown' };
+        }
+        const service = this.runtime.tryGetOrcaCollabService();
+        if (!service) fail('HOST_NOT_READY', 'session dispatch service is not ready');
         const message = requireString(params, 'message');
         const rawSilent = params.silent;
         if (rawSilent !== undefined && typeof rawSilent !== 'boolean') {
           fail('INVALID_ARGS', 'silent must be a boolean');
         }
         const silent = rawSilent === true;
-        const deliveryKey = params.idempotency_key;
-        if (deliveryKey !== undefined && (typeof deliveryKey !== 'string' || !deliveryKey.trim() || deliveryKey.length > 512 || !targetSessionId))
-          fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
-        const deliveryClientId = typeof deliveryKey === 'string'
-          ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
         let restoredFromArchive: { startedAtMs: number; priorArchivedAt: number | null } | undefined;
         if (targetSessionId && !schedule.targetSessionId) {
           const target = await this.runtime.getSessionRowSnapshotStrict(targetSessionId);
