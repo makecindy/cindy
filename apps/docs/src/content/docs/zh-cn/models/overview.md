@@ -72,7 +72,7 @@ verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
 
 ## 使用本机 Codex 登录启用 GPT Image Gen
 
-如果 OpenAI 订阅账号池已连接，且页面显示 GPT Image Gen 的连接提示，在 **设置 → 模型供应商 → OpenAI** 中点击 **使用本机 Codex 账号**。提示消失后，在生图模型选择器中选用 **GPT Image Gen**。这项操作会保留现有订阅账号池成员。连接可能中断正在运行的 Codex 任务。
+在订阅账号池所在的电脑上打开 Cindy。如果 OpenAI 账号池已连接，且页面显示 GPT Image Gen 的连接提示，在 **设置 → 模型供应商 → OpenAI** 中点击 **使用本机 Codex 账号**。提示消失后，在生图模型选择器中选用 **GPT Image Gen**。这项操作会保留现有订阅账号池成员。连接可能中断正在运行的 Codex 任务。
 
 ## 复用已有的 Codex 登录
 

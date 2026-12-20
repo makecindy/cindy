@@ -962,7 +962,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   provider?: ProviderView; onChanged: () => void; children?: ReactNode; providerId: SubscriptionProvider;
   onPoolConnectionChange?: (connected: boolean | null) => void;
 }) {
-  const { api: pageApi, can } = useProvidersPageSource();
+  const { api: pageApi, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [pool, setPool] = useState<SubscriptionPoolView>();
@@ -1051,7 +1051,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     && provider?.imageModels?.some(model => model.id === 'openai/gpt-image-2' && !model.disabled)
     && !provider.availableMediaModelIds?.includes('openai/gpt-image-2');
   return <DetailHeader provider={provider ? { ...provider, connected } : provider} children={children}
-    detail={needsImageLogin || imageLoginPending ? (
+    detail={target.kind === 'local' && (needsImageLogin || imageLoginPending) ? (
       <OpenAiImageLogin loggingIn={imageLoginPending} setLoggingIn={setImageLoginPending} onChanged={onChanged} />
     ) : undefined}
     icon={providerId === 'anthropic' ? <AnthropicMark size={18} /> : <OpenAIMark size={18} />}

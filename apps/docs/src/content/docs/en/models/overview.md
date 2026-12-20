@@ -72,7 +72,7 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 ## Enable GPT Image Gen with a local Codex sign-in
 
-If the **OpenAI** subscription pool is connected and shows a GPT Image Gen prompt, choose **Use local Codex account** under **Settings → Model Providers → OpenAI**. Wait for the prompt to disappear, then select **GPT Image Gen** in the image model picker. This leaves the subscription pool membership intact. Connecting may interrupt running Codex tasks.
+Open Cindy on the computer that hosts the subscription pool. If the **OpenAI** pool is connected and shows a GPT Image Gen prompt, choose **Use local Codex account** under **Settings → Model Providers → OpenAI**. Wait for the prompt to disappear, then select **GPT Image Gen** in the image model picker. This leaves the subscription pool membership intact. Connecting may interrupt running Codex tasks.
 
 ## Reuse an existing Codex login
 
