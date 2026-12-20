@@ -156,6 +156,7 @@ import {
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
 import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
+import { resolveConversationShareScale } from '@/session/conversationShareScale';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
@@ -7396,6 +7397,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     if (nativeShareAssetsReady) {
       try {
+        const svg = conversationShareSvgRef.current;
         const nativeBase64 = await renderConversationShareHtmlToPng({
           html: await buildConversationShareHtmlAsync({
             allShareableIds,
@@ -7406,6 +7408,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             selectedMessages: messages,
           }),
           width: conversationShareWidth,
+          scale: svg
+            ? resolveConversationShareScale(conversationShareWidth, svg.getContentHeight())
+            : undefined,
         });
         if (nativeBase64) {
           console.info('[conversation-share] native webview export succeeded');

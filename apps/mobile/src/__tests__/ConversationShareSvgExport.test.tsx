@@ -322,6 +322,37 @@ describe("SVG export lifecycle", () => {
     expect(width * height * native.density ** 2).toBeLessThanOrEqual(12_000_000);
   });
 
+  it("exposes the laid-out content height for the native export scale cap", async () => {
+    const tallMessages: readonly ConversationShareMessage[] = [
+      { clientId: "tall", kind: "assistant", body: "row\n".repeat(800) },
+    ];
+    const colors = {
+      ...lightColors,
+      dark: false,
+      background: lightColors.surface,
+      codeSurface: lightColors.chatCodeSurface,
+      inlineCode: lightColors.chatInlineCodeText,
+      syntax: {
+        comment: lightColors.syntaxComment,
+        function: lightColors.syntaxFunction,
+        keyword: lightColors.syntaxKeyword,
+        number: lightColors.syntaxNumber,
+        property: lightColors.syntaxProperty,
+        string: lightColors.syntaxString,
+      },
+    };
+    const expected = buildConversationShareSvgLayout({
+      allShareableIds: tallMessages.map((entry) => entry.clientId),
+      colors,
+      messages: tallMessages,
+      width: 390,
+    }).height;
+    await act(async () => render(390, false, tallMessages));
+    expect(typeof ref.current!.getContentHeight).toBe("function");
+    expect(ref.current!.getContentHeight()).toBe(expected);
+    expect(ref.current!.getContentHeight()).toBeGreaterThan(2_000);
+  });
+
   it.each([false, true])(
     "waits for each cold iOS occurrence, then captures once after native layout (dark=%s)",
     async (dark) => {

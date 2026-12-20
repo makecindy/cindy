@@ -54,6 +54,7 @@ import { monoFont, typeScale } from "@/theme";
 
 export interface ConversationShareSvgHandle {
   exportPng(): Promise<string>;
+  getContentHeight(): number;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -339,8 +340,9 @@ export const ConversationShareSvg = forwardRef<
         exportJob.current = { promise, cancel, capture };
         return promise;
       },
+      getContentHeight: () => layout.height,
     }),
-    [assetGate, renderSize.sourceTooLarge],
+    [assetGate, renderSize.sourceTooLarge, layout],
   );
 
   return (
