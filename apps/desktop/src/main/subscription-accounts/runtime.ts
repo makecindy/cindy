@@ -3378,7 +3378,9 @@ async function readSubscriptionPoolView(
   );
   assertOwner(state);
   const visibleAccounts = accountProfileGroups(state, provider, accounts, account => account.accountKey).map(group => {
-    const representative = group.find(account => account.id === bound) ?? group[0];
+    const representative = group.find(account => account.id === bound)
+      ?? (passive ? group.find(account => !account.paused) : undefined)
+      ?? group[0];
     if (group.length === 1) return representative;
     const limit = Math.min(...group.map(effectiveConcurrencyLimit));
     return { ...representative, ...concurrencyLimitPatch(Number.isFinite(limit) ? limit : null),

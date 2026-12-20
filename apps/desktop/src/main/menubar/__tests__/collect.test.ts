@@ -1432,7 +1432,7 @@ describe('collectMenubarInputs', () => {
   });
 
   function remoteDeps(invoke: RemoteSubscriptionDeps['invoke'], aliases: ProviderView[] = [], providerId = 'openai'): RemoteSubscriptionDeps {
-    return { nowMs: NOW, listDevices: async () => ({ devices: [{
+    return { nowMs: NOW, background: true, listDevices: async () => ({ devices: [{
       deviceId: 'peer', name: 'Peer', isSelf: false, online: true, remoteControlEnabled: true,
       controlEnabled: true, platform: 'darwin', appVersion: '9.0.0',
     }] as never }), invoke: async (id, channel, args) => channel === 'maker:provider:list'
@@ -1528,6 +1528,15 @@ describe('collectMenubarInputs', () => {
     expect(result.sources).toEqual([]);
     expect(result.failed.size).toBe(0);
     expect(calls).toEqual([['maker:subscription-accounts', [{ action: 'read', providerId: 'openai', background: true }]]]);
+  });
+
+  it('omits the background flag from an active remote subscription read', async () => {
+    const calls: unknown[] = [];
+    await readRemoteSubscriptions({ ...remoteDeps(async (_id, channel, args) => {
+      calls.push([channel, args]);
+      return { ok: true, result: pool };
+    }), background: false });
+    expect(calls).toEqual([['maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]]]);
   });
 
   it('expands the peer account pool and retains its entries across a temporary read failure', async () => {

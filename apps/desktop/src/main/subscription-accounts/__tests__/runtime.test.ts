@@ -12414,6 +12414,36 @@ describe('pooled OpenAI idle subscription snapshots', () => {
     }
   });
 
+  it('keeps the unpaused duplicate profile active when a paused sibling collapses into it', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('duplicate')] };
+      h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'workspace-a', canDispatch: () => true }));
+      const bucket = (usedPercent: number) => ({ codexUsage: { appServerBuckets: { codex: {
+        limitId: 'codex', updatedAt: now,
+        primary: { usedPercent, windowMinutes: 300, resetsAt: now / 1000 + 3600 }, secondary: null,
+      } }, webSnapshot: null } });
+      h.usage.mockResolvedValue(bucket(20));
+      const warmed = await refreshSubscriptionPool('openai', true);
+      expect(warmed.accounts).toHaveLength(1);
+      expect(warmed.accounts[0]?.usage?.codex?.buckets.codex?.primary?.usedPercent).toBe(20);
+
+      h.pools.openai.accounts[0]!.paused = true;
+      h.usage.mockResolvedValue(bucket(70));
+      h.read.mockClear();
+      now += 31 * 60_000;
+
+      const passive = await readSubscriptionPool('openai', false, undefined, undefined, { passive: true });
+      expect(passive.accounts).toHaveLength(1);
+      expect(passive.accounts[0]).toMatchObject({ id: 'duplicate', paused: false, status: 'ready' });
+      expect(passive.accounts[0]?.usage?.codex?.buckets.codex?.primary?.usedPercent).toBe(70);
+      expect(h.read.mock.calls.map(([, directory]) => directory)).toEqual(['openai/duplicate']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('reads an account and its quota in one process', async () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
     h.usage.mockResolvedValue(quota);
