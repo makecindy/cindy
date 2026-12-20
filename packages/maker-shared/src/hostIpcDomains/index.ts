@@ -15,6 +15,7 @@ export { families as plugins } from './plugins.js';
 export { families as privacyConsent } from './privacy-consent.js';
 export { families as providerDirectory } from './provider-directory.js';
 export { families as safeStorage } from './safe-storage.js';
+export { families as selfHostedRelay } from './self-hosted-relay.js';
 export { families as sessionHistoryOps } from './session-history-ops.js';
 export { families as sessionHistoryWrites } from './session-history-writes.js';
 export { families as sessionMutations } from './session-mutations.js';

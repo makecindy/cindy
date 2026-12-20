@@ -17,7 +17,7 @@ export function providerForExternalKey(externalKey: string): HookProvider | null
   return null;
 }
 
-export function feishuLaneIdentityOf(externalKey: string): { appId: string; openId: string } | null {
+export function feishuLaneIdentityOf(externalKey: string): { appId: string; openId: string; chatId: string | null } | null {
   const parts = externalKey.split(':');
   if (parts[0] !== 'feishu' || !/^g\d+$/.test(parts[parts.length - 1] ?? '')) return null;
   const fields = parts.slice(2, -1);
@@ -25,7 +25,7 @@ export function feishuLaneIdentityOf(externalKey: string): { appId: string; open
   if (expected === 0 || fields.length !== expected || fields.some((field) => field.length === 0)) {
     return null;
   }
-  return { appId: fields[0]!, openId: fields[expected - 1]! };
+  return { appId: fields[0]!, openId: fields[expected - 1]!, chatId: expected === 4 ? fields[1]! : null };
 }
 
 export function discordLaneIdentityOf(externalKey: string): { appId: string; userId: string } | null {
