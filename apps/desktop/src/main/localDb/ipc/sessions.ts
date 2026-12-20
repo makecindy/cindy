@@ -89,6 +89,7 @@ import {
   projectSessionReadResult,
   type SessionListRow,
 } from '../sessionQueries';
+import { lastUserMessageOriginSql } from '../sessionLastUserMessageOrigin.js';
 import { commitBotProfileDeletion } from '../botProfileDeletionStore.js';
 import {
   persistSessionListProjectionBatch,
@@ -862,6 +863,32 @@ export async function touchUserSendInDb(id: string, atMs?: number, assertCommit?
     broadcastRecentWorkdirsChanged,
   });
 }
+
+const lastUserMessageOriginRefreshes = new Map<string, Promise<void>>();
+
+export function refreshLastUserMessageOriginInDb(id: string): Promise<void> {
+  const previous = lastUserMessageOriginRefreshes.get(id) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(async () => {
+    invalidateSessionGetFlight(id);
+    const ownerScope = captureOwnerScope();
+    const [row] = await getDbClient().drizzle
+      .select({ lastUserMessageOrigin: lastUserMessageOriginSql })
+      .from(sessions)
+      .where(eq(sessions.id, id))
+      .limit(1);
+    if (!row || !isOwnerScopeCurrent(ownerScope)) return;
+    broadcastSessionPatched(id, {
+      lastUserMessageOrigin: row.lastUserMessageOrigin ?? null,
+    }, ownerScope);
+  });
+  let tracked: Promise<void>;
+  tracked = next.finally(() => {
+    if (lastUserMessageOriginRefreshes.get(id) === tracked) lastUserMessageOriginRefreshes.delete(id);
+  });
+  lastUserMessageOriginRefreshes.set(id, tracked);
+  return tracked;
+}
+
 
 const sessionDraftPorts = {
   emitSessionCreated: (...args: Parameters<typeof emitSessionCreated>) => emitSessionCreated(...args),

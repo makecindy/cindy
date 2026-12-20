@@ -17737,6 +17737,27 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(item.chatMessage.content).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
 
+  it('reports a startup continuation when its first dispatch fails before persistence', async () => {
+    const onAutoResumeDispatchFailed = vi.fn();
+    const h = createHarness({ onAutoResumeDispatchFailed });
+    const sid = 'startup-continuation-first-dispatch-failure';
+    const item = makeItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, {
+      originalSyntheticTrigger: 'continue',
+      autoResume: true,
+    });
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'startup dispatch rejected'));
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item);
+    await flush();
+
+    expect(onAutoResumeDispatchFailed).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({
+      clientId: item.clientId,
+      originalSyntheticTrigger: 'continue',
+      autoResume: true,
+    }));
+  });
+
   it('projects a continuation as in-flight after it leaves the queue until the turn settles', async () => {
     const h = createHarness();
     const sid = 'continue-in-flight-projection';

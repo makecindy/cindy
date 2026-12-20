@@ -258,6 +258,20 @@ describe('mobileHomeListCache', () => {
     expect(byId.get('corrupt')).not.toHaveProperty('lastTurnInboxPolicy');
   });
 
+  it('retains the last user message origin across a cold-start cache round trip', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('manual', 'mac', { lastUserMessageOrigin: '' }),
+      makeSession('teammate', 'mac', { lastUserMessageOrigin: 'orca' }),
+      makeSession('legacy', 'mac', { lastUserMessageOrigin: null }),
+    ]);
+
+    const [{ sessions }] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(sessions.map(row => [row.id, row]));
+    expect(byId.get('manual')?.lastUserMessageOrigin).toBe('');
+    expect(byId.get('teammate')?.lastUserMessageOrigin).toBe('orca');
+    expect(byId.get('legacy')?.lastUserMessageOrigin).toBeNull();
+  });
+
   it('retains which task created a task and drops creators it cannot identify', async () => {
     const { MAX_CACHED_HOME_TEXT_CHARS } = await import('@/session/mobileHomeListCache');
     const creator = {

@@ -867,6 +867,7 @@ import {
   setSessionSnoozePatchedListener,
   touchSessionActivityInDb,
   touchUserSendInDb,
+  refreshLastUserMessageOriginInDb,
   captureSessionRecycleScope,
   clearSessionContextInDb,
   clearUnusedNativeSessionInDb,
@@ -26409,6 +26410,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onUserMessagePersisted: (sessionId, item) => {
       void queuedAttachmentOwnership.settleDurable(sessionId, item.clientId);
+      void refreshLastUserMessageOriginInDb(sessionId).catch((error) => {
+        log.warn('Failed to refresh live user message origin', { sessionId, error: String(error) });
+      });
     },
     onUserMessageQueryable: (sessionId) => {
       orcaUiAssignmentHistoryGate.notifyUserMessagePersisted(sessionId);
@@ -26564,6 +26568,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchChildTaskUndispatchedFailure(sessionId, item.clientId, failureKind, db);
     },
     onAutoResumeDispatchFailed: (sessionId, item) => {
+      startupAutoContinuePending.release(sessionId);
       if (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ||
         item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON) {
         settleTerminalChildTaskFailure(sessionId);

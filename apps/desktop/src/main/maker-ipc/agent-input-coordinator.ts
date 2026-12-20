@@ -187,6 +187,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
+import { isPersistedStartupContinuation } from './startupResumeRules.js';
 import {
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
   INTERRUPTED_TOOL_RESULT_GUIDANCE,
@@ -9355,7 +9356,7 @@ export class AgentInputCoordinator {
     if (signals) {
       this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(sessionId, signals.message, signals.code, signals.reason);
     }
-    if (recovery && this.isRecoveryLeaseCurrent(sessionId, recovery)) {
+    if ((recovery && this.isRecoveryLeaseCurrent(sessionId, recovery)) || isPersistedStartupContinuation(item)) {
       this.deps.onAutoResumeDispatchFailed?.(sessionId, item);
     }
   }
