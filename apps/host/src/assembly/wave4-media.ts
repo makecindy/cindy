@@ -3,13 +3,22 @@ import { realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import * as legacyDeadDirs from '../../../desktop/src/main/cindy-media/legacyDeadDirs.js';
 import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
-import type { StorageScanResult } from '../../../desktop/src/main/cindy-media/storageIpc.js';
+import type { StorageCleanupResult, StorageScanResult } from '../../../desktop/src/main/cindy-media/storageIpc.js';
+import { collectPluginAttachmentPayloadTexts } from '../../../desktop/src/main/cindy-media/pluginMessageDeliveryCore.js';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { remoteMediaTraffic } from '../../../desktop/src/main/device-link/remoteMediaDrainCore.js';
+import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { loadAllQueueSnapshotPayloads } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { includeStoredMediaReferences } from '../agent/wave4/mediaStoredReferencesCore.js';
+import { captureMediaCleanupParticipants, scanProfileWriters } from '../agent/wave4/mediaCleanupParticipantsCore.js';
+import { createCleanupProtection, type QueueProtection } from '../agent/wave4/mediaCleanupProtectionCore.js';
+import type { createInputQueue } from '../agent/input-queue.mjs';
+import { createMediaRemoteCleanup } from '../agent/wave4/mediaRemoteCleanup.js';
+import type { createHostConfirmations } from '../host-confirmations.js';
 import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import { captureSenderOutbox, createMediaDraftProtector, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
@@ -26,6 +35,9 @@ declare module './family-ports.js' {
     readonly mediaRuntime?: () => {
       capture: ReturnType<typeof createWave4RuntimeOwners>['capture'];
       register: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
+      windows?(): Partial<Pick<ReturnType<typeof createHostConfirmations>,
+        'captureDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
+      queue?(): ReturnType<typeof createInputQueue> | null;
     };
   }
 }
@@ -33,6 +45,8 @@ declare module './family-ports.js' {
 const clearChatAttachments = 'cindy-media:chat-attachments-clear';
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
+const cleanup = 'cindy-media:storage-cleanup';
+const removal = { deleted: 'required', freedBytes: 'required', skipped: 'required' } as const;
 const companionWallpapers = [
   'companion-wallpapers:delete-entry', 'companion-wallpapers:import-wallpaper',
   'companion-wallpapers:remove-wallpaper', 'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
@@ -81,6 +95,61 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
   }
 
   const attachments = bindAttachmentIngress({ profile: ctx.profileDir, authority, admission, capture: req => capture(req).scope });
+  const leases = new WeakMap<AdmissionLease, AdmissionLease & { assertDeliveryCurrent(): void }>();
+  function cleanupLease() {
+    const lease = admission();
+    if (!lease) return null;
+    const view = leases.get(lease) ?? Object.freeze({
+      profile: lease.profile, release: denied,
+      assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: () => lease.assertCurrent(),
+    });
+    leases.set(lease, view);
+    return view;
+  }
+
+  async function storageCleanup(args: readonly unknown[], request: HostIpcHandlerContext): Promise<StorageCleanupResult> {
+    if (request.caller !== 'local' || getDeviceLinkInvokeContext()) denied();
+    const grant = capture(request);
+    grant.scope.assertBeforeCommit();
+    const windows = runtime().windows?.();
+    const captureDocument = windows?.captureDocument, captureDocuments = windows?.captureDocuments;
+    const captureWindowSet = windows?.captureWindowSet;
+    const queue = runtime().queue?.();
+    if (!captureDocument || !captureDocuments || !captureWindowSet || !queue) denied();
+    const owner = { ...request.owner };
+    const ownerId = owner.dataOwnerId;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!ownerId || !snapshot || snapshot.userId !== ownerId) denied();
+    const profile = realpathSync.native(ctx.profileDir);
+    const current = () => {
+      grant.scope.assertCurrent();
+      assertHostTaskOwner(authority, owner);
+      if (snapshot !== getCurrentDbClientSnapshot() || runtime().queue?.() !== queue) denied();
+    };
+    const participants = await captureMediaCleanupParticipants({
+      profile, ledger: ownerDatabasePath(profile, ownerId), owner, admission, windows: { captureDocuments, captureWindowSet },
+      scanWriters: () => scanProfileWriters(profile),
+    });
+    current();
+    const run = createMediaRemoteCleanup({
+      participants, authority, admission: cleanupLease, captureDocument,
+      captureProtection(root, stamp) {
+        const saved = attachments.captureOutbox(request, root, stamp);
+        const hashes = new Set(hostChatAttachments.collectCindyMediaHashes([...saved.urls, ...saved.stagedPaths, ...saved.groupLinks]));
+        return { complete: saved.complete, hashes, assertCurrent: saved.assertCurrent };
+      },
+      base: {
+        log, captureRemoteMediaOwner: () => current, beginRemoteMediaCacheCleanup: () => remoteMediaTraffic.pause(),
+        clearRemoteMediaMemory: () => () => {},
+        protection: createCleanupProtection({
+          current, queued: loadAllQueueSnapshotPayloads, drafts: () => getHostProtectedDraftMediaUrlsSync(ownerId),
+          deliveries: collectPluginAttachmentPayloadTexts, queue: (): QueueProtection => queue.mediaProtection(),
+          hashes: texts => hostChatAttachments.collectCindyMediaHashes([...texts]),
+        }),
+      },
+    });
+    return run(args[0] as Parameters<typeof run>[0], request);
+  }
 
   const captureMedia: MediaDraftPorts['captureMedia'] = (doc, request) => {
     const snapshot = getCurrentDbClientSnapshot();
@@ -161,6 +230,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     [clearChatAttachments]: bind(clearChatAttachments),
     [report]: bind(report),
     [scan]: bind(scan),
+    [cleanup]: (args, request) => storageCleanup(args, request),
   };
   for (const name of wallpapers) {
     bindings[name] = async (args, request) => {
@@ -190,11 +260,12 @@ export const wave4MediaFamily = {
   ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
   nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [clearChatAttachments, report, scan, ...attachmentReplies, ...wallpapers],
+  replyChannels: [clearChatAttachments, report, scan, cleanup, ...attachmentReplies, ...wallpapers],
   replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    const media = attachmentReplies.some(name => name === channel) || channel === clearChatAttachments || channel === report || channel === scan;
+    const media = attachmentReplies.some(name => name === channel) || channel === clearChatAttachments || channel === report || channel === scan ||
+      channel === cleanup;
     return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
@@ -209,6 +280,17 @@ export const wave4MediaFamily = {
     'appearance-settings:remove-wallpaper': appearanceFields,
     'appearance-settings:reset-fields': appearanceFields,
     'appearance-settings:select-theme': appearanceFields,
+    [cleanup]: {
+      result: {
+        protectionComplete: 'optional', zeroRef: 'required', cacheEvicted: 'required', deadDirs: 'required',
+        tmpFilesRemoved: 'required', tmpFilesSkipped: 'required', freedBytes: 'required',
+      } satisfies ResultFields<StorageCleanupResult>,
+      'result.zeroRef': removal satisfies ResultFields<StorageCleanupResult['zeroRef']>,
+      'result.cacheEvicted': removal satisfies ResultFields<StorageCleanupResult['cacheEvicted']>,
+      'result.deadDirs': {
+        removed: 'required', skipped: 'required', freedBytes: 'required',
+      } satisfies ResultFields<StorageCleanupResult['deadDirs']>,
+    },
     [scan]: {
       result: {
         success: 'required', error: 'optional', protectionComplete: 'optional', zeroRef: 'required', cache: 'required',
