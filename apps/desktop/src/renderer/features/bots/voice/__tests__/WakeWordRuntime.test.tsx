@@ -379,6 +379,62 @@ describe('WakeWordRuntime', () => {
     expect(wake.sendAudio).toHaveBeenCalledWith(chunk, 7);
   });
 
+  it('ignores a mount-time status snapshot superseded by a capture command', async () => {
+    let resolveStatus: ((status: unknown) => void) | undefined;
+    (window as unknown as { electronAPI: { wakeWord: { getStatus: () => Promise<unknown> } } })
+      .electronAPI.wakeWord.getStatus = () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        });
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: false, epoch: 4 });
+    });
+    await act(async () => {
+      resolveStatus?.({
+        enabled: true,
+        listening: true,
+        epoch: 3,
+        supported: true,
+        phraseCount: 1,
+        unresolved: [],
+        error: null,
+      });
+      await Promise.resolve();
+    });
+    expect(wake.engines).toHaveLength(0);
+  });
+
+  it('keeps the capture command epoch when a late status snapshot is older', async () => {
+    let resolveStatus: ((status: unknown) => void) | undefined;
+    (window as unknown as { electronAPI: { wakeWord: { getStatus: () => Promise<unknown> } } })
+      .electronAPI.wakeWord.getStatus = () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        });
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 4 });
+    });
+    expect(wake.engines).toHaveLength(1);
+    await act(async () => {
+      resolveStatus?.({
+        enabled: true,
+        listening: true,
+        epoch: 3,
+        supported: true,
+        phraseCount: 1,
+        unresolved: [],
+        error: null,
+      });
+      await Promise.resolve();
+    });
+    expect(wake.engines).toHaveLength(1);
+    const chunk = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(chunk);
+    expect(wake.sendAudio).toHaveBeenCalledWith(chunk, 4);
+  });
+
   it('stops an in-flight microphone start when capture is disabled', async () => {
     wake.deferStart = true;
     renderRuntime();

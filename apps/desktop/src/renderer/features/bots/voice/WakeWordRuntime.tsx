@@ -50,6 +50,7 @@ export function WakeWordRuntime() {
     let disposed = false;
     let token = 0;
     let captureEpoch = 0;
+    let captureCommandSeen = false;
     let starting = false;
     let startingDevice: string | undefined;
     let startingEpoch = -1;
@@ -147,6 +148,7 @@ export function WakeWordRuntime() {
       void start(settingsDevice);
     };
     const unsubscribe = api.onCapture((command) => {
+      captureCommandSeen = true;
       captureEpoch = command.epoch;
       desiredRef.current = command.enabled;
       if (!command.enabled) {
@@ -163,11 +165,10 @@ export function WakeWordRuntime() {
       sync();
     });
     void api.getStatus().then((status) => {
-      if (!disposed && status.listening) {
-        captureEpoch = status.epoch;
-        desiredRef.current = true;
-        sync();
-      }
+      if (disposed || captureCommandSeen || !status.listening) return;
+      captureEpoch = status.epoch;
+      desiredRef.current = true;
+      sync();
     });
     return () => {
       disposed = true;
