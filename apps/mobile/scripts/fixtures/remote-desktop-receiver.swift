@@ -145,6 +145,7 @@ final class RTCPeerConnection {
 
 private extension RemoteDesktopReceiver {
   var pendingDeadline: Timer? { timer }
+  var pendingFirstFrame: Timer? { firstFrameTimer }
 }
 
 @main
@@ -211,7 +212,28 @@ struct ReceiverTests {
     relayPeer.connectionState = .connected
     relay.peerConnection(relayPeer, didChange: RTCPeerConnectionState.connected); drain()
     assert(relay.pendingDeadline?.isValid != true && relayPeer.closes == 0)
-    relay.stop()
+    let initialWait = relay.pendingFirstFrame!
+    assert((4...5).contains(initialWait.fireDate.timeIntervalSinceNow))
+    relay.peerConnection(relayPeer, didChange: RTCPeerConnectionState.connected); drain()
+    assert(relay.pendingFirstFrame === initialWait)
+    relay.updateFirstFrameDeadline(active: false)
+    assert(!initialWait.isValid && relay.pendingFirstFrame == nil)
+    relay.updateFirstFrameDeadline(active: true)
+    let resumedWait = relay.pendingFirstFrame!
+    relayPeer.connectionState = .disconnected
+    relay.peerConnection(relayPeer, didChange: RTCPeerConnectionState.disconnected); drain(0.005)
+    assert(!resumedWait.isValid && relay.pendingFirstFrame == nil)
+    relayPeer.connectionState = .connected
+    relay.peerConnection(relayPeer, didChange: RTCPeerConnectionState.connected); drain()
+    var frameFailures: [String] = []
+    relay.emit = { if $0["type"] as? String == "fallback" { frameFailures.append($0["reason"] as! String) } }
+    let expiredWait = relay.pendingFirstFrame!
+    expiredWait.fire(); expiredWait.fire()
+    assert(frameFailures == ["first-frame-timeout"] && relayPeer.closes == 1)
+    used = 1
+    assert(relay.retryDelay(reason: frameFailures.first, delays: delays, retries: &used) == 3)
+    assert(relay.retryDelay(reason: frameFailures.first, delays: delays, retries: &used) == 8)
+    assert(relay.retryDelay(reason: frameFailures.first, delays: delays, retries: &used) == nil)
     let (old, oldPeer) = start()
     assert(oldPeer.transceivers[.video]!.codecPreferences.map { "\($0.name)\($0.parameters["packetization-mode"] ?? "")" }
       == ["H2641", "H2640", "VP8", "rtx", "VP9", "red"])
@@ -298,10 +320,19 @@ struct ReceiverTests {
     let track = RTCVideoTrack()
     transceiver.receiver.track = track
     var rendered = 0
-    frames.onFrame = { _ in rendered += 1; return true }
+    framePeer.connectionState = .connected
+    frames.peerConnection(framePeer, didChange: RTCPeerConnectionState.connected)
+    frames.onFrame = { _ in false }
     frames.peerConnection(framePeer, didStartReceivingOn: transceiver); drain()
     let sink = track.sink!
+    let firstFrameWait = frames.pendingFirstFrame!
     sink.renderFrame(RTCVideoFrame()); drain()
+    assert(firstFrameWait.isValid)
+    frames.onFrame = { _ in rendered += 1; return true }
+    sink.renderFrame(RTCVideoFrame()); drain()
+    assert(!firstFrameWait.isValid && frames.pendingFirstFrame == nil)
+    frames.updateFirstFrameDeadline(active: true)
+    assert(frames.pendingFirstFrame == nil && framePeer.closes == 0)
     assert(rendered == 1)
     sink.renderFrame(RTCVideoFrame())
     frames.stop(); drain()
@@ -328,7 +359,9 @@ struct ReceiverTests {
     recovered.peerConnection(recoveredPeer, didChange: RTCPeerConnectionState.disconnected)
     recoveredPeer.connectionState = .connected
     recovered.peerConnection(recoveredPeer, didChange: RTCPeerConnectionState.connected); drain(0.06)
+    let stoppedWait = recovered.pendingFirstFrame!
     assert(recoveredPeer.closes == 0); recovered.stop()
+    assert(!stoppedWait.isValid)
     let (failed, failedPeer) = start()
     var failures = 0
     failed.emit = { if $0["type"] as? String == "fallback" { failures += 1 } }

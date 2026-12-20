@@ -422,6 +422,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(document, "visibilitychange", () => {
     if (document.hidden) resumeKeyboard = false;
     resetStats();
+    updateFirstFrameDeadline();
   });
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
@@ -2410,6 +2411,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (g !== generation) return;
         videoPaintCallback = null;
         videoPresented = true;
+        updateFirstFrameDeadline();
+        armStableTimer(g);
         video.style.zIndex = "2";
         if (typeof startBackgroundLoop === "function") startBackgroundLoop();
         post({ type: "streaming", attemptId });
@@ -2437,6 +2440,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let retryTimer = null,
     deadlineTimer = null,
+    firstFrameTimer = null,
     disconnectTimer = null,
     stableTimer = null,
     iceTimer = null,
@@ -2473,10 +2477,36 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       pollIce();
     }
   }
+  function waitingForFirstFrame() {
+    return !config.desktop && !videoPresented && !statsHidden &&
+      !document.hidden && pc?.connectionState === "connected";
+  }
+  function updateFirstFrameDeadline() {
+    if (!waitingForFirstFrame()) {
+      clearTimeout(firstFrameTimer);
+      firstFrameTimer = null;
+      return;
+    }
+    if (firstFrameTimer !== null) return;
+    const g = generation;
+    firstFrameTimer = setTimeout(() => {
+      if (g !== generation) return;
+      firstFrameTimer = null;
+      if (waitingForFirstFrame()) failRtc("first-frame-timeout");
+    }, 5000);
+  }
+  function armStableTimer(g) {
+    if (stableTimer || pc?.connectionState !== "connected" ||
+        (!config.desktop && !videoPresented)) return;
+    stableTimer = setTimeout(() => {
+      if (g === generation) retries = 0;
+    }, net.stableMs);
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
       deadlineTimer,
+      firstFrameTimer,
       disconnectTimer,
       stableTimer,
       iceTimer,
@@ -2485,6 +2515,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       clearTimeout(timer);
     retryTimer =
       deadlineTimer =
+      firstFrameTimer =
       disconnectTimer =
       stableTimer =
       iceTimer =
@@ -2939,6 +2970,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
         if (g !== generation) return;
+        updateFirstFrameDeadline();
         if (["failed", "closed"].includes(rtc.connectionState)) {
           failRtc("transport");
           return;
@@ -2962,10 +2994,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(disconnectTimer);
           disconnectTimer = null;
           clearTimeout(deadlineTimer);
-          if (!stableTimer)
-            stableTimer = setTimeout(() => {
-              if (g === generation) retries = 0;
-            }, net.stableMs);
+          armStableTimer(g);
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
@@ -3106,6 +3135,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (statsHidden !== (message.hidden === true)) {
           statsHidden = message.hidden === true;
           resetStats();
+          updateFirstFrameDeadline();
         }
         break;
       case "keyboard":

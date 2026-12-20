@@ -38,6 +38,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var timer: Timer?
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
+  private var firstFrameTimer: Timer?
   private var statsTimer: Timer?
   private struct StatsSample {
     var id: String
@@ -246,6 +247,21 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       self.fail(reason)
     }
   }
+  func updateFirstFrameDeadline(active: Bool) {
+    guard active, !stopped, !frameReady, peer?.connectionState == .connected else {
+      firstFrameTimer?.invalidate()
+      firstFrameTimer = nil
+      return
+    }
+    guard firstFrameTimer == nil else { return }
+    firstFrameTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] timer in
+      guard let self, self.firstFrameTimer === timer else { return }
+      self.firstFrameTimer = nil
+      guard !self.stopped, !self.frameReady, self.peer?.connectionState == .connected,
+            UIApplication.shared.applicationState == .active else { return }
+      self.fail("first-frame-timeout")
+    }
+  }
   private func pollIce() {
     guard !stopped, trickle, peer?.remoteDescription != nil, pending == nil,
           Date() < exchangeUntil else { return }
@@ -308,7 +324,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     guard !stopped else { return }
     stopped = true
     pendingViewChallenge = nil
-    for task in [timer, iceTimer, disconnectTimer, statsTimer] { task?.invalidate() }
+    for task in [timer, iceTimer, disconnectTimer, firstFrameTimer, statsTimer] { task?.invalidate() }
     if let sink { track?.remove(sink) }
     sink?.onFrame = nil
     sink = nil
@@ -488,10 +504,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
     DispatchQueue.main.async { [weak self] in
-      guard let self, !self.stopped else { return }
+      guard let self, !self.stopped, self.peer === peerConnection else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
+        self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
         self.post("reconnecting")
@@ -500,6 +517,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
+        self.updateFirstFrameDeadline(active: UIApplication.shared.applicationState == .active)
         if self.frameReady { self.post("streaming") }
       }
     }
@@ -520,6 +538,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         guard self.onFrame(frame) else { return }
         if !self.frameReady {
           self.frameReady = true
+          self.updateFirstFrameDeadline(active: false)
           self.diagnose("first-frame")
           self.post("videoFrameReady")
           self.post("streaming")

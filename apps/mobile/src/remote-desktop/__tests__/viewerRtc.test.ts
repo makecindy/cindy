@@ -121,6 +121,7 @@ function viewer(
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
+      hidden:(value)=>{statsHidden=value;updateFirstFrameDeadline();},
       stop:()=>{epoch=null;closeRtc();}})
   `,
     context,
@@ -421,6 +422,94 @@ it("preserves the remaining relay retries after the primary UDP configuration mi
   expect(vi.getTimerCount()).toBe(0);
 });
 
+function presentFrame(h: ReturnType<typeof viewer>) {
+  h.video.onplaying!();
+  h.frame();
+  h.paint();
+  h.paint();
+  expect(h.latest("streaming")).toBeDefined();
+}
+
+it("rebuilds the connected relay after five seconds without a first frame and keeps the screenshot", async () => {
+  const h = routedViewer("preferDirect");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(4000 + net.retryMs[0]);
+  h.change("connected");
+  h.video.onplaying!();
+  const lateFrame = [...h.videoFrames.values()][0];
+  await vi.advanceTimersByTimeAsync(4999);
+  h.change("connected");
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("fallback")).toMatchObject({ reason: "first-frame-timeout" });
+  expect(h.peers[1].close).toHaveBeenCalledOnce();
+  expect(h.image.style.display).toBe("block");
+  await vi.advanceTimersByTimeAsync(net.retryMs[1]);
+  expect(h.offers).toEqual(["direct", "relay-east", "relay-east"]);
+  h.change("connected");
+  lateFrame();
+  h.paint();
+  h.paint();
+  expect(h.latest("streaming")).toBeUndefined();
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs + 5000);
+  expect(h.peers[2].close).not.toHaveBeenCalled();
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not mark a working automatic direct route as failed on a missing first frame", () => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  expect(choose()).toBe("direct");
+  expect(route.attemptEnded("first-frame-timeout")).toBe(false);
+  expect(choose()).toBe("direct");
+});
+
+it("bounds Android retries when every peer connects but no video is displayed", async () => {
+  const h = viewer(true, true, true, { ...net, stableMs: 100 }, false, "Android");
+  await h.api.start();
+  for (const delay of [...net.retryMs, 60_000]) {
+    await h.answer();
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.peers).toHaveLength(net.retryMs.length + 1);
+  expect(h.peers.every((peer) => peer.close.mock.calls.length === 1)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("resets the first frame wait after backgrounding or transient disconnection", async () => {
+  const h = viewer();
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4900);
+  h.api.hidden(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  h.api.hidden(false);
+  await vi.advanceTimersByTimeAsync(4900);
+  h.change("disconnected");
+  await vi.advanceTimersByTimeAsync(500);
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("fallback")).toMatchObject({ reason: "first-frame-timeout" });
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not impose the mobile first frame timeout on desktop", async () => {
+  const h = viewer(true, true, true, net, true);
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  h.api.stop();
+});
+
 it("lets a five-second direct-only path connect on the final attempt without TURN", async () => {
   const h = routedViewer("direct");
   await h.api.start();
@@ -428,6 +517,7 @@ it("lets a five-second direct-only path connect on the final attempt without TUR
   expect(h.offers).toEqual(["direct", "direct"]);
   expect(h.peers[1].close).not.toHaveBeenCalled();
   h.change("connected");
+  presentFrame(h);
   await vi.advanceTimersByTimeAsync(net.connectMs);
   expect(h.peers[1].close).not.toHaveBeenCalled();
   expect(h.peers[1].configuration.iceServers.every((server: { urls: string[] }) =>
@@ -923,6 +1013,7 @@ it("keeps a working direct path and offers parked fallbacks if it disconnects la
   await h.answer();
   await h.reply({ candidates: [candidate, relay], next: 2, complete: true });
   h.change("connected");
+  presentFrame(h);
   await vi.advanceTimersByTimeAsync(net.exchangeMs + 1);
   expect(pc.addIceCandidate.mock.calls).toEqual([[candidate]]);
   expect(h.latest("ice").candidates).toEqual([candidate]);

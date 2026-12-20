@@ -96,6 +96,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     inactiveObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
       self.receiver?.resetStats()
+      self.receiver?.updateFirstFrameDeadline(active: false)
       self.reportPresentationState("willResignActive")
     }
     backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -119,6 +120,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
       self.backgroundGeneration += 1
+      self.receiver?.updateFirstFrameDeadline(active: true)
       if let epoch = self.configuration?["epoch"] as? String {
         self.emit(["type": "presentation", "epoch": epoch, "active": self.presenting])
       }

@@ -61,6 +61,10 @@ export class MobileVideoRoute {
   }
 
   attemptEnded(reason: unknown) {
+    if (reason === "first-frame-timeout") {
+      this.rebuild();
+      return false;
+    }
     if (this.chosen === "direct") this.directAttempted = true;
     const failedDirect = this.chosen === "direct" &&
       (reason === "connect-timeout" || reason === "transport" ||
