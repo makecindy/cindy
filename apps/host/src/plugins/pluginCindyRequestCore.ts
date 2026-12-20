@@ -9,6 +9,7 @@ import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 export const HOST_CINDY_REQUEST_KINDS: ReadonlySet<string> = new Set(['deposit_media', 'release_media']);
 
 const ACCOUNT_CHANGED = '媒体任务期间账号已切换,本次结果已丢弃';
+const PAGE_UNAVAILABLE = '插件页面已不可用,本次结果已丢弃';
 
 export interface HostPluginCindyOwner {
   key: string;
@@ -40,6 +41,13 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     if (!owner) throw new Error(ACCOUNT_CHANGED);
     return owner;
   };
+  const requestGuard = (owner: HostPluginCindyOwner) => {
+    const isLive = calls.getStore()?.isLive ?? (() => false);
+    return () => {
+      if (ports.owner()?.key !== owner.key) throw new Error(ACCOUNT_CHANGED);
+      if (!isLive()) throw new Error(PAGE_UNAVAILABLE);
+    };
+  };
   const slot = new GhostCindySlot({
     getGhost: id => ports.getGhost(id),
     getOwnerScopeKey: () => ports.owner()?.key ?? '',
@@ -52,23 +60,32 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     sniffDepositMime: buffer => ports.sniff(buffer),
     depositMedia: async ({ ghostId, buffer, mimeType, label }) => {
       const owner = requireOwner();
-      const isLive = calls.getStore()?.isLive ?? (() => false);
-      const assertStillValid = () => {
-        if (!isLive() || ports.owner()?.key !== owner.key) throw new Error(ACCOUNT_CHANGED);
-      };
+      const assertStillValid = requestGuard(owner);
       assertStillValid();
+      const scope = ports.compensationScope(owner.key);
       const saved = await ports.ingest({
         buffer,
         mimeType,
         isCache: false,
         refs: [{ refKind: 'ghost-deposit', refId: ghostId, originKind: 'user', ...(label ? { label } : {}) }],
         assertStillValid,
-        refCompensationScope: ports.compensationScope(owner.key),
+        refCompensationScope: {
+          journalDir: scope.journalDir,
+          ownerStorageKey: scope.ownerStorageKey,
+          assertStillValid: () => {
+            scope.assertStillValid();
+            assertStillValid();
+          },
+        },
       }, owner.db);
       return { url: saved.url, hash: saved.hash, ext: saved.ext, bytes: saved.bytes, deduplicated: saved.deduplicated };
     },
     depositUsageBytes: ghostId => ledger.ghostDepositUsageBytes(ghostId, requireOwner().db),
-    releaseDeposit: ({ ghostId, hash }) => ledger.removeGhostDepositRef({ hash, ghostId }, requireOwner().db),
+    releaseDeposit: ({ ghostId, hash }) => {
+      const owner = requireOwner();
+      requestGuard(owner)();
+      return ledger.removeGhostDepositRef({ hash, ghostId }, owner.db);
+    },
     ...(ports.log ? { log: ports.log } : {}),
   });
 

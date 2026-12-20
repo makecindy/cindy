@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,7 +33,8 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
-import { hostMediaIngest } from '../media-store.js';
+import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
+import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -1789,4 +1791,65 @@ test('plugin media deposits never write into another account or under a Desktop 
   assert.equal(heldMidway.ok, false, 'Desktop taking the profile during the write discards the deposit');
   assert.equal(depositRefs(f.db).length, 1);
   assert.equal((await deposit(5)).ok, true, 'deposits resume once Desktop hands the profile back');
+});
+
+const journalStage = (dir: string, db: Database.Database) => {
+  if (depositRefs(db).length === 0) return 'before-insert';
+  const markers = fsSync.existsSync(dir) ? fsSync.readdirSync(dir) : [];
+  if (markers.some(name => name.endsWith('.committed.json'))) return 'committed';
+  return markers.some(name => name.endsWith('.pending.json')) ? 'inserted' : 'collected';
+};
+for (const [label, stage] of [
+  ['right after the reference is inserted', 'inserted'],
+  ['right after the journal commit', 'committed'],
+  ['at the final check after the journal is collected', 'collected'],
+] as const) {
+  test(`a deposit is rolled back when Desktop takes the profile ${label}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const f = await createRuntimeFixture(t, { media: true });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    const capture = hostMediaJournal.captureMediaRefCompensationScope;
+    let reached = false;
+    t.mock.method(hostMediaJournal, 'captureMediaRefCompensationScope', (...args: Parameters<typeof capture>) => {
+      const scope = capture(...args);
+      return { journalDir: scope.journalDir, ownerStorageKey: scope.ownerStorageKey, assertStillValid() {
+        if (!reached && journalStage(scope.journalDir, f.db) === stage) {
+          reached = true;
+          f.setHeld(true);
+        }
+        scope.assertStillValid();
+      } };
+    });
+    const result = await page.send('send', {
+      type: 'cindy-request', kind: 'deposit_media', data: pngBytes(7).toString('base64'),
+    }).then(value => value as Record<string, unknown>, (error: unknown): Record<string, unknown> => ({ rejected: String(error) }));
+    t.mock.restoreAll();
+    f.setHeld(false);
+    assert.ok(reached, `the compensation journal was checked at the ${stage} stage`);
+    assert.notEqual(result.ok, true, 'a deposit that lost write rights is never reported as stored');
+    assert.deepEqual(depositRefs(f.db), [], 'the reference written before Desktop took over is rolled back');
+  });
+}
+
+test('a release is refused when the request can no longer write just before the delete', async () => {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(MEDIA_TABLES);
+  const db = drizzle(sqlite, { schema });
+  const hash = 'a'.repeat(64);
+  sqlite.prepare("INSERT INTO media_blobs VALUES (?, 'png', 'image/png', 8, 0, 1, 1)").run(hash);
+  sqlite.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('kept', ?, 'ghost-deposit', 'plugin', 1)").run(hash);
+  const unused = () => { throw new Error('not used by release'); };
+  const requests = createHostPluginCindyRequests({
+    getGhost: () => ({ enabled: true, manifest: { cindy: { media: ['deposit'] } } }) as never,
+    owner: () => ({ key: 'owner:1', db }),
+    ingest: unused, compensationScope: unused, sniff: () => null,
+  });
+  const refused = await requests.handle('plugin', { kind: 'release_media', hash }, () => false) as Record<string, unknown>;
+  assert.equal(refused.ok, false);
+  assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM media_refs').get() as { n: number }).n, 1, 'nothing is deleted once the request lost write rights');
+  const released = await requests.handle('plugin', { kind: 'release_media', hash }, () => true) as Record<string, unknown>;
+  assert.deepEqual([released.ok, released.released], [true, true]);
+  sqlite.close();
 });
