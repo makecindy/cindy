@@ -63,6 +63,7 @@ import {
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
+import { CONTRIBUTION_EXECUTION_CHANNELS, type ContributionHandoffCall, type ContributionHandoffClient } from './plugin-contributions/contributionHandoffClientCore.js';
 
 export interface HostIpcOwnerView {
   readonly dataOwnerId: string | null;
@@ -71,6 +72,7 @@ export interface HostIpcOwnerView {
 }
 
 export interface HostIpcProxyDeps {
+  readonly contributionHandoff?: ContributionHandoffClient;
   readonly windows?: HostWindowRoles;
   readonly documentPolicy?: HostIpcDocumentPolicy;
   readonly reconnectModelStream?: () => void;
@@ -706,6 +708,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     document?: CallerScope,
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
+    mainProcessArgs = false,
   ): Promise<unknown> {
     const draftBotCreate = entry.channel === 'local-db:bots:create' &&
       args[0] != null && typeof args[0] === 'object' && !Array.isArray(args[0]) &&
@@ -807,7 +810,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         trimmed = [{ ...input, action: { ...input.action, avatar: { ...input.action.avatar, data: Buffer.from(data).toString('base64') } } }, ...trimmed.slice(1)];
       }
     }
-    const wireArgs = stripWindowMetadata(trimmed).map((value, index) => {
+    const wireArgs = (mainProcessArgs ? trimmed : stripWindowMetadata(trimmed)).map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
     });
@@ -843,6 +846,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }, caller.signal, wireArgs[1]);
         }
       }
+      const handoffCall: ContributionHandoffCall = async (channel, arg) => {
+        const target = findHostIpcEntry(channel);
+        if (!target) throw unsupported(entry);
+        return attempt(target, arg === undefined ? [] : [arg], owner, caller, instance, isCurrent, true);
+      };
+      const handoff = deps.contributionHandoff && CONTRIBUTION_EXECUTION_CHANNELS.has(entry.channel)
+        ? { client: deps.contributionHandoff, call: handoffCall } : null;
+      if (handoff) {
+        const window = binding?.contributionHandoff;
+        if (!window) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
+        await handoff.client.ensure(window, handoff.call);
+      }
       const download = binding?.subscribe(entry.channel, wireArgs);
       const reply = await post(hostIpcPath(entry.channel), {
         downloadId: download?.downloadId,
@@ -872,7 +887,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (caller?.signal.aborted && acceptedWork)
         throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
       caller?.signal.throwIfAborted();
-      return interpret(entry, reply, instance, acceptedWork);
+      try {
+        return interpret(entry, reply, instance, acceptedWork);
+      } catch (error) {
+        if (handoff) await handoff.client.recover(error, handoff.call);
+        throw error;
+      }
     };
     if (document?.focusRelease !== undefined) {
       return focusConfirmation ? send(document, String(document.focusRelease)) : undefined;
