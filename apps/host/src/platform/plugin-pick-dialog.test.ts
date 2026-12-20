@@ -10,7 +10,12 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { getDirDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { createHostPluginPickDialog } from '../../../desktop/src/main/host-window-adapters/hostPluginPickDialogCore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { createHostPluginPickDialogs, type HostPluginPickCall } from '../agent/wave4/pluginPickDialogsCore.js';
+import {
+  createHostPluginPickDialogs,
+  isProtectedHostDirectoryOverlap,
+  isSameCanonicalHostPath,
+  type HostPluginPickCall,
+} from '../agent/wave4/pluginPickDialogsCore.js';
 import { createHostServer } from '../server.mjs';
 import { createPlatformClientBridge } from './client-bridge.js';
 
@@ -25,6 +30,11 @@ async function fixture(t: TestContext, opts: { desktopSupportsPick?: boolean } =
   const target = path.join(root, 'project');
   fs.mkdirSync(target);
   fs.writeFileSync(path.join(target, 'README.md'), 'project\n');
+  const protectedRoot = path.join(root, 'host-profile');
+  fs.mkdirSync(protectedRoot);
+  const sibling = path.join(root, 'host-profile-sibling');
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, 'README.md'), 'sibling\n');
   const owner = { dataOwnerId: 'account-a', ownerGeneration: 4 };
   const state = {
     hostOwner: owner as typeof owner | null,
@@ -34,6 +44,11 @@ async function fixture(t: TestContext, opts: { desktopSupportsPick?: boolean } =
     now: 10_000,
     ghost: { enabled: true, approval: { state: 'approved' }, manifest: { name: 'Folder Tool', pick: true } } as unknown as InstalledGhost,
     forgeReply: false,
+    protectedRoot,
+    onDesktopReply: null as null | ((directory: string | null) => void),
+    onDepositDir: null as null | ((dirAbs: string, expectedRealPath?: string) => { ok: false; message: string; reason?: 'PATH_CHANGED' } | null),
+    onMutationTarget: null as null | (() => void),
+    onIssueDirectory: null as null | ((dirAbs: string, assertCurrent: () => void) => Promise<string>),
   };
   const main: Win = { name: 'main', main: true };
   const desktopDocs = new Map([['doc-main', { window: main, controller: new AbortController() }]]);
@@ -69,6 +84,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsPick?: boolean } =
       assert.equal(op.method, 'plugin.pickDialog');
       platformRequests.push(op as Record<string, unknown>);
       const reply = await desktop(op, { ...state.desktopOwner }, signal ?? new AbortController().signal);
+      if (!reply.cancelled) state.onDesktopReply?.(reply.directory ?? null);
       return state.forgeReply ? { ...reply, nonce: '00000000-0000-0000-0000-000000000000' } : reply;
     },
   });
@@ -88,22 +104,48 @@ async function fixture(t: TestContext, opts: { desktopSupportsPick?: boolean } =
   t.after(() => dialogsCore.close());
 
   const deposits: string[] = [];
+  const depositArgs: Array<{ dirAbs: string; expectedRealPath?: string }> = [];
+  const depositTokens: string[] = [];
+  const callLifecycle: string[] = [];
   const recorded: string[] = [];
+  const issued: string[] = [];
   const calls = new Map<string, AbortController>();
   const call: HostPluginPickCall = {
     signal: new AbortController().signal,
+    get protectedRoot() { return state.protectedRoot; },
     isLive: () => state.live,
     getGhost: () => state.ghost,
-    getMutationTarget: () => state.revision,
-    getPendingCallSignal: (_id, callId) => calls.get(callId)?.signal ?? null,
-    holdCall() {},
-    releaseCall() {},
-    depositDir: (id, dirAbs) => {
-      deposits.push(dirAbs);
-      return getDirDepositVault().deposit({ ghostId: id, dirAbs, workdirAbs: null, userGranted: true });
+    getMutationTarget: () => {
+      state.onMutationTarget?.();
+      return state.revision;
     },
+    getPendingCallSignal: (_id, callId) => calls.get(callId)?.signal ?? null,
+    holdCall(_id, callId) { callLifecycle.push(`hold:${callId}`); },
+    releaseCall(_id, callId) { callLifecycle.push(`release:${callId}`); },
+    depositDir: (id, dirAbs, expectedRealPath) => {
+      const override = state.onDepositDir?.(dirAbs, expectedRealPath);
+      if (override) return override;
+      deposits.push(dirAbs);
+      depositArgs.push({ dirAbs, expectedRealPath });
+      const res = getDirDepositVault().deposit({
+        ghostId: id,
+        dirAbs,
+        workdirAbs: null,
+        userGranted: true,
+        ...(expectedRealPath ? { expectedRealPath } : {}),
+      });
+      if (res.ok) depositTokens.push(res.receipt.token);
+      return res;
+    },
+    discardDeposit: (id, token) => { getDirDepositVault().take(id, token); },
     recordPickedDir: (_id, dirAbs) => { recorded.push(dirAbs); },
-    issueDirectory: async () => 'directory-ref-1',
+    issueDirectory: async (_id, dirAbs, assertCurrent) => {
+      callLifecycle.push('issue');
+      if (state.onIssueDirectory) return state.onIssueDirectory(dirAbs, assertCurrent);
+      assertCurrent();
+      issued.push(dirAbs);
+      return 'directory-ref-1';
+    },
   };
   const pick = (payload: Record<string, unknown>) => {
     state.now += 5_000;
@@ -121,8 +163,9 @@ async function fixture(t: TestContext, opts: { desktopSupportsPick?: boolean } =
     return done;
   };
   return {
-    target, owner, state, main, desktopDocs, dialogs, platformRequests, dialogsCore, registrationControl, windowState,
-    deposits, recorded, calls, pick, opened, settled,
+    root, target, protectedRoot, sibling, owner, state, main, desktopDocs, dialogs, platformRequests, dialogsCore,
+    registrationControl, windowState, deposits, depositArgs, depositTokens, callLifecycle, recorded, issued, calls,
+    pick, opened, settled,
   };
 }
 
@@ -260,4 +303,226 @@ test('a plugin without the pick permission, a stopped runtime or a reinstall dur
   stoppingDialog.settle();
   assert.equal((await stopping).ok, false);
   assert.deepEqual(f.deposits, []);
+});
+
+test('protected Host storage directories are rejected across deposit, plain pick, files access, symlinks, ancestors and subdirectories', async t => {
+  const f = await fixture(t);
+  const nestedProtected = path.join(f.protectedRoot, 'owners', 'account-a');
+  fs.mkdirSync(nestedProtected, { recursive: true });
+  fs.writeFileSync(path.join(nestedProtected, 'secret.txt'), 'secret\n');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const linkToProfile = path.join(f.root, 'link-to-profile');
+  const linkToNested = path.join(f.root, 'link-to-nested');
+  fs.symlinkSync(f.protectedRoot, linkToProfile, linkType);
+  fs.symlinkSync(nestedProtected, linkToNested, linkType);
+
+  f.state.ghost = {
+    ...f.state.ghost,
+    manifest: { ...f.state.ghost.manifest, node: { entry: 'node.js' }, agent: { hostTools: ['files'] } },
+  } as InstalledGhost;
+
+  const blockedPaths = [f.protectedRoot, f.root, nestedProtected, linkToProfile, linkToNested];
+  const payloads: Array<Record<string, unknown>> = [
+    { deposit: true },
+    {},
+    { access: 'files' },
+    { access: 'files', deposit: true },
+  ];
+  let dialogIndex = 0;
+  for (const selected of blockedPaths) {
+    for (const payload of payloads) {
+      dialogIndex += 1;
+      const pending = f.pick(payload);
+      (await f.opened(dialogIndex)).settle(selected);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      if (result.ok) continue;
+      assert.equal(result.errorCode, 'PERMISSION_DENIED');
+    }
+  }
+  assert.deepEqual(f.deposits, []);
+  assert.deepEqual(f.recorded, []);
+  assert.deepEqual(f.issued, []);
+
+  const missingProtected = path.join(f.root, 'missing-profile');
+  f.state.protectedRoot = missingProtected;
+  dialogIndex += 1;
+  const failClosed = f.pick({ deposit: true });
+  (await f.opened(dialogIndex)).settle(f.target);
+  const failClosedResult = await failClosed;
+  assert.equal(failClosedResult.ok, false);
+  if (!failClosedResult.ok) assert.equal(failClosedResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.deposits, []);
+  assert.deepEqual(f.recorded, []);
+  f.state.protectedRoot = f.protectedRoot;
+
+  dialogIndex += 1;
+  const siblingDeposit = f.pick({ deposit: true });
+  (await f.opened(dialogIndex)).settle(f.sibling);
+  const siblingDepositResult = await siblingDeposit;
+  assert.equal(siblingDepositResult.ok, true);
+  if (siblingDepositResult.ok) {
+    assert.equal(siblingDepositResult.path, f.sibling);
+    assert.ok(siblingDepositResult.dir_deposit?.token);
+    assert.ok(getDirDepositVault().take('folder-tool', siblingDepositResult.dir_deposit.token));
+  }
+  assert.deepEqual(f.depositArgs, [{ dirAbs: f.sibling, expectedRealPath: f.sibling }]);
+
+  dialogIndex += 1;
+  const siblingPlain = f.pick({});
+  (await f.opened(dialogIndex)).settle(f.sibling);
+  assert.deepEqual(await siblingPlain, { ok: true, name: path.basename(f.sibling), path: f.sibling });
+
+  dialogIndex += 1;
+  const siblingFilesAndDeposit = f.pick({ access: 'files', deposit: true });
+  (await f.opened(dialogIndex)).settle(f.sibling);
+  const combinedResult = await siblingFilesAndDeposit;
+  assert.equal(combinedResult.ok, true);
+  if (combinedResult.ok) {
+    assert.equal(combinedResult.directoryRef, 'directory-ref-1');
+    assert.ok(combinedResult.dir_deposit?.token);
+    assert.ok(getDirDepositVault().take('folder-tool', combinedResult.dir_deposit.token));
+  }
+});
+
+test('protected overlap check folds case on darwin and win32 while preserving sibling and cross-drive boundaries', () => {
+  assert.equal(isProtectedHostDirectoryOverlap('/Users/Cindy/Profile', '/users/cindy/profile', 'darwin'), true);
+  assert.equal(isProtectedHostDirectoryOverlap('/users/cindy/profile/owners', '/Users/Cindy/Profile', 'darwin'), true);
+  assert.equal(isProtectedHostDirectoryOverlap('/Users/Cindy', '/users/cindy/profile', 'darwin'), true);
+  assert.equal(isProtectedHostDirectoryOverlap('/Users/Cindy/Profile-sibling', '/Users/Cindy/Profile', 'darwin'), false);
+  assert.equal(isProtectedHostDirectoryOverlap('/Users/Cindy/Profile/..foo', '/Users/Cindy/Profile', 'darwin'), true);
+
+  assert.equal(isProtectedHostDirectoryOverlap('C:\\Users\\Cindy\\Profile', 'c:\\users\\cindy\\profile\\owners', 'win32'), true);
+  assert.equal(isProtectedHostDirectoryOverlap('C:\\Users\\Cindy', 'c:\\users\\cindy\\profile', 'win32'), true);
+  assert.equal(isProtectedHostDirectoryOverlap('C:\\Users\\Cindy\\Profile-sibling', 'C:\\Users\\Cindy\\Profile', 'win32'), false);
+  assert.equal(isProtectedHostDirectoryOverlap('D:\\Project', 'C:\\Users\\Cindy\\Profile', 'win32'), false);
+
+  assert.equal(isProtectedHostDirectoryOverlap('/home/cindy/Profile', '/home/cindy/profile', 'linux'), false);
+
+  assert.equal(isSameCanonicalHostPath('/Users/Cindy/Project', '/Users/Cindy/project', 'darwin'), false);
+  assert.equal(isSameCanonicalHostPath('/Users/Cindy/Project', '/Users/Cindy/Project', 'darwin'), true);
+  assert.equal(isSameCanonicalHostPath('C:\\Users\\Cindy\\Project', 'c:\\users\\cindy\\project', 'win32'), true);
+  assert.equal(isSameCanonicalHostPath('/home/cindy/Project', '/home/cindy/project', 'linux'), false);
+});
+
+test('TOCTOU directory swap after dialog selection is blocked before recordPickedDir, issueDirectory and depositDir', async t => {
+  const f = await fixture(t);
+  f.state.ghost = {
+    ...f.state.ghost,
+    manifest: { ...f.state.ghost.manifest, node: { entry: 'node.js' }, agent: { hostTools: ['files'] } },
+  } as InstalledGhost;
+
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const swapBeforeRecord = path.join(f.root, 'swap-before-record');
+  fs.mkdirSync(swapBeforeRecord);
+  let mutationReads = 0;
+  f.state.onMutationTarget = () => {
+    mutationReads += 1;
+    if (mutationReads === 2) {
+      fs.rmSync(swapBeforeRecord, { recursive: true, force: true });
+      fs.symlinkSync(f.protectedRoot, swapBeforeRecord, linkType);
+    }
+  };
+  const raceRecord = f.pick({ deposit: true });
+  (await f.opened(1)).settle(swapBeforeRecord);
+  const raceRecordResult = await raceRecord;
+  f.state.onMutationTarget = null;
+  assert.equal(raceRecordResult.ok, false);
+  if (!raceRecordResult.ok) assert.equal(raceRecordResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.recorded, []);
+  assert.deepEqual(f.deposits, []);
+
+  const swapDuringIssue = path.join(f.root, 'swap-during-issue');
+  fs.mkdirSync(swapDuringIssue);
+  let reachedAfterAssert = false;
+  f.state.onIssueDirectory = async (dirAbs, assertCurrent) => {
+    fs.rmSync(dirAbs, { recursive: true, force: true });
+    fs.symlinkSync(f.protectedRoot, dirAbs, linkType);
+    assertCurrent();
+    reachedAfterAssert = true;
+    return 'should-never-issue';
+  };
+  const raceIssue = f.pick({ access: 'files' });
+  (await f.opened(2)).settle(swapDuringIssue);
+  const raceIssueResult = await raceIssue;
+  f.state.onIssueDirectory = null;
+  assert.equal(reachedAfterAssert, false);
+  assert.equal(raceIssueResult.ok, false);
+  if (!raceIssueResult.ok) assert.equal(raceIssueResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.deposits, []);
+  assert.deepEqual(f.issued, []);
+
+  const swapBeforeCombinedDeposit = path.join(f.root, 'swap-before-combined-deposit');
+  fs.mkdirSync(swapBeforeCombinedDeposit);
+  let combinedMutationReads = 0;
+  f.state.onMutationTarget = () => {
+    combinedMutationReads += 1;
+    if (combinedMutationReads === 2) {
+      fs.rmSync(swapBeforeCombinedDeposit, { recursive: true, force: true });
+      fs.symlinkSync(f.protectedRoot, swapBeforeCombinedDeposit, linkType);
+    }
+  };
+  const raceDeposit = f.pick({ access: 'files', deposit: true });
+  (await f.opened(3)).settle(swapBeforeCombinedDeposit);
+  const raceDepositResult = await raceDeposit;
+  f.state.onMutationTarget = null;
+  assert.equal(raceDepositResult.ok, false);
+  if (!raceDepositResult.ok) assert.equal(raceDepositResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.deposits, []);
+  assert.deepEqual(f.issued, []);
+
+  const swapToOtherAllowed = path.join(f.root, 'swap-to-other-allowed');
+  fs.mkdirSync(swapToOtherAllowed);
+  f.state.onDesktopReply = dir => {
+    if (!dir) return;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.symlinkSync(f.sibling, dir, linkType);
+  };
+  const redirected = f.pick({});
+  (await f.opened(4)).settle(swapToOtherAllowed);
+  const redirectedResult = await redirected;
+  f.state.onDesktopReply = null;
+  assert.equal(redirectedResult.ok, false);
+  if (!redirectedResult.ok) assert.equal(redirectedResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.recorded, []);
+  assert.deepEqual(f.deposits, []);
+
+  f.state.onDepositDir = () => ({ ok: false, message: '路径在授权后发生变化，请重新确认', reason: 'PATH_CHANGED' });
+  const vaultMismatch = f.pick({ deposit: true });
+  (await f.opened(5)).settle(f.target);
+  const vaultMismatchResult = await vaultMismatch;
+  assert.equal(vaultMismatchResult.ok, false);
+  if (!vaultMismatchResult.ok) assert.equal(vaultMismatchResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.recorded, []);
+
+  const vaultMismatchCombined = f.pick({ access: 'files', deposit: true });
+  (await f.opened(6)).settle(f.target);
+  const vaultMismatchCombinedResult = await vaultMismatchCombined;
+  assert.equal(vaultMismatchCombinedResult.ok, false);
+  if (!vaultMismatchCombinedResult.ok) assert.equal(vaultMismatchCombinedResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.issued, []);
+
+  f.state.onDepositDir = () => ({ ok: false, message: '目录为空' });
+  const ordinaryDepositError = f.pick({ deposit: true });
+  (await f.opened(7)).settle(f.target);
+  const ordinaryDepositResult = await ordinaryDepositError;
+  f.state.onDepositDir = null;
+  assert.equal(ordinaryDepositResult.ok, false);
+  if (!ordinaryDepositResult.ok) assert.equal(ordinaryDepositResult.errorCode, 'INTERNAL');
+  assert.deepEqual(f.recorded, []);
+
+  f.callLifecycle.length = 0;
+  f.depositTokens.length = 0;
+  const callCombined = new AbortController();
+  f.calls.set('call-combined', callCombined);
+  f.state.onIssueDirectory = async () => { throw new Error('ISSUE_FAILED'); };
+  const combinedIssueFail = f.pick({ access: 'files', deposit: true, callId: 'call-combined' });
+  (await f.opened(8)).settle(f.target);
+  const combinedIssueFailResult = await combinedIssueFail;
+  f.state.onIssueDirectory = null;
+  assert.equal(combinedIssueFailResult.ok, false);
+  if (!combinedIssueFailResult.ok) assert.equal(combinedIssueFailResult.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(f.callLifecycle, ['hold:call-combined', 'issue', 'release:call-combined']);
+  assert.equal(f.depositTokens.length, 1);
+  assert.equal(getDirDepositVault().take('folder-tool', f.depositTokens[0]!), null);
 });
