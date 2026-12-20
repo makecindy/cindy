@@ -27,6 +27,7 @@ export interface Wave4ConfirmationsWiringPorts {
   readOwnerStamp(): HostIpcOwnerStamp | null;
   now?: () => number;
   forgeConfirmTimeoutMs?: number;
+  confirmTimeoutMs?: number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -63,6 +64,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     readOwnerStamp: ports.readOwnerStamp,
     ...(ports.now ? { now: ports.now } : {}),
     ...(ports.forgeConfirmTimeoutMs !== undefined ? { forgeConfirmTimeoutMs: ports.forgeConfirmTimeoutMs } : {}),
+    ...(ports.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: ports.confirmTimeoutMs } : {}),
     log: ports.log,
   });
   return {

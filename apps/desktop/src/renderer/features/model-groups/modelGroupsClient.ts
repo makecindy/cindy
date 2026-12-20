@@ -12,6 +12,8 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
@@ -414,18 +416,68 @@ export async function getModelGroupSessionBinding(sessionId: string): Promise<Mo
   }
 }
 
+export interface ModelGroupLocationNameOptions {
+  shareName?: (agentDeviceId: string) => string | null;
+  isReceivedShare?: (agentDeviceId: string) => boolean;
+  remoteLocations?: readonly { deviceId: string; name?: string | null }[];
+}
+
+export function deviceLinkNameSources(
+  list: readonly DeviceLinkDeviceView[] | null | undefined,
+): { deviceId: string; name: string }[] {
+  if (!list) return [];
+  return list
+    .filter((device) => !isMobilePlatform(device.platform))
+    .map((device) => ({
+      deviceId: device.deviceId,
+      name: device.isSelf ? device.selfName || device.name : device.name,
+    }));
+}
+
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
-  shareName?: (agentDeviceId: string) => string | null,
+  shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
 ): ModelGroupLocationName {
-  return (agentDeviceId) => shareName?.(agentDeviceId) ?? deviceDisplayName(agentDeviceId, undefined, devices);
+  const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
+    ? { shareName: shareNameOrOptions }
+    : (shareNameOrOptions ?? {});
+  return (agentDeviceId) => {
+    const received = options.isReceivedShare?.(agentDeviceId);
+    if (received !== false) {
+      const shared = options.shareName?.(agentDeviceId);
+      if (shared) return shared;
+    }
+    const knownDevice = devices.find((device) => device.deviceId === agentDeviceId);
+    const knownDeviceName = knownDevice?.name?.trim();
+    if (knownDeviceName && knownDeviceName !== agentDeviceId) {
+      return deviceDisplayName(agentDeviceId, knownDeviceName, devices);
+    }
+    const remote = options.remoteLocations?.find((device) => device.deviceId === agentDeviceId);
+    const remoteName = remote?.name?.trim();
+    if (remoteName && remoteName !== agentDeviceId) {
+      return remoteName;
+    }
+    if (received === false) {
+      const fallbackShare = options.shareName?.(agentDeviceId);
+      if (fallbackShare) return fallbackShare;
+    }
+    return deviceDisplayName(agentDeviceId, undefined, []);
+  };
 }
 
 export function useModelGroupLocationName(): ModelGroupLocationName {
-  const { devices } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const { devices: selectableDevices } = useSelectableDevices();
   const shares = useRouteReceivedShares();
-  const { nameFor } = useProviderShareAgentDevices(undefined, null, shares);
-  return useMemo(() => modelGroupLocationNameFrom(devices, nameFor), [devices, nameFor]);
+  const { nameFor, isReceived } = useProviderShareAgentDevices(undefined, null, shares);
+  const allDevices = useMemo(
+    () => (deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices),
+    [deviceDirectory, selectableDevices],
+  );
+  return useMemo(
+    () => modelGroupLocationNameFrom(allDevices, { shareName: nameFor, isReceivedShare: isReceived }),
+    [allDevices, nameFor, isReceived],
+  );
 }
 
 type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
