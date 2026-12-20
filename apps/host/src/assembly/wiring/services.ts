@@ -111,7 +111,7 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
   readonly ownerConfirmations?: Pick<
     ReturnType<typeof createHostConfirmations>,
