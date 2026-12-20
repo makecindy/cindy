@@ -4,7 +4,6 @@ import { migrationScope } from '../../../desktop/src/main/task-migration/journal
 import { taskCopyHost } from './taskCopyHost.js';
 import { startCopyLink } from './taskCopyLive.js';
 
-// A second Host process with its own profile and device identity, receiving copies through the real B2 receiver.
 const [url] = process.argv.slice(2);
 if (!process.send || !url) throw new Error('relay url missing');
 const steps: Array<() => unknown> = [];

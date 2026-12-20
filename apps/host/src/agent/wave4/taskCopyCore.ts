@@ -31,6 +31,12 @@ type Db = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
 type Observation = { record: PendingCopy; revision: string; members: SourceSession[]; generation: number; db: Db };
 export type TaskCopyBackground = { signal: AbortSignal; writable(): void; track(job: Promise<unknown>): void };
 
+function peerUnavailable(error: unknown) {
+  const code = String((error as { code?: unknown } | null)?.code ?? '');
+  return ['NOT_CONNECTED', 'PEER_RESET', 'LINK_NOT_OPEN', 'INVOKE_TIMEOUT', 'ACCESS_REVOKED', 'PERMISSION_DENIED'].includes(code) ||
+    (error instanceof Error && /^MIGRATION_(TARGET_UNREACHABLE|TIMEOUT|ACCESS_REVOKED)\b/.test(error.message));
+}
+
 function denied(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
 function unsupported(): never { throw new Error('MIGRATION_UNSUPPORTED'); }
 
@@ -272,27 +278,52 @@ export function createTaskCopySource(input: {
           throw new Error('MIGRATION_CANNOT_CANCEL');
         return found.record;
       }
-      settlement = captureTaskSettlement(pending(), link);
-      const authority = settlement;
-      authority.delivery();
+      const peerGone = (error: unknown) => action.action === 'cancel' && peerUnavailable(error);
+      let authority: TaskSettlement | undefined;
+      try {
+        authority = captureTaskSettlement(pending(), link);
+        settlement = authority;
+        authority.delivery();
+      } catch (error) {
+        if (!peerGone(error)) throw error;
+        authority = settlement = undefined;
+      }
       const job = withSessionRouteLocks([id], () => withCrossProcessLock(path.join(root, 'source-' + id + '.lock'),
         { label: 'task-copy', waitMs: 0, beforeAttempt: current }, async lock => {
           if (!lock.held) throw new Error('MIGRATION_TASK_BUSY');
           await source.drain();
           await recheck();
           if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
-          const guard = () => { pending(); authority.writable(); };
+          const cancelLocally = () => {
+            settlement = undefined;
+            const local = () => { pending(); check(); };
+            local();
+            const { peerCleanup, error: _error, errorPath: _path, errorSize: _size, ...rest } = pending();
+            const settled: OutgoingCopy = { ...rest, stage: peerCleanup?.outcome ?? 'cancelled' };
+            journal.save(settled, local);
+            delivery();
+            return snapshot(source.device, settled);
+          };
+          if (!authority) return cancelLocally();
+          const peer = authority;
+          const guard = () => { pending(); peer.writable(); };
           const publish = (next: OutgoingCopy) => {
             journal.save(next, guard);
             revision = fileIdentity(file) ?? denied();
             expected = next;
             guard();
           };
-          const result = await settleTaskCopy({
-            owner, record: pending(), settlement: authority, cancel: action.action === 'cancel', retry: action.action === 'retry',
-            signal: grant.signal,
-            check: pending, publish,
-          });
+          let result: OutgoingCopy;
+          try {
+            result = await settleTaskCopy({
+              owner, record: pending(), settlement: peer, cancel: action.action === 'cancel', retry: action.action === 'retry',
+              signal: grant.signal,
+              check: pending, publish,
+            });
+          } catch (error) {
+            if (!peerGone(error)) throw error;
+            return cancelLocally();
+          }
           const { error: _error, errorPath: _path, errorSize: _size, ...settled } = result;
           guard();
           journal.save(settled, guard);

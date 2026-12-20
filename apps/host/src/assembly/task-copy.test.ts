@@ -131,7 +131,6 @@ async function copyFixture(t: TestContext) {
   return { ...await sourceHost(t, await taskCopyHost(t, peer.link)), ...peer };
 }
 
-/** The source Host in this process copies to a second Host process that runs the real receiver over a relay. */
 async function liveCopy(context: TestContext) {
   const t = lifoCleanup(context);
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
@@ -148,12 +147,14 @@ async function liveCopy(context: TestContext) {
   const exit = once(child, 'exit');
   t.after(async () => {
     if (child.connected) child.disconnect();
-    assert.deepEqual(await exit, [0, null]);
+    // real-wait: bound the forked peer Host's shutdown so a stuck child is killed instead of orphaned
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
+    try { assert.deepEqual(await exit, [0, null]); } finally { clearTimeout(timer); }
   });
   const [ready] = await Promise.race([once(child, 'message'), exit.then(code => assert.fail('peer exited ' + code))]);
   assert.notEqual(ready.pid, process.pid);
-  holder.link = await startCopyLink(f.profile, 'self', relay.url, f.state);
   t.after(() => holder.link?.stop());
+  holder.link = await startCopyLink(f.profile, 'self', relay.url, f.state);
   await until(() => relay.devices.has('peer') && relay.devices.has('self'), 'relay pairing');
   const ask = async (op: string, id?: string) => {
     const reply = once(child, 'message');
@@ -280,6 +281,35 @@ test('Host cancels an interrupted upload by tombstoning the peer and discarding 
   assert.equal(f.remote.cancelled, true);
   assert.equal(f.stored.size, 0);
   assert.equal(f.record()!.stage, 'cancelled');
+});
+
+test('Host cancels a copy locally once its peer cannot be reached, but never while the profile is held', async t => {
+  const f = await copyFixture(t);
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  const pending = f.record()!;
+  f.remote.revoked = true;
+  const held = f.open();
+  assert.equal((await held(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  f.hold();
+  await assert.rejects(held(null, { action: 'cancel', sessionId: 'task' }));
+  assert.deepEqual(f.record(), pending);
+  f.state.held = false;
+  await assert.rejects(f.open()(null, { action: 'retry', sessionId: 'task' }));
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  await assert.rejects(call(null, { action: 'retry', sessionId: 'task' }), /ACCESS_REVOKED/);
+  assert.deepEqual(f.record(), pending);
+  const cancel = f.open();
+  assert.equal((await cancel(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  assert.equal((await cancel(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
+  assert.equal(f.record()!.stage, 'cancelled');
+  assert.equal(f.record()!.peerCleanup, undefined);
+  assert.equal(f.remote.calls.includes('cancel-receive'), false);
+  assert.equal(f.stored.size, 2);
+  f.remote.revoked = false;
+  f.remote.failAfterFinish = 0;
+  assert.equal((await f.open()(null, f.start)).stage, 'complete');
 });
 
 test('Host finishes copies to a peer without verified discard and leaves its parts to peer expiry', async t => {

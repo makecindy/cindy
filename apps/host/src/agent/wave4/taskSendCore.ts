@@ -70,7 +70,6 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
       let stage = await query('receipt');
       if (cancel && (!stage || stage === 'receiving')) stage = await query('cancel-receive');
       else if (!cancel && !stage && resend) {
-        // No receipt stage means the peer holds no import, not even an unknown one, so the same delivery is safe to repeat.
         if (resend.action !== 'receive' || resend.id !== id || resend.sourceSessionId !== sourceSessionId ||
             copyDigest(resend) !== expected.peerCopyDigest) conflict();
         preSend();
