@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { fstatSync, openSync } from 'node:fs';
+import { closeSync, openSync } from 'node:fs';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -14,6 +14,10 @@ import {
 import { isSystemLockShortcutHeld } from '../systemLockShortcut';
 
 vi.mock('../inputHost', () => ({ resolveDesktopInputBinary: vi.fn() }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, closeSync: vi.fn(actual.closeSync) };
+});
 const platform = process.platform;
 afterEach(() => {
   vi.useRealTimers();
@@ -349,6 +353,7 @@ it.each([false, true])('closes the macOS lock signal writer after spawn, failure
     if (fail) throw new Error('spawn failure');
     return f.runtime.spawn();
   });
+  vi.mocked(closeSync).mockClear();
   const starting = watchAwayGuardInput(vi.fn(), undefined, {
     ...f.runtime,
     openSignal: () => ({ writeFd, watchLock }),
@@ -356,7 +361,7 @@ it.each([false, true])('closes the macOS lock signal writer after spawn, failure
   });
   await Promise.resolve();
   expect(spawn).toHaveBeenCalledWith('/helper', writeFd);
-  expect(() => fstatSync(writeFd)).toThrow(/EBADF/);
+  expect(closeSync).toHaveBeenCalledExactlyOnceWith(writeFd);
   if (fail) {
     await expect(starting).rejects.toThrow('spawn failure');
   } else {
