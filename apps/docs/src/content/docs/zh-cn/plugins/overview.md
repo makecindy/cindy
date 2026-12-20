@@ -10,7 +10,7 @@ sources:
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
 verified: 2026-12-20
-verifiedRevision: 9c9659b4f899d3574fa35c4f381b6e911945b456
+verifiedRevision: 667fd6e9e8a88f82d9c56e61d1a26c382afa9bbb
 ---
 
 1. 在侧边栏打开 **插件**，进入 **插件市场**。你可以按用途（如「创作设计」）筛选，再选「官方」或「社区」，也可以搜索服务名称。打开详情查看所需权限，然后安装。

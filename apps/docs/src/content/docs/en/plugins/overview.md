@@ -10,7 +10,7 @@ sources:
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
 verified: 2026-12-20
-verifiedRevision: 9c9659b4f899d3574fa35c4f381b6e911945b456
+verifiedRevision: 667fd6e9e8a88f82d9c56e61d1a26c382afa9bbb
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.
