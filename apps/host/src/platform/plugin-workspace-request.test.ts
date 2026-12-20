@@ -26,6 +26,7 @@ import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/m
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { encodeCatalogModelPin } from '../../../desktop/src/shared/catalogModelPin.js';
 import type { GhostPipeWorkspaceResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import {
   createHostPluginWorkspaceRequests,
@@ -230,8 +231,9 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
       effort: 'high', workingDir: source, workspaceKind: 'project', title: 'Source', ...body } as never });
     state.authorizations.set(id, () => true);
   };
+  const stored = (dir: string) => normalizeWorkingDirForStorage(dir);
   return {
-    root, target, source, outside, owner, state, main, desktopDocs, dialogs, focused, platformRequests, registrationControl,
+    stored, root, target, source, outside, owner, state, main, desktopDocs, dialogs, focused, platformRequests, registrationControl,
     created, warnings, confirms, reviews, requests, send, until, opened, settled, rows, sourceTask, callFor,
   };
 }
@@ -252,10 +254,10 @@ test('a plugin opens a workspace task for a folder the user picks in the origina
   assert.equal(result.ok, true, JSON.stringify(result));
   if (!result.ok) return;
   assert.deepEqual({ created: result.created, name: result.name }, { created: true, name: 'project' });
-  assert.deepEqual(f.rows(), [{ id: result.sessionId, workingDir: f.target, source: 'plugin', title: 'Open repo',
+  assert.deepEqual(f.rows(), [{ id: result.sessionId, workingDir: f.stored(f.target), source: 'plugin', title: 'Open repo',
     permissionMode: 'ask', agentKind: 'pi', model: 'default-model', providerId: 'default-provider', effort: 'low' }],
   'an unknown saved permission falls back to ask and the Host default model is used');
-  assert.deepEqual(f.created, [{ sessionId: result.sessionId, workdir: f.target }]);
+  assert.deepEqual(f.created, [{ sessionId: result.sessionId, workdir: f.stored(f.target) }]);
   await f.until(() => f.focused.length === 1);
   assert.deepEqual(f.focused, [{ window: 'main', sessionId: result.sessionId }]);
 
@@ -277,9 +279,13 @@ test('dir mode trusts the source task folder, asks for anything outside it, and 
   const inside = await f.send('folder-tool', { mode: 'dir', dir: path.join(f.source, 'sub'), callId: 'call-1', title: 'Sub' });
   assert.equal(inside.ok, true, JSON.stringify(inside));
   assert.deepEqual(f.confirms.length + f.reviews.length, 0, 'a folder inside the source task needs no card or review');
-  const insideRow = f.rows().find(row => row.workingDir === path.join(f.source, 'sub'));
-  assert.deepEqual(insideRow && { ...insideRow, id: undefined }, { id: undefined, workingDir: path.join(f.source, 'sub'), source: 'plugin',
+  const insideRow = f.rows().find(row => row.workingDir === f.stored(path.join(f.source, 'sub')));
+  assert.deepEqual(insideRow && { ...insideRow, id: undefined }, { id: undefined, workingDir: f.stored(path.join(f.source, 'sub')), source: 'plugin',
     title: 'Sub', permissionMode: 'plan', agentKind: 'codex', model: 'source-model', providerId: 'source-provider', effort: 'high' });
+  const respelled = await f.send('folder-tool', { mode: 'dir', dir: path.join(f.source, 'sub') + path.sep, callId: 'call-1', title: 'Sub' });
+  assert.deepEqual(respelled.ok && [respelled.sessionId, respelled.created], [inside.ok && inside.sessionId, false],
+    'another spelling of the same folder is trusted and reuses its task');
+  assert.deepEqual(f.confirms.length + f.reviews.length, 0);
 
   const asked = f.send('folder-tool', { mode: 'dir', dir: f.outside, callId: 'call-1' });
   await f.until(() => f.confirms.length === 1);
@@ -301,7 +307,7 @@ test('dir mode trusts the source task folder, asks for anything outside it, and 
   const allowed = await f.send('folder-tool', { mode: 'dir', dir: f.outside, callId: 'call-1' });
   assert.equal(allowed.ok, true);
   assert.equal(f.confirms.length, 1, 'an automatic allow skips the card');
-  const savedRow = f.rows().find(row => row.workingDir === f.outside);
+  const savedRow = f.rows().find(row => row.workingDir === f.stored(f.outside));
   assert.deepEqual(savedRow && [savedRow.agentKind, savedRow.model, savedRow.providerId, savedRow.permissionMode],
     ['cc', 'saved-model', 'saved-provider', 'plan'], 'a fully saved plugin route wins over the source task');
 
@@ -314,6 +320,15 @@ test('dir mode trusts the source task folder, asks for anything outside it, and 
   f.state.calls.set('call-other', { ghostId: 'repo-tool', sessionId: 'source-1', sessionInstanceId: 'inst-1' });
   assert.equal((await f.send('folder-tool', { mode: 'dir', dir: f.outside, callId: 'call-other' })).ok, false,
     'a call that belongs to another plugin is refused');
+
+  const link = path.join(f.source, 'link-out');
+  fs.symlinkSync(f.outside, link, 'junction');
+  const reviewsBefore = f.reviews.length;
+  f.state.review = { verdict: 'block', reason: 'Not this folder' };
+  assert.deepEqual(await f.send('folder-tool', { mode: 'dir', dir: link, callId: 'call-1' }),
+    { ok: false, errorCode: 'CANCELLED', message: 'Not this folder' },
+    'a link inside the source task that leads outside it is judged by its real path and goes through review');
+  assert.equal(f.reviews.length, reviewsBefore + 1);
 
   f.state.authorizations.delete('source-1');
   assert.deepEqual(await f.send('folder-tool', { mode: 'dir', dir: path.join(f.source, 'sub'), callId: 'call-1' }),
@@ -416,9 +431,9 @@ test('disable, reinstall, account switch, hold, window loss or a late reply duri
   closingDialog.settle();
   assert.equal(f.requests.available(), false);
 
-  assert.deepEqual(f.rows().map(row => [row.title, row.workingDir]), [['Recovered', f.outside]],
+  assert.deepEqual(f.rows().map(row => [row.title, row.workingDir]), [['Recovered', f.stored(f.outside)]],
     'no task was created for any interrupted request');
-  assert.deepEqual(f.created, [{ sessionId: back.ok ? back.sessionId : '', workdir: f.outside }]);
+  assert.deepEqual(f.created, [{ sessionId: back.ok ? back.sessionId : '', workdir: f.stored(f.outside) }]);
 });
 
 test('a window that closes in the same tick the folder dialog is requested ends the request without an unhandled rejection', async t => {
@@ -466,7 +481,7 @@ test('a dir request waiting on its confirm card survives the original window clo
   f.confirms[0]!.resolve({ confirmed: true });
   const result = await pending;
   assert.equal(result.ok && result.created, true, JSON.stringify(result));
-  assert.deepEqual(f.created.map(entry => entry.workdir), [f.outside], 'the approval the user gave still opens the task');
+  assert.deepEqual(f.created.map(entry => entry.workdir), [f.stored(f.outside)], 'the approval the user gave still opens the task');
   assert.ok(f.warnings.includes('plugin workspace focus skipped'));
   assert.deepEqual(f.focused, [], 'nothing is focused once the original window is gone');
   assert.equal(f.platformRequests.filter(op => op.method === 'plugin.focusTask').length, 0);
@@ -489,10 +504,10 @@ test('concurrent requests keep their own plugin and task, one consent waits at a
   ]);
   assert.ok(pair.every(result => result.ok && result.created), JSON.stringify(pair));
   const byTitle = () => Object.fromEntries(f.rows().filter(row => row.source === 'plugin').map(row => [row.title, row]));
-  assert.deepEqual([byTitle().Sub?.permissionMode, byTitle().Sub?.workingDir], ['plan', path.join(f.source, 'sub')]);
-  assert.deepEqual([byTitle().Root?.permissionMode, byTitle().Root?.workingDir], ['acceptEdits', top],
+  assert.deepEqual([byTitle().Sub?.permissionMode, byTitle().Sub?.workingDir], ['plan', f.stored(path.join(f.source, 'sub'))]);
+  assert.deepEqual([byTitle().Root?.permissionMode, byTitle().Root?.workingDir], ['acceptEdits', f.stored(top)],
     'each concurrent request keeps its own plugin settings');
-  assert.deepEqual(f.created.map(entry => entry.workdir).sort(), [top, path.join(f.source, 'sub')].sort());
+  assert.deepEqual(f.created.map(entry => entry.workdir).sort(), [f.stored(top), f.stored(path.join(f.source, 'sub'))].sort());
 
   f.state.defaultExecution = { agentKind: 'pi', model: 'default-model', providerId: 'default-provider', effort: 'low', fastMode: false };
   const picking = f.send('folder-tool', { mode: 'pick', title: 'Picked' });
@@ -518,5 +533,5 @@ test('concurrent requests keep their own plugin and task, one consent waits at a
   const ids = new Set(same.map(result => (result.ok ? result.sessionId : '')));
   assert.equal(ids.size, 1, 'two requests for one folder end in one task');
   assert.deepEqual(same.map(result => result.ok && result.created).sort(), [false, true]);
-  assert.equal(f.rows().filter(row => row.workingDir === deep).length, 1);
+  assert.equal(f.rows().filter(row => row.workingDir === f.stored(deep)).length, 1);
 });
