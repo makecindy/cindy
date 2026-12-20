@@ -849,17 +849,18 @@ test('25b: unknown, retargeted, redirected, broken or replaced Skill links still
   };
   const unknown = path.join(skillsDir, 'not-a-built-in');
   await refused('unknown link', () => fs.symlinkSync(committedTarget, unknown, directoryLinkType), () => fs.unlinkSync(unknown));
-  const relink = (target) => () => { fs.unlinkSync(first.nativeClaudePath); fs.symlinkSync(target, first.nativeClaudePath, directoryLinkType); };
-  const original = fs.lstatSync(first.nativeClaudePath, { bigint: true });
-  const restoreLink = () => {
-    fs.unlinkSync(first.nativeClaudePath);
-    fs.symlinkSync(committedTarget, first.nativeClaudePath, directoryLinkType);
+  let replacement = 0;
+  const relink = (target) => {
+    fs.renameSync(first.nativeClaudePath, path.join(root, `previous-link-${++replacement}`));
+    fs.symlinkSync(target, first.nativeClaudePath, directoryLinkType);
   };
+  const original = fs.lstatSync(first.nativeClaudePath, { bigint: true });
+  const restoreLink = () => relink(committedTarget);
   const decoy = fs.mkdtempSync(path.join(root, 'decoy-'));
   fs.writeFileSync(path.join(decoy, 'SKILL.md'), 'decoy');
-  await assert.rejects((async () => { relink(decoy)(); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'retargeted link');
+  await assert.rejects((async () => { relink(decoy); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'retargeted link');
   restoreLink();
-  await assert.rejects((async () => { relink(realTarget)(); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'same destination, different target');
+  await assert.rejects((async () => { relink(realTarget); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'same destination, different target');
   restoreLink();
   const relinked = await sharedProfileFingerprint(profile);
   assert.notEqual(relinked, prepared, 'a recreated link is a different profile entry');
