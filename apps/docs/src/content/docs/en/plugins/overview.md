@@ -4,11 +4,13 @@ description: "Connect a service and use it from a task in your project."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+verified: 2026-12-20
+verifiedRevision: 9c9659b4f899d3574fa35c4f381b6e911945b456
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.
@@ -17,6 +19,12 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 4. A Skill supplies instructions for a type of task. After installing one, use its command or describe the task in an engine that supports it.
 
 If the capability does not appear, check the extension type, current project, enabled state and selected engine. [Troubleshoot plugin and Skill loading](/docs/en/plugins/troubleshooting/)
+
+## Show plugin badges next to task times
+
+When an enabled plugin supports badges, pinned cards and both list layouts can show a short status next to each local task’s time. Hover over a badge to see the plugin name and what the status means. A cache countdown uses the plugin’s estimate and disappears when it expires.
+
+To hide badges, open the sidebar filter menu and clear **Session info → Plugin badges**. Badges also hide when **Time** is off or there is too little space for the title and time.
 
 ## Ask Cindy to uninstall a plugin
 

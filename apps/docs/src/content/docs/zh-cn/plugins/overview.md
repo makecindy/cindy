@@ -4,11 +4,13 @@ description: "安装插件、连接账号，并在任务中使用已启用的能
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+verified: 2026-12-20
+verifiedRevision: 9c9659b4f899d3574fa35c4f381b6e911945b456
 ---
 
 1. 在侧边栏打开 **插件**，进入 **插件市场**。你可以按用途（如「创作设计」）筛选，再选「官方」或「社区」，也可以搜索服务名称。打开详情查看所需权限，然后安装。
@@ -17,6 +19,12 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 4. Skill 提供处理一类任务的步骤。安装所需 Skill 后，在支持它的任务中输入其指令或描述要完成的工作。
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
+
+## 在任务时间旁查看插件徽标
+
+启用支持徽标的插件后，置顶卡片、单行和双行列表都可以在本机任务的时间旁显示简短状态。将鼠标移到徽标上，可以查看插件名和提示含义。缓存倒计时采用插件估算的到期时间，到期后自动消失。
+
+在侧栏筛选菜单的 **任务信息** 中取消勾选 **插件徽标** 即可关闭。关闭 **时间** 或行内空间不足时，徽标也会隐藏。
 
 ## 让 Cindy 卸载插件
 

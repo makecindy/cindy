@@ -102,6 +102,7 @@ import {
   sidebarNarrowFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
+import { useSessionBadgeSetting } from '@/cindy-brain/PluginSessionBadge';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
 import { DeviceViewChoice } from './DeviceViewChoice';
 import type { SidebarDeviceView } from './deviceViewPrefs';
@@ -579,6 +580,7 @@ export function SidebarFilterPopover({
   } = filter;
 
   const { fields: taskInfoFields, toggleField: toggleTaskInfoField } = useTaskInfoFields();
+  const badges = useSessionBadgeSetting();
 
   const { mode: mainViewMode, setMode: setMainViewMode } = useSidebarMainViewMode();
 
@@ -1236,6 +1238,12 @@ export function SidebarFilterPopover({
                     hint={metaOrderHint(option.value)}
                   />
                 ))}
+                {badges && <CheckMenuItem
+                  label={t('ccAgent.sidebar.taskInfo.pluginBadges')}
+                  checked={badges.enabled}
+                  onToggle={badges.toggle}
+                  Icon={Puzzle}
+                />}
               </MenuSubRow>
               <DeviceViewChoice>
                 {({ view, change }) => (

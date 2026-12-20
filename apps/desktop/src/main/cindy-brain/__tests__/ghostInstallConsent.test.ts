@@ -113,6 +113,20 @@ it('uses the installed Host declarations without re-confirming the same version'
   expect(decision.mode).toBe('unprompted');
 });
 
+it('reviews a newly added session badge before exposing local task IDs', async () => {
+  const ui = { resources: [{ uri: 'ui://workspace', file: 'ui/workspace.html' }], tools: {} };
+  const status = { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' } as const;
+  const previous = installed({ ...manifest(['api.weather.test']), mcpApps: { ui, host: { contributions: [status] } } });
+  const next: GhostManifest = { ...previous.manifest, mcpApps: { ui, host: { contributions: [
+    status, { id: 'cache', title: 'Cache', position: 'session.badge', kind: 'status' },
+  ] } } };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, previous, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const approved = installed(next);
+  expect(getApprovedGhostHostUi(approved)?.contributions).toHaveLength(2);
+  expect(getApprovedGhostHostUi({ ...approved, enabled: false })).toBeUndefined();
+});
+
 it('shows only the fixed grants that allow serious actions in a mixed install', () => {
   const next: GhostManifest = {
     ...manifest(['api.weather.test']),

@@ -10963,6 +10963,7 @@
             "tool_body": "resultado de la herramienta",
             "sidebar_navigation": "navegación lateral",
             "workdir_menu": "menú del directorio de trabajo",
+            "session_badge": "insignia de tarea (recibe los ID de las tareas locales visibles)",
             "session_menu": "menú de la tarea",
             "settings_section": "página de ajustes",
             "composer_completion": "autocompletado de entrada",
@@ -21459,6 +21460,8 @@
       "taskInfoSummaryNone": "Ninguno",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Insignias de complementos",
+        "badgeMinutes": "{{count}} min",
         "harness": "Icono del harness",
         "project": "Icono del proyecto",
         "projectPinnedHint": "Siempre visible en Fijados",
