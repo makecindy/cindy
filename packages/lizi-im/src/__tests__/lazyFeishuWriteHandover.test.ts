@@ -127,11 +127,11 @@ function createMemoryHost(
 }
 
 type Entry = 'new credentials' | 'owner only' | 'reconnect' | 'registration';
-type Interruption = 'pause' | 'clear' | 'revoke' | 'newer save' | 'older init';
+type Interruption = 'pause' | 'host hold' | 'clear' | 'revoke' | 'newer save' | 'older init';
 type FeishuIMInstance = Awaited<ReturnType<typeof loadFeishu>>['createFeishuIM'] extends (...args: never[]) => infer R ? R : never;
 
 const entries: Entry[] = ['new credentials', 'owner only', 'reconnect', 'registration'];
-const interruptions: Interruption[] = ['pause', 'clear', 'revoke', 'newer save', 'older init'];
+const interruptions: Interruption[] = ['pause', 'host hold', 'clear', 'revoke', 'newer save', 'older init'];
 
 async function loadFeishu() {
   return import('../feishu/index.js');
@@ -193,9 +193,14 @@ async function startRow(
 ): Promise<Row> {
   const secrets = new ArmedSecrets(initialSecrets(entry));
   const registration = entry === 'registration' ? registrationHost(secrets) : null;
+  let held = false;
   const im = createFeishuIM((registration ?? createMemoryHost(secrets)).host, {
     ipc: registration !== null,
     registerAsDefault: false,
+    requestGuard: {
+      signal: new AbortController().signal,
+      assertCurrent: () => { if (held) throw new Error('HELD'); },
+    },
   });
   let writable = true;
   const guard = () => { if (!writable) throw new Error('REVOKED'); };
@@ -228,6 +233,7 @@ async function startRow(
     interrupt() {
       if (interruption === 'pause') row.side = Promise.all([row.side, im.pause()]);
       else if (interruption === 'clear') row.side = Promise.all([row.side, im.clearCredentials(() => {})]).then(() => undefined);
+      else if (interruption === 'host hold') held = true;
       else if (interruption === 'revoke') writable = false;
       else if (interruption === 'newer save') {
         row.side = im.saveCredentials({ appId: 'cli_newer', appSecret: 'sec_cli_newer', service: 'feishu' }, () => {});
@@ -255,8 +261,9 @@ async function expectRow(row: Row): Promise<void> {
       expect(row.secrets.size, row.name).toBe(0);
       expect(status(), row.name).toBe('idle');
       break;
+    case 'host hold':
     case 'revoke':
-      if (!registered) expect(outcome, row.name).toBe('REVOKED');
+      if (!registered) expect(outcome, row.name).toBe(row.interruption === 'revoke' ? 'REVOKED' : 'HELD');
       expect(new Map(row.secrets), row.name).toEqual(initialSecrets(row.entry));
       expect(status(), row.name).toBe('idle');
       break;
@@ -284,7 +291,7 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i += 1) await vi.advanceTimersByTimeAsync(100);
 }
 
-it('every credential entry refuses to write or reconnect after pause, clear, revocation, or a newer save at its SDK wait, and an older init never cancels it, on both the first SDK import and the cached SDK', async () => {
+it('every credential entry refuses to write or reconnect after pause, a Host hold, clear, revocation, or a newer save at its SDK wait, and an older init never cancels it, on both the first SDK import and the cached SDK', async () => {
   const { createFeishuIM } = await loadFeishu();
   const table = entries.flatMap((entry) => interruptions.map((interruption) => ({ entry, interruption })));
   const rows: Row[] = [];

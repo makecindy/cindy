@@ -276,6 +276,7 @@ function openCredentialTicket(assertWritable?: () => void): CredentialTicket {
 
 function confirmTicket(ticket: CredentialTicket): boolean {
   if (S().credentialAttempt !== ticket.attempt || S().cancelEpoch !== ticket.cancelEpoch) return false;
+  getScope().requestGuard?.assertCurrent();
   ticket.assertWritable?.();
   return true;
 }
