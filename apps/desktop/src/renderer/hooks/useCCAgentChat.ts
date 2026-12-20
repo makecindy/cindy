@@ -157,7 +157,10 @@ interface UseCCAgentChatReturn {
   clearSession: () => void;
   clearError: () => Promise<boolean>;
   cancelUsageLimitWait: () => void;
-  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
+  retryLastError: (
+    confirmedRecoveryClientId?: string,
+    expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  ) => Promise<void>;
   continueAfterSilentStop: () => void;
   insertSystemCard: (
     cardType: 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'cmd' | 'learn',
@@ -576,11 +579,14 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
+  const retryLastError = useCallback((
+    confirmedRecoveryClientId?: string,
+    expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  ) => {
     if (!sessionId) return Promise.resolve();
     return makerChatStore.retryLastError(
       sessionId,
-      undefined,
+      expected,
       confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
     );
   }, [sessionId]);

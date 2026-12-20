@@ -137,6 +137,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
     const retryLastError = vi.fn();
     const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef: { current: 'user-1' },
       isSafetyRefusalOffer: true,
       isHistoryRecoveryPending: () => false,
       getCurrentRecoveryClientId: () => 'user-1',
@@ -150,6 +151,75 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
 
     expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
     expect(retryLastError).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a newer recovery item after the model picker was opened', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    let currentRecoveryClientId: string | null = 'user-1';
+    const openModelPicker = vi.fn();
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker },
+    });
+    handleOpenFailedModelPicker();
+    expect(failedModelPickerRecoveryClientIdRef.current).toBe('user-1');
+    expect(openModelPicker).toHaveBeenCalledOnce();
+
+    currentRecoveryClientId = 'user-2';
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'queue-head', clientId: 'user-2' } }) },
+    });
+
+    await handleModelPickerSelectionApplied({ expectedSwitchRevision: 3 });
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
+  it('retries the captured queue head with the staged switch revision', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    let currentRecoveryClientId: string | null = 'user-1';
+    const openModelPicker = vi.fn();
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker },
+    });
+    handleOpenFailedModelPicker();
+
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn(async () => {});
+    const retryLastError = vi.fn(async () => {});
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'queue-head', clientId: 'user-1' } }) },
+    });
+
+    await handleModelPickerSelectionApplied({ expectedSwitchRevision: 3 });
+
+    expect(retryLastError).toHaveBeenCalledWith('user-1', {
+      expectedQueueHeadClientId: 'user-1',
+      expectedSwitchRevision: 3,
+    });
   });
 
   it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
