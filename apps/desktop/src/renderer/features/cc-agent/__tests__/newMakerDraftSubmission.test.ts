@@ -147,7 +147,8 @@ function visit(node: ts.Node) {
     pluginEngineDeclarations.push(`const ${node.getText(source)};`);
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-    && ['hasPinnedRemotePluginEngine', 'currentWorkdirKey', 'currentWorkdirRemoteHostId', 'activeRestoredWorkdir', 'draft'].includes(node.name.text)) {
+    && ['hasPinnedRemotePluginEngine', 'currentWorkdirKey', 'currentWorkdirRemoteHostId', 'activeRestoredWorkdir', 'draft',
+      'pluginEnginesAllowed', 'rememberedPluginEngineDeviceId', 'pinnedRemotePluginEngine', 'unresolvedDraftPluginEngine'].includes(node.name.text)) {
     workdirDraftDeclarations.push(`const ${node.getText(source)};`);
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -158,7 +159,7 @@ function visit(node: ts.Node) {
     if (name === 'mirroredControlledPluginEngine') {
       callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
     }
-    if (['workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore'].includes(name)) {
+    if (['workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -198,7 +199,8 @@ visit(source);
 const workdirCode = ts.transpileModule(`
   ${workdirDraftDeclarations.join('\n')}
   ({ draft, currentWorkdirKey, prepare: ${callbacks.prepareWorkdirModelRestore.getText(source)},
-    finish: ${callbacks.deferredWorkdirRestore.getText(source)} });
+    finish: ${callbacks.deferredWorkdirRestore.getText(source)}, picker: ${callbacks.pluginEnginesProps.getText(source)},
+    provisional: ${callbacks.provisionalDraftArgs.getText(source)} });
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const worktreeSnapshotCode = ts.transpileModule(worktreeDeclarations.join('\n') + '\nwtRef.current;', {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -5746,6 +5748,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
           pluginEngineDevices: [],
           pluginEngineChoices: [engine],
           activePluginEngine: resolveActivePluginEngine([engine], currentEffective.pluginEngine, 'default'),
+          pinnedRemotePluginEngine: null,
           dlPluginEngine: null,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
@@ -5977,11 +5980,17 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const pendingWorkdirRestoreRef = { current: null };
       const setRestoredWorkdirModel = vi.fn(workdirModelMemory.setRestoredWorkdirDraftState);
       const dataOwnerGeneration = ownerStamp.ownerGeneration;
-      const render = (loaded = true) => runInNewContext(workdirCode, {
+      const render = (loaded = true, activePluginEngine: ActivePluginEngine | null = null) => runInNewContext(workdirCode, {
         ...workdirModelMemory, dataOwnerGeneration, savedDraft: draftStore.getDraft(), localAlternate: null,
         restoredWorkdirModel: workdirModelMemory.getRestoredWorkdirDraftState(dataOwnerGeneration, workingDir),
         applyAlternateDraftModel, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
         effectiveRemoteHostId: null, effectiveWorkingDir: workingDir, getWorkdirModelChoice,
+        activePluginEngine, dlPluginEngine: null, controlledPluginEnginesAllowed: false,
+        pluginEngineList: [], pluginEngineDevices: [], pluginEngineChoices: [], localProviders: [], readPluginEngineCatalogues: vi.fn(),
+        usesDeviceCatalog: false, localModelIssue: null, effectiveWtEnabledForDraft: false, wtExistingWorktree: null,
+        localDraftSessionIdRef: { current: 'draft' }, persistedAgentKind: 'codex', draftInitialModel: choice.model,
+        draftInitialEffort: 'high', chatInitialPermissionMode: 'default', effectiveFastMode: false, effectivePlanMode: false,
+        effectiveExtraDirs: [], effectiveWritableDirs: [], chatInitialProviderId: choice.providerId,
         workdirModelSelectabilityContext: {
           providers: [sshProvider(choice.providerId, [sshModel(choice.model)])],
           availableAgentsLoaded: loaded, availableVendors: new Set(['codex']),
@@ -6015,10 +6024,16 @@ describe('per-workdir model memory end-to-end linkage', () => {
       expect(getWorkdirModelChoice).not.toHaveBeenCalled();
       draftStore.__reloadForTest();
       draftStore.setNewMakerDraftOwner(ownerStamp.dataOwnerId);
-      const effective = render().draft;
+      const reloaded = render();
+      const effective = reloaded.draft;
+      expect(reloaded.provisional()).toBeNull();
+      expect(reloaded.picker()?.active).toMatchObject({ deviceId: engine.deviceId, providerId: engine.providerId, modelId: route.model });
       expect(draftStore.readAppDefaultModelRoute(effective)).toEqual(route);
       expect(workdirModelMemory.getWorkdirModelChoice(workingDir)).toEqual(choice);
       const activePluginEngine = resolveActivePluginEngine(engineAvailable ? [engine] : [], effective.pluginEngine, 'default');
+      expect(render(true, activePluginEngine).picker()?.active).toMatchObject({
+        deviceId: engine.deviceId, providerId: engine.providerId, modelId: route.model,
+      });
       const result = await submit({
         workingDir, activePluginEngine: activePluginEngine ?? undefined, sourcePinnedDraft: effective,
         rememberedPluginEngineDeviceId: effective.pluginEngine?.deviceId,
@@ -6038,6 +6053,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       draftStore.switchVendor('codex', { userSelected: true });
       pick(true);
       expect(render().draft.lastByVendor.codex.model).toBe(choice.model);
+      expect(render().provisional()).toMatchObject({ agentKind: 'codex', model: choice.model });
     } finally {
       dataOwner.setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
       draftStore.__resetForTest();
