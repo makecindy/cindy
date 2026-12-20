@@ -123,54 +123,27 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   });
 
   useEffect(() => {
-    if (!browser.url) return;
-    const pending = peekBrowserTabNavigation(tabId);
-    if (
-      pending &&
-      isSameNavigationUrl(state.url || 'about:blank', pending.url) &&
-      !isSameNavigationUrl(browser.url, pending.url)
-    ) {
-      return;
-    }
+    if (peekBrowserTabNavigation(tabId)) return;
     const suppress = suppressStaleUrlRef.current;
-    if (suppress) {
+    if (suppress && browser.url) {
+      suppressStaleUrlRef.current = null;
       if (
         isSameNavigationUrl(browser.url, suppress.staleUrl) &&
         !isSameNavigationUrl(browser.url, suppress.targetUrl) &&
         isSameNavigationUrl(state.url || 'about:blank', suppress.targetUrl)
-      ) {
-        suppressStaleUrlRef.current = null;
-        return;
-      }
-      suppressStaleUrlRef.current = null;
+      ) return;
     }
-    if (browser.url === state.url) return;
-    ctx.patchState({ url: browser.url });
-  }, [browser.url, ctx, state.url, tabId]);
 
-  useEffect(() => {
-    if (browser.title === state.title) return;
-    if (!browser.title) return;
-    ctx.patchState({ title: browser.title });
-  }, [browser.title, ctx, state.title]);
-
-  useEffect(() => {
-    if (browser.favicon === null) return;
-    if (browser.favicon === '') {
-      if (state.favicon === null) return;
-      ctx.patchState({ favicon: null });
-      return;
+    const patch: Partial<WebBrowserState> = {};
+    if (browser.url && browser.url !== state.url) patch.url = browser.url;
+    if (browser.title && browser.title !== state.title) patch.title = browser.title;
+    if (browser.favicon !== null) {
+      const favicon = browser.favicon === '' ? null : normalizePersistableFavicon(browser.favicon);
+      if ((browser.favicon === '' || favicon !== null) && favicon !== state.favicon) patch.favicon = favicon;
     }
-    const nextFavicon = normalizePersistableFavicon(browser.favicon);
-    if (nextFavicon === null) return;
-    if (nextFavicon === state.favicon) return;
-    ctx.patchState({ favicon: nextFavicon });
-  }, [browser.favicon, ctx, state.favicon]);
-
-  useEffect(() => {
-    if (browser.isAudible === state.isAudible) return;
-    ctx.patchState({ isAudible: browser.isAudible });
-  }, [browser.isAudible, ctx, state.isAudible]);
+    if (browser.isAudible !== state.isAudible) patch.isAudible = browser.isAudible;
+    if (Object.keys(patch).length > 0) ctx.patchState(patch);
+  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, state, tabId]);
 
   useEffect(() => {
     if (!isNativePopup || !nativeBrowser.closed) return;
@@ -203,27 +176,19 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   canGoBackRef.current = browser.canGoBack;
   canGoForwardRef.current = browser.canGoForward;
 
-  const handleNavigate = useCallback(
-    (nextUrl: string) => {
-      clearBrowserTabNavigation(tabId);
-      if (browser.url && !isSameNavigationUrl(browser.url, nextUrl)) {
-        suppressStaleUrlRef.current = {
-          targetUrl: nextUrl,
-          staleUrl: browser.url,
-        };
-      }
-      navigateRef.current(nextUrl);
-      ctx.patchState({
-        url: nextUrl,
-        title: '',
-        favicon: null,
-        isAudible: false,
-      });
-    },
-    [browser.url, ctx, tabId],
-  );
-  const handleNavigateRef = useRef(handleNavigate);
-  handleNavigateRef.current = handleNavigate;
+  const navigateBrowser = useCallback((nextUrl: string) => {
+    const currentUrl = browserUrlRef.current;
+    if (currentUrl && !isSameNavigationUrl(currentUrl, nextUrl)) {
+      suppressStaleUrlRef.current = { targetUrl: nextUrl, staleUrl: currentUrl };
+    }
+    navigateRef.current(nextUrl);
+  }, []);
+
+  const handleNavigate = useCallback((nextUrl: string) => {
+    clearBrowserTabNavigation(tabId);
+    navigateBrowser(nextUrl);
+    ctx.patchState({ url: nextUrl, title: '', favicon: null, isAudible: false });
+  }, [ctx, navigateBrowser, tabId]);
 
   useEffect(() => {
     const wrapper = browser.wrapper;
@@ -233,7 +198,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     if (pending) {
       lastNavigatedWrapperRef.current = wrapper;
       if (crashRef.current || !webviewBrowser.reuseNavigation(pending.url, pending.reloadIfSame)) {
-        handleNavigateRef.current(pending.url);
+        navigateBrowser(pending.url);
       }
       return;
     }
@@ -244,7 +209,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
       return;
     navigateRef.current(nextUrl);
-  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal, webviewBrowser.reuseNavigation]);
+  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal, navigateBrowser, webviewBrowser.reuseNavigation]);
 
   function focusBrowserAddress() {
     chromeRef.current?.focusAddressButton();

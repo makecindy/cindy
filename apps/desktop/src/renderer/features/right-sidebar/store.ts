@@ -284,7 +284,7 @@ function enqueueTabStateWrite(
   return promise;
 }
 
-async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
+export async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
   const key = tabStateWriteKey(sessionId, tabId);
   while (true) {
     const writes = [

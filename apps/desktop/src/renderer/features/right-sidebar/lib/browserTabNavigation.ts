@@ -2,6 +2,7 @@ export interface PendingBrowserTabNavigation {
   url: string;
   reloadIfSame: boolean;
   ready: boolean;
+  reloadOnRollbackUrl?: string;
 }
 
 type Listener = () => void;
@@ -24,6 +25,11 @@ export function queueBrowserTabNavigation(
     pending.reloadIfSame ||= entry.reloadIfSame;
     return pending;
   }
+  if (!entry.ready && pending) {
+    entry.reloadOnRollbackUrl = pending.ready
+      ? (pending.reloadIfSame ? pending.url : undefined)
+      : pending.reloadOnRollbackUrl;
+  }
   pendingNavigations.set(tabId, entry);
   if (entry.ready) notifyNavigation(tabId);
   return entry;
@@ -41,10 +47,24 @@ function notifyNavigation(tabId: string): void {
   }
 }
 
-export function settleBrowserTabNavigation(tabId: string, entry: PendingBrowserTabNavigation, saved: boolean): void {
+export function settleBrowserTabNavigation(
+  tabId: string,
+  entry: PendingBrowserTabNavigation,
+  saved: boolean,
+  rollbackUrl?: string,
+): void {
   if (pendingNavigations.get(tabId) !== entry) return;
-  if (saved) entry.ready = true;
-  else pendingNavigations.delete(tabId);
+  if (saved) {
+    entry.ready = true;
+  } else if (rollbackUrl) {
+    pendingNavigations.set(tabId, {
+      url: rollbackUrl,
+      ready: true,
+      reloadIfSame: entry.reloadOnRollbackUrl === rollbackUrl,
+    });
+  } else {
+    pendingNavigations.delete(tabId);
+  }
   notifyNavigation(tabId);
 }
 

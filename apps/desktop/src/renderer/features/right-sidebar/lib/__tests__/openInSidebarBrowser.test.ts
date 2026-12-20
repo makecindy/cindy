@@ -206,7 +206,7 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs[0].id).not.toBe(tab.id);
   });
 
-  it('protects the optimistic URL during persistence and clears the request if the write fails', async () => {
+  it('protects the optimistic URL during persistence and restores the saved URL if the write fails', async () => {
     let failWrite!: (error: Error) => void;
     const blockedWrite = new Promise<void>((_, reject) => { failWrite = reject; });
     const upsert = vi.fn(async () => {});
@@ -235,9 +235,51 @@ describe('openUrlInSidebarBrowser', () => {
     expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
     failWrite(new Error('write failed'));
     await rejected;
-    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: first, reloadIfSame: false });
     expect(getBucket('s1').tabs[0].state).toMatchObject({ url: first });
   });
+
+  it.each(['saved', 'in flight', 'same-address reload'] as const)(
+    'recovers the saved preview after a failed replacement when the previous request is %s',
+    async (previousRequest) => {
+      let finishPrevious!: () => void;
+      const previousWrite = new Promise<void>((resolve) => { finishPrevious = resolve; });
+      let failReplacement!: (error: Error) => void;
+      const failedWrite = new Promise<void>((_, reject) => { failReplacement = reject; });
+      const upsert = vi.fn(async () => {});
+      window.electronAPI.localDb = { rightSidebarTabs: {
+        list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+        upsert,
+        setActive: vi.fn(async () => {}),
+      } } as unknown as Window['electronAPI']['localDb'];
+
+      const first = 'https://example.com/initial';
+      const previous = previousRequest === 'same-address reload' ? first : 'https://example.com/saved';
+      const replacement = 'https://example.com/rejected';
+      const options = previewOptions('_root__taptap-play');
+      const pluginPreview = { ...options.pluginPreview, slot: 'studio', reload: true as const };
+      await openUrlInSidebarBrowser('s1', first, { pluginPreview });
+      const [tab] = getBucket('s1').tabs;
+
+      if (previousRequest === 'in flight') upsert.mockReturnValueOnce(previousWrite);
+      const preparing = openUrlInSidebarBrowser('s1', previous, { pluginPreview });
+      if (previousRequest !== 'in flight') await preparing;
+      else await vi.waitFor(() => expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: previous, ready: false }));
+
+      upsert.mockReturnValueOnce(failedWrite);
+      const failure = expect(openUrlInSidebarBrowser('s1', replacement, { pluginPreview })).rejects.toThrow('replacement failed');
+      await vi.waitFor(() => expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: replacement, ready: false }));
+      finishPrevious();
+      await preparing;
+      failReplacement(new Error('replacement failed'));
+      await failure;
+      expect(getBucket('s1').tabs[0].state).toMatchObject({ url: previous });
+      expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({
+        url: previous,
+        ...(previousRequest === 'same-address reload' ? { reloadIfSame: true } : {}),
+      });
+    },
+  );
 
   it('routes changed URLs and repeated reloads to the assigned tab window', async () => {
     const options = previewOptions('_root__taptap-play');

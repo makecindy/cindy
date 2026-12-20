@@ -3,9 +3,9 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
-import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
+import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, settleTabStateWrites } from '../store';
 import type { SidebarTabPluginPreviewNavigation } from '../../../../shared/sidebarTabWindow';
-import { queueBrowserTabNavigation, settleBrowserTabNavigation } from './browserTabNavigation';
+import { peekBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation } from './browserTabNavigation';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -98,7 +98,8 @@ export async function updatePluginPreviewBrowserTab(
   { sessionId, url, pluginPreview }: SidebarTabPluginPreviewNavigation,
   isCurrent: () => boolean,
 ): Promise<void> {
-  if (!isCurrent() || !isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) || !isTabHostedHere(tabId)) return;
+  const canNavigate = () => isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId);
+  if (!canNavigate()) return;
   const tab = getBucket(sessionId).tabs.find((item) => item.id === tabId);
   if (!tab || !matchesPluginPreview(tab, pluginPreview)) return;
   const state = tab.state as PluginPreviewTabState;
@@ -113,7 +114,6 @@ export async function updatePluginPreviewBrowserTab(
     ? queueBrowserTabNavigation(tabId, urlChanged ? url : previousUrl, { reloadIfSame: pluginPreview.reload, deferred: needsWrite })
     : undefined;
   if (!needsWrite) return;
-  let saved = false;
   try {
     await patchTabState(sessionId, tabId, (current) => ({
       ...(current as PluginPreviewTabState),
@@ -124,10 +124,16 @@ export async function updatePluginPreviewBrowserTab(
         slot: pluginPreview.slot,
       },
     }));
-    saved = isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId);
-  } finally {
-    if (navigation) settleBrowserTabNavigation(tabId, navigation, saved);
+  } catch (error) {
+    if (navigation && peekBrowserTabNavigation(tabId) === navigation) {
+      await settleTabStateWrites(sessionId, tabId);
+      const restored = getBucket(sessionId).tabs.find((item) => item.id === tabId);
+      const rollbackUrl = canNavigate() ? (restored?.state as PluginPreviewTabState | undefined)?.url : undefined;
+      settleBrowserTabNavigation(tabId, navigation, false, rollbackUrl);
+    }
+    throw error;
   }
+  if (navigation) settleBrowserTabNavigation(tabId, navigation, canNavigate());
 }
 
 export async function openUrlInSidebarBrowser(

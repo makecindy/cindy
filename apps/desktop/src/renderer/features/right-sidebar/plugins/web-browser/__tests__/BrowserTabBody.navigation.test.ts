@@ -1277,6 +1277,28 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
     expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
   });
 
+  it('loads the restored preview on a mounted tab without saving the stale guest address or metadata', () => {
+    const displayed = 'http://localhost:8792/single';
+    const previous = 'http://localhost:8792/wall';
+    const next = 'http://localhost:8792/failed';
+    browserState = makeBrowserState({ url: displayed, title: 'Old preview', isAudible: true });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(displayed, patchState, false));
+    patchState.mockClear();
+
+    queueBrowserTabNavigation('tab-browser', previous);
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    view.rerender(renderBrowserTab(next, patchState, false));
+    view.rerender(renderBrowserTab(previous, patchState, false));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false, previous));
+    expect(patchState).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
+    expect(patchState).not.toHaveBeenCalled();
+  });
+
   it('keeps a manual address navigation when the older preview write finishes', async () => {
     const previous = 'http://localhost:8792/single';
     const preview = 'http://localhost:8792/wall';
