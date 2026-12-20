@@ -411,3 +411,49 @@ it('opens a fresh terminal document for the same device after the opener reloads
   expect(starts[1]).not.toBe(starts[0]);
   expect(fixture.spawns).toEqual([]);
 });
+
+it('retries on demand with a fresh ticket, coalesces opens and ignores invalid attached input', async () => {
+  const opener = new AbortController();
+  const terminal = new AbortController();
+  const sends: unknown[] = [];
+  const tickets: unknown[] = [];
+  let opens = 0;
+  const proxy = {
+    retireDocument: vi.fn(),
+    captureEvent: (_entry: unknown, args: readonly unknown[]) => async () => { sends.push(args); },
+    async invoke(entry: { channel: string }, args: readonly unknown[]) {
+      if (entry.channel === DEVICE_TERMINAL.OPEN) return 'ticket-' + ++opens;
+      tickets.push(args[0]);
+      if (tickets.length === 1) throw new Error('Temporary spawn failure');
+      return 'instance';
+    },
+  };
+  const stream = { streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {}, terminal: vi.fn() };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: sender => sender === mainSender ? { id: 'source', signal: opener.signal } : { id: 'target', signal: terminal.signal },
+  } });
+  const open = () => call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  await Promise.all([open(), open()]);
+  await open();
+  expect(opens).toBe(1);
+  expect(fixture.windows).toHaveLength(1);
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  const start = () => call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  await expect(start()).rejects.toThrow('Temporary spawn failure');
+  expect(opens).toBe(1);
+  expect(proxy.retireDocument).not.toHaveBeenCalled();
+  await start();
+  expect(tickets).toEqual(['ticket-1', 'ticket-2']);
+  expect(stream.terminal).toHaveBeenCalledTimes(1);
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'x'.repeat(1048577));
+  fire(DEVICE_TERMINAL.RESIZE, win, generation, 0, 24);
+  fire(DEVICE_TERMINAL.RESIZE, win, generation, 80, 1001);
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'valid');
+  await vi.waitFor(() => expect(sends).toEqual([[generation, 'instance', 'valid']]));
+  opener.abort();
+  await expect(start()).rejects.toThrow();
+  expect(opens).toBe(2);
+  expect(fixture.spawns).toEqual([]);
+});

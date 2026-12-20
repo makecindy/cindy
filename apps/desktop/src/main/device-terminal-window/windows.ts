@@ -53,6 +53,7 @@ const available = (): boolean => getAppCapabilities().canUseDeviceLink && !isApp
 
 export class DeviceTerminalWindows {
   private readonly host?: TerminalHost;
+  private readonly opening = new Map<string, Promise<void>>();
   private readonly entries = new Set<Entry>();
   private readonly ptys: PtyManager<WebContents>;
   private readonly program: (alias: string) => SshProgram | null;
@@ -120,23 +121,36 @@ export class DeviceTerminalWindows {
     };
     if (this.host) {
       if (!event || event.sender !== sender) throwIpcError('PERMISSION_DENIED', 'Original window required');
-      const remote = await openHostTerminal(this.host, event, raw);
-      check();
-      const existing = [...this.entries].find(e => e.target?.deviceId === remote.target.deviceId);
+      if (!raw || typeof raw !== 'object' || !('deviceId' in raw) || typeof raw.deviceId !== 'string' ||
+          !('name' in raw) || typeof raw.name !== 'string' || !raw.deviceId.trim() ||
+          raw.deviceId.length > 256 || raw.name.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid device terminal target');
+      const { deviceId, name } = raw;
+      const pending = this.opening.get(deviceId);
+      if (pending) {
+        await pending;
+        check();
+      }
+      const existing = [...this.entries].find(e => e.target?.deviceId === deviceId);
       if (existing?.remote && !existing.remote.signal.aborted) {
-        remote.close();
         existing.controller.open(sender);
         return;
       }
-      if (existing) {
-        this.entries.delete(existing);
-        this.endSession(existing);
-        existing.controller.dispose();
+      const opening = openHostTerminal(this.host, event, { deviceId, name }).then(remote => {
+        check();
+        if (existing) {
+          this.entries.delete(existing);
+          this.endSession(existing);
+          existing.controller.dispose();
+        }
+        const entry = this.create();
+        this.bind(entry, { ...remote.target, alias: '' });
+        entry.remote = remote;
+        entry.controller.open(sender);
+      });
+      this.opening.set(deviceId, opening);
+      try { await opening; } finally {
+        if (this.opening.get(deviceId) === opening) this.opening.delete(deviceId);
       }
-      const entry = this.create();
-      this.bind(entry, { ...remote.target, alias: '' });
-      entry.remote = remote;
-      entry.controller.open(sender);
       return;
     }
     const target = await resolveTerminalTarget(raw, getSelfDeviceId(), readyDeviceSshAlias, check);
@@ -160,6 +174,7 @@ export class DeviceTerminalWindows {
 
   reset(): void {
     this.epoch += 1;
+    this.opening.clear();
     for (const entry of this.entries) {
       this.endSession(entry);
       entry.target = null;

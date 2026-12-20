@@ -3,6 +3,7 @@ import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream'
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcProxy } from '../host-ipc-proxy.js';
 import { DEVICE_TERMINAL } from '../../shared/deviceTerminal.js';
+import { writeDeviceTerminal, resizeDeviceTerminal } from './deviceTerminalCommandsCore.js';
 import { terminalInputEvents, type TerminalOutput } from '../host-window-adapters/m10TerminalHandoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -24,7 +25,8 @@ export async function openHostTerminal(host: TerminalHost, event: IpcMainInvokeE
       !raw || typeof raw !== 'object' || !('deviceId' in raw) || typeof raw.deviceId !== 'string' ||
       !('name' in raw) || typeof raw.name !== 'string') expired();
   const target = { deviceId: raw.deviceId, name: raw.name };
-  const ticket = await proxy.invoke(findHostIpcEntry(DEVICE_TERMINAL.OPEN)!, [target], origin);
+  const reserve = () => proxy.invoke(findHostIpcEntry(DEVICE_TERMINAL.OPEN)!, [target], origin);
+  let ticket = await reserve();
   if (typeof ticket !== 'string' || !ticket || origin.signal.aborted || stream.signal.aborted ||
       stream !== host.stream() || host.proxy() !== proxy) expired();
   const lifetime = new AbortController();
@@ -75,6 +77,11 @@ export async function openHostTerminal(host: TerminalHost, event: IpcMainInvokeE
           doc.signal.addEventListener('abort', close, { once: true, signal });
           stream.terminal!(doc.id, signal, accept);
         }
+        if (!ticket) {
+          ticket = await reserve();
+          assertCurrent();
+          if (typeof ticket !== 'string' || !ticket) expired();
+        }
         const id = await proxy.invoke(findHostIpcEntry(DEVICE_TERMINAL.START)!, [ticket, generation, cols, rows], doc);
         assertCurrent();
         if (typeof id !== 'string' || !id) expired();
@@ -87,15 +94,24 @@ export async function openHostTerminal(host: TerminalHost, event: IpcMainInvokeE
             await send();
           }).catch(close);
         };
+        const current = { ptyId: id, generation };
         inputs = terminalInputEvents({
           document: sender, signal, assertCurrent, owner: origin.id, ownerGeneration: generation,
         }, generation, id, {
-          write: (_, epoch, key, data) => enqueue(DEVICE_TERMINAL.WRITE, [epoch, key, data]),
-          resize: (_, epoch, key, width, height) => enqueue(DEVICE_TERMINAL.RESIZE, [epoch, key, width, height]),
+          write: (_, epoch, key, data) => writeDeviceTerminal(current, epoch, data,
+            (_, input) => enqueue(DEVICE_TERMINAL.WRITE, [epoch, key, input])),
+          resize: (_, epoch, key, width, height) => resizeDeviceTerminal(current, epoch, width, height,
+            (_, x, y) => enqueue(DEVICE_TERMINAL.RESIZE, [epoch, key, x, y])),
         });
         starting = false;
         for (const output of queued.splice(0)) accept(output);
-      } catch (error) { close(); throw error; } finally { starting = false; }
+      } catch (error) {
+        ticket = undefined;
+        queued = [];
+        instance = undefined;
+        inputs = undefined;
+        throw error;
+      } finally { starting = false; }
     },
   };
   return session;
