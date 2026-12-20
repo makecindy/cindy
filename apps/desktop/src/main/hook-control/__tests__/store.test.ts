@@ -175,6 +175,50 @@ describe('默认态与持久化', () => {
     expect(syncFeishuGroupSettings).toHaveBeenCalledOnce();
   });
 
+  it('aggregates and validates groups across every confirmed binding for the same store app', async () => {
+    const appId = 'cli_a000000000000001';
+    const store = makeStore();
+    const context = { mentioned: true, repliedToBot: false, inThread: false, chatMode: 'group' as const };
+    store.observeFeishuGroup!(appId, 'ou_alice', { ...context, chatId: 'oc_shared' }, 'Shared');
+    store.observeFeishuGroup!(appId, 'ou_alice', { ...context, chatId: 'oc_alice_only' }, 'Alice group');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_shared' }, 'Shared');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_bob_only' }, 'Bob group');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_bob_gone' }, 'Bob gone');
+    store.setFeishuGroupSettings!(appId, {
+      ...DEFAULT_FEISHU_GROUP_SETTINGS,
+      overrides: { oc_shared: 'thread', oc_bob_only: 'origin', oc_bob_gone: 'thread' },
+    });
+    const validateFeishuGroups = vi.fn(async (_app: string, principalId: string) =>
+      principalId === 'ou_alice' ? ['oc_shared'] : ['oc_bob_gone'],
+    );
+    const syncFeishuGroupSettings = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const aliceBinding = { bindingId: 'bind-alice', state: 'confirmed', scopeId: appId, principalId: 'ou_alice' };
+    const bobBinding = { bindingId: 'bind-bob', state: 'confirmed', scopeId: appId, principalId: 'ou_bob' };
+    const manager = {
+      snapshot: () => ({ feishu: {
+        feishuGroupSettingsAvailable: true,
+        binding: aliceBinding,
+        bindings: [aliceBinding, bobBinding],
+        feishuGroupSettings: store.get().feishuGroupSettings,
+      } } as SlackHookView),
+      validateFeishuGroups, syncFeishuGroupSettings,
+    } as unknown as OfficialSettingsManager;
+
+    const result = await listOfficialFeishuGroups(store, manager, { appId }, () => {});
+    expect(validateFeishuGroups).toHaveBeenCalledWith(appId, 'ou_alice', ['oc_alice_only', 'oc_shared']);
+    expect(validateFeishuGroups).toHaveBeenCalledWith(appId, 'ou_bob', ['oc_bob_gone', 'oc_bob_only', 'oc_shared']);
+    expect(result.groups).toEqual([
+      { chatId: 'oc_alice_only', name: 'Alice group' },
+      { chatId: 'oc_bob_only', name: 'Bob group' },
+      { chatId: 'oc_shared', name: 'Shared' },
+    ]);
+    expect(result.hook?.feishu.feishuGroupSettings?.[appId]?.overrides).toEqual({
+      oc_shared: 'thread',
+      oc_bob_only: 'origin',
+    });
+    expect(syncFeishuGroupSettings).toHaveBeenCalledOnce();
+  });
+
   it('rolls back the persisted settings when syncing to the server fails', async () => {
     const appId = 'cli_a000000000000001';
     const store = makeStore();

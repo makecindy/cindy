@@ -225,9 +225,40 @@ function writeFeishuSettings<T>(store: OfficialSettingsStore, action: () => Prom
   return write;
 }
 
-function feishuBinding(manager: OfficialSettingsManager, appId: string) {
+function feishuBindings(manager: OfficialSettingsManager, appId: string) {
   const view = manager.snapshot().feishu;
-  return [view.binding, ...(view.bindings ?? [])].find(row => row?.scopeId === appId && row.state === 'confirmed');
+  const seen = new Set<string>();
+  return [view.binding, ...(view.bindings ?? [])].filter(
+    (row): row is NonNullable<typeof row> & { principalId: string } => {
+      if (row?.scopeId !== appId || row.state !== 'confirmed' || !row.principalId || seen.has(row.principalId)) {
+        return false;
+      }
+      seen.add(row.principalId);
+      return true;
+    },
+  );
+}
+
+function mergedFeishuGroups(
+  store: OfficialSettingsStore,
+  scopeId: string,
+  principalIds: readonly string[],
+): FeishuMentionedGroup[] {
+  const byKey = store.get().feishuMentionedGroups;
+  const indexByChatId = new Map<string, number>();
+  const groups: FeishuMentionedGroup[] = [];
+  for (const principalId of principalIds) {
+    for (const group of byKey?.[feishuGroupListKey(scopeId, principalId)] ?? []) {
+      const existingIndex = indexByChatId.get(group.chatId);
+      if (existingIndex === undefined) {
+        indexByChatId.set(group.chatId, groups.length);
+        groups.push(group);
+      } else if (groups[existingIndex].name === group.chatId && group.name !== group.chatId) {
+        groups[existingIndex] = group;
+      }
+    }
+  }
+  return groups;
 }
 
 export async function listOfficialFeishuGroups(
@@ -236,29 +267,45 @@ export async function listOfficialFeishuGroups(
 ): Promise<{ groups: FeishuMentionedGroup[]; hook?: SlackHookView }> {
   assertCurrent();
   const scopeId = requireFeishuGroupApp(manager, payload);
-  const binding = feishuBinding(manager, scopeId);
-  const principalId = binding?.principalId;
-  if (!principalId) return { groups: [] };
-  const key = feishuGroupListKey(scopeId, principalId);
-  const groups = () => store.get().feishuMentionedGroups?.[key] ?? [];
-  const initial = groups();
-  if (initial.length === 0 || !manager.validateFeishuGroups || !store.removeFeishuMentionedGroups) {
-    return { groups: initial };
+  const bindings = feishuBindings(manager, scopeId);
+  if (bindings.length === 0) return { groups: [] };
+  const principalIds = bindings.map(binding => binding.principalId);
+  const groups = () => mergedFeishuGroups(store, scopeId, principalIds);
+  const targets = principalIds
+    .map(principalId => ({
+      principalId,
+      chatIds: (store.get().feishuMentionedGroups?.[feishuGroupListKey(scopeId, principalId)] ?? [])
+        .map(group => group.chatId),
+    }))
+    .filter(target => target.chatIds.length > 0);
+  if (targets.length === 0 || !manager.validateFeishuGroups || !store.removeFeishuMentionedGroups) {
+    return { groups: groups() };
   }
-  const removed = await manager.validateFeishuGroups(scopeId, principalId, initial.map(group => group.chatId)).catch(() => []);
-  const assertBinding = () => {
+  const removedByPrincipal = (await Promise.all(targets.map(async ({ principalId, chatIds }) => ({
+    principalId,
+    removed: await manager.validateFeishuGroups!(scopeId, principalId, chatIds).catch(() => [] as readonly string[]),
+  })))).filter(entry => entry.removed.length > 0);
+  const signature = (rows: ReadonlyArray<{ principalId: string; bindingId?: string | null }>) =>
+    rows.map(row => `${row.principalId}:${row.bindingId ?? ''}`).join(',');
+  const initialSignature = signature(bindings);
+  const assertBindings = () => {
     assertCurrent();
-    if (feishuBinding(manager, scopeId)?.bindingId !== binding.bindingId) {
+    if (signature(feishuBindings(manager, scopeId)) !== initialSignature) {
       throwIpcError('PRECONDITION_FAILED', 'Feishu binding changed');
     }
   };
-  assertBinding();
-  if (removed.length === 0) return { groups: groups() };
+  assertBindings();
+  if (removedByPrincipal.length === 0) return { groups: groups() };
   return writeFeishuSettings(store, async () => {
-    assertBinding();
-    const changed = store.removeFeishuMentionedGroups!(scopeId, principalId, removed);
+    assertBindings();
+    let changed = false;
+    for (const { principalId, removed } of removedByPrincipal) {
+      if (store.removeFeishuMentionedGroups!(scopeId, principalId, removed, principalIds)) {
+        changed = true;
+      }
+    }
     if (changed) await manager.syncFeishuGroupSettings?.(scopeId).catch(() => undefined);
-    assertBinding();
+    assertBindings();
     return { groups: groups(), ...(changed ? { hook: manager.snapshot() } : {}) };
   });
 }

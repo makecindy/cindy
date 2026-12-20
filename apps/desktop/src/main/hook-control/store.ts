@@ -150,7 +150,9 @@ export interface SlackHookStore {
   get(): SlackHookConfigState;
   effectiveUrl(): string;
   observeFeishuGroup?(appId: string, openId: string, context: FeishuGroupContext, name?: string | null): void;
-  removeFeishuMentionedGroups?(appId: string, openId: string, chatIds: readonly string[]): boolean;
+  removeFeishuMentionedGroups?(
+    appId: string, openId: string, chatIds: readonly string[], activePrincipalIds?: readonly string[],
+  ): boolean;
   setFeishuGroupSettings?(appId: string, settings: FeishuGroupSettings): SlackHookConfigState;
   setEnabled(enabled: boolean): SlackHookConfigState;
   setProviderEnabled(
@@ -914,15 +916,22 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         account.feishu.mentionedGroups = { ...account.feishu.mentionedGroups, [key]: next };
       });
     },
-    removeFeishuMentionedGroups(appId, openId, chatIds) {
+    removeFeishuMentionedGroups(appId, openId, chatIds, activePrincipalIds) {
       const key = feishuGroupListKey(appId, openId);
       const state = read();
       const groups = state.feishuMentionedGroups?.[key] ?? [];
       const removed = new Set(groups.filter(group => chatIds.includes(group.chatId)).map(group => group.chatId));
       if (removed.size === 0) return false;
+      const stillObserved = new Set<string>();
+      for (const principalId of activePrincipalIds ?? []) {
+        if (principalId === openId) continue;
+        for (const group of state.feishuMentionedGroups?.[feishuGroupListKey(appId, principalId)] ?? []) {
+          stillObserved.add(group.chatId);
+        }
+      }
       const settings = state.feishuGroupSettings?.[appId];
       const overrides = Object.entries(settings?.overrides ?? {});
-      const kept = overrides.filter(([id]) => !removed.has(id));
+      const kept = overrides.filter(([id]) => !removed.has(id) || stillObserved.has(id));
       const changed = overrides.length !== kept.length;
       mutateAccount(account => {
         account.feishu.mentionedGroups = {
