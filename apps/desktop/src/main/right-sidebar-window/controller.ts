@@ -755,6 +755,7 @@ export class RsbWindowController {
     win.webContents.setBackgroundThrottling(false);
     this.rendererReady = false;
     this.presentationReady = false;
+    this.returning = false;
     if (shouldRestore) {
       this.scheduleOpenFallback(win);
       return;

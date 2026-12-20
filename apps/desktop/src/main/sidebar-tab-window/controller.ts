@@ -300,25 +300,17 @@ export class SidebarTabWindowsController {
 
   mergeBack(sender: WebContents, tabId: string, snapshot: SidebarTabReturnSnapshot | null): void {
     const slot = this.slotForSender(sender);
-    if (!slot?.assignment) return;
-    const preview = slot.pendingReveals.get(tabId)?.statePatch?.pluginPreviewNavigation;
-    const ref = this.removeTabFromSlot(slot, tabId);
-    if (!ref) return;
+    const ref = slot?.assignment?.tabs.find((tab) => tab.tabId === tabId);
+    if (!slot?.assignment || !ref) return;
+    const returned = this.captureReturn(slot, ref, 'merge', snapshot);
+    this.removeTabFromSlot(slot, tabId);
     if (slot.assignment.tabs.length === 0) {
       this.teardownAndCloseSlot(slot, 'merge-back');
     } else {
       this.deliverAssignment(slot);
     }
     this.broadcast();
-    if (!this.deps.isQuitting()) {
-      this.deps.notifyTabReturned({
-        sessionId: ref.sessionId,
-        tabId,
-        snapshot: snapshotBoundTo(snapshot, tabId, ref.sessionId),
-        reason: 'merge',
-        ...(preview ? { preview } : {}),
-      });
-    }
+    if (!this.deps.isQuitting()) this.deps.notifyTabReturned(returned);
     this.deps.log.info('sidebar tab merged back', { tabId, withSnapshot: snapshot !== null });
   }
 
@@ -635,24 +627,32 @@ export class SidebarTabWindowsController {
     this.finishSlot(slot, 'merge');
   }
 
+  private captureReturn(
+    slot: WindowSlot,
+    { sessionId, tabId }: SidebarTabWindowTabRef,
+    reason: SidebarTabReturnedPayload['reason'],
+    snapshot = slot.adoptedSnapshots.get(tabId) ?? null,
+  ): SidebarTabReturnedPayload {
+    const preview = slot.pendingReveals.get(tabId)?.statePatch?.pluginPreviewNavigation;
+    return {
+      sessionId, tabId, reason,
+      snapshot: snapshotBoundTo(snapshot, tabId, sessionId),
+      ...(preview ? { preview } : {}),
+    };
+  }
+
   private finishSlot(slot: WindowSlot, reason: SidebarTabReturnedPayload['reason']): void {
     const assignment = slot.assignment;
+    const returns = assignment?.tabs.map((tab) => this.captureReturn(slot, tab, reason)) ?? [];
     if (reason === 'crash' || !slot.rendererReady || this.deps.isQuitting()) {
       this.disposeSlot(slot);
     } else {
       this.teardownAndCloseSlot(slot, reason);
     }
-    if (assignment && !this.deps.isQuitting()) {
-      for (const tab of assignment.tabs) {
-        this.deps.notifyTabReturned({
-          sessionId: tab.sessionId,
-          tabId: tab.tabId,
-          snapshot: slot.adoptedSnapshots.get(tab.tabId) ?? null,
-          reason,
-        });
-      }
-    }
     this.broadcast();
+    if (!this.deps.isQuitting()) {
+      for (const returned of returns) this.deps.notifyTabReturned(returned);
+    }
     this.deps.log.info('sidebar tab window finished', {
       windowId: assignment?.windowId,
       tabIds: assignment?.tabs.map((tab) => tab.tabId),
@@ -661,6 +661,7 @@ export class SidebarTabWindowsController {
   }
 
   private onClosed(slot: WindowSlot): void {
+    const returns = slot.assignment?.tabs.map((tab) => this.captureReturn(slot, tab, 'crash')) ?? [];
     this.clearTimeouts(slot);
     this.tearingDownSlots.delete(slot);
     if (this.spare === slot) this.spare = null;
@@ -676,15 +677,8 @@ export class SidebarTabWindowsController {
     }
     if (slot.destroyingWindow || slot.tearingDown || this.deps.isQuitting()) return;
     if (assignment) {
-      for (const tab of assignment.tabs) {
-        this.deps.notifyTabReturned({
-          sessionId: tab.sessionId,
-          tabId: tab.tabId,
-          snapshot: null,
-          reason: 'crash',
-        });
-      }
       this.broadcast();
+      for (const returned of returns) this.deps.notifyTabReturned(returned);
     }
   }
 
@@ -748,6 +742,10 @@ export class SidebarTabWindowsController {
     slot.rendererReady = false;
     slot.presentationReady = false;
     slot.assignmentDelivered = false;
+    for (const { tabId } of slot.assignment?.tabs ?? []) {
+      const binding = this.tabToWindow.get(tabId);
+      if (binding) binding.returning = undefined;
+    }
     if (slot.assignment && (slot.visible || slot.pendingOpen)) {
       slot.pendingOpen = true;
       this.scheduleOpenFallback(slot);

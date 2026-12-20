@@ -750,6 +750,43 @@ describe('SidebarTabWindowsController', () => {
     );
   });
 
+  it.each(['crash', 'timeout', 'closed', 'reload'] as const)('preserves only the latest buffered preview across %s', (event) => {
+    const h = makeHarness();
+    const tabId = 'preview';
+    h.controller.open(request(tabId));
+    const win = h.created[0];
+    if (event === 'reload') {
+      h.controller.markRendererReady(h.wc(win));
+      h.controller.setReturning(tabId, true);
+    }
+    const preview = {
+      sessionId: 's1', url: 'http://localhost/latest',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    for (const url of ['http://localhost/first', preview.url]) {
+      expect(h.controller.focus(tabId, {
+        statePatch: { pluginPreviewNavigation: { ...preview, url } },
+      })).toBe(true);
+    }
+    if (event === 'reload') {
+      win.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
+      h.controller.markRendererReady(h.wc(win));
+      expect(h.sends.at(-1)?.payload).toMatchObject({
+        revealTabId: tabId, revealStatePatch: { pluginPreviewNavigation: preview },
+      });
+      const next = { ...preview, url: 'http://localhost/next' };
+      h.controller.focus(tabId, { statePatch: { pluginPreviewNavigation: next } });
+      expect(h.sends.at(-1)?.payload).toMatchObject({ revealStatePatch: { pluginPreviewNavigation: next } });
+      expect(h.returned).toEqual([]);
+      return;
+    }
+    if (event === 'crash') win.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    if (event === 'timeout') vi.advanceTimersByTime(5_000);
+    if (event === 'closed') win.destroy();
+    expect(h.returned).toEqual([{ sessionId: 's1', tabId, snapshot: null, reason: 'crash', preview }]);
+    expect(h.controller.isTabPoppedOut(tabId)).toBe(false);
+  });
+
   it('replaces a crashed spare at most once', () => {
     const h = makeHarness();
     h.controller.prewarm();
