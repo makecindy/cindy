@@ -250,6 +250,45 @@ describe('remembering a local model', () => {
 });
 
 describe('Pi account-pool model window selection', () => {
+  it('checks live Pi usage before sending to a smaller window after a failed first turn', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1200 }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('checks the recovered usage against the final Pi window before accepting the switch', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: async () => ({ totalTokens: 110_000 }) });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.closeSession).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([0, Number.NaN, 220_000, null])('keeps Pi history protected when live usage is %s', async totalTokens => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => {
+      if (totalTokens === null) throw new Error('get_session_stats unavailable');
+      return { totalTokens };
+    });
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {
     const fixture = await selectPoolModel('rebuild');
     expect(getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.pi?.some(model => model.id === target)).toBe(false);

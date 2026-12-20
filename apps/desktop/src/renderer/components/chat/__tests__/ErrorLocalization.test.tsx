@@ -121,24 +121,30 @@ it.each([
   }
 });
 
-it('offers model selection until the refused window is reselected', async () => {
+it.each([
+  'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CONTEXT_USAGE_UNKNOWN',
+] as const)('offers model selection and localized guidance for %s', async code => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const error = '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The target context window cannot be verified; choose the model again';
+  const error = `[${code}] The context cannot be verified`;
   const retry = vi.fn();
   const choose = vi.fn();
   const banner = (onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
-    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
+    <ErrorBanner error={error} agentKind="pi" inputNotDispatched queuedSendRecovery retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
   </I18nextProvider>;
   const { rerender } = render(banner(choose));
-  expect(screen.getByText(zhCN.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN)).toBeTruthy();
-  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  }
   fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
   expect(choose).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
-  rerender(banner());
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') rerender(banner());
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledWith('original');
+  rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
 });
 
 

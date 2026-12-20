@@ -9106,7 +9106,7 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it('validates a task choice and sends the same companion input despite an empty default chain', async () => {
+  it.each([128_000, 24_000])('sends the same companion input with an empty default chain and a %i token target', async targetWindow => {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -9114,6 +9114,7 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1_200 }));
     const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
     const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
@@ -9190,7 +9191,10 @@ describe('session-agent-switch handoff injection', () => {
       expect(runtime.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       target.connected = true;
+      target.models.pi[0]!.contextWindow = targetWindow;
+      Object.assign(runtime, { getContextUsage });
       await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(getContextUsage).toHaveBeenCalledTimes(targetWindow < 128_000 ? 1 : 0);
       expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
       expect(pending.get(id)).toBeUndefined();
       expect(runtime.send).toHaveBeenCalledOnce();
