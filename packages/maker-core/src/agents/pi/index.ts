@@ -2400,6 +2400,7 @@ export class PiAgent extends BaseAgent {
       ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
     ];
     const hostedGuest = hosted?.guest === true;
+    const hostedWorkspaceToolsOnly = Boolean(hosted && !hostedGuest && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly);
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
       : undefined;
@@ -2828,7 +2829,7 @@ export class PiAgent extends BaseAgent {
         this.deps.logger,
       );
     }
-    const allowPiPackageManagement = !reviewMode && !remote && !hostedGuest && Boolean(this.deps.mutatePiManagedPackage);
+    const allowPiPackageManagement = !reviewMode && !remote && !hostedGuest && !hostedWorkspaceToolsOnly && Boolean(this.deps.mutatePiManagedPackage);
     const piPackageManagementToken = allowPiPackageManagement ? randomBytes(32).toString('base64url') : undefined;
     const mkdirp = async (dir: string): Promise<void> => {
       if (fileOps) return fileOps.mkdirp(dir);
@@ -2984,7 +2985,7 @@ export class PiAgent extends BaseAgent {
     const subagentRunnerPath = joinRemotePosixPath(configHome, CINDY_SUBAGENT_RUNNER_FILENAME);
     const localSubagentSupported = Boolean(
       !reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly
-      && !remote
+      && !remote && !hostedWorkspaceToolsOnly
       && this.deps.spawnPiSubagentRunner,
     );
     if (localSubagentSupported) {
@@ -3654,7 +3655,8 @@ export class PiAgent extends BaseAgent {
       if (!reviewMode && !opts.remoteHostId && !hostedGuest) {
         if (this.deps.resolvePiNativePackagePaths) {
           try {
-            nativePackagePaths = opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.resolvePiNativePackagePaths();
+            nativePackagePaths = opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly || hostedWorkspaceToolsOnly
+              ? [] : await this.deps.resolvePiNativePackagePaths();
             await this.writePiRuntimeSettings(configHome, {
               contextWindow: startupContextWindow,
               workingContextWindow: startupWorkingContextWindow,
@@ -3704,6 +3706,7 @@ export class PiAgent extends BaseAgent {
         const scoped = guestRoot ? restrictPiGuestProjectResources(collected, guestRoot) : collected;
         return {
           ...scoped,
+          ...(hostedWorkspaceToolsOnly ? { extensions: [] } : {}),
           skills: filterPiProjectCliSkills(scoped.skills, disabledSkillPathsAtLaunch),
         };
       };
@@ -3745,7 +3748,7 @@ export class PiAgent extends BaseAgent {
         '--mode',
         'rpc',
         '--no-approve',
-        ...(nativePackagePaths.length === 0 ? ['--no-extensions'] : []),
+        ...(hostedWorkspaceToolsOnly || nativePackagePaths.length === 0 ? ['--no-extensions'] : []),
         '--session-dir',
         sessionDir,
         '--provider',
@@ -3771,7 +3774,8 @@ export class PiAgent extends BaseAgent {
         '--extension',
         bridgeExtensionPath,
         ...(localSubagentSupported ? ['--extension', subagentExtensionPath] : []),
-        ...(!reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable ? ['--extension', planModeExtPath] : []),
+        ...(!reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && !hostedWorkspaceToolsOnly && planModeExtAvailable
+          ? ['--extension', planModeExtPath] : []),
         ...(loadProjectResourcesInPlace ? projectResourceArgs : []),
       ];
       args = buildArgs(loadProjectResourcesInPlace ? piProjectResourceCliArgs(projectResourceCli) : []);
