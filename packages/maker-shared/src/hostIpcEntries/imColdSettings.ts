@@ -76,6 +76,12 @@ export const IM_COLD_SETTINGS_IPC = [
   },
   {
     ...write,
+    channel: 'discordBot:set-lifecycle-announcement',
+    params: [object({ enabled: flag })],
+    result: object({ ok: flag, lifecycleAnnouncement: flag }),
+  },
+  {
+    ...write,
     channel: 'feishuBot:set-lifecycle-announcement',
     params: [object({ enabled: flag })],
     result: object({ ok: { ...flag, literal: true } }),

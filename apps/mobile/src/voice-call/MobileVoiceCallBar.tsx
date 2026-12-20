@@ -46,6 +46,7 @@ import type {
 } from './MobileVoiceCallController';
 import {
   mobileVoiceCallStore,
+  useMobileVoiceCallLevel,
   useMobileVoiceCallState,
 } from './mobileVoiceCallStore';
 import { resolveMobileVoicePreviewLine } from './mobileVoicePreview';
@@ -157,17 +158,16 @@ function resolvePhaseLabelKey(snapshot: MobileVoiceCallSnapshot): string {
 
 function VoiceLevelBars({
   phase,
-  level,
   muted,
   reconnecting,
   active,
 }: {
   phase: MobileVoiceCallPhase;
-  level: number;
   muted: boolean;
   reconnecting: boolean;
   active: boolean;
 }) {
+  const level = useMobileVoiceCallLevel();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const anims = useRef(BAR_WEIGHTS.map(() => new Animated.Value(BAR_MIN_SCALE))).current;
@@ -284,7 +284,6 @@ export function MobileVoiceCallPill({
       >
         <VoiceLevelBars
           phase={snapshot.phase}
-          level={snapshot.level}
           muted={snapshot.muted}
           reconnecting={Boolean(snapshot.reconnecting)}
           active={appActive}
@@ -517,7 +516,6 @@ export function MobileVoiceCallBar({
           >
             <VoiceLevelBars
               phase={snapshot.phase}
-              level={snapshot.level}
               muted={snapshot.muted}
               reconnecting={Boolean(snapshot.reconnecting)}
               active={appActive}

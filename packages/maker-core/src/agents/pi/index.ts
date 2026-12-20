@@ -218,6 +218,7 @@ import {
 } from './project-resource-assembly.js';
 import { applyPiBotSkillPolicy } from './bot-skill-policy.js';
 import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   DEVICE_HOSTED_PI_ENV,
   deviceHostedGhostRoster,
@@ -5248,6 +5249,9 @@ export class PiAgent extends BaseAgent {
         }
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);
+      if (!remote) {
+        applyMacOsPkillGuardEnv(spawnEnv, { mode: 'path-only' });
+      }
       durableSpawnEnv = spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
