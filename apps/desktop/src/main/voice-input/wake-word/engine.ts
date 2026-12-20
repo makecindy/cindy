@@ -20,6 +20,7 @@ export class WakeWordEngine {
   private worker: UtilityProcess | null = null;
   private signature = '';
   private nextId = 1;
+  private captureEpoch = 0;
   private readonly pending = new Map<number, Pending>();
 
   constructor(
@@ -47,13 +48,19 @@ export class WakeWordEngine {
   feed(pcm: ArrayBuffer): void {
     if (!this.worker) return;
     try {
-      this.worker.postMessage({ id: this.nextId++, op: 'audio', pcm } satisfies WakeWordWorkerRequest);
+      this.worker.postMessage({
+        id: this.nextId++,
+        op: 'audio',
+        pcm,
+        epoch: this.captureEpoch,
+      } satisfies WakeWordWorkerRequest);
     } catch {
       this.fail('send_failed');
     }
   }
 
   reset(): void {
+    this.captureEpoch += 1;
     if (!this.worker) return;
     try {
       this.worker.postMessage({ id: this.nextId++, op: 'reset' } satisfies WakeWordWorkerRequest);
@@ -98,7 +105,13 @@ export class WakeWordEngine {
     });
     worker.on('message', (response: WakeWordWorkerResponse) => {
       if ('event' in response) {
-        if (response.event === 'detected' && this.worker === worker) this.onDetected(response.keyword);
+        if (
+          response.event === 'detected' &&
+          this.worker === worker &&
+          response.epoch === this.captureEpoch
+        ) {
+          this.onDetected(response.keyword);
+        }
         return;
       }
       const pending = this.pending.get(response.id);

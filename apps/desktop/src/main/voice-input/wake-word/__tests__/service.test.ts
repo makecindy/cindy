@@ -61,6 +61,10 @@ vi.mock('../../../maker-ipc/botCanonicalSessionEnsure.js', () => ({
 vi.mock('../../../voice-conversation/lease.js', () => ({
   hasVoiceConversationLease: () => false,
 }));
+vi.mock('../../../security/trustedAppRenderer.js', () => ({
+  isTrustedAppRendererWindow: (win: { trusted?: boolean } | null | undefined) =>
+    Boolean(win?.trusted),
+}));
 vi.mock('../engine.js', () => ({
   WakeWordEngine: class {
     constructor(onDetected: (keyword: string) => void) {
@@ -109,7 +113,7 @@ import { setHostClientMode } from '../../../host-client-mode.js';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { WAKE_WORD_CHANNELS } from '../../../../shared/wakeWordIpc';
 import { WakeWordService } from '../service.js';
-import { powerMonitor } from 'electron';
+import { BrowserWindow, powerMonitor } from 'electron';
 
 const botRows = [
   {
@@ -426,5 +430,34 @@ describe('WakeWordService', () => {
     expect(ensure).toHaveBeenCalledWith('bot-1');
     const detection = m.sent.find((entry) => entry.channel === WAKE_WORD_CHANNELS.detected);
     expect(detection?.payload).toMatchObject({ sessionId: 'canonical-session' });
+  });
+
+  it('broadcasts status to trusted app windows while keeping capture primary-only', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const trustedSend = vi.fn();
+    const untrustedSend = vi.fn();
+    vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([
+      { trusted: true, webContents: { send: trustedSend } },
+      { trusted: false, webContents: { send: untrustedSend } },
+    ] as never);
+    m.sent.length = 0;
+
+    service.setPaused('dictation', true);
+
+    expect(trustedSend).toHaveBeenCalledWith(
+      WAKE_WORD_CHANNELS.status,
+      expect.objectContaining({ listening: false, enabled: true }),
+    );
+    expect(untrustedSend).not.toHaveBeenCalled();
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === false,
+      ),
+    ).toBe(true);
   });
 });

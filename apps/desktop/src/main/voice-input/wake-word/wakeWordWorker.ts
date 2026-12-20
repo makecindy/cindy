@@ -84,7 +84,13 @@ port.on('message', ({ data: request }: { data: WakeWordWorkerRequest }) => {
         break;
       case 'audio': {
         const keyword = feed(request.pcm);
-        if (keyword) port.postMessage({ event: 'detected', keyword } satisfies WakeWordWorkerResponse);
+        if (keyword) {
+          port.postMessage({
+            event: 'detected',
+            keyword,
+            epoch: request.epoch,
+          } satisfies WakeWordWorkerResponse);
+        }
         break;
       }
       case 'reset':

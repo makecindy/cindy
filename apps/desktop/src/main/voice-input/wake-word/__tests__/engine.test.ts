@@ -115,6 +115,33 @@ describe('WakeWordEngine', () => {
     expect(m.workers[0].posted.at(-1)).toEqual(expect.objectContaining({ op: 'reset' }));
   });
 
+  it('drops detections that belong to a capture epoch invalidated by reset', async () => {
+    const keywordsPath = path.join(dir, 'keywords.txt');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');
+    const onDetected = vi.fn();
+    const engine = new WakeWordEngine(onDetected, vi.fn());
+    const starting = engine.start(spec, keywordsPath, 0.25);
+    const init = m.workers[0].posted[0] as { id: number };
+    m.workers[0].emit('message', { id: init.id, ok: true });
+    await starting;
+
+    engine.feed(new ArrayBuffer(4));
+    const audio = m.workers[0].posted.at(-1) as { epoch: number };
+    engine.reset();
+    engine.feed(new ArrayBuffer(4));
+    const nextAudio = m.workers[0].posted.at(-1) as { epoch: number };
+    expect(nextAudio.epoch).toBe(audio.epoch + 1);
+
+    m.workers[0].emit('message', { event: 'detected', keyword: 'wake_bot', epoch: audio.epoch });
+    expect(onDetected).not.toHaveBeenCalled();
+    m.workers[0].emit('message', {
+      event: 'detected',
+      keyword: 'wake_bot',
+      epoch: nextAudio.epoch,
+    });
+    expect(onDetected).toHaveBeenCalledWith('wake_bot');
+  });
+
   it('ignores reset when no worker is running', () => {
     const engine = new WakeWordEngine(vi.fn(), vi.fn());
     expect(() => engine.reset()).not.toThrow();

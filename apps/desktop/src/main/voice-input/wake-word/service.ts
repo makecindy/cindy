@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, powerMonitor } from 'electron';
+import { app, BrowserWindow, powerMonitor } from 'electron';
 import { asc } from 'drizzle-orm';
 
 import { createLogger } from '../../logger.js';
@@ -9,6 +9,7 @@ import { botProfiles } from '../../localDb/schema.js';
 import { isHostClientMode } from '../../host-client-mode.js';
 import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../../deepLink.js';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
+import { isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
 import { hasVoiceConversationLease } from '../../voice-conversation/lease.js';
 import {
   getDefaultVoiceInputSettings,
@@ -396,7 +397,9 @@ export class WakeWordService {
     const wasListening = this.status.listening;
     this.status = { ...this.status, ...patch };
     if (this.status.listening !== wasListening) this.listeningListener?.(this.status.listening);
-    sendMainWindowMessage(WAKE_WORD_CHANNELS.status, this.status);
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send(WAKE_WORD_CHANNELS.status, this.status);
+    }
   }
 
   private fail(

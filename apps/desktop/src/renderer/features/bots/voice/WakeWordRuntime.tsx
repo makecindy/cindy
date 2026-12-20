@@ -154,6 +154,8 @@ export function WakeWordRuntime() {
     });
     return () => {
       disposed = true;
+      attemptRef.current += 1;
+      startAttemptRef.current = false;
       unsubscribe();
       unsubscribeSettings();
       stop();
