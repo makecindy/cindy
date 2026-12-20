@@ -96,7 +96,8 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       });
       owner.assertCurrent();
       const sessions = result.sessions.map(({ threadLinkArchived: _archived, ...session }) => session);
-      return { ...result, sessions };
+      owner.assertCurrent();
+      return { ...result, sessions, dmThreadsSupported: true };
     };
   }
 

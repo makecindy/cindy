@@ -235,6 +235,16 @@ describe('useAskUserDictation', () => {
     expect(hook.result.current.state).toBe('submitting');
 
     act(() => onEvent?.({
+      type: 'refinement-preview',
+      runId: 'run-1',
+      text: '补',
+      segment: { id: 'seg-1', text: '补', basedOnText: '补充', source: 'mic', status: 'draft', updatedAt: 3 },
+      range: { id: 'range-1', segmentIds: ['seg-1'], startOffset: 2, endOffset: 4, userTouched: false },
+    }));
+    expect(hook.result.current.liveText).toBe('已有补充');
+    expect(text).toBe('已有补充');
+
+    act(() => onEvent?.({
       type: 'refined',
       runId: 'run-1',
       text: '补充说明',

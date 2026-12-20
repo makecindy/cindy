@@ -1,3 +1,5 @@
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from '@/components/new-chat/UpstreamApplicationGuide';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
@@ -332,14 +334,9 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
   return row.byokOnlyModel?.availability === 'requires_payment' || row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
-function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
-  if (row.byokOnlyModel) {
-    return row.byokOnlyModel.availability === 'requires_payment' && !!row.byokOnlyModel.upstreamAccess;
-  }
-  return row.avail.some((agent) => {
-    const model = row.byAgent[agent];
-    return model?.availability === 'requires_payment' && !!model.upstreamAccess;
-  });
+function rowUpstreamAccess(providerId: string, row: UnionModelRow) {
+  const models = row.byokOnlyModel ? [row.byokOnlyModel] : row.avail.map(agent => row.byAgent[agent]);
+  return getGroupedUpstreamAccess(models, model => upstreamApplicationForModel(providerId, model));
 }
 
 export function hasPaymentRequiredDisabledRow(
@@ -494,6 +491,7 @@ export function UnifiedModelList({
   const modelPanel = offersModelPanel && !readOnly;
   const source = useModelSettingsSource();
   const { confirm } = useConfirmDialog();
+  const showUpstreamApplication = useUpstreamApplicationDialog();
   const [query, setQuery] = useState('');
   const [managementView, setManagementView] = useState<ManagementView>('brand');
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>(loadCollapsedMap);
@@ -833,6 +831,9 @@ export function UnifiedModelList({
     );
   }, [focusedRow, groups, hiddenRows, rowDisabledEffective]);
   const showGroupHeaders = groups.length > 1;
+  const visibleRows = groups.flatMap(group => showGroupHeaders && !query.trim() && isCollapsed(group.key) ? [] : group.rows)
+    .concat(hiddenRows, !query.trim() && isCollapsed(DISABLED_GROUP_KEY) ? [] : disabledRows);
+  const groupedUpstreamAccess = getGroupedUpstreamAccess(visibleRows, row => rowUpstreamAccess(provider.id, row));
   const showSearch = unionRows.length > 8;
   const disabledGroupOverrideCount = useMemo(() => {
     const capabilityIds = new Set<string>();
@@ -1026,6 +1027,10 @@ export function UnifiedModelList({
             ? 'cindy'
             : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
+    const upstreamAccess = rowUpstreamAccess(provider.id, row);
+    const openUpstreamApplication = () => {
+      if (upstreamAccess) showUpstreamApplication(localizedModelName(rep.name, t), providerDisplayName(provider, t), upstreamAccess);
+    };
     const pluginModelDisabled = row.byokOnlyModel ? rowDisabledEffective(row) : false;
     const capabilityOn = capability && capabilityRowOn(row);
     const capabilityOff = capability && !capabilityOn && !paymentRequired;
@@ -1040,19 +1045,32 @@ export function UnifiedModelList({
       <div
         key={row.id}
         ref={focusedRow?.id === row.id ? focusRowRef : undefined}
-        tabIndex={focusedRow?.id === row.id ? -1 : undefined}
+        tabIndex={upstreamAccess ? 0 : focusedRow?.id === row.id ? -1 : undefined}
+        data-upstream-application-row={upstreamAccess ? true : undefined}
+        {...(upstreamAccess ? {
+          onClick: (event: React.MouseEvent<HTMLDivElement>) => {
+            if (!(event.target as HTMLElement).closest('button, a')) openUpstreamApplication();
+          },
+          onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+            if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+            event.preventDefault();
+            openUpstreamApplication();
+          },
+        } : {})}
         data-deep-link-target={focusedRow?.id === row.id ? 'true' : undefined}
         className={cn(
           focusedRow?.id === row.id && 'bg-[var(--surface-hover)] ring-2 ring-[var(--focus-ring)]',
           'group flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--settings-menu-bg-hover)] [container-type:inline-size]',
-          !state.ready && !capabilityOff && 'opacity-55',
+          upstreamAccess ? 'cursor-pointer text-[var(--text-disabled-tertiary)]' : !state.ready && !capabilityOff && 'opacity-55',
         )}
       >
         <span
-          className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+          className={cn('flex h-6 w-6 shrink-0 items-center justify-center', upstreamAccess ? 'text-[var(--text-disabled-tertiary)]' : 'text-[var(--text-secondary)]')}
           aria-hidden="true"
         >
-          {isProviderConnectionImage(provider.customIcon) ? (
+          {upstreamAccess && logoKind ? (
+            <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={logoKind === 'openai-spectrum' ? 'openai' : logoKind} size={19} />
+          ) : isProviderConnectionImage(provider.customIcon) ? (
             <CustomProviderIcon svg={provider.customIcon} size={19}>{null}</CustomProviderIcon>
           ) : logoKind ? (
             <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={logoKind} size={19} />
@@ -1064,7 +1082,12 @@ export function UnifiedModelList({
             </CustomProviderIcon>
           )}
         </span>
-        {renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
+        {upstreamAccess ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {renderModelName(row, 'var(--text-secondary)')}
+            {!groupedUpstreamAccess && <UpstreamApplicationGuide access={upstreamAccess} />}
+          </div>
+        ) : renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
           ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
         {(() => {
           if (
@@ -1105,7 +1128,7 @@ export function UnifiedModelList({
           </Tip>
         )}
         <span className="min-w-0 flex-1" />
-        {paymentRequired && !isRowUpstreamApplicationRequired(row) && (
+        {paymentRequired && !upstreamAccess && (
           <span
             data-payment-required-unlock
             className="invisible shrink-0 select-none text-11 font-medium text-[var(--text-secondary)] group-hover:visible group-focus-within:visible"
@@ -1113,13 +1136,9 @@ export function UnifiedModelList({
             {t('settings.providers.models.paymentUnlock')}
           </span>
         )}
-        {paymentRequired && (
+        {upstreamAccess ? <Lock size={12} className="shrink-0" aria-hidden /> : paymentRequired && (
           <Badge data-payment-required-badge icon={<Lock size={11} />}>
-            {t(
-              isRowUpstreamApplicationRequired(row)
-                ? 'settings.providers.models.upstreamApplicationRequired'
-                : 'settings.providers.models.paymentRequired',
-            )}
+            {t('settings.providers.models.paymentRequired')}
           </Badge>
         )}
         {!capability && (() => {
@@ -1352,6 +1371,7 @@ export function UnifiedModelList({
 
       <div className={'border-t'} style={{ borderColor: 'var(--settings-theme-card-border)' }}>
         <div className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}>
+          {groupedUpstreamAccess && <UpstreamApplicationGuide access={groupedUpstreamAccess} provider={providerDisplayName(provider, t)} />}
           {groups.length === 0 && hiddenRows.length === 0 && disabledRows.length === 0 ? (
             <div
               className={cn(compactEmpty ? 'px-2 py-2 text-left' : 'py-4 text-center', 'text-13')}
@@ -1496,7 +1516,7 @@ export function UnifiedModelList({
                   </div>
                   {!collapsed &&
                     disabledRows.map((row) => {
-                      if (row.byokOnlyModel) return renderModelRow(row);
+                      if (row.byokOnlyModel || rowUpstreamAccess(provider.id, row)) return renderModelRow(row);
                       const rep = row.byAgent[row.avail[0]]!;
                       const paymentRequired = isRowPaymentRequired(row);
                       return (
@@ -1523,11 +1543,7 @@ export function UnifiedModelList({
                           <span className="min-w-0 flex-1" />
                           {paymentRequired && (
                             <Badge data-payment-required-badge icon={<Lock size={11} />}>
-                              {t(
-                                isRowUpstreamApplicationRequired(row)
-                                  ? 'settings.providers.models.upstreamApplicationRequired'
-                                  : 'settings.providers.models.paymentRequired',
-                              )}
+                              {t('settings.providers.models.paymentRequired')}
                             </Badge>
                           )}
                           {!paymentRequired && !readOnly && (

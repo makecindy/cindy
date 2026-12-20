@@ -989,6 +989,61 @@ describe('usePluginMarketIcon', () => {
     );
     expect(projected.result.current.iconDataUrl).toBe(localBlobUrl);
     expect(projected.result.current.placeholderIconDataUrl).toBe(localDataUrl);
+    expect(projected.result.current.iconAbsent).toBe(false);
     expect(cachedServerIcon).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks an installed plugin icon absent only when the item has no local or projected icon source', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { result, rerender } = renderHook(
+      ({ iconDataUrl, localIconDataUrl }: { iconDataUrl?: string; localIconDataUrl?: string }) =>
+        useProjectedInstalledPluginIcon({ iconDataUrl, localIconDataUrl, marketItem: null }),
+      {
+        initialProps: {
+          iconDataUrl: localDataUrl as string | undefined,
+          localIconDataUrl: localDataUrl as string | undefined,
+        },
+      },
+    );
+    expect(result.current.iconDataUrl).toBe(localDataUrl);
+    expect(result.current.iconAbsent).toBe(false);
+
+    rerender({ iconDataUrl: undefined, localIconDataUrl: undefined });
+    expect(result.current.iconDataUrl).toBeUndefined();
+    expect(result.current.iconAbsent).toBe(true);
+  });
+
+  it('does not mark a projected market icon absent while its cached lookup is pending', () => {
+    const sha256 = '7'.repeat(64);
+    const cachedServerIcon = vi.fn(() => new Promise<string | null>(() => {}));
+    (
+      window as unknown as {
+        electronAPI: {
+          pluginMarket: { localIcons: typeof localIcons; cachedServerIcon: typeof cachedServerIcon };
+        };
+      }
+    ).electronAPI = { pluginMarket: { localIcons, cachedServerIcon } };
+    const marketItem: PluginMarketItem = {
+      ...customItem('projected-pending-icon'),
+      sourceType: 'server',
+      icon: {
+        mimeType: 'image/png',
+        sha256,
+        sizeBytes: 1234,
+        url: 'https://plugins.example.test/projected-icon.png?sig=1',
+        expiresAt: '2026-12-07T12:00:00.000Z',
+      },
+    };
+
+    const projected = renderHook(() =>
+      useProjectedInstalledPluginIcon({
+        iconDataUrl: marketItem.icon!.url,
+        marketItem,
+      }),
+    );
+    expect(projected.result.current.projectedMarketIcon).toBe(marketItem);
+    expect(projected.result.current.iconDataUrl).toBeUndefined();
+    expect(projected.result.current.iconAbsent).toBe(false);
   });
 });

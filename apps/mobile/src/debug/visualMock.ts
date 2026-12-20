@@ -877,6 +877,19 @@ async function visualMockInvoke<T = unknown>(
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
   }
+  if (channel === 'maker:usage:device-rows') {
+    const { gzip } = await import('pako');
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const modelRows = Array.from({length: _deviceId === VISUAL_MOCK_DEVICE_ID ? 75 : 3}, (_, i) => {
+      const day = new Date(today-i*86400000).toISOString().slice(0,10);
+      return ['gpt-5.4','claude-opus-4-6','gemini-2.5-pro','gpt-5.3-codex','deepseek-chat'].map((model,j) => ({
+        day,model,agentKind:['codex','claude-code','pi','codex','pi'][j],
+        inputTokens:Math.round(81000*(1.2+Math.sin(i/7+j*2))**2/(j+1)),outputTokens:2300,cacheReadTokens:47090,cacheCreateTokens:0,
+      }));
+    }).flat();
+    return {format:'usage-device-rows-v1',sinceDay:null,todayKey:modelRows[0].day,rowsGz:btoa(String.fromCharCode(...gzip(JSON.stringify({modelRows}))))} as T;
+  }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
     const readings = [

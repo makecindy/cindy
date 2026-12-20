@@ -132,9 +132,12 @@ import {
   rewriteImplicitModelIdForRoute,
   rewriteProviderModelIdInBody,
   rewriteSessionModelIdForRoute,
+  rewriteRequestBodyModel,
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
+import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { isProviderModelRouteDisabled } from './model-route-availability.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
 import {
@@ -3751,6 +3754,55 @@ function resolveCodexCustomProviderRoutingDecision(
       ?? (sessionId ? getSessionProvider(sessionId) : null);
     const authorizationModel = model === CODEX_AUTO_REVIEW_MODEL && guardianParentThreadIdFromHeaders(ctx.headers) && sessionId
       ? reviewerModelBySession.get(sessionId) ?? model : model;
+    const path = ctx.url.split('?', 1)[0];
+    if (sessionId && !guestSessionId && !guestProviderRouteForSession(sessionId)
+      && !subagentRoute && !headerValue(ctx.headers, 'x-openai-subagent') && ctx.method === 'POST'
+      && (path === '/images/generations' || path === '/images/edits')) {
+      const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
+      if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
+      if (explicitProviderId === 'openai' && hasHostedSessionModelAccess(sessionId)) {
+        const imageModel = subscriptionImageModelId(explicitProviderId);
+        const wireModel = 'gpt-image-2';
+        const access = captureHostedSessionModelAccess(sessionId);
+        const providerSignal = getSessionProviderSignal(sessionId);
+        const accountSignal = getSessionSubscriptionAccountSignal(sessionId);
+        const credentialRevision = getProviderRouteCredentialRevision(explicitProviderId);
+        const routing = getSessionRoutingDescriptor(sessionId, 'codex');
+        const current = (): boolean => {
+          if (!sourceHostAlive() || !access?.isCurrent() || providerSignal.aborted
+            || accountSignal?.aborted || getSessionSubscriptionAccountSignal(sessionId) !== accountSignal
+            || threadToSession.get(threadId) !== sessionId || getSessionProvider(sessionId) !== explicitProviderId
+            || guestProviderRouteForSession(sessionId) || readPoolExecutionRoute(sessionId)
+            || isProviderRouteMutationInProgress(explicitProviderId)
+            || getProviderRouteCredentialRevision(explicitProviderId) !== credentialRevision) return false;
+          try {
+            getSessionSubscriptionAccount(sessionId);
+            const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
+            return provider?.source === 'builtin' && provider.auth.method === 'oauth'
+              && provider.routing.codex?.authStrategy === 'oauth-passthrough'
+              && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
+              && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
+              && !isProviderModelRouteDisabled(explicitProviderId, imageModel)
+              && access.allowsModel(explicitProviderId, imageModel)
+              && !providerSignal.aborted && !accountSignal?.aborted;
+          } catch { return false; }
+        };
+        if (authInjection !== 'oauth-bearer' || routing?.authStrategy !== 'oauth-passthrough'
+          || (requestModel !== wireModel && requestModel !== imageModel) || !current()) return refusal();
+        const route = resolveSessionRouteDecision(sessionId, 'codex', _readGatewayKey());
+        const guarded = (decision: RoutingDecision | null): RoutingDecision => {
+          if (!decision || !current()) return refusal();
+          if (decision.localHandler) return decision;
+          if (decision.upstreamOverride !== routing.upstream) return refusal();
+          return {
+            ...decision,
+            ...(requestModel === imageModel ? { transformRequestBody: rewriteRequestBodyModel(wireModel) } : {}),
+            dispatchGenerationValid: () => current() && (decision.dispatchGenerationValid?.() ?? true),
+          };
+        };
+        return route instanceof Promise ? route.then(guarded) : guarded(route);
+      }
+    }
     if (model && !hostedProviderOffersModel(sessionId, explicitProviderId, 'codex', authorizationModel)) {
       if (getActiveCatalog().providers.some((provider) => provider.id === explicitProviderId && provider.source === 'builtin')) {
         return codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');

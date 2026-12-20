@@ -964,7 +964,7 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
-    if (!active && !retainPlayer) return null;
+    if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
       <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
@@ -1616,6 +1616,7 @@ function TextPreviewPage({
             </View>
           ) : (
           <MarkdownFileReader
+            onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}
             markdown={ready?.content ?? ''}
             viewportInsets={{ ...browserContentInset, top: clipped ? 0 : browserContentInset.top, left: insets.left, right: insets.right }}
             onPageSwipe={onMarkdownPageSwipe ? (direction) => onMarkdownPageSwipe(item.key, direction) : undefined}

@@ -44,6 +44,12 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/components/settings/usage/**",
+	"apps/desktop/src/renderer/assets/recap*",
+	"apps/desktop/src/renderer/assets/recap3d/**",
+	"apps/desktop/src/renderer/assets/RecapCat.tsx",
+	"apps/desktop/src/shared/usageModelLabel.ts",
+	"apps/desktop/src/main/usage/usageDeviceRows.ts",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/main/device-link/**",
 	"apps/desktop/src/main/pathResolver.ts",
@@ -170,6 +176,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-inputs.ts",
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
+	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
@@ -198,6 +205,7 @@ const FULL_CI_PREFIXES = [
 ];
 
 const DEVICE_LINK_SMOKE_PACKAGES = new Set([
+	"packages/agent-net",
 	"packages/device-link",
 	"packages/device-link-protocol",
 	"packages/device-link-relay",

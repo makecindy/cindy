@@ -80,6 +80,7 @@ interface HostCompanionLocalPorts {
     uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void, settle?: () => Promise<void>): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
+  applySessionClearedAt?: CompanionCloudHostPorts['applySessionClearedAt'];
   closeSession(id: string): Promise<unknown>;
   onSessionCreated(id: string): void;
   onChanged(botId: string): void;
@@ -107,6 +108,7 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
 export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
   readProfile?(client: DbClient, botId: string): Promise<T>;
+  readBotCreationDraft?: Parameters<typeof createBotProfileWriter>[0]['readBotCreationDraft'];
   queueBotInvitation?(botId: string): void;
   assertCommittedInvitationWritable?: () => void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
@@ -114,6 +116,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
     readProfile: ports.readProfile ?? (async () => undefined),
+    readBotCreationDraft: ports.readBotCreationDraft,
     queueBotInvitation: ports.queueBotInvitation,
     assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
     readBotInvitationLocale: ports.readBotInvitationLocale,
@@ -259,6 +262,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     parseBlobUrl: hostBlobStore.parseBlobUrl,
     deliverToCanonical,
     ensureCanonicalSession: async (botId, fence, opts) => ensureCanonical(botId, fence.assertCurrent, opts?.allowMissingModel),
+    ...(ports.applySessionClearedAt ? { applySessionClearedAt: ports.applySessionClearedAt } : {}),
     rebuildContext: ports.rebuildContext,
     isTurnActive: ports.isTurnActive,
     hasClaimedInput: ports.coordination?.hasClaimedInput,
