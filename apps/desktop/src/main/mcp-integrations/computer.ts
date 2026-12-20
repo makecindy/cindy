@@ -36,6 +36,7 @@ import {
 } from '@cindy/mcps/computer';
 import { probeWindowsInputTarget } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
+import { resolveCuaMcpArgs } from './computer-mcp-args.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
 import {
   isLinuxX11EwmhSession,
@@ -70,7 +71,6 @@ interface DaemonStatus {
 interface CuaMcpSessionEntry {
   logicalSessionId: string;
   client: Client;
-  transport: StdioClientTransport;
   ready: Promise<void>;
   driverSessionId: string;
   toolSchemas: Map<string, ComputerDriverToolSchema>;
@@ -2406,18 +2406,7 @@ function logCuaMcpStderr(sessionId: string, stream: Stream): void {
 }
 
 function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
-  const invocation = resolveDriverInvocation(['mcp']);
-  const transport = new StdioClientTransport({
-    command: invocation.command,
-    args: invocation.args,
-    env: {
-      ...inheritedProcessEnv(),
-      ...(invocation.env ?? {}),
-    },
-    stderr: 'pipe',
-  });
-  const stderr = transport.stderr;
-  if (stderr) logCuaMcpStderr(sessionId, stderr);
+  let transport: StdioClientTransport | undefined;
   const jsonSchemaValidator = getSharedMcpJsonSchemaValidator();
   const client = new Client(
     {
@@ -2429,10 +2418,25 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
     },
   );
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
+  async function connect(): Promise<void> {
+    const command = resolveDriverCommand();
+    const args = await resolveCuaMcpArgs(command);
+    if (cuaMcpSessions.get(sessionId) !== entry) {
+      throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
+    }
+    transport = new StdioClientTransport({
+      command,
+      args,
+      env: inheritedProcessEnv(),
+      stderr: 'pipe',
+    });
+    const stderr = transport.stderr;
+    if (stderr) logCuaMcpStderr(sessionId, stderr);
+    await client.connect(transport);
+  }
   const entry: CuaMcpSessionEntry = {
     logicalSessionId: sessionId,
     client,
-    transport,
     driverSessionId: getDriverSessionId(sessionId),
     toolSchemas: new Map(),
     outputValidators: new Map(),
@@ -2441,7 +2445,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
     },
     ready: withTimeout(
-      client.connect(transport).then(async () => {
+      connect().then(async () => {
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
@@ -2469,7 +2473,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
         await client.close();
       } catch {
         try {
-          await transport.close();
+          await transport?.close();
         } catch {
         }
       }

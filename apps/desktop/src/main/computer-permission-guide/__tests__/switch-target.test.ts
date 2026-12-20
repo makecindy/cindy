@@ -19,6 +19,8 @@ const {
 }));
 
 const originalPlatform = process.platform;
+const execFileMock = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', () => ({ execFile: execFileMock }));
 
 function setPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', {
@@ -103,6 +105,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   setPlatform('darwin');
   existsSyncMock.mockReturnValue(true);
+  execFileMock.mockImplementation((_file, _args, _options, done) => done(null, '  --direct\n'));
   clientConnectMock.mockResolvedValue(undefined);
   clientCloseMock.mockResolvedValue(undefined);
   listToolsMock.mockResolvedValue({ tools: [{ name: 'get_window_state', inputSchema: {
@@ -117,6 +120,28 @@ afterAll(() => {
 });
 
 describe('persistent switch locator connection', () => {
+  it('requests individual tools only while the installed driver advertises legacy MCP', async () => {
+    execFileMock.mockImplementationOnce((_file, _args, _options, done) =>
+      done(null, 'Options:\n  --legacy-mcp    Serve individual tools\n'));
+    await locateComputerUseSwitchTarget();
+    await locateComputerUseSwitchTarget();
+    expect(execFileMock).toHaveBeenCalledOnce();
+    const [first] = transportCtorMock.mock.calls[0]!;
+    expect(execFileMock).toHaveBeenCalledWith(first.command, ['mcp', '--help'], expect.anything(), expect.any(Function));
+    expect(first.args).toEqual(['mcp', '--legacy-mcp']);
+
+    await closeComputerUseSwitchLocator();
+    await locateComputerUseSwitchTarget();
+    expect(transportCtorMock.mock.calls[1]?.[0].args).toEqual(['mcp']);
+  });
+
+  it('keeps the default invocation if the help probe fails', async () => {
+    execFileMock.mockImplementationOnce((_file, _args, _options, done) =>
+      done(new Error('timeout'), '  --legacy-mcp'));
+    await expect(locateComputerUseSwitchTarget()).resolves.toMatchObject({ status: 'found' });
+    expect(transportCtorMock.mock.calls[0]?.[0].args).toEqual(['mcp']);
+  });
+
   it.each([true, false])('locates switches using the advertised observation format (modern=%s)', async (modern) => {
     listToolsMock.mockResolvedValue({ tools: [{ name: 'get_window_state', inputSchema: {
       properties: { pid: {}, window_id: {}, include_screenshot: {}, ...(modern ? { tree_format: {} } : {}), query: {}, max_elements: {}, max_depth: {}, session: {} },
