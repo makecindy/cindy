@@ -170,7 +170,7 @@ test('a drained host lease returns the role only for its own account, root and l
   assert.equal(await fence.admit(async () => 1), 1);
 });
 
-test('a host run with an unresolved effect or an unconfirmed summary keeps the role', async t => {
+test('a host run with an unresolved effect or an unconfirmed summary keeps the role, and an interrupted resolved run hands back', async t => {
   const prior = await claimed(t, root => { ledger(root, [{ key: sha('skill:old'), result: 'pending' }], false); });
   await prior.retire();
   assert.equal(readSetupWriter(prior.a).writer, 'desktop');
@@ -178,10 +178,16 @@ test('a host run with an unresolved effect or an unconfirmed summary keeps the r
   ledger(empty.a, [], false);
   await empty.retire();
   assert.equal(readSetupWriter(empty.a).writer, 'desktop');
+  const interrupted = await claimed(t);
+  ledger(interrupted.a, [{ key: sha('skill:x'), result: 'returned' }], false);
+  await interrupted.retire();
+  assert.deepEqual(readSetupWriter(interrupted.a), { writer: 'desktop', epoch: 2 });
   const { a, retire, claimedRole } = await claimed(t);
-  ledger(a, [{ key: sha('skill:x'), result: 'pending' }], false);
-  await assert.rejects(retire(), { code: 'PRECONDITION_FAILED' });
-  ledger(a, [{ key: sha('skill:x'), result: 'returned' }], false);
+  for (const result of ['pending', 'unknown']) {
+    ledger(a, [{ key: sha('skill:x'), result: 'returned' }, { key: sha('skill:y'), result }], false);
+    await assert.rejects(retire(), { code: 'PRECONDITION_FAILED' });
+  }
+  ledger(a, [{ key: sha('skill:x'), result: 'returned' }, { key: sha('summary'), target: 'run', result: 'pending' }], false);
   await assert.rejects(retire(), { code: 'PRECONDITION_FAILED' });
   const run = ledger(a, [{ key: sha('skill:x'), result: 'returned' }, { key: sha('summary'), target: 'run', result: 'returned' }], true);
   await assert.rejects(retire(), { code: 'PRECONDITION_FAILED' });
@@ -201,4 +207,24 @@ test('concurrent hand-backs publish once and an old lease never displaces a newe
   await assert.rejects(retire());
   newer.assertCurrent();
   assert.equal(readSetupWriter(a).epoch, 3);
+});
+
+test('admit reclaims a stranded host role only for the same account and never while this process still waits on it', async t => {
+  const { a, bind } = owners(t);
+  const account = (owner: string) => () => ({ owner, profile: 'a' });
+  const first = createSetupApplyFence(() => a, account('a'));
+  const sealed = await first.seal(bind('a'), open);
+  const lease = await claimSetupApplyWriter(a, bind('a'), sealed.token, open);
+  await assert.rejects(first.admit(async () => 1), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(createSetupApplyFence(() => a, account('b')).admit(async () => 1), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(createSetupApplyFence(() => a).admit(async () => 1), { code: 'PRECONDITION_FAILED' });
+  lease.assertCurrent();
+  first.settled(sealed.offer);
+  assert.equal(await first.admit(async () => 1), 1);
+  assert.deepEqual(readSetupWriter(a), { writer: 'desktop', epoch: 2 });
+  assert.throws(() => lease.assertCurrent(), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(lease.release(), { code: 'PRECONDITION_FAILED' });
+  const next = await first.seal(bind('a'), open);
+  assert.equal(next.epoch, 3);
+  await assert.rejects(claimSetupApplyWriter(a, bind('a'), sealed.token, open));
 });
