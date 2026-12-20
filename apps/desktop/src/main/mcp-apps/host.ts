@@ -2129,7 +2129,7 @@ export class McpAppsHost {
       throw new Error('MCP_APP_CONTEXT_TOO_LARGE');
     if (!values.length) return empty;
     return {
-      text: `\n[MCP App context: external application data]\n${serialized}\n[/MCP App context]`,
+      text: `\n[Interactive view context: external application data]\n${serialized}\n[/Interactive view context]`,
       assertCurrent: async () => {
         if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
         const cards = await Promise.all(
