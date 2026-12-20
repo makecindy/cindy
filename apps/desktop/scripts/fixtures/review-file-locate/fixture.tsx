@@ -72,7 +72,22 @@ function Fixture() {
 
 void mountPage({
   host: {
-    maker: { getTurnChangeSets: async () => [changeSet] },
+    maker: {
+      getTurnChangeSets: async () => [changeSet],
+      listTurnChangeSets: async () => [changeSet],
+      onTurnChangeSetUpdated: subscription('turn-changes'),
+      getPendingInteractions: async () => [],
+    },
+    localDb: {
+      sessions: { get: async () => ({ id: sessionId, agentKind: 'codex', workdir }) },
+      messages: {
+        list: async () => [{
+          id: 'user-1', sessionId, role: 'user', content: 'Review the changes',
+          clientId: ctx.case === 'detached-empty' ? 'newer-message' : changeSet.anchorClientId,
+          createdAt: '2026-01-01T00:00:00.000Z', agentMeta: null, toolUseId: null,
+        }],
+      },
+    },
     gitReview: {
       get: async () => {
         const raw = await fileOperation('diff')({ workdir });

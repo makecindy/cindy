@@ -129,7 +129,7 @@ export class SpeakerEngineHost {
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
-    const worker = new Worker(this.workerPath);
+    const worker = new Worker(this.workerPath, { name: 'cindy-speaker' });
     trackMemoryWorker('speaker', worker, () => ({ speakerRpcInFlight: this.pending.size }));
     worker.on('message', (response: SpeakerWorkerResponse) => {
       if (this.worker !== worker) return;

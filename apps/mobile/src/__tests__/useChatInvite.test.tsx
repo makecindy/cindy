@@ -2,12 +2,12 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
+const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), withdraw: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (realm: string, key: string) => realm === 'global' && key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.uuid}` }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => {
   const owner = h.owner;
-  return { owner, enabled: true, current: () => owner === h.owner, client: { previewInvite: h.preview, acceptInvite: h.accept } };
+  return { owner, enabled: true, current: () => owner === h.owner, client: { previewInvite: h.preview, acceptInvite: h.accept, withdrawJoinRequest: h.withdraw } };
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/chat/ChatInviteView', () => ({ ChatInviteView: (props: unknown) => { h.view(props); return null; } }));
@@ -234,4 +234,30 @@ it.each([[404, 'invalid'], [503, 'network'], [200, 'network']])('handles share l
   h.fetch.mockResolvedValueOnce(Response.json({ token: 'invalid' }, { status: Number(status) }));
   props.link = `https://other.example.test/chat-invite/${'s'.repeat(32)}`; await render();
   expect(model.error).toBe(expected); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+it.each([
+  ['ORG_MEMBERSHIP_REQUIRED', 'org_required'],
+  ['MEMBER_BANNED', 'banned'],
+  ['JOIN_DISABLED', 'join_disabled'],
+  ['JOIN_APPROVAL_REQUIRED', 'approval_required'],
+])('classifies %s as %s instead of network or uncertain', async (code, expected) => {
+  h.preview.mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+  await render();
+  expect(model.phase).toBe('error');
+  expect(model.error).toBe(expected);
+});
+it('submits an approval request with note, stays in preview pending state, and withdraws it', async () => {
+  h.preview.mockResolvedValueOnce({ ...preview, requiresApproval: true, pendingRequest: null });
+  h.accept.mockResolvedValueOnce({ groupId: 'group', status: 'pending', requestId: 'req-1', expiresAt: null });
+  h.withdraw.mockResolvedValueOnce(undefined);
+  await render();
+  await act(async () => model.setNote('External vendor'));
+  await act(async () => model.accept());
+  expect(h.accept).toHaveBeenCalledWith(token, expect.any(String), expect.any(AbortSignal), { mode: 'request', note: 'External vendor' });
+  expect(h.close).not.toHaveBeenCalled();
+  expect(model.phase).toBe('preview');
+  expect(model.preview?.pendingRequest?.id).toBe('req-1');
+  await act(async () => model.withdraw());
+  expect(h.withdraw).toHaveBeenCalledWith('group', expect.any(String), expect.any(AbortSignal));
+  expect(model.preview?.pendingRequest).toBeNull();
 });

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { tokenizer, tokTypes } from 'acorn';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,23 @@ import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 import { SUPPORTED_LOCALES } from './src/shared/locale';
 
 const configDir = path.dirname(fileURLToPath(import.meta.url));
+
+function verifyRendererDefinesPlugin(): Plugin {
+  const rendererDefine = /^[A-Z][A-Z0-9_]*_VITE_(?:DEV_SERVER_URL|NAME)$/;
+  return {
+    name: 'cindy-verify-renderer-defines',
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.code.includes('_VITE_')) continue;
+        for (const token of tokenizer(chunk.code, { ecmaVersion: 'latest' })) {
+          if (token.type === tokTypes.name && rendererDefine.test(token.value)) {
+            this.error(`Unresolved Forge renderer define ${token.value} in ${chunk.fileName}`);
+          }
+        }
+      }
+    },
+  };
+}
 
 function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
   const localesRoot = path.join(desktopRoot, 'src', 'renderer', 'i18n', 'locales');
@@ -143,6 +161,7 @@ export default defineConfig(({ command, mode }) => {
     esbuild: production ? { charset: 'ascii', supported: { 'template-literal': false } } : undefined,
     plugins: [
       production && mainAsciiPlugin(),
+      production && verifyRendererDefinesPlugin(),
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
       preserveMainChunkCachePlugin(),

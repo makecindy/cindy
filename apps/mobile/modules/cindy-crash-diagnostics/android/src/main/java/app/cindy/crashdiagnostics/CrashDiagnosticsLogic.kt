@@ -9,6 +9,9 @@ data class PendingJavaCrash(
   val exceptionClass: String,
   val threadName: String,
   val stackFrames: List<String>,
+  val scene: String? = null,
+  val origin: String? = null,
+  val work: String? = null,
 )
 
 data class HistoricalExitSnapshot(
@@ -20,6 +23,10 @@ data class HistoricalExitSnapshot(
   val pssKb: Long,
   val rssKb: Long,
   val traceSummary: String?,
+  val anr: String? = null,
+  val scene: String? = null,
+  val origin: String? = null,
+  val work: String? = null,
 )
 
 data class NativeCrashRecord(
@@ -29,12 +36,17 @@ data class NativeCrashRecord(
   val pid: Int,
   val reason: String,
   val status: Int,
-  val foreground: Boolean,
+  val foreground: Boolean?,
   val pssBucket: String?,
   val exceptionClass: String?,
   val threadName: String?,
   val detailTrace: String?,
   val autoReported: Boolean,
+  val summaryMs: Long? = null,
+  val anr: String? = null,
+  val scene: String? = null,
+  val origin: String? = null,
+  val work: String? = null,
 )
 
 data class CrashHistoryState(
@@ -43,7 +55,7 @@ data class CrashHistoryState(
 )
 
 object CrashDiagnosticsLogic {
-  const val MAX_STORED_RECORDS = 5
+  const val MAX_STORED_RECORDS = 24
   const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
   const val MAX_STACK_FRAMES = 24
   const val MAX_CAUSE_DEPTH = 2
@@ -61,7 +73,8 @@ object CrashDiagnosticsLogic {
 
   private const val IMPORTANCE_FOREGROUND_THRESHOLD = 200
   private val SAFE_CLASS_CHAR = Regex("[^A-Za-z0-9_.$]")
-  private val SAFE_THREAD_CHAR = Regex("[^A-Za-z0-9_.\\-:#]")
+  private val SAFE_THREAD = Regex("main|mqt_(?:js|native_modules)(?:_#)?|RenderThread|js")
+  private val SAFE_FILE = Regex("[A-Za-z0-9_$-]{1,60}\\.(?:java|kt)|SourceFile")
   private val SAFE_FRAME_CHAR = Regex("[^A-Za-z0-9_.\\-:<>$]")
   private val CREDENTIAL_HEADER = Regex(
     "(?i)\\b(?:[\\w-]*authorization|[\\w-]*cookie)[\"']?\\s*[:=]",
@@ -79,6 +92,7 @@ object CrashDiagnosticsLogic {
   private val NATIVE_SIGNAL_TOKEN = Regex("\\b(?:SIG[A-Z0-9_]{2,16}|SEGV_[A-Z0-9_]+|BUS_[A-Z0-9_]+|ABRT_[A-Z0-9_]+|FPE_[A-Z0-9_]+|ILL_[A-Z0-9_]+|SI_[A-Z0-9_]+)\\b")
   private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_.\\-]+\\.so)\\b")
   private val NATIVE_PRIORITY_LIBRARY = Regex("(?i)^lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[A-Za-z0-9_.\\-]*\\.so$")
+  private val SYSTEM_LIBRARY = Regex("""lib(?:c|art|android_runtime|log|utils|hwui|GLESv2|EGL|binder|m|dl)\.so""")
   private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
 
   fun classifyExitReason(reasonCode: Int): String? = when (reasonCode) {
@@ -112,8 +126,7 @@ object CrashDiagnosticsLogic {
   fun sanitizeThreadName(raw: String?): String {
     val trimmed = (raw ?: "").trim()
     if (trimmed.isEmpty()) return "unknown"
-    val base = trimmed.replace(Regex("\\d+"), "#").replace(SAFE_THREAD_CHAR, "_").take(48)
-    return base.ifEmpty { "unknown" }
+    return trimmed.take(48).replace(Regex("\\d+"), "#").takeIf(SAFE_THREAD::matches) ?: "unknown"
   }
 
   fun formatSafeJavaStack(
@@ -157,7 +170,7 @@ object CrashDiagnosticsLogic {
         if (added >= frameLimit) break
         val className = sanitizeExceptionClass(frame.className)
         val methodName = frame.methodName.replace(SAFE_FRAME_CHAR, "").take(64).ifEmpty { "unknown" }
-        val fileName = frame.fileName?.replace(SAFE_FRAME_CHAR, "")?.take(64)?.ifEmpty { null }
+        val fileName = frame.fileName?.takeIf(SAFE_FILE::matches)
         val location = when {
           frame.isNativeMethod -> "Native Method"
           fileName != null && frame.lineNumber >= 0 -> "$fileName:${frame.lineNumber}"
@@ -179,13 +192,13 @@ object CrashDiagnosticsLogic {
     maxBytes: Int = MAX_TRACE_BYTES,
   ): String? {
     val parts = ArrayList<String>()
-    val cleanDescription = sanitizeExitDescription(description, reasonCode, minOf(512, maxBytes))
+    val cleanDescription = sanitizeExitDescription(description, reasonCode)
     if (cleanDescription != null) parts.add("description: $cleanDescription")
     if (rawBytes != null && rawBytes.isNotEmpty()) {
       val extracted = if (reasonCode == EXIT_REASON_CRASH_NATIVE) {
         extractNativeBinaryTokens(rawBytes)
-      } else if (isMostlyPrintableText(rawBytes)) {
-        sanitizeTraceSummary(String(rawBytes, Charsets.UTF_8), maxBytes)
+      } else if (reasonCode == EXIT_REASON_ANR && isMostlyPrintableText(rawBytes)) {
+        AnrReader.extract(TraceRead(rawBytes, "available"), description).trace
       } else {
         null
       }
@@ -195,14 +208,14 @@ object CrashDiagnosticsLogic {
     return sanitizeTraceSummary(parts.joinToString("\n"), maxBytes)
   }
 
-  private fun sanitizeExitDescription(description: String?, reasonCode: Int, maxBytes: Int): String? {
+  private fun sanitizeExitDescription(description: String?, reasonCode: Int): String? {
     if (description.isNullOrBlank()) return null
     if (reasonCode == EXIT_REASON_CRASH) {
       val firstLine = description.lineSequence().firstOrNull()?.trim() ?: return null
       val match = JAVA_DESCRIPTION_CLASS.matchEntire(firstLine) ?: return null
-      return sanitizeExceptionClass(match.groupValues[1])
+      return match.groupValues[1].takeIf { it.endsWith("Exception") || it.endsWith("Error") }
     }
-    return sanitizeTraceSummary(description, maxBytes)
+    return null
   }
 
   private fun isMostlyPrintableText(bytes: ByteArray): Boolean {
@@ -248,7 +261,8 @@ object CrashDiagnosticsLogic {
           val lib = match.groupValues[1]
           if (NATIVE_PRIORITY_LIBRARY.matches(lib)) {
             if (priorityLibraries.size < 16) priorityLibraries.add(lib)
-          } else if (systemLibraries.size < 16) {
+          } else if (systemLibraries.size < 16 &&
+            (SYSTEM_LIBRARY.matches(lib) || candidate.startsWith("/system/lib"))) {
             systemLibraries.add(lib)
           }
           if (priorityLibraries.size >= 16 && systemLibraries.size >= 16) break
@@ -344,7 +358,7 @@ object CrashDiagnosticsLogic {
 
   fun mergeCrashHistory(
     previous: CrashHistoryState,
-    pendingJava: PendingJavaCrash?,
+    pendingJava: List<PendingJavaCrash>,
     exitSnapshots: List<HistoricalExitSnapshot>,
     nowMs: Long,
   ): CrashHistoryState {
@@ -356,48 +370,40 @@ object CrashDiagnosticsLogic {
       }
     }
 
-    val incomingJava = pendingJava?.takeIf {
-      it.timestampMs >= minTimestamp && it.timestampMs <= nowMs + 60_000L
+    val available = pendingJava
+      .filter { it.timestampMs in minTimestamp..(nowMs + 60_000L) }
+      .associateBy { "java:${it.timestampMs}:${it.pid}" }
+    for ((id, crash) in available) {
+      val existing = byId[id]
+      if (existing?.source == "exit_info") continue
+      val trace = sanitizeTraceSummary(crash.stackFrames.joinToString("\n"))
+      byId[id] = NativeCrashRecord(
+        id = id,
+        source = "uncaught_java",
+        timestampMs = crash.timestampMs,
+        pid = crash.pid,
+        reason = "java_crash",
+        status = 0,
+        foreground = null,
+        pssBucket = null,
+        exceptionClass = sanitizeExceptionClass(crash.exceptionClass),
+        threadName = sanitizeThreadName(crash.threadName),
+        detailTrace = trace ?: existing?.detailTrace,
+        autoReported = existing?.autoReported == true,
+        scene = crash.scene ?: existing?.scene,
+        origin = crash.origin ?: existing?.origin,
+        work = crash.work ?: existing?.work,
+        summaryMs = existing?.summaryMs ?: nowMs,
+      )
     }
-    var javaMerged = false
 
     for (snapshot in exitSnapshots) {
-      if (snapshot.timestampMs < minTimestamp || snapshot.timestampMs > nowMs + 60_000L) continue
+      if (snapshot.timestampMs !in minTimestamp..(nowMs + 60_000L)) continue
       val reason = classifyExitReason(snapshot.reasonCode) ?: continue
-      val id = "exit:${snapshot.timestampMs}:${snapshot.pid}"
-      val existing = byId[id]
-      val matchesPendingJava = incomingJava != null &&
-        reason == "java_crash" &&
-        matchesJavaCrash(incomingJava, snapshot.pid, snapshot.timestampMs)
-      if (matchesPendingJava) javaMerged = true
-      val javaStack = if (matchesPendingJava) {
-        sanitizeTraceSummary(incomingJava.stackFrames.joinToString("\n"))
-      } else {
-        null
+      val existing = byId.values.firstOrNull {
+        it.source == "exit_info" && it.timestampMs == snapshot.timestampMs && it.pid == snapshot.pid
       }
-      val exceptionClass = if (matchesPendingJava) {
-        sanitizeExceptionClass(incomingJava.exceptionClass)
-      } else {
-        existing?.exceptionClass
-      }
-      val threadName = if (matchesPendingJava) {
-        sanitizeThreadName(incomingJava.threadName)
-      } else {
-        existing?.threadName
-      }
-      val matchedExistingJavaKey = if (reason == "java_crash") {
-        byId.values.firstOrNull { candidate ->
-          candidate.source == "uncaught_java" &&
-            matchesJavaCrashTimestamp(candidate.pid, candidate.timestampMs, snapshot.pid, snapshot.timestampMs)
-        }?.id
-      } else {
-        null
-      }
-      val mergedPreviousJava = matchedExistingJavaKey?.let { byId.remove(it) }
-      val trace = javaStack
-        ?: existing?.detailTrace
-        ?: mergedPreviousJava?.detailTrace
-        ?: sanitizeTraceSummary(snapshot.traceSummary)
+      val id = existing?.id ?: "exit:${snapshot.timestampMs}:${snapshot.pid}"
       byId[id] = NativeCrashRecord(
         id = id,
         source = "exit_info",
@@ -405,46 +411,45 @@ object CrashDiagnosticsLogic {
         pid = snapshot.pid,
         reason = reason,
         status = snapshot.status,
-        foreground = isForegroundImportance(snapshot.importance),
+        foreground = if (snapshot.importance > 0) isForegroundImportance(snapshot.importance) else null,
         pssBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb),
-        exceptionClass = exceptionClass ?: mergedPreviousJava?.exceptionClass,
-        threadName = threadName ?: mergedPreviousJava?.threadName,
-        detailTrace = trace,
-        autoReported = existing?.autoReported == true || mergedPreviousJava?.autoReported == true,
+        exceptionClass = existing?.exceptionClass ?: snapshot.traceSummary
+          ?.takeIf { reason == "java_crash" && it.startsWith("description: ") }
+          ?.removePrefix("description: ")?.takeIf { JAVA_DESCRIPTION_CLASS.matches(it) && ':' !in it },
+        threadName = existing?.threadName,
+        detailTrace = existing?.detailTrace ?: sanitizeTraceSummary(snapshot.traceSummary),
+        autoReported = existing?.autoReported == true,
+        scene = snapshot.scene ?: existing?.scene,
+        origin = snapshot.origin ?: existing?.origin,
+        work = snapshot.work ?: existing?.work,
+        anr = snapshot.anr ?: existing?.anr,
+        summaryMs = existing?.summaryMs ?: nowMs,
       )
     }
 
-    if (incomingJava != null && !javaMerged) {
-      val matchingExit = byId.values.firstOrNull { candidate ->
-        candidate.source == "exit_info" &&
-          candidate.reason == "java_crash" &&
-          matchesJavaCrash(incomingJava, candidate.pid, candidate.timestampMs)
-      }
-      val javaTrace = sanitizeTraceSummary(incomingJava.stackFrames.joinToString("\n"))
-      if (matchingExit != null) {
-        byId[matchingExit.id] = matchingExit.copy(
-          exceptionClass = sanitizeExceptionClass(incomingJava.exceptionClass),
-          threadName = sanitizeThreadName(incomingJava.threadName),
-          detailTrace = javaTrace ?: matchingExit.detailTrace,
-        )
-      } else {
-        val id = "java:${incomingJava.timestampMs}:${incomingJava.pid}"
-        val existing = byId[id]
-        byId[id] = NativeCrashRecord(
-          id = id,
-          source = "uncaught_java",
-          timestampMs = incomingJava.timestampMs,
-          pid = incomingJava.pid,
-          reason = "java_crash",
-          status = 0,
-          foreground = true,
-          pssBucket = null,
-          exceptionClass = sanitizeExceptionClass(incomingJava.exceptionClass),
-          threadName = sanitizeThreadName(incomingJava.threadName),
-          detailTrace = javaTrace ?: existing?.detailTrace,
-          autoReported = existing?.autoReported == true,
-        )
-      }
+    val exits = byId.values.filter {
+      it.source == "exit_info" && it.reason == "java_crash" && it.threadName == null
+    }.toMutableList()
+    val candidates = byId.values.filter { it.source == "uncaught_java" && it.pid > 0 }
+    for (java in candidates.sortedByDescending { it.timestampMs }) {
+      val match = exits.filter {
+        it.pid == java.pid && (it.timestampMs - java.timestampMs) in -2_000L..MERGE_WINDOW_MS
+      }.minByOrNull { kotlin.math.abs(it.timestampMs - java.timestampMs) } ?: continue
+      exits.remove(match)
+      byId.remove(java.id)
+      byId.remove(match.id)
+      val id = if (previous.records.any { it.id == match.id }) match.id else java.id
+      byId[id] = match.copy(
+        id = id,
+        exceptionClass = java.exceptionClass,
+        threadName = java.threadName,
+        detailTrace = java.detailTrace ?: match.detailTrace,
+        autoReported = match.autoReported || java.autoReported,
+        scene = match.scene ?: java.scene,
+        origin = match.origin ?: java.origin,
+        work = match.work ?: java.work,
+        summaryMs = java.summaryMs ?: match.summaryMs,
+      )
     }
 
     val sorted = byId.values
@@ -454,21 +459,6 @@ object CrashDiagnosticsLogic {
       clearedBeforeMs = previous.clearedBeforeMs,
       records = sorted,
     )
-  }
-
-  private fun matchesJavaCrash(java: PendingJavaCrash, exitPid: Int, exitTs: Long): Boolean =
-    matchesJavaCrashTimestamp(java.pid, java.timestampMs, exitPid, exitTs)
-
-  private fun matchesJavaCrashTimestamp(
-    javaPid: Int,
-    javaTs: Long,
-    exitPid: Int,
-    exitTs: Long,
-  ): Boolean {
-    if (javaPid > 0 && exitPid > 0) {
-      return javaPid == exitPid && kotlin.math.abs(exitTs - javaTs) <= 60_000L
-    }
-    return kotlin.math.abs(exitTs - javaTs) <= MERGE_WINDOW_MS
   }
 
   fun acknowledgeRecords(state: CrashHistoryState, ids: Set<String>): CrashHistoryState {
@@ -491,6 +481,9 @@ object CrashDiagnosticsLogic {
       .put("exceptionClass", sanitizeExceptionClass(crash.exceptionClass))
       .put("threadName", sanitizeThreadName(crash.threadName))
       .put("stackFrames", frames)
+      .put("scene", crash.scene)
+      .put("origin", crash.origin)
+      .put("work", crash.work)
       .toString()
   }
 
@@ -518,6 +511,9 @@ object CrashDiagnosticsLogic {
         exceptionClass = exceptionClass,
         threadName = threadName,
         stackFrames = frames,
+        origin = obj.optString("origin", "").ifEmpty { null },
+        work = obj.optString("work", "").ifEmpty { null },
+        scene = obj.optString("scene", "").ifEmpty { null },
       )
     } catch (_: Throwable) {
       null
@@ -557,7 +553,12 @@ object CrashDiagnosticsLogic {
             pid = item.optInt("pid", 0),
             reason = reason,
             status = item.optInt("status", 0),
-            foreground = item.optBoolean("foreground", false),
+            foreground = item.opt("foreground") as? Boolean,
+            summaryMs = item.optLong("summaryMs", 0).takeIf { it > 0 },
+            origin = item.optString("origin", "").ifEmpty { null },
+            work = item.optString("work", "").ifEmpty { null },
+            anr = item.optString("anr", "").ifEmpty { null },
+            scene = item.optString("scene", "").ifEmpty { null },
             pssBucket = item.optString("pssBucket", "").ifEmpty { null },
             exceptionClass = item.optString("exceptionClass", "").ifEmpty { null },
             threadName = item.optString("threadName", "").ifEmpty { null },
@@ -589,6 +590,11 @@ object CrashDiagnosticsLogic {
       .put("reason", record.reason)
       .put("status", record.status)
       .put("foreground", record.foreground)
+      .put("scene", record.scene)
+      .put("origin", record.origin)
+      .put("work", record.work)
+      .put("anr", record.anr)
+      .put("summaryMs", record.summaryMs)
       .put("autoReported", record.autoReported)
     if (record.pssBucket != null) obj.put("pssBucket", record.pssBucket)
     if (record.exceptionClass != null) obj.put("exceptionClass", record.exceptionClass)

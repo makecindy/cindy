@@ -1,3 +1,4 @@
+import { mcpAppRetentionV2Enabled } from './retentionV2Flag.js';
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
 import { DeviceLinkError } from '@cindy/device-link';
 import { localPluginEnvironment, pluginViewController, pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
@@ -101,6 +102,7 @@ export function registerMcpAppsIpc(
   }));
   const { host, assertSession, authorizeCall } = createMcpAppsService({
     currentOwner, readAppServer, getMcpAppRevisionKey, send, request, review, allowPendingPage,
+    retentionV2: mcpAppRetentionV2Enabled,
     writeMessage: (_owner, sessionId, input, options) => createMessage(sessionId, input, {
       ...options, broadcastOwnerScope: captureDataOwnerBroadcastScope(),
     }),
@@ -176,7 +178,6 @@ export function registerMcpAppsIpc(
   });
   assertSessionForComposer = assertSession;
   setMcpAppsHost(host);
-  setMcpAppFileReader((id, token, request) => host.readPluginFile(id, token, request));
   const remoteViews = new RemoteMcpAppViews({
     released: (owner, caller, peer, window) => slots.released(owner, caller, peer, window),
     owner: currentOwner,
@@ -197,6 +198,8 @@ export function registerMcpAppsIpc(
     openLink: (url) => shell.openExternal(url),
     cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
+  setMcpAppFileReader((id, token, request) => remoteViews.hasFiles(id)
+    ? remoteViews.readFile(id, token, request) : host.readPluginFile(id, token, request));
   setMcpAppCallerCleanup(async (caller) => {
     slots.cancelCaller(caller);
     for (const call of providerCalls.get(caller)?.values() ?? []) call.abort();

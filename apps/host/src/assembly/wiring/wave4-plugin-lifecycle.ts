@@ -46,6 +46,9 @@ export function wireWave4PluginLifecycle(ports: Wave4PluginLifecycleServices) {
     capturePluginLifecycle(request: HostIpcHandlerContext, channel: string) {
       return ports.captureWave4(request)?.operation('plugins', channel);
     },
+    captureContributionExecution(request: HostIpcHandlerContext, channel: string) {
+      return ports.captureWave4(request)?.operation('plugins', channel);
+    },
     capturePluginPanel(request: HostIpcHandlerContext, channel: Wave4PluginPanelChannel, args: readonly unknown[]) {
       return getPanels().invoke(request, channel, args);
     },

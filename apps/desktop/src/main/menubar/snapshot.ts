@@ -267,6 +267,7 @@ export interface MenubarUsageBreakdownInput {
 
 export interface MenubarModelSeries {
   models: { name: string; harness: MenubarHarness | 'auxiliary' }[];
+  otherModelTokens?: { name: string; tokens: number }[];
   daily: number[][];
   tokens: number[][];
 }
