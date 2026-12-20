@@ -7,6 +7,8 @@ import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline
 import { modelGroupAlignmentExpired } from './alignmentCore.js';
 import { dbToMakerEngineKind, makerToDbEngineKind, type MakerEngineKindWire } from '../../shared/agentKindConversion.js';
 import {
+  expandMergedSources,
+  findModelGroupRoute,
   isExpandedModelGroupId,
   modelGroupCandidateKey,
   modelGroupCandidateAccountId,
@@ -18,6 +20,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
+import { readModelGroupsConfigForSelected } from './store.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -238,6 +241,46 @@ function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgen
   return null;
 }
 
+function configuredBaselineKey(
+  baseline: { agentKind: string; providerId?: string | null; model: string; agentDeviceId?: string | null; accountId?: string | null },
+  selection: ModelGroupSelection,
+  agentKind: ModelGroupAgentKind,
+  rowDeviceId: string | null | undefined,
+): string {
+  const deviceId = baseline.agentDeviceId !== undefined ? baseline.agentDeviceId : rowDeviceId;
+  const canonical = modelGroupCandidateKey({
+    agentKind,
+    providerId: baseline.providerId ?? '',
+    model: baseline.model,
+    agentDeviceId: deviceId ?? undefined,
+  });
+  if (!baseline.accountId) return canonical;
+  const config = readModelGroupsConfigForSelected();
+  const route = findModelGroupRoute(config, selection);
+  const candidates = route ? expandMergedSources(route, config).candidates : [];
+  const matches = candidates.filter(candidate =>
+    modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonical));
+  const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
+  const accountless = matches.some(candidate => !candidate.accountId);
+  if (explicitAccount && !accountless) {
+    return modelGroupCandidateKey({
+      agentKind,
+      providerId: baseline.providerId ?? '',
+      model: baseline.model,
+      agentDeviceId: deviceId ?? undefined,
+      accountId: baseline.accountId,
+    });
+  }
+  if (accountless || matches.length > 0) return canonical;
+  return modelGroupCandidateKey({
+    agentKind,
+    providerId: baseline.providerId ?? '',
+    model: baseline.model,
+    agentDeviceId: deviceId ?? undefined,
+    accountId: baseline.accountId,
+  });
+}
+
 export async function runModelGroupBeforeSend(
   ports: RunModelGroupBeforeSendPorts,
   sessionId: string,
@@ -360,15 +403,13 @@ export async function runModelGroupBeforeSend(
         const alignedMatchesLive = !!aligned && (aligned.targetKey === liveKey
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
             && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
-        const baselineAccountKey = savedScheduledBaseline?.accountId && baselineKey
-          ? modelGroupCandidateKey({
-              agentKind: asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
-              providerId: savedScheduledBaseline.providerId ?? '',
-              model: savedScheduledBaseline.model,
-              agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
-                ? savedScheduledBaseline.agentDeviceId : (row.agentDeviceId ?? undefined),
-              accountId: savedScheduledBaseline.accountId,
-            })
+        const baselineAccountKey = savedScheduledBaseline && baselineKey
+          ? configuredBaselineKey(
+              savedScheduledBaseline,
+              binding.selection,
+              asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
+              row.agentDeviceId,
+            )
           : baselineKey;
         const recoveredKey = savedScheduledBaseline
           ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : baselineAccountKey) : null)
@@ -711,8 +752,6 @@ export async function runModelGroupBeforeSend(
         return { switched: false, ...(stopRetry ? { stopRetry: true } : {}) };
       }
 
-      commitRoute();
-
       if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
         const retireTarget = {
           agentKind: makerToDbEngineKind(targetMakerAgent),
@@ -728,8 +767,11 @@ export async function runModelGroupBeforeSend(
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           });
+          throw error;
         });
       }
+
+      commitRoute();
 
       if (applyingDeferredChoice) {
         await ports.settleAppliedChoice?.(sessionId);

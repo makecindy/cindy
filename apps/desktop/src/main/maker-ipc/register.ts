@@ -1851,6 +1851,7 @@ import {
   findModelGroupRoute,
   isAutoModelGroupId,
   modelGroupAutoSwitchFor,
+  modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
@@ -14686,7 +14687,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     reconcileBinding: (sessionId, baseline, profile) => {
       const binding = peekModelGroupSessionBinding(sessionId);
-      if (!binding || binding.alignment || !baseline.providerId) return;
+      if (!binding || binding.alignment || !baseline.providerId) return true;
       const target = {
         agentKind: baseline.agentKind,
         providerId: baseline.providerId,
@@ -14695,7 +14696,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? baseline.agentDeviceId : (profile.agentDeviceId ?? null),
         ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
       };
-      if (targetMatchesPickedKey(binding.pickedKey, target)) return;
+      if (targetMatchesPickedKey(binding.pickedKey, target)
+        && (baseline.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined)) return true;
       const kind = makerToDbEngineKind(baseline.agentKind);
       const canonicalKey = modelGroupCandidateKey({
         agentKind: kind,
@@ -14722,8 +14724,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         }
       }
-      if (binding.pickedKey === key) return;
-      bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
+      if (binding.pickedKey === key) return true;
+      return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
       });
     },

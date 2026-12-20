@@ -181,7 +181,7 @@ export function createScheduledModelScope(deps: {
     sessionId: string,
     baseline: ScheduledModelBaseline,
     profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
-  ) => void | Promise<void>;
+  ) => void | boolean | Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
   createId: () => string;
@@ -268,8 +268,11 @@ export function createScheduledModelScope(deps: {
       if (baseline.pendingBotProfileVersion) return;
       const pendingChoice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (row && !pendingChoice && deps.reconcileBinding) {
-        await deps.reconcileBinding(sessionId, baseline, row.profile);
+        const reconciled = await deps.reconcileBinding(sessionId, baseline, row.profile);
         assertOwner(owner);
+        if (reconciled === false) {
+          throw new ScheduledModelSelectionBusyError('Model group binding changed before restoration');
+        }
       }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
         if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile) === false) return;

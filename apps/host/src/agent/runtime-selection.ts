@@ -148,7 +148,7 @@ import {
   closeRejectedRuntimeAndRestoreControlStores,
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
-import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import {
   bindSessionSubscriptionAccount,
@@ -1469,13 +1469,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         const raw = row?.scheduledModelBaseline;
         const baseline = parseScheduledModelBaseline(raw);
         const binding = peekModelGroupSessionBinding(sessionId);
-        const bindingMatchesBaseline = !binding || targetMatchesPickedKey(binding.pickedKey, {
+        const bindingMatchesBaseline = !binding || (targetMatchesPickedKey(binding.pickedKey, {
           agentKind: dbToMakerEngineKind(row?.agentKind ?? ''),
           providerId: baseline?.providerId ?? null,
           model: baseline?.model ?? null,
           agentDeviceId: baseline?.agentDeviceId ?? row?.agentDeviceId ?? null,
           ...(baseline?.accountId ? { accountId: baseline.accountId } : {}),
-        });
+        }) && (baseline?.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined));
         if (row?.status === 'active' && raw && baseline && bindingMatchesBaseline
           && isNoopScheduledModelBaseline(baseline, {
             ...row, agentKind: dbToMakerEngineKind(row.agentKind),

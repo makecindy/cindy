@@ -1265,6 +1265,9 @@ describe('persisted alignment', () => {
       agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
     });
     const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce({
+      routes: [{ ...config.routes[0], candidates: [{ ...to, accountId: 'acct-b' }] }],
+    });
     const result = await runModelGroupBeforeSend({
       readSession: async () => ({
         ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
@@ -1318,7 +1321,7 @@ describe('persisted alignment', () => {
     expect(clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId)).toBe(1);
     const rawBaseline = JSON.stringify({
       scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
-      agentDeviceId: null, effort: null, fastMode: false,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
     });
     const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
     const result = await runModelGroupBeforeSend({
