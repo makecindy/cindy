@@ -731,11 +731,6 @@ export function buildUserProvider(
       imageDefaults: undefined,
     };
   }
-  for (const agent of agents) for (const model of models[agent] ?? []) {
-    if (!providerMediaField(model.mode) && model.userModelConfig?.defaultEnabled === undefined) {
-      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
-    }
-  }
   const mediaLists: Partial<
     Pick<
       Provider,
@@ -772,6 +767,11 @@ export function buildUserProvider(
           ...(model.modalities ? { modalities: model.modalities } : {}),
           ...(model.description ? { description: model.description } : {}),
         });
+    }
+  }
+  for (const agent of agents) for (const model of models[agent] ?? []) {
+    if (model.userModelConfig?.defaultEnabled === undefined && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
+      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
     }
   }
   return {
