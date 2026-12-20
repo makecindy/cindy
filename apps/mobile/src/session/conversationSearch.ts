@@ -100,7 +100,7 @@ export function cachedHomeSearchOrigins(
     const physicalId = session.deviceLinkDeviceId;
     const deviceId = session.canonicalDeviceId ?? physicalId;
     if (!deviceId || isSharedTaskPeer(physicalId)) continue;
-    if (options.selectedDeviceId && options.selectedDeviceId !== deviceId) continue;
+    if (options.selectedDeviceId && options.selectedDeviceId !== deviceId && options.selectedDeviceId !== physicalId) continue;
     if (knownDevices.has(deviceId) || options.revokedDeviceIds.has(deviceId)
       || (physicalId && (knownDevices.has(physicalId) || options.revokedDeviceIds.has(physicalId)))) continue;
     if (!origins.has(deviceId)) origins.set(deviceId, {

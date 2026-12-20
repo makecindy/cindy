@@ -207,12 +207,43 @@ describe('cached Home filters after a device ID change', () => {
     expect(home.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(['cached']);
   });
 
-  it.each(['legacy', 'dev-a'])('excludes the cached origin when %s is revoked', id => {
-    expect(cachedHomeSearchOrigins(sessions, [], { ...options, revokedDeviceIds: new Set([id]) })).toEqual([]);
+  const devices = [{ deviceId: 'other', name: 'Other', canOpen: true, state: 'ready' as const }];
+
+  it('keeps the canonical project and engine matches when the device menu returns the physical ID', () => {
+    const menu = buildMobileHomePresentation({ sessions, devices }).deviceFilters;
+    const selectedDeviceId = menu.find(item => item.sessionCount === 1 && item.deviceId)?.deviceId;
+    expect(selectedDeviceId).toBe('legacy');
+    const cached = cachedHomeSearchOrigins(sessions, devices, { ...options, selectedDeviceId });
+    const projects = listConversationSearchProjects(sessions, new Set(cached.map(origin => origin.deviceId)));
+    expect(projects.map(project => project.key)).toEqual(['dev-a:/repo']);
+    const scope = ['dev-a:/repo'];
+    const engine = createHomeSearchSessionFilter([], { agentKind: 'codex' }, Date.now(), {
+      projects: 'all', cachedOrigins: cached,
+    });
+    const project = createHomeSearchSessionFilter([], {}, Date.now(), {
+      projects: scope, cachedOrigins: scopedConversationSearchOrigins(cached, scope, projects),
+    });
+    for (const sessionFilter of [undefined, engine, project]) {
+      const home = buildMobileHomePresentation({ sessions, devices, selectedDeviceId, searchQuery: '', sessionFilter });
+      expect(home.projects.flatMap(group => group.sessions.map(item => item.session.id))).toEqual(['cached']);
+    }
   });
 
-  it('does not restore a device omitted from the complete directory', () => {
-    expect(cachedHomeSearchOrigins(sessions, [], { ...options, rosterState: 'complete' })).toEqual([]);
+  it.each(['legacy', 'dev-a'])('limits the selected ID %s to its own cached device', selectedDeviceId => {
+    const unrelated = session({ id: 'second', title: 'Second', deviceLinkDeviceId: 'different', canonicalDeviceId: 'dev-b' });
+    const cached = cachedHomeSearchOrigins([...sessions, unrelated], devices, { ...options, selectedDeviceId });
+    expect(cached.map(origin => origin.deviceId)).toEqual(['dev-a']);
+  });
+
+  it.each([
+    { revokedDeviceIds: new Set(['legacy']) },
+    { revokedDeviceIds: new Set(['dev-a']) },
+    { rosterState: 'complete' as const },
+    { rosterState: 'cleared' as const },
+    { budgetExpired: true },
+    { selectedDeviceId: 'other' },
+  ])('does not restore the menu device outside the allowed scope (%#)', overrides => {
+    expect(cachedHomeSearchOrigins(sessions, devices, { ...options, selectedDeviceId: 'legacy', ...overrides })).toEqual([]);
   });
 });
 
