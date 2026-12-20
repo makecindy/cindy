@@ -53,6 +53,15 @@ export class WakeWordEngine {
     }
   }
 
+  reset(): void {
+    if (!this.worker) return;
+    try {
+      this.worker.postMessage({ id: this.nextId++, op: 'reset' } satisfies WakeWordWorkerRequest);
+    } catch {
+      this.fail('send_failed');
+    }
+  }
+
   stop(reason = 'stop'): void {
     const worker = this.worker;
     this.worker = null;

@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   isNotReady: (error: unknown) => /not ready/i.test(String(error)),
   engineStarts: [] as Array<{ keywordsPath: string; threshold: number }>,
   engineStops: [] as string[],
+  engineResets: 0,
   sent: [] as Array<{ channel: string; payload: unknown }>,
   unresolved: [] as string[],
   ensure: null as
@@ -72,6 +73,9 @@ vi.mock('../engine.js', () => ({
     stop(reason?: string) {
       m.engineStops.push(reason ?? 'stop');
     }
+    reset() {
+      m.engineResets += 1;
+    }
     feed() {}
   },
 }));
@@ -135,6 +139,7 @@ describe('WakeWordService', () => {
     m.dbClient = null;
     m.engineStarts.length = 0;
     m.engineStops.length = 0;
+    m.engineResets = 0;
     m.sent.length = 0;
     m.unresolved.length = 0;
     m.ensure = null;
@@ -388,5 +393,38 @@ describe('WakeWordService', () => {
     expect(detectedLog?.[1]).toMatchObject({ botId: 'bot-1' });
     expect(detectedLog?.[1]).not.toHaveProperty('phrase');
     expect(JSON.stringify(detectedLog?.[1])).not.toContain(phrase);
+  });
+
+  it('resets the keyword stream when capture pauses and resumes', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.engineResets = 0;
+
+    service.setPaused('dictation', true);
+    expect(m.engineResets).toBe(1);
+    service.setPaused('dictation', true);
+    expect(m.engineResets).toBe(1);
+    service.setPaused('dictation', false);
+    expect(m.engineResets).toBe(1);
+  });
+
+  it('resolves the active canonical session even when the cached mirror differs', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () =>
+      botRows.map((row) => ({ ...row, canonicalSessionId: 'stale-mirror' })),
+    );
+    const ensure = vi.fn(async () => ({ ok: true as const, sessionId: 'canonical-session' }));
+    m.ensure = ensure;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(ensure).toHaveBeenCalledWith('bot-1');
+    const detection = m.sent.find((entry) => entry.channel === WAKE_WORD_CHANNELS.detected);
+    expect(detection?.payload).toMatchObject({ sessionId: 'canonical-session' });
   });
 });

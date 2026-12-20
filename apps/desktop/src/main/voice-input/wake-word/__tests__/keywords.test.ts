@@ -23,6 +23,16 @@ describe('wake word keyword conversion', () => {
     expect(phraseTokens('hi Luna', lexicon)).toEqual(['HH', 'AY1', 'L', 'UW1', 'N', 'AH0']);
   });
 
+  it('looks up English spellings with apostrophes before stripping them', () => {
+    expect(phraseTokens("hi D'Artagnan", lexicon)).toEqual([
+      'HH', 'AY1', 'D', 'AH0', 'R', 'T', 'AE1', 'NG', 'Y', 'AH0', 'N',
+    ]);
+    expect(phraseTokens("don't stop", lexicon)).toEqual([
+      'D', 'OW1', 'N', 'T', 'S', 'T', 'AA1', 'P',
+    ]);
+    expect(phraseTokens("we're here", lexicon)).toEqual(['W', 'IY1', 'R', 'HH', 'IY1', 'R']);
+  });
+
   it('normalizes umlaut finals after j q x', () => {
     expect(phraseTokens('hi 军', lexicon)).toEqual(['HH', 'AY1', 'j', 'ūn']);
     expect(phraseTokens('hi 雪', lexicon)).toEqual(['HH', 'AY1', 'x', 'uě']);

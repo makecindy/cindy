@@ -49,7 +49,6 @@ type WakeWordTarget = {
     avatar?: string | null;
     avatarColor?: string | null;
   };
-  sessionId: string | null;
   phrase: string;
 };
 
@@ -60,7 +59,6 @@ type BotRow = {
   avatarColor: string;
   status: string;
   hiddenAt: number | null;
-  canonicalSessionId: string | null;
 };
 
 const INITIAL_STATUS: WakeWordStatus = {
@@ -288,7 +286,6 @@ export class WakeWordService {
           avatarColor: botProfiles.avatarColor,
           status: botProfiles.status,
           hiddenAt: botProfiles.hiddenAt,
-          canonicalSessionId: botProfiles.canonicalSessionId,
         })
         .from(botProfiles)
         .orderBy(asc(botProfiles.createdAt))) as BotRow[];
@@ -311,7 +308,6 @@ export class WakeWordService {
             avatar: row.avatar,
             avatarColor: row.avatarColor,
           },
-          sessionId: row.canonicalSessionId,
           phrase:
             normalizeWakeWordPhrase(overrides[row.id]) || defaultWakeWordPhrase(row.displayName),
         },
@@ -327,18 +323,15 @@ export class WakeWordService {
     const previous = this.lastDetectionAt.get(target.bot.id) ?? 0;
     if (now - previous < DETECTION_COOLDOWN_MS) return;
     this.lastDetectionAt.set(target.bot.id, now);
-    let sessionId = target.sessionId;
-    if (!sessionId) {
-      const ensured = await ensureBotCanonicalSession(target.bot.id);
-      if (!ensured.ok) {
-        log.warn('wake word target has no canonical session', {
-          botId: target.bot.id,
-          errorCode: ensured.errorCode,
-        });
-        return;
-      }
-      sessionId = ensured.sessionId;
+    const ensured = await ensureBotCanonicalSession(target.bot.id);
+    if (!ensured.ok) {
+      log.warn('wake word target has no canonical session', {
+        botId: target.bot.id,
+        errorCode: ensured.errorCode,
+      });
+      return;
     }
+    const sessionId = ensured.sessionId;
     if (!this.isDetectionCurrent(label, target, epoch)) return;
     const detection: WakeWordDetection = {
       bot: target.bot,
@@ -381,6 +374,7 @@ export class WakeWordService {
 
   private invalidateDetections(): void {
     this.captureEpoch += 1;
+    this.engine.reset();
   }
 
   private syncCapture(): void {

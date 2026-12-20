@@ -57,7 +57,10 @@ function hanTokens(character: string, lexicon: WakeWordLexicon): string[] | null
 }
 
 function latinTokens(word: string, lexicon: WakeWordLexicon): string[] | null {
-  const pronunciation = lexicon.english.get(word.toLowerCase().replace(/'/g, ''));
+  const lower = word.toLowerCase();
+  const stripped = lower.replace(/'/g, '');
+  const pronunciation =
+    lexicon.english.get(lower) ?? (stripped !== lower ? lexicon.english.get(stripped) : undefined);
   if (!pronunciation) return null;
   const phones = pronunciation.split(/\s+/).filter(Boolean);
   return phones.length > 0 && phones.every((phone) => lexicon.tokens.has(phone)) ? phones : null;
