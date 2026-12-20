@@ -139,6 +139,7 @@ async function createFixture(context: TestContext) {
         views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }],
         contributions: [
           { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' },
+          { id: 'cache', title: 'Cache', position: 'session.badge', kind: 'status' },
           { id: 'header', title: 'Header', position: 'session.header', kind: 'status' },
           { id: 'body', title: 'Body', position: 'message.body', view: 'body' },
         ],
@@ -421,6 +422,23 @@ async function createFixture(context: TestContext) {
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
+
+test('the Host relays badge deadlines and tones only to the requested session', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const b = await f.openWindow('secondary');
+  const badge = { instanceId: f.id, id: 'cache' };
+  assert.equal((await a.subscribe('1', [{ ...badge, sessionId: 'sess-a' }])).status, 200);
+  assert.equal((await b.subscribe('1', [{ ...badge, sessionId: 'sess-b' }])).status, 200);
+  const target = { sessionId: 'sess-b' };
+  await f.until(() => f.bridge.api.ui.hasConsumers('cache', target), 'badge demand reached the plugin');
+  const state = { tone: 'warning' as const, expiresAt: Date.now() + 240_000 };
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('cache', () => state), { ok: true, observed: false });
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('cache', () => state, target), { ok: true, observed: true });
+  await f.until(() => b.received.length === 1, 'the subscribed session received its deadline');
+  assert.deepEqual(b.received[0]!.updates.map(update => update.state), [state]);
+  assert.equal(a.received.length, 0);
+});
 
 test('a subscribed original window receives only its own control state through the Host page bridge and event stream', async t => {
   const f = await createFixture(t);

@@ -15,7 +15,7 @@ export class NativePluginUiState {
   private revision = 0;
   constructor(private readonly deps: {
     owner(): string;
-    isSessionBadge?(instance: string, id: string): boolean;
+    isSessionBadge(instance: string, id: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
@@ -51,7 +51,7 @@ export class NativePluginUiState {
     for (const entry of entries) {
       const authority = this.deps.authority(entry);
       if (!authority) continue;
-      if ((!entry.sessionId || entry.clientId) && this.deps.isSessionBadge?.(entry.instanceId, entry.id)) continue;
+      if ((!entry.sessionId || entry.clientId) && this.deps.isSessionBadge(entry.instanceId, entry.id)) continue;
       const key = pluginUiInterestKey(entry);
       if (group.interests.has(key)) continue;
       group.interests.set(key, { ...entry, authority });
@@ -112,7 +112,7 @@ export class NativePluginUiState {
   publish(instance: string, id: string, target: PluginUiTarget | undefined, build: () => PluginUiControlState): boolean {
     const keys = this.byInstance.get(instance)?.get(id);
     if (!keys?.size) return false;
-    const badge = this.deps.isSessionBadge?.(instance, id);
+    const badge = this.deps.isSessionBadge(instance, id);
     if (badge && (!target?.sessionId || target.clientId)) return false;
     const selected = target ? [pluginUiInterestKey({ instanceId: instance, id, ...target })] : keys;
     const deliveries: Array<{ caller: string; group: Group; key: string }> = [];
