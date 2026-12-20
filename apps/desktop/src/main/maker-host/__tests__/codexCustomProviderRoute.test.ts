@@ -315,9 +315,8 @@ describe('Codex custom Provider identity', () => {
     effortChanged.runtimes.codex!.models![0]!.reasoning = true;
     effortChanged.runtimes.codex!.models![0]!.reasoningEfforts = ['high'];
     expect(codexCustomProviderConfigSignature(effortChanged)).not.toBe(baseline);
-    expect(codexCustomProviderRouteSignature(catalog(buildUserProvider(effortChanged)))).not.toBe(
-      codexCustomProviderRouteSignature(catalog(buildUserProvider(config))),
-    );
+    expect(codexCustomProviderRouteSignature(catalog(buildUserProvider(effortChanged))))
+      .not.toBe(codexCustomProviderRouteSignature(catalog(buildUserProvider(config))));
 
     const disabled = structuredClone(config);
     delete disabled.runtimes.codex?.supportsImageGeneration;
@@ -392,28 +391,16 @@ describe('Codex custom Provider identity', () => {
   it('backfills supportsResponsesCustomTools: false for provider-level Responses models without per-model routes', () => {
     const provider = customProvider();
     const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
-    expect(routes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(
-      false,
-    );
+    expect(routes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(false);
 
     provider.routing.codex!.supportsResponsesCustomTools = true;
-    const explicitRoutes = deriveCodexCustomProviderRoutes({
-      ...BUNDLED_CATALOG,
-      providers: [provider],
-    });
-    expect(
-      explicitRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools,
-    ).toBe(true);
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(true);
 
     provider.routing.codex!.supportsResponsesCustomTools = undefined;
     provider.routing.codex!.authStrategy = 'oauth-passthrough';
-    const oauthRoutes = deriveCodexCustomProviderRoutes({
-      ...BUNDLED_CATALOG,
-      providers: [provider],
-    });
-    expect(
-      oauthRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools,
-    ).toBeUndefined();
+    const oauthRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(oauthRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBeUndefined();
   });
 
   it('backfills supportsResponsesCustomTools: false for frozen per-model Responses overrides on chat defaults', () => {
@@ -425,49 +412,32 @@ describe('Codex custom Provider identity', () => {
           baseUrl: 'https://provider.example/v1',
           wireProtocol: 'openai-chat',
           supportsImageGeneration: true,
-          models: [
-            {
-              id: 'sensenova-6.9-flash',
-              name: 'SenseNova',
-              route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses' },
-            },
-          ],
+          models: [{
+            id: 'sensenova-6.9-flash',
+            name: 'SenseNova',
+            route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses' },
+          }],
         },
       },
     });
     const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
-    expect(
-      routes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools,
-    ).toBe(false);
+    expect(routes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(false);
 
     provider.routing.codex!.supportsResponsesCustomTools = true;
-    const explicitRoutes = deriveCodexCustomProviderRoutes({
-      ...BUNDLED_CATALOG,
-      providers: [provider],
-    });
-    expect(
-      explicitRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']
-        ?.supportsResponsesCustomTools,
-    ).toBe(true);
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(true);
 
     const orgProvider = {
       ...provider,
       id: 'byok-org-imagegen',
       source: 'organization' as const,
-      routing: {
-        ...provider.routing,
-        codex: { ...provider.routing.codex!, supportsResponsesCustomTools: undefined },
-      },
+      routing: { ...provider.routing, codex: { ...provider.routing.codex!, supportsResponsesCustomTools: undefined } },
     };
-    const orgRoutes = deriveCodexCustomProviderRoutes({
-      ...BUNDLED_CATALOG,
-      providers: [orgProvider],
-    });
-    expect(
-      orgRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools,
-    ).toBeUndefined();
+    const orgRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [orgProvider] });
+    expect(orgRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBeUndefined();
   });
 });
+
 
 describe('scoped Host capabilities', () => {
   it('keeps capability snapshots until their own Host retires', () => {
@@ -476,17 +446,11 @@ describe('scoped Host capabilities', () => {
     const releaseNew = registerCodexScopedCustomProviderRoutes('external:2', routes);
     try {
       setCodexAppliedCustomProviderRoutes([]);
-      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(
-        true,
-      );
+      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(true);
       releaseOld();
-      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(
-        true,
-      );
+      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(true);
       releaseNew();
-      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(
-        false,
-      );
+      expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(false);
     } finally {
       releaseOld();
       releaseNew();
