@@ -841,6 +841,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(history.todayKey, today);
   assert.ok(Array.isArray(history.days));
   assert.ok(history.totals.todayTokens >= 1800);
+  assert.equal(history.providersByYear, undefined);
+  const annual = await h.invoke('maker:usage:history', { days: 'all', modelDays: 'all' });
+  assert.deepEqual(annual.providersByYear, { [today.slice(0, 4)]: { count: 0, partial: true } });
 
   const capacity = await h.invoke('maker:usage:subscription-capacity', {
     providerId: 'openai',

@@ -1,6 +1,7 @@
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
 import { bindHostedAttachmentPreservation } from '../../maker-host/attachmentPreservation.js';
+import { remoteAgentErrorInfo } from '../remoteError.js';
 import { remoteAttachmentPreservation, ATTACHMENT_PRESERVATION_PATH } from '../attachmentPreservation.js';
 import type { GeneratedImageUpstream } from '../../cindy-media/generatedImageJournal';
 import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
@@ -91,7 +92,7 @@ import {
   reshareKeyForGuest,
   type RelayRunFailure,
 } from './groupRelay';
-import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
+import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
 import { planGroupReplacement, sameRelayMember } from '../../provider-group/guestRelay';
 import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
@@ -373,12 +374,16 @@ export interface GroupRelayLoad {
 export type GroupRelayPlan =
   | { kind: 'local'; load?: GroupRelayLoad }
   | ({ kind: 'member'; load?: GroupRelayLoad; imageModelId?: string } & GroupRelayMember)
-  | { kind: 'unavailable'; full?: true; usageLimit?: ProviderGroupUsageLimit };
+  | { kind: 'unavailable'; full?: true; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo };
 
 function groupUnavailableAfterStartup(
   plan: Extract<GroupRelayPlan, { kind: 'unavailable' }>,
   failure: unknown,
 ): Error {
+  if (plan.cooling && failure instanceof Error) {
+    const { code } = remoteAgentErrorInfo(failure);
+    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') return failure;
+  }
   const error = providerGroupUnavailableError(plan);
   return failure instanceof Error && (failure.name === 'AgentStartupStoppedError' || failure.name === 'AgentNotAuthenticatedError')
     ? new AgentStartupStoppedError(error)
@@ -609,13 +614,7 @@ function readRemoteRuntimeAxes(value: unknown): {
   return { effort, fastMode };
 }
 
-export function remoteAgentErrorInfo(error: unknown): RemoteAgentErrorInfo {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const rawCode = (err as unknown as { code?: unknown }).code;
-  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(err.message)?.[1]
-    ?? (typeof rawCode === 'string' && rawCode ? rawCode : 'AGENT_ERROR');
-  return { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
-}
+export { remoteAgentErrorInfo };
 
 function isAccountFailure(failure: RelayRunFailure): boolean {
   const decision = decideProviderGroupFailure(failure, 'run');
@@ -2309,6 +2308,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await closeStartupHandle(run, handle);
         throw error;
       }
+      if (payload.options.requireNativeResume && handle.id !== payload.options.resumeSessionId) {
+        await closeStartupHandle(run, handle);
+        throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original conversation could not be resumed.');
+      }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
         const handshakes = tunnel.mcpHandshakes();
         const unready = unreadyStartupMcpServers(handshakes, applicationMcp);
@@ -2370,6 +2373,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       assertRelayResumeCurrent?.();
       append(run, { t: 'started', handle: {
         ...describeHandle(handle, shadowDir, mirrorRoot, extraDirs, writableDirs, payload.virtualWorkspace === true, previousMirrorRoots),
+        ...(payload.options.requireNativeResume ? { nativeResumeConfirmed: true } : {}),
         ...(runtimeSelectionReceipt ? { runtimeSelectionReceipt } : {}),
       } });
       run.runtimeSelectionPending = false;
@@ -2456,7 +2460,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       reserve: true,
       reshareKey: reshareKeyForGuest(run.controller),
     }).catch(() => null);
-    if (next?.kind === 'unavailable' && (next.full || next.usageLimit) && !run.closing) {
+    if (next?.kind === 'unavailable' && (next.full || next.usageLimit || next.cooling) && !run.closing) {
       run.switchTrace?.record('startup', 'failed');
       run.switchTrace?.record('terminal', 'failed');
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(groupUnavailableAfterStartup(next, error)) });
@@ -3417,7 +3421,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           reserved = next.load;
         } else if (next?.kind === 'local') {
           next.load?.release();
-        } else if (next?.kind === 'unavailable' && (next.full || next.usageLimit)) {
+        } else if (next?.kind === 'unavailable' && (next.full || next.usageLimit || next.cooling)) {
           lastError = groupUnavailableAfterStartup(next, lastError);
         }
       }
@@ -4804,7 +4808,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               });
               if (candidate === null) { plan = null; break; }
               if (candidate.kind !== 'unavailable') { plan = candidate; break; }
-              plan = candidate;
+              if (!plan || candidate.full || (!plan.full && (candidate.usageLimit || (!plan.usageLimit && candidate.cooling)))) {
+                plan = candidate;
+              }
             }
             if (plan?.kind === 'unavailable') throw providerGroupUnavailableError(plan);
             const member = plan?.kind === 'member' ? plan : plan?.kind === 'local' ? localGroupMember(request.providerId) : null;
@@ -5251,7 +5257,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               switchTrace.record('redemption', 'accepted');
             }
             if (plan?.kind === 'unavailable') {
-              if (plan.full || plan.usageLimit) throw providerGroupUnavailableError(plan);
+              if (plan.full || plan.usageLimit || plan.cooling) throw providerGroupUnavailableError(plan);
               fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this task right now');
             }
             if (plan?.kind === 'member' || plan?.kind === 'local') reserved = plan.load;

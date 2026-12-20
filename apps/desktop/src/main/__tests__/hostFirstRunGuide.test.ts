@@ -69,7 +69,7 @@ it.each(['ready', 'late', 'switch', 'close', 'revoked', 'ticket-revoked', 'repla
   },
 );
 
-it.each(['current', 'detached'])('binds the original frame across guide connection wait and group reads (%s)', async scenario => {
+it.each(['ready', 'late', 'detached', 'relogin'])('binds the guide and group reads to the original frame and account (%s)', async scenario => {
   const owner = { dataOwnerId: 'account', ownerGeneration: 7, canEnterApp: true };
   const frame = { url: 'file:///fixture/index.html', parent: null, detached: false, isDestroyed: () => false };
   const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
@@ -91,6 +91,11 @@ it.each(['current', 'detached'])('binds the original frame across guide connecti
   const opens: unknown[] = [];
   const reads: string[] = [];
   let stream: ModelPageConnection | undefined;
+  const connect = () => {
+    stream = { id: 'stream', instance: 'host', signal: lifetime.signal, owner: { ...owner } };
+    windows.ready({ streamId: stream.id, signal: lifetime.signal, windowChallenge: 'A'.repeat(43), subscribe: vi.fn() });
+    waiting.resolve(stream);
+  };
   const proxy = createHostIpcProxy({
     baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host', windows,
     readOwner: () => owner, applyAuthState: vi.fn(), modelConnection: () => stream,
@@ -116,24 +121,35 @@ it.each(['current', 'detached'])('binds the original frame across guide connecti
   registerHostIpcProxies({ entries, proxy, ipcMain: { removeHandler: vi.fn(), handle: (name, fn) => handlers.set(name, fn) },
     admit: { 'trusted-app-renderer': vi.fn(), 'trusted-main-shell-renderer': vi.fn(), 'trusted-main-window-main-frame': vi.fn() } });
   try {
+    if (scenario === 'ready') connect();
     const result = handlers.get(channel)!(event);
-    expect(waitForGuideConnection).toHaveBeenCalledOnce();
-    expect(opens).toHaveLength(0);
-    if (scenario === 'detached') frame.detached = true;
-    stream = { id: 'stream', instance: 'host', signal: lifetime.signal, owner };
-    windows.ready({ streamId: stream.id, signal: lifetime.signal, windowChallenge: 'A'.repeat(43), subscribe: vi.fn() });
-    waiting.resolve(stream);
+    if (scenario === 'ready') {
+      expect(waitForGuideConnection).not.toHaveBeenCalled();
+    } else {
+      expect(waitForGuideConnection).toHaveBeenCalledOnce();
+      expect(opens).toHaveLength(0);
+      if (scenario === 'detached') frame.detached = true;
+      if (scenario === 'relogin') owner.ownerGeneration++;
+      connect();
+    }
     if (scenario === 'detached') {
       await expect(result).rejects.toThrow('Original Host window retired');
       expect(opens).toHaveLength(0);
       return;
     }
-    expect(await result).toEqual(guide);
+    if (scenario === 'relogin') {
+      await expect(result).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      expect(opens).toHaveLength(0);
+      expect(await handlers.get(channel)!(event)).toEqual(guide);
+    } else {
+      expect(await result).toEqual(guide);
+    }
     await handlers.get(group.channel)!(event, 'group');
     await handlers.get(group.channel)!(event, 'group');
     expect(reads).toEqual([expect.any(String), reads[0]]);
     expect(opens).toEqual([expect.objectContaining({ windowBinding: expect.objectContaining({
-      documentId: reads[0], windowRole: 'main', streamId: stream.id, proof: expect.any(String),
+      documentId: reads[0], windowRole: 'main', streamId: 'stream', proof: expect.any(String),
+      ownerStamp: { dataOwnerId: 'account', ownerGeneration: scenario === 'relogin' ? 8 : 7 },
     }) })]);
   } finally {
     sender.emit('destroyed');

@@ -517,6 +517,21 @@ describe('Bot candidate recovery', () => {
     expect(modelGroupFailureScope(budgetPaused)).toBe('model');
     expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
     expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
+
+    const groupCooling = {
+      message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(groupCooling)).toBe('model');
+    expect(isRemoteLocationUnavailableError(groupCooling)).toBe(false);
+    expect(isBotCandidateUnavailable(groupCooling)).toBe(true);
+    expect(modelGroupSwitchCause(groupCooling, 'model')).toBe('unavailable');
+
+    const lazyGroupCooling = {
+      reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(lazyGroupCooling)).toBe('model');
+    expect(modelGroupSwitchCause(lazyGroupCooling, 'model')).toBe('unavailable');
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {
@@ -1561,3 +1576,12 @@ describe('model group failure handling', () => {
     expect(modelGroupSwitchCause({ reason: 'acp-auth-required', message: notice.message }, 'model')).toBe('auth');
   });
 });
+
+it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', 'authentication failed', 'test/insufficient_quota'])(
+  'does not treat a provider group cooling model label as a separate failure (%s)',
+  (model) => {
+    const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
+    expect(modelGroupFailureScope(failure)).toBe('model');
+    expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);

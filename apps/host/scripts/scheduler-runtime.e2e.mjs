@@ -276,6 +276,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
       return {
         ...handle,
+        id: input.options.resumeSessionId ?? handle.id,
         get model() { return model; },
         get appliedHostedStartupSelection() {
           return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
@@ -989,6 +990,10 @@ setInterval(() => {}, 1000);
     intervalMs: 250, kind: 'interval' });
   for (let remaining = 125; remaining > 0; remaining--) {
     [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'running') {
+      await waitForRunSettled(remoteRun.id);
+      [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    }
     if (remoteRun?.status === 'success') break;
     assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
     await delay(80);
@@ -1028,6 +1033,7 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
   let selectionLink;
@@ -1140,6 +1146,7 @@ setInterval(() => {}, 1000);
       selectionTasks.add(raceId);
       const originalRoute = readRoute(raceId);
       const originalAxes = readAxes(raceId);
+      const originalNativeId = readNativeId(raceId);
       assert.ok(maker.getSession(raceId));
       if (boundary === 'cold') await maker.closeSession(raceId);
       const requested = { effort: removed === 'effort' ? 'high' : 'low', fastMode: removed?.startsWith('Fast') ?? false };
@@ -1179,6 +1186,10 @@ setInterval(() => {}, 1000);
         assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', ...requested });
         assert.deepEqual(readRoute(raceId), { ...originalRoute, model: 'fixture-next-model' });
         assert.deepEqual(readAxes(raceId), { effort: requested.effort, fastMode: Number(requested.fastMode) });
+        assert.ok(originalNativeId);
+        assert.equal(hostedRuns.at(-1).options.requireNativeResume, true);
+        assert.equal(hostedRuns.at(-1).options.resumeSessionId, originalNativeId);
+        assert.equal(readNativeId(raceId), originalNativeId);
       }
       withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
       executorRejectsFast = false;

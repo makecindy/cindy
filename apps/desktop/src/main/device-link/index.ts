@@ -1720,6 +1720,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   setFilePeerStreamTransport(
     (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
     (peer) => agentNetPeerRoute(peer).path,
+    (peer) => agentNetPeerRoute(peer).rttMs,
   );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));
@@ -2703,6 +2704,17 @@ export function getDeviceLinkStatus(): DeviceLinkStatus {
     return daemonEdgeState?.connected ? 'online' : 'connecting';
   }
   return client?.getStatus() ?? 'stopped';
+}
+
+export function hasDirectDesktopFilePath(deviceId: string): boolean {
+  if (!client || linkTornDown || isAppSessionBoundaryPending() || isDelegatedToLiveDaemon() || isScopedPeer(deviceId))
+    return false;
+  const connection = client.connectionFor(deviceId);
+  if (primaryUsesEncryptedTransport && connection === client) {
+    const route = agentNetPeerSnapshot(deviceId);
+    return route?.path === 'direct' && route.pathPreference !== 'relay';
+  }
+  return connection.isLinkReady(deviceId) && connection.getPeerPath(deviceId) === 'direct';
 }
 
 export function getDeviceLinkPeerLinks(includeTraffic = false): DeviceLinkPeerLinksSnapshot {
