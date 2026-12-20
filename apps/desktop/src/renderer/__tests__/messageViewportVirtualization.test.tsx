@@ -821,4 +821,260 @@ describe('message viewport content virtualization', () => {
     expect(row(40).style.height).toBe('360px');
     expect(row(60).hasAttribute('data-message-placeholder')).toBe(true);
   });
+
+  it('stabilizes boundary sub-pixel height oscillation during prioritized tail mount without exceeding update depth', async () => {
+    const rowHeight = (element: HTMLElement) => {
+      const key = element.dataset.renderItemKey;
+      if (key === '77' || key === '78' || key === '79') return 199.9;
+      if (key === '76') {
+        const base = Number.parseFloat(element.style.height) || 240;
+        return element.hasAttribute('data-message-placeholder') ? base + 0.6 : 240;
+      }
+      return Number.parseFloat(element.style.height) || 240;
+    };
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-render-item-key')) {
+        rowMeasurements++;
+        let top = headerHeight;
+        for (const sibling of Array.from(this.parentElement!.children) as HTMLElement[]) {
+          if (sibling === this) break;
+          top += rowHeight(sibling);
+        }
+        return rectangle(top - scroller().scrollTop, rowHeight(this));
+      }
+      return rectangle(0, viewportHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Array.from(this.querySelectorAll<HTMLElement>('[data-render-item-key]'))
+        .reduce((sum, element) => sum + rowHeight(element), headerHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-scroll') ? viewportHeight : this.scrollHeight;
+    });
+
+    await act(async () => root.render(<Fixture prioritizeViewport />));
+    expect(viewportRenders).toBeLessThanOrEqual(12);
+    expect(row(76).querySelector('button')).not.toBeNull();
+    expect(Math.abs(scroller().scrollHeight - scroller().scrollTop - viewportHeight)).toBeLessThanOrEqual(1);
+    const rendersBeforeFrames = viewportRenders;
+    await flushFrames();
+    expect(viewportRenders - rendersBeforeFrames).toBeLessThanOrEqual(4);
+    expect(frames.size).toBe(0);
+    expect(row(74).querySelector('button')).not.toBeNull();
+  });
+
+  it('stabilizes boundary margin oscillation during anchor restore without exceeding update depth', async () => {
+    const rowOffset = (element: HTMLElement) => (
+      element.dataset.renderItemKey === '46' && !element.hasAttribute('data-message-placeholder') ? 4 : 0
+    );
+    const rowHeight = (element: HTMLElement) => Number.parseFloat(element.style.height) || 200;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-render-item-key')) {
+        rowMeasurements++;
+        let top = headerHeight;
+        for (const sibling of Array.from(this.parentElement!.children) as HTMLElement[]) {
+          top += rowOffset(sibling);
+          if (sibling === this) break;
+          top += rowHeight(sibling);
+        }
+        return rectangle(top - scroller().scrollTop, rowHeight(this));
+      }
+      return rectangle(0, viewportHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Array.from(this.querySelectorAll<HTMLElement>('[data-render-item-key]'))
+        .reduce((sum, element) => sum + rowOffset(element) + rowHeight(element), headerHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-scroll') ? viewportHeight : this.scrollHeight;
+    });
+
+    function RestoreFixture() {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const itemsRef = useRef<HTMLDivElement>(null);
+      const followRef = useRef(false);
+      const apiRef = useRef<MessageViewportApi>(null);
+      useLayoutEffect(() => { apiRef.current?.connect(); });
+      return <div ref={scrollRef} data-scroll="">
+        <MessageViewport apiRef={apiRef} options={{
+          entries, scrollRef, itemsRef, followRef, disabled: false,
+          initialAnchor: '40',
+          initialHeights: Object.fromEntries(entries.map(entry => [entry.key, 200])),
+        }}>{viewport => {
+          viewportRenders++;
+          syncViewport = () => apiRef.current!.syncViewport();
+          return <div ref={itemsRef}>{entries.map(entry => viewport.shouldMount(entry)
+            ? <div key={entry.key} data-render-item-key={entry.key} style={{ height: 200 }}><button>Row {entry.key}</button></div>
+            : <div key={entry.key} data-render-item-key={entry.key} data-message-placeholder=""
+              style={{ height: viewport.placeholderHeight(entry.key) }} />)}</div>;
+        }}</MessageViewport></div>;
+    }
+
+    await act(async () => root.render(<RestoreFixture />));
+    await flushFrames();
+    expect(viewportRenders).toBeLessThanOrEqual(12);
+    expect(frames.size).toBe(0);
+    expect(row(40).getBoundingClientRect().top).toBe(0);
+    expect(row(46).querySelector('button')).not.toBeNull();
+  });
+
+  it('pins large-displacement boundary oscillation and unmounts it once the user scrolls away', async () => {
+    const rowOffset = (element: HTMLElement) => (
+      element.dataset.renderItemKey === '46' && !element.hasAttribute('data-message-placeholder') ? 100 : 0
+    );
+    const rowHeight = (element: HTMLElement) => Number.parseFloat(element.style.height) || 200;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-render-item-key')) {
+        rowMeasurements++;
+        let top = headerHeight;
+        for (const sibling of Array.from(this.parentElement!.children) as HTMLElement[]) {
+          top += rowOffset(sibling);
+          if (sibling === this) break;
+          top += rowHeight(sibling);
+        }
+        return rectangle(top - scroller().scrollTop, rowHeight(this));
+      }
+      return rectangle(0, viewportHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Array.from(this.querySelectorAll<HTMLElement>('[data-render-item-key]'))
+        .reduce((sum, element) => sum + rowOffset(element) + rowHeight(element), headerHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-scroll') ? viewportHeight : this.scrollHeight;
+    });
+
+    function LargeShiftFixture() {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const itemsRef = useRef<HTMLDivElement>(null);
+      const followRef = useRef(false);
+      const apiRef = useRef<MessageViewportApi>(null);
+      useLayoutEffect(() => { apiRef.current?.connect(); });
+      return <div ref={scrollRef} data-scroll="">
+        <MessageViewport apiRef={apiRef} options={{
+          entries, scrollRef, itemsRef, followRef, disabled: false,
+          initialAnchor: '40',
+          initialHeights: Object.fromEntries(entries.map(entry => [entry.key, 200])),
+        }}>{viewport => {
+          viewportRenders++;
+          return <div ref={itemsRef}>{entries.map(entry => viewport.shouldMount(entry)
+            ? <div key={entry.key} data-render-item-key={entry.key} style={{ height: 200 }}><button>Row {entry.key}</button></div>
+            : <div key={entry.key} data-render-item-key={entry.key} data-message-placeholder=""
+              style={{ height: viewport.placeholderHeight(entry.key) }} />)}</div>;
+        }}</MessageViewport></div>;
+    }
+
+    await act(async () => root.render(<LargeShiftFixture />));
+    await flushFrames();
+    expect(viewportRenders).toBeLessThanOrEqual(12);
+    expect(frames.size).toBe(0);
+    expect(row(46).querySelector('button')).not.toBeNull();
+
+    await act(async () => {
+      scroller().scrollTop = 0;
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    expect(frames.size).toBe(0);
+    expect(row(0).querySelector('button')).not.toBeNull();
+    expect(row(46).hasAttribute('data-message-placeholder')).toBe(true);
+  });
+
+  it('keeps a mounted entry that renders null from oscillating with its placeholder', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-scroll') ? viewportHeight : this.scrollHeight;
+    });
+
+    function NullRowFixture() {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const itemsRef = useRef<HTMLDivElement>(null);
+      const followRef = useRef(false);
+      const apiRef = useRef<MessageViewportApi>(null);
+      useLayoutEffect(() => { apiRef.current?.connect(); });
+      return <div ref={scrollRef} data-scroll="">
+        <MessageViewport apiRef={apiRef} options={{
+          entries, scrollRef, itemsRef, followRef, disabled: false,
+          initialAnchor: '10',
+          initialHeights: Object.fromEntries(entries.map(entry => [entry.key, 180])),
+        }}>{viewport => {
+          viewportRenders++;
+          return <div ref={itemsRef}>{entries.map(entry => {
+            if (!viewport.shouldMount(entry)) {
+              return <div key={entry.key} data-render-item-key={entry.key} data-message-placeholder=""
+                style={{ height: viewport.placeholderHeight(entry.key) }} />;
+            }
+            if (entry.key === '41') return null;
+            return <div key={entry.key} data-render-item-key={entry.key}><button>Row {entry.key}</button></div>;
+          })}</div>;
+        }}</MessageViewport></div>;
+    }
+
+    await act(async () => root.render(<NullRowFixture />));
+    await flushFrames();
+    await act(async () => {
+      scroller().scrollTop = 40 * 180;
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    expect(viewportRenders).toBeLessThanOrEqual(16);
+    expect(frames.size).toBe(0);
+    expect(host.querySelector('[data-render-item-key="41"]')).toBeNull();
+    expect(row(40).querySelector('button')).not.toBeNull();
+    expect(row(42).querySelector('button')).not.toBeNull();
+  });
+
+  it('bounds synchronous passes when opening a long session of short rows with prioritizeViewport', async () => {
+    viewportHeight = 900;
+    const shortEntries = Array.from({ length: 160 }, (_, index) => ({ key: String(index), retain: index === 159 }));
+    const shortHeight = (element: HTMLElement) => (
+      element.hasAttribute('data-message-placeholder') ? Number.parseFloat(element.style.height) || 240 : 8
+    );
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-render-item-key')) {
+        rowMeasurements++;
+        let top = headerHeight;
+        for (const sibling of Array.from(this.parentElement!.children) as HTMLElement[]) {
+          if (sibling === this) break;
+          top += shortHeight(sibling);
+        }
+        return rectangle(top - scroller().scrollTop, shortHeight(this));
+      }
+      return rectangle(0, viewportHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Array.from(this.querySelectorAll<HTMLElement>('[data-render-item-key]'))
+        .reduce((sum, element) => sum + shortHeight(element), headerHeight);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-scroll') ? viewportHeight : this.scrollHeight;
+    });
+
+    function ShortRowsFixture() {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const itemsRef = useRef<HTMLDivElement>(null);
+      const followRef = useRef(true);
+      const apiRef = useRef<MessageViewportApi>(null);
+      useLayoutEffect(() => { apiRef.current?.connect(); });
+      return <div ref={scrollRef} data-scroll="">
+        <MessageViewport apiRef={apiRef} options={{
+          entries: shortEntries, scrollRef, itemsRef, followRef, disabled: false,
+          prioritizeViewport: true,
+        }}>{viewport => {
+          viewportRenders++;
+          return <div ref={itemsRef}>{shortEntries.map(entry => viewport.shouldMount(entry)
+            ? <div key={entry.key} data-render-item-key={entry.key}><button>Row {entry.key}</button></div>
+            : <div key={entry.key} data-render-item-key={entry.key} data-message-placeholder=""
+              style={{ height: viewport.placeholderHeight(entry.key) }} />)}</div>;
+        }}</MessageViewport></div>;
+    }
+
+    await act(async () => root.render(<ShortRowsFixture />));
+    expect(viewportRenders).toBeLessThanOrEqual(12);
+    expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
+    for (let index = 0; index < 3 && frames.size; index++) await flushFrames();
+    expect(frames.size).toBe(0);
+    expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
+    expect(row(159).querySelector('button')).not.toBeNull();
+    expect(row(48).querySelector('button')).not.toBeNull();
+  });
 });
