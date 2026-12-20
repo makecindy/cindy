@@ -18,6 +18,7 @@ import { wireProviderDirectory, type ProviderDirectoryServices } from './provide
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
+import { wireSelfHostedRelay } from './self-hosted-relay.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
 import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
@@ -44,7 +45,6 @@ import { wireWave4SessionTools, type Wave4SessionToolsServices } from './wave4-s
 import { wireWave4Ssh, type Wave4SshServices } from './wave4-ssh.js';
 import { wireWave4WorkerLifecycle, type Wave4WorkerLifecycleServices } from './wave4-worker-lifecycle.js';
 import { wireWorktrees, type WorktreesServices } from './worktrees.js';
-import { wireSelfHostedRelay } from './self-hosted-relay.js';
 import type { HostAssemblySources } from '../context.js';
 
 type HostWiringServices =
@@ -119,6 +119,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
     ...wireSafeStorage(ports),
+    ...wireSelfHostedRelay(ports),
     ...wireSessionHistoryOps(ports),
     ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
@@ -143,6 +144,5 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4SessionTools(ports),
     ...wireWave4Ssh(ports),
     ...wireWave4WorkerLifecycle(ports),
-    ...wireSelfHostedRelay(ports),
   };
 }
