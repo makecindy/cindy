@@ -48,7 +48,9 @@ interface SubstitutePage {
 
 function installSandboxSubstitute(t: TestContext) {
   const pages: SubstitutePage[] = [];
-  const delivered: Array<{ type?: string; callId?: string }> = [];
+  const delivered: Array<{ type?: string; callId?: string; entryLoaded?: boolean }> = [];
+  let entryGate: Promise<void> | null = null;
+  let entryHeld: (() => void) | null = null;
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   let contexts = 0;
   let contextsClosed = 0;
@@ -77,6 +79,7 @@ function installSandboxSubstitute(t: TestContext) {
             let loadUrl = '';
             let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
             let scriptCalls = 0;
+            let entryLoaded = false;
             const frame = { url: () => loadUrl };
             const page = {
               on() {},
@@ -88,11 +91,16 @@ function installSandboxSubstitute(t: TestContext) {
               async goto(url: string) { loadUrl = url; },
               async addScriptTag() {
                 scriptCalls += 1;
-                if (scriptCalls === 2) notifyLoaded(page);
+                if (scriptCalls === 2) {
+                  if (entryGate) entryHeld?.();
+                  await entryGate;
+                  entryLoaded = true;
+                  notifyLoaded(page);
+                }
               },
               async evaluateHandle() {
                 return { async evaluate(_deliver: unknown, envelope: { type?: string; callId?: string }) {
-                  if (envelope && typeof envelope === 'object') delivered.push(envelope);
+                  if (envelope && typeof envelope === 'object') delivered.push({ ...envelope, entryLoaded });
                   return true;
                 } };
               },
@@ -112,6 +120,12 @@ function installSandboxSubstitute(t: TestContext) {
   return {
     pages,
     delivered,
+    holdEntryScripts() {
+      let release!: () => void;
+      entryGate = new Promise(resolve => { release = resolve; });
+      const held = new Promise<void>(resolve => { entryHeld = resolve; });
+      return { held, release: () => { entryGate = null; entryHeld = null; release(); } };
+    },
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -129,7 +143,7 @@ async function createRuntimeFixture(
     maintenance?: { closed: boolean; assertAccepting(): void };
     assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
-    changeChecks?: boolean;
+    changeChecks?: boolean | 'on-demand';
     windowOpens?: boolean;
   } = {},
 ) {
@@ -204,7 +218,7 @@ async function createRuntimeFixture(
     )`);
     const provider = await manager.install(await writeTestCindyPackage(path.join(profile, 'check-provider.cindy'), {
       schemaVersion: 3, minCindyVersion: '0.1.61', id: 'check-provider', name: 'Check Provider', kind: 'chip',
-      version: '1.0.0', entry: 'main.js', launch: 'resident', panel: { html: 'panel.html' },
+      version: '1.0.0', entry: 'main.js', launch: opts.changeChecks === 'on-demand' ? 'on-demand' : 'resident', panel: { html: 'panel.html' },
       agent: { checks: true, checkSources: ['inbox'] },
     }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' }),
     { namespace: 'local', uiCapabilityApproved: true, checksCapabilityApproved: true });
@@ -1610,12 +1624,49 @@ test('plugin window opens fail closed without the original main window, under a 
   f.runtime.noteDocumentFocus('doc-main-2', 'sess-active');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
 
-  beginAppSessionBoundary();
-  const switching = await bridge.api.taskView().then(value => value, error => error);
-  assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const switching = await bridge.api.taskView().then(value => value, error => error);
+    assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  } finally {
+    releaseBoundary();
+  }
   reopened.retire();
 
   assert.deepEqual(f.windowPushes.map(push => `${push.document}:${push.channel}`), ['doc-main-2:ghosts:task-view-open'],
     'only the request with a live original main window reached a window, exactly once');
   assertSlowFsObserved(t);
+});
+
+test('checks sent together to a provider that has not started yet all wait until it is ready', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: 'on-demand' });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const caller = await loaded;
+  assert.equal((await caller.send('ping') as { id?: string }).id, f.id);
+  const checks = createGhostPageBridge({ ping: () => caller.send('ping') as never, send: payload => caller.send('send', payload) }).api.checks;
+
+  const entry = browser.holdEntryScripts();
+  const providerStarted = browser.waitForPage(2);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const at = Date.now() - 600_000;
+  const first = { providerId: f.providerId!, source: 'inbox', from: iso(at - 60_000), to: iso(at) };
+  const second = { providerId: f.providerId!, source: 'inbox', from: iso(at), to: iso(at + 60_000) };
+  const probing = checks.probe([first, second]);
+  await entry.held;
+  entry.release();
+  const provider = await providerStarted;
+
+  const deadline = Date.now() + 10_000;
+  let pushes: Array<{ requestId: string; entryLoaded?: boolean }> = [];
+  while ((pushes = browser.delivered.filter(item => item.type === 'change-check') as typeof pushes).length < 2) {
+    if (Date.now() > deadline) return assert.fail('both checks must reach the started provider');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(pushes.every(push => push.entryLoaded), 'every check arrives after the provider can handle it');
+  for (const push of pushes) {
+    assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }), { ok: true });
+  }
+  assert.deepEqual(await probing, { ok: true, results: [{ ...first, state: 'changed' }, { ...second, state: 'changed' }] });
 });

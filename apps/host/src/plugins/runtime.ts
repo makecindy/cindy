@@ -737,7 +737,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isDbOwnerCurrent: () => getCurrentDbClientUserId() === options.ownerId,
     wake: async ghost => {
       assertPluginAvailable();
-      return (await runtime.spawn(ghost)).ok;
+      return (await runtime.spawnForTool(ghost)).ok;
     },
     deliver: (id, payload) => sandbox.deliver(id, payload),
     readTool: (providerId, tool, args, signal) => dispatcher.callGhostTool({ ghostId: providerId, tool, args, signal, timeoutMs: 4_000 }),
