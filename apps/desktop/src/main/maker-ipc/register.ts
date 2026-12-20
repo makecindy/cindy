@@ -25112,13 +25112,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     sendToAgentAccepted,
   }), async (sessionId, request, signal) => {
-    const session = maker.getSession(sessionId) ?? { id: sessionId, setInteractionListener: () => {} };
+    const owner = isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot();
+    const liveSession = maker.getSession(sessionId);
+    const session = liveSession ?? { id: sessionId, setInteractionListener: () => {} };
     installDesktopInteractionListener(session);
     pageApprovalSessions.set(request.requestId, session);
-    try { return await requestHostInteraction(session, request, signal); }
-    finally {
+    let decision: InteractionDecision | undefined;
+    try {
+      decision = await requestHostInteraction(session, request, signal);
+      return decision;
+    } finally {
       pageApprovalSessions.delete(request.requestId);
-      agentInputCoordinatorHolder?.onBotCapabilityRefreshReady(sessionId);
+      try {
+        agentInputCoordinatorHolder?.onBotCapabilityRefreshReady(sessionId);
+      } catch {
+        log.warn('Bot refresh notification failed after view approval');
+      }
+      try {
+        if (decision?.kind === 'permission' && decision.reason !== 'session_closed'
+          && owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+          && maker.getSession(sessionId) === liveSession && !liveSession?.hasStartedClosing()) {
+          agentInputCoordinatorHolder?.onInteractionResolved(sessionId);
+        }
+      } catch {
+        log.warn('Queue wake failed after view approval');
+      }
     }
   }, async (sessionId, serverId, toolName, args, originDescription, toolDefinition) => {
     const session = maker.getSession(sessionId);
