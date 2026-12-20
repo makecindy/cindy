@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as sharedMessageSearch from '@cindy/maker-shared/message-search';
 import {
   buildMobileMessageRenderItems,
   type MobileMessageRenderItem,
@@ -10,6 +11,14 @@ import {
   normalizeMessageSearchIndex,
 } from '@/session/messageSearch';
 import type { RemoteMessage } from '@/session/types';
+
+vi.mock('@cindy/maker-shared/message-search', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/maker-shared/message-search')>();
+  return {
+    ...actual,
+    findMessageSearchHits: vi.fn(actual.findMessageSearchHits),
+  };
+});
 
 function message(
   patch: Partial<RemoteMessage> & Pick<RemoteMessage, 'id' | 'role' | 'content'>,
@@ -211,5 +220,122 @@ describe('messageSearch — 子 agent 卡内可见文本可被搜索(回归)', (
 
   it('无匹配返回空', () => {
     expect(findMobileMessageSearchHits(buildItemsWithSubagent(), 'NOSUCHTOKEN')).toEqual([]);
+  });
+});
+
+describe('messageSearch — 可搜索文本缓存', () => {
+  function sharedScan(items: readonly MobileMessageRenderItem[], query: string) {
+    return sharedMessageSearch.findMessageSearchHits(
+      items as unknown as Parameters<typeof sharedMessageSearch.findMessageSearchHits>[0],
+      query,
+    );
+  }
+
+  function cachedScanSubagentItems(): MobileMessageRenderItem[] {
+    return buildMobileMessageRenderItems([
+      message({ id: 'user', role: 'user', content: 'TOPLEVELTOKEN', createdAt: at(1) }),
+      toolUse('A1', 'Agent', { description: '调研 DESCTOKEN', subagent_type: 'Explore' }, 2),
+      message({
+        id: 'child',
+        role: 'assistant',
+        content: '子 agent 内层输出 CHILDTOKEN',
+        agentMeta: { parentUuid: 'A1' },
+        createdAt: at(3),
+      }),
+      message({ id: 'A1r', role: 'tool_result', toolUseId: 'A1', content: '子 agent 终稿 SUMMARYTOKEN', createdAt: at(4) }),
+    ]);
+  }
+
+  beforeEach(() => {
+    vi.mocked(sharedMessageSearch.findMessageSearchHits).mockClear();
+  });
+
+  it('分组条目的可搜索文本只归一化一次，带组合符的字符不被二次重组', () => {
+    const items = buildMobileMessageRenderItems([
+      toolUse('bash-1', 'Bash', { command: 'echo J\u030C' }, 1),
+      message({ id: 'bash-1r', role: 'tool_result', toolUseId: 'bash-1', content: 'done', createdAt: at(2) }),
+    ]);
+    for (const query of ['J\u030C', 'echo j', 'ECHO J\u030C']) {
+      const hits = findMobileMessageSearchHits(items, query);
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits).toEqual(sharedScan(items, query));
+    }
+    for (const query of ['echo k', 'missing-token', 'echo j\u030C done']) {
+      expect(findMobileMessageSearchHits(items, query)).toEqual([]);
+    }
+  });
+
+  it('非匹配查询的重复扫描不再重建每条消息的搜索文本', () => {
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'user', role: 'user', content: 'Please inspect the release notes.', createdAt: at(1) }),
+      message({ id: 'answer', role: 'assistant', content: 'The notes look consistent.', createdAt: at(2) }),
+    ]);
+    expect(findMobileMessageSearchHits(items, 'consistent')).toEqual(sharedScan(items, 'consistent'));
+    vi.mocked(sharedMessageSearch.findMessageSearchHits).mockClear();
+    expect(findMobileMessageSearchHits(items, 'absent-token-xyz')).toEqual([]);
+    expect(sharedMessageSearch.findMessageSearchHits).not.toHaveBeenCalled();
+  });
+
+  it('缓存路径的命中与共享扫描逐项一致', () => {
+    const items = buildMobileMessageRenderItems([
+      message({
+        id: 'user',
+        role: 'user',
+        content: {
+          text: 'Plan the RELEASE notes.',
+          files: [{ name: 'roadmap.pdf', path: '/repo/docs/roadmap.pdf' }],
+        },
+        createdAt: at(1),
+      }),
+      message({
+        id: 'thinking',
+        role: 'thinking',
+        content: { text: 'checking σ commands', durationMs: 10, isRedacted: false },
+        createdAt: at(2),
+      }),
+      toolUse('bash-1', 'Bash', { command: 'pnpm test:mobile' }, 3),
+      toolUse('todo-1', 'TodoWrite', {
+        todos: [{ content: 'Verify remote screenshots', status: 'in_progress' }],
+      }, 4),
+      message({ id: 'answer', role: 'assistant', content: 'The ς word and  notes look consistent.', createdAt: at(8) }),
+    ]);
+    for (const query of [
+      'release notes',
+      'RELEASE  NOTES',
+      'test:mobile',
+      'remote screenshots',
+      'σ',
+      'ς',
+      'checking',
+      'missing-token',
+      '',
+    ]) {
+      expect(findMobileMessageSearchHits(items, query)).toEqual(sharedScan(items, query));
+    }
+    const warm = findMobileMessageSearchHits(items, 'release notes');
+    expect(findMobileMessageSearchHits(items, 'release notes')).toEqual(warm);
+  });
+
+  it('消息对象被替换后按新内容重建命中', () => {
+    const base = buildMobileMessageRenderItems([
+      message({ id: 'user', role: 'user', content: 'plan the launch', createdAt: at(1) }),
+      message({ id: 'answer', role: 'assistant', content: 'ALPHATOKEN status', createdAt: at(2) }),
+    ]);
+    expect(findMobileMessageSearchHits(base, 'ALPHATOKEN')).toHaveLength(1);
+    const streamed = base.map((item) => item.type === 'message' && item.key === 'message-answer'
+      ? { ...item, message: { ...item.message, body: 'BETATOKEN status' } }
+      : item);
+    expect(findMobileMessageSearchHits(streamed, 'ALPHATOKEN')).toEqual([]);
+    expect(findMobileMessageSearchHits(streamed, 'BETATOKEN')).toHaveLength(1);
+    expect(findMobileMessageSearchHits(base, 'ALPHATOKEN')).toHaveLength(1);
+    expect(findMobileMessageSearchHits(base, 'plan the launch')).toHaveLength(1);
+  });
+
+  it('子 agent 组跨查询扫描命中保持一致', () => {
+    const items = cachedScanSubagentItems();
+    const first = findMobileMessageSearchHits(items, 'SUMMARYTOKEN');
+    expect(first).toHaveLength(1);
+    expect(findMobileMessageSearchHits(items, 'CHILDTOKEN')).toHaveLength(1);
+    expect(findMobileMessageSearchHits(items, 'SUMMARYTOKEN')).toEqual(first);
   });
 });
