@@ -2557,13 +2557,16 @@ function isXdGatewayUpstream(upstreamBase: string | undefined): boolean {
 function createXdResponsesToolImageTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
   return (body, ctx) => {
     if (ctx.method !== 'POST' || ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') !== '/responses'
-      || !isPlainObject(body) || !isXdGatewayUpstream(ctx.upstreamBase)) return null;
+      || !isPlainObject(body) || !Array.isArray(body.input) || !isXdGatewayUpstream(ctx.upstreamBase)) return null;
     const { providerId, routing, catalogModel } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
     if (providerId !== 'xd' || !routing || (routing.wireProtocol ?? 'openai-responses') !== 'openai-responses') return null;
     const modelId = catalogModel.replace(/\[1m\]$/, '');
     const models = getActiveCatalog().providers.find(provider => provider.id === 'xd')?.models.codex;
-    const model = models?.find(candidate => candidate.id === modelId)
-      ?? models?.find(candidate => candidate.id === stripCodexGatewayWirePrefix(modelId));
+    let model = models?.find(candidate => candidate.id === modelId);
+    if (!model) {
+      const bareId = stripCodexGatewayWirePrefix(modelId);
+      if (bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
+    }
     const inputs = model?.modalities?.input;
     if (inputs?.length !== 1 || inputs[0] !== 'text') return null;
     return replaceResponsesToolResultImagesWithNotice(body);
