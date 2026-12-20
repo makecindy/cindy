@@ -490,6 +490,7 @@ export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  openRouterCatalog = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
@@ -504,8 +505,14 @@ export function mergeDiscoveredRuntimeModels(
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
-    if (model.openRouterTextOnly && previousMetadata?.mode === 'image_generation' && incomingMetadata.mode === undefined) {
-      delete discoveredMetadata.mode;
+    if (previousMetadata?.mode === 'image_generation' && incomingMetadata.mode === undefined) {
+      if (model.openRouterTextOnly) delete discoveredMetadata.mode;
+      else if (openRouterCatalog && previousMetadata.modalities?.output.includes('image') &&
+          incomingMetadata.modalities?.output.length === 1 && incomingMetadata.modalities.output[0] === 'text') {
+        discoveredMetadata.modalities = {
+          ...incomingMetadata.modalities, output: ['text', 'image'],
+        };
+      }
     }
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;

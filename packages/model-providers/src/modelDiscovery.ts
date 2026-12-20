@@ -67,6 +67,12 @@ export function isOpenRouterChatImageModel(baseUrl: string | undefined, metadata
     && metadata.modalities.output.includes('image') && baseUrl !== undefined && isOpenRouterApiBaseUrl(baseUrl);
 }
 
+export function openRouterDiscoveryCatalogUrl(baseUrl: string, modelsUrl?: string | null): string | undefined {
+  if (!isOpenRouterApiBaseUrl(baseUrl)) return undefined;
+  if (!modelsUrl) return 'https://openrouter.ai/api/v1/models';
+  return isOpenRouterModelsUrl(modelsUrl) ? modelsUrl : undefined;
+}
+
 function isNousModelsUrl(value: string): boolean {
   try {
     const url = new URL(value);

@@ -54,6 +54,7 @@ function appendImageOutput(models: Map<string, DiscoveredModel>, model: Discover
     output: [...new Set([...(original?.output ?? []), ...image.output])],
   };
   const merged = mergeDiscoveredModel(model, ordinary);
+  delete merged.openRouterTextOnly;
   merged.discoveredMetadata = mergeModelMetadata(merged.discoveredMetadata, {
     mode: 'image_generation', modalities, supportsImageInput: modalities.input.includes('image'),
   });
@@ -87,8 +88,15 @@ export async function collectModelDiscoveryPagesWithStatus(
       models.set(model.id, previous ? mergeDiscoveredModel(previous, model) : model);
     }
   };
+  let imageCatalogComplete = false;
+  const collectedModels = () => {
+    if (openRouterIds && !imageCatalogComplete) {
+      for (const model of models.values()) delete model.openRouterTextOnly;
+    }
+    return [...models.values()];
+  };
   const partial = (): CollectedModelDiscoveryPages =>
-    ({ models: models.size ? [...models.values()] : null, complete: false });
+    ({ models: models.size ? collectedModels() : null, complete: false });
   let page = first;
   let current = origin;
   let complete = false;
@@ -136,10 +144,11 @@ export async function collectModelDiscoveryPagesWithStatus(
       if (modality === 'speech') {
         append(rows.filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
       } else {
+        imageCatalogComplete = supplement.complete;
         for (const model of rows) appendImageOutput(models, model);
       }
       if (models.size >= MAX_MODELS) complete = false;
     }
   }
-  return { models: [...models.values()], complete };
+  return { models: collectedModels(), complete };
 }
