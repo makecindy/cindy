@@ -56,6 +56,23 @@ describe('machine-local task reference reader', () => {
       expect(sql).not.toContain('messages');
     }
   });
+  it('ignores host lease lock databases that match the task database pattern', () => {
+    for (const name of ['cindy-host-service.lock.db', 'cindy-host-runtime-owner-1.lock.db']) {
+      fs.writeFileSync(path.join(root, name), '');
+      fs.writeFileSync(path.join(root, `${name}-journal`), '');
+    }
+    fs.writeFileSync(path.join(root, 'cindy-other.db'), 'mock database');
+    const rows = read();
+    expect(rows.filter((row) => row.currentDatabase)).toHaveLength(1);
+    expect(rows.filter((row) => !row.currentDatabase)).toHaveLength(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+  it('still blocks an unverifiable empty task database that is not a lock database', () => {
+    fs.writeFileSync(path.join(root, 'cindy-other.db'), '');
+    fs.writeFileSync(path.join(root, 'cindy-other.db-journal'), '');
+    expect(read).toThrow('cannot verify empty task database');
+  });
   it('does not return a partial view when another database cannot be queried', () => {
     fs.writeFileSync(path.join(root, 'cindy-other.db'), 'mock database');
     otherQuery.mockImplementation(() => { throw new Error('locked database'); });

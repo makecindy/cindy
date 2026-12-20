@@ -37,7 +37,8 @@ export function scanWorktreeReferenceFiles(
   read: (file: string, isCurrent: boolean) => void,
 ): void {
   const root = paths.dirname(currentPath);
-  const list = () => filesystem.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
+  const isTaskDatabaseName = (name: string) => /^(?:cindy|xdt)-.+\.db$/.test(name) && !name.endsWith('.lock.db');
+  const list = () => filesystem.readdirSync(root).filter(isTaskDatabaseName);
   const names = list();
   if (!names.includes(paths.basename(currentPath))) throw new Error('unknown task database layout');
   const sources = new Map<string, fs.BigIntStats>();
