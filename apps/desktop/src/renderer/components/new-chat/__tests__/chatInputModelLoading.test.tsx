@@ -3244,6 +3244,13 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
+function flushAllToasts() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  toast.dismissAll();
+  vi.advanceTimersByTime(400);
+  vi.useRealTimers();
+}
+
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
     availableModels: [],
@@ -3255,13 +3262,6 @@ describe('permission mode shortcut feedback', () => {
       { id: 'bypassPermissions', displayName: 'Full access' },
     ],
   };
-
-  function flushAllToasts() {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    toast.dismissAll();
-    vi.advanceTimersByTime(400);
-    vi.useRealTimers();
-  }
 
   function setupPermissionFeedbackHarness() {
     flushAllToasts();
@@ -3690,7 +3690,7 @@ describe('plan mode composer entries', () => {
   }
 
   beforeEach(() => {
-    toast.dismissAll();
+    flushAllToasts();
     unhandled.length = 0;
     process.on('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
@@ -3699,6 +3699,7 @@ describe('plan mode composer entries', () => {
     process.off('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = null;
     h.setPlanMode.mockReset();
+    flushAllToasts();
   });
 
   it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {
