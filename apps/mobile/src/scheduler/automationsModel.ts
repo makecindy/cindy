@@ -385,6 +385,46 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
   };
 }
 
+export interface AutomationFormSnapshot {
+  draft: MobileScheduleDraft;
+  cadence: AutomationCadenceState;
+}
+
+export function isAutomationFormDirty(
+  initial: AutomationFormSnapshot | null,
+  draft: MobileScheduleDraft,
+  cadence: AutomationCadenceState,
+  cadenceTouched: boolean,
+): boolean {
+  if (!initial) {
+    return Boolean(
+      draft.name.trim()
+      || draft.prompt.trim()
+      || draft.workingDir.trim()
+      || draft.model
+      || draft.modelGroup
+      || cadenceTouched,
+    );
+  }
+  if (cadenceTouched) return true;
+  return !isSameAutomationFormSnapshot(initial, { draft, cadence });
+}
+
+function isSameAutomationFormSnapshot(
+  a: AutomationFormSnapshot,
+  b: AutomationFormSnapshot,
+): boolean {
+  return isSameValueRecord(a.draft, b.draft) && isSameValueRecord(a.cadence, b.cadence);
+}
+
+function isSameValueRecord<T extends object>(a: T, b: T): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (!Object.is(a[key as keyof T], b[key as keyof T])) return false;
+  }
+  return true;
+}
+
 export function automationStatusTone(
   status: RemoteScheduleStatus,
   running: boolean,

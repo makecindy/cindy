@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   View,
@@ -52,8 +53,10 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
   type AutomationCadencePreset,
+  type AutomationFormSnapshot,
   type AutomationHostTarget,
 } from './automationsModel';
 import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
@@ -292,6 +295,7 @@ export function AutomationFormSheet({
   initialScheduleRef.current = initialSchedule;
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
+  const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -308,6 +312,7 @@ export function AutomationFormSheet({
     const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialFormRef.current = initial;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -465,12 +470,28 @@ export function AutomationFormSheet({
   );
   const submitDisabled = saving || !selectedDeviceId;
 
+  const requestClose = () => {
+    if (saving) return;
+    if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+      onClose();
+      return;
+    }
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
+      ],
+    );
+  };
+
   return (
     <>
     <SheetModal
       keyboardAvoiding
       visible={visible && !modelPickerOpen}
-      onRequestClose={saving ? () => undefined : onClose}
+      onRequestClose={requestClose}
       onBackdropPress={saving ? () => undefined : onClose}
     >
       <SheetSurface
