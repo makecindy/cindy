@@ -133,6 +133,11 @@ export function WakeWordRuntime() {
     };
     const unsubscribe = api.onCapture((command) => {
       desiredRef.current = command.enabled;
+      if (!command.enabled) {
+        attemptRef.current += 1;
+        startAttemptRef.current = false;
+        setPending(null);
+      }
       sync();
     });
     const unsubscribeSettings = subscribeVoiceInputSettings((next) => {

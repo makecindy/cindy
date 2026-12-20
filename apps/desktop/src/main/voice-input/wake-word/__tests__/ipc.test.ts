@@ -3,13 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
   settings: { wakeWordEnabled: true },
   dbReadyListeners: [] as Array<() => void>,
+  invalidatedListeners: [] as Array<() => void>,
+  committedListeners: [] as Array<() => void>,
   applySettings: vi.fn(),
+  setPaused: vi.fn(),
 }));
 
 vi.mock('../service.js', () => ({
   getWakeWordService: () => ({
     applySettings: m.applySettings,
-    setPaused: vi.fn(),
+    setPaused: m.setPaused,
     getStatus: vi.fn(),
     feed: vi.fn(),
     recordTiming: vi.fn(),
@@ -28,8 +31,14 @@ vi.mock('../../../maker-ipc/botProfilesChangedSignal.js', () => ({
   subscribeBotProfilesChanged: () => () => undefined,
 }));
 vi.mock('../../../appSessionState.js', () => ({
-  onAppSessionInvalidated: () => () => undefined,
-  onAppSessionCommitted: () => () => undefined,
+  onAppSessionInvalidated: (listener: () => void) => {
+    m.invalidatedListeners.push(listener);
+    return () => undefined;
+  },
+  onAppSessionCommitted: (listener: () => void) => {
+    m.committedListeners.push(listener);
+    return () => undefined;
+  },
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -47,5 +56,19 @@ describe('registerWakeWordIpc', () => {
     m.dbReadyListeners[0]();
 
     expect(m.applySettings).toHaveBeenCalledWith(m.settings);
+  });
+
+  it('keeps the account pause until committed settings trigger a refresh', () => {
+    expect(m.invalidatedListeners).toHaveLength(1);
+    expect(m.committedListeners).toHaveLength(1);
+    m.applySettings.mockClear();
+    m.setPaused.mockClear();
+
+    m.invalidatedListeners[0]();
+    expect(m.setPaused).toHaveBeenCalledWith('account', true);
+
+    m.committedListeners[0]();
+    expect(m.setPaused).not.toHaveBeenCalledWith('account', false);
+    expect(m.applySettings).toHaveBeenCalledWith(m.settings, { resumeAccount: true });
   });
 });

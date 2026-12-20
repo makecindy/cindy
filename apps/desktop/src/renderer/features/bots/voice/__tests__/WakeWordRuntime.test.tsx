@@ -376,6 +376,42 @@ describe('WakeWordRuntime', () => {
     expect(sendVoiceCallCommand).not.toHaveBeenCalled();
   });
 
+  it('cancels a queued wake attempt when capture is disabled before configuration resolves', async () => {
+    let resolveConfiguration:
+      ((value: Awaited<ReturnType<typeof readVoiceCallConfiguration>>) => void) | undefined;
+    vi.mocked(readVoiceCallConfiguration).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConfiguration = resolve;
+      }),
+    );
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      wake.capture?.({ enabled: false });
+    });
+    await act(async () => {
+      resolveConfiguration?.({
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'realtime',
+          voice: 'v',
+          protocol: 'openai-realtime',
+        },
+        sentencePlayback: true,
+        openingGreeting: true,
+      });
+      await Promise.resolve();
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+  });
+
   it('reports the awakened call timing only for the matched call', async () => {
     const view = renderRuntime();
     await act(async () => {

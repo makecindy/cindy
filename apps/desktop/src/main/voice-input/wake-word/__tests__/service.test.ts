@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   engineStarts: [] as Array<{ keywordsPath: string; threshold: number }>,
   engineStops: [] as string[],
   sent: [] as Array<{ channel: string; payload: unknown }>,
+  unresolved: [] as string[],
 }));
 
 vi.mock('../../../logger.js', () => ({
@@ -67,6 +68,9 @@ vi.mock('../model.js', () => ({
 vi.mock('../keywords.js', () => ({
   loadWakeWordLexicon: () => ({ tokens: new Set(), english: new Map() }),
   buildWakeWordKeywords: (sources: Array<{ botId: string; phrase: string }>) => {
+    if (m.unresolved.length > 0) {
+      return { lines: [], labels: new Map<string, string>(), unresolved: [...m.unresolved] };
+    }
     const labels = new Map<string, string>();
     const lines = sources.map((source) => {
       const label = `wake_${source.botId}`;
@@ -79,6 +83,7 @@ vi.mock('../keywords.js', () => ({
 
 import { setHostClientMode } from '../../../host-client-mode.js';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
+import { WAKE_WORD_CHANNELS } from '../../../../shared/wakeWordIpc';
 import { WakeWordService } from '../service.js';
 
 const botRows = [
@@ -110,6 +115,7 @@ describe('WakeWordService', () => {
     m.engineStarts.length = 0;
     m.engineStops.length = 0;
     m.sent.length = 0;
+    m.unresolved.length = 0;
     setHostClientMode(false);
   });
 
@@ -157,6 +163,62 @@ describe('WakeWordService', () => {
 
     expect(service.getStatus()).toMatchObject({ enabled: false, error: null });
     expect(m.engineStarts).toHaveLength(0);
+  });
+
+  it('publishes unresolved phrases and zero phrase count before reporting no hotwords', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus()).toMatchObject({ phraseCount: 1, unresolved: [] });
+
+    m.unresolved.push('bot-1');
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(service.getStatus()).toMatchObject({
+      enabled: true,
+      listening: false,
+      phraseCount: 0,
+      unresolved: ['bot-1'],
+      error: 'no_hotwords',
+    });
+  });
+
+  it('keeps the account pause until refreshed settings and targets are loaded', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+
+    service.setPaused('account', true);
+    expect(service.getStatus().listening).toBe(false);
+    m.sent.length = 0;
+
+    service.applySettings(settings, { resumeAccount: true });
+    expect(service.getStatus().listening).toBe(false);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(true);
   });
 
   it('marks wake word unsupported in attached host-client mode', async () => {

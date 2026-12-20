@@ -19,8 +19,7 @@ export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings })
   onCurrentDbClientInstalled(() => service.applySettings(deps.getSettings()));
   onAppSessionInvalidated(() => service.setPaused('account', true));
   onAppSessionCommitted(() => {
-    service.setPaused('account', false);
-    service.applySettings(deps.getSettings());
+    service.applySettings(deps.getSettings(), { resumeAccount: true });
   });
 
   ipcMain.handle(WAKE_WORD_CHANNELS.getStatus, (event) => {

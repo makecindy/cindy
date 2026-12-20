@@ -92,6 +92,7 @@ export class WakeWordService {
   private generation = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private listeningListener: ((listening: boolean) => void) | null = null;
+  private resumeAccountAfterRefresh = false;
 
   constructor() {
     powerMonitor.on('lock-screen', () => this.setPaused('screen-lock', true));
@@ -109,14 +110,16 @@ export class WakeWordService {
     listener(this.status.listening);
   }
 
-  applySettings(settings: VoiceInputSettings): void {
+  applySettings(settings: VoiceInputSettings, options?: { resumeAccount?: boolean }): void {
     this.settings = settings;
+    if (options?.resumeAccount) this.resumeAccountAfterRefresh = true;
     this.scheduleRefresh();
   }
 
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
     if (!changed) return;
+    if (paused && reason === 'account') this.resumeAccountAfterRefresh = false;
     if (paused) this.paused.add(reason);
     this.syncCapture();
   }
@@ -181,15 +184,18 @@ export class WakeWordService {
         detail: undefined,
       });
       this.sendCapture(false);
+      this.finishAccountResume();
       return;
     }
     if (!supported) {
       this.fail('unsupported');
+      this.finishAccountResume();
       return;
     }
     const spec = resolveWakeWordModelSpec();
     if (!spec) {
       this.fail('model_missing', wakeWordModelDir());
+      this.finishAccountResume();
       return;
     }
     const sources = await this.readTargets();
@@ -206,6 +212,7 @@ export class WakeWordService {
         detail: undefined,
       });
       this.sendCapture(false);
+      this.finishAccountResume();
       return;
     }
     if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
@@ -218,7 +225,11 @@ export class WakeWordService {
     );
     if (keywords.lines.length === 0) {
       this.targets.clear();
-      this.fail('no_hotwords', keywords.unresolved.join(','));
+      this.fail('no_hotwords', keywords.unresolved.join(','), {
+        phraseCount: 0,
+        unresolved: keywords.unresolved,
+      });
+      this.finishAccountResume();
       return;
     }
     fs.mkdirSync(path.dirname(this.keywordsPath), { recursive: true });
@@ -234,6 +245,7 @@ export class WakeWordService {
     } catch (error) {
       if (generation === this.generation) {
         this.fail('engine', error instanceof Error ? error.message : String(error));
+        this.finishAccountResume();
       }
       return;
     }
@@ -245,7 +257,14 @@ export class WakeWordService {
       error: null,
       detail: keywords.unresolved.length > 0 ? keywords.unresolved.join(',') : undefined,
     });
+    this.finishAccountResume();
     this.syncCapture();
+  }
+
+  private finishAccountResume(): void {
+    if (!this.resumeAccountAfterRefresh) return;
+    this.resumeAccountAfterRefresh = false;
+    this.paused.delete('account');
   }
 
   private isSupported(): boolean {
@@ -358,9 +377,14 @@ export class WakeWordService {
     sendMainWindowMessage(WAKE_WORD_CHANNELS.status, this.status);
   }
 
-  private fail(error: WakeWordStatus['error'], detail?: string): void {
+  private fail(
+    error: WakeWordStatus['error'],
+    detail?: string,
+    patch?: Partial<WakeWordStatus>,
+  ): void {
     this.engine.stop(error ?? 'error');
     this.updateStatus({
+      ...patch,
       enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true,
       listening: false,
       error,
