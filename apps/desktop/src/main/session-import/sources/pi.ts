@@ -18,6 +18,7 @@ import type {
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
+import { peerEditionPiSessionRoots } from '../peerEditions.js';
 import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
@@ -134,8 +135,10 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
   const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
-  for (const root of piSessionRoots(ctx.homeDir)) {
-    if (cindyHome && path.resolve(root).startsWith(cindyHome)) continue;
+  const peerRoots = new Set(peerEditionPiSessionRoots(ctx.peerEditionUserDataDirs ?? []).map((root) => path.resolve(root)));
+  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots])) {
+    if (cindyHome && root.startsWith(cindyHome)) continue;
+    const peerEdition = peerRoots.has(root);
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
@@ -169,7 +172,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
-        ...(ranByCindy ? { ranByCindy: true } : {}),
+        ...(peerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
       });
     }
   }

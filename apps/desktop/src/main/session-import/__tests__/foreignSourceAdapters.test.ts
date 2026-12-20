@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +16,7 @@ installImportRuntime(desktopRuntime);
 
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
+import { peerEditionUserDataDirs } from '../peerEditions';
 import { mergeScannedSessions, readExistingKeysFromDb, sdkKeysFor, type HistoricalSdkCacheState } from '../scan';
 import { ampAdapter } from '../sources/amp';
 import { antigravityAdapter } from '../sources/antigravity';
@@ -777,6 +778,126 @@ describe('foreign source adapters', () => {
       if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
       if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;
       if (prevPaseo === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = prevPaseo;
+    }
+  });
+});
+
+describe('tasks run by the other Cindy edition on this computer', () => {
+  const appSupport = () => path.join(home, 'Library', 'Application Support');
+  const ownUserData = () => path.join(appSupport(), 'Cindy');
+  const peerUserData = () => path.join(appSupport(), 'CindyGlobal');
+  const injected = (request: string) => `[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n${request}`;
+  const scanContext = () => ({
+    homeDir: home,
+    cindyUserDataDir: ownUserData(),
+    peerEditionUserDataDirs: peerEditionUserDataDirs(ownUserData()),
+  });
+
+  it('resolves the sibling edition profiles and never the running one', () => {
+    expect(peerEditionUserDataDirs(ownUserData())).toEqual([peerUserData()]);
+    expect(peerEditionUserDataDirs(peerUserData())).toEqual([ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(appSupport(), 'CindyDev'))).toEqual([peerUserData(), ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(home, 'CindyHost', 'cn'))).toEqual([path.join(home, 'CindyHost', 'global')]);
+    expect(peerEditionUserDataDirs(null)).toEqual([]);
+  });
+
+  it('offers Pi tasks and dialogues from the other edition while its internal workspaces stay hidden', async () => {
+    const dialogueDir = path.join(peerUserData(), 'owners', 'u1', 'dialogues', '2026-12', 'chat-1');
+    const piTask = (id: string, cwd: string, request: string) => [
+      { type: 'session', id, cwd, timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: injected(request) } },
+      { type: 'message', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: 'done' } },
+    ];
+    const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
+    await put(`${peerSessions}/project.jsonl`, piTask('peer-project', project(), 'ship the release'));
+    await put(`${peerSessions}/dialogue.jsonl`, piTask('peer-dialogue', dialogueDir, 'plan my week'));
+    await put(`${peerSessions}/bot.jsonl`, piTask('peer-bot', path.join(peerUserData(), 'owners', 'u1', 'bots', 'bot-1'), 'heartbeat'));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/own.jsonl', piTask('own-task', project(), 'already mine'));
+
+    const listed = await piAdapter.list(scanContext());
+    const peer = listed.sessions.filter((s) => s.peerEdition);
+    expect(peer.map((s) => s.sourceSessionId).sort()).toEqual(['peer-bot', 'peer-dialogue', 'peer-project']);
+    expect(peer.every((s) => s.ranByCindy === undefined)).toBe(true);
+    expect(peer.find((s) => s.sourceSessionId === 'peer-project')?.title).toBe('ship the release');
+    expect(listed.sessions.some((s) => s.sourceSessionId === 'own-task')).toBe(false);
+
+    const claudeTask = (sourceSessionId: string, cwd: string): SourceSession => ({
+      source: 'claude', sourceSessionId, title: 'Claude task', cwd, createdAt: 1000, updatedAt: 2000,
+      archived: false, sizeBytes: 100, locator: `${sourceSessionId}.jsonl`, ranByCindy: true,
+    });
+    const env = {
+      ...defaultClassifyEnv({
+        appDataDir: appSupport(),
+        dialogueRoots: [path.join(ownUserData(), 'owners', 'u1', 'dialogues')],
+        peerEditionDirs: scanContext().peerEditionUserDataDirs,
+      }),
+      homeDir: home,
+      tempRoots: [],
+    };
+    const merged = mergeScannedSessions({
+      settled: [
+        { adapter: { id: 'pi', label: 'Pi' }, result: { sessions: peer, internalCount: 0 }, error: null },
+        { adapter: { id: 'claude', label: 'Claude Code' }, result: {
+          sessions: [
+            claudeTask('cc-peer-dialogue', path.join(peerUserData(), 'dialogues', 'chat-2')),
+            claudeTask('cc-unattributed', project()),
+          ],
+          internalCount: 0,
+        }, error: null },
+      ],
+      existing: { imported: new Set(), nativeDeleted: new Set() },
+      env,
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect(candidates.get('pi:peer-project')).toMatchObject({ hidden: null, dialogue: false });
+    expect(candidates.get('pi:peer-dialogue')).toMatchObject({ hidden: null, dialogue: true, groupKey: 'dialogue' });
+    expect(merged.sessions.get('pi:peer-dialogue')?.dialogue).toBe(true);
+    expect(candidates.get('pi:peer-bot')?.hidden).toBe('cindy');
+    expect(candidates.get('claude:cc-peer-dialogue')).toMatchObject({ hidden: null, dialogue: true });
+    expect(candidates.get('claude:cc-unattributed')?.hidden).toBe('cindy');
+    expect(merged.result.hiddenCounts.cindy).toBe(2);
+  });
+
+  it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-0000000000aa';
+    const peerHome = path.join(peerUserData(), 'codex-home');
+    const ownHome = path.join(ownUserData(), 'codex-home');
+    const peerRollout = await put(`Library/Application Support/CindyGlobal/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: injected('fix the login bug') }] } },
+    ]);
+    const peerDb = new Database(path.join(peerHome, 'state_5.sqlite'));
+    peerDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, thread_source TEXT, source TEXT, title TEXT, rollout_path TEXT, updated_at INTEGER)');
+    peerDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?)').run(threadId, project(), null, 'vscode', injected('fix the login bug'), peerRollout, 1000);
+    peerDb.close();
+    const ownRollout = await put(`Library/Application Support/Cindy/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+    ]);
+    const ownDb = new Database(path.join(ownHome, 'state_5.sqlite'));
+    ownDb.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, model_provider TEXT)');
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+    const providerTag = () => (ownDb.prepare('SELECT model_provider AS tag FROM threads WHERE id = ?').get(threadId) as { tag: string }).tag;
+    const spies = [
+      vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([]),
+      vi.spyOn(codexSessions, 'getDesktopCodexHome').mockReturnValue(ownHome),
+      vi.spyOn(desktopRuntime, 'modelProvider').mockResolvedValue('cindy_gateway'),
+    ];
+    try {
+      const listed = await codexAdapter.list(scanContext());
+      const found = listed.sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(found).toMatchObject({ peerEdition: true, cwd: project(), title: 'fix the login bug' });
+      expect(found.ranByCindy).toBeUndefined();
+      const locator = JSON.parse(found.locator) as Record<string, unknown>;
+      expect(locator).toMatchObject({ peerEdition: true, home: await realpath(peerHome) });
+
+      const sameEdition = { ...found, locator: JSON.stringify({ ...locator, peerEdition: undefined }) };
+      await codexAdapter.materialize!(sameEdition, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_custom_peer');
+      await codexAdapter.materialize!(found, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_gateway');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ownDb.close();
     }
   });
 });

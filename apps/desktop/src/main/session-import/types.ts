@@ -30,12 +30,14 @@ export interface SourceSession {
   dialogue?: boolean;
   unsupportedVersion?: string;
   ranByCindy?: boolean;
+  peerEdition?: boolean;
   underlyingNativeKey?: string;
 }
 
 export interface ScanContext {
   homeDir: string;
   cindyUserDataDir: string | null;
+  peerEditionUserDataDirs?: readonly string[];
   signal?: AbortSignal;
 }
 

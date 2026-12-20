@@ -9,11 +9,16 @@ export interface ClassifyEnv {
   homeDir: string;
   appDataDir: string | null;
   dialogueRoots: string[];
+  peerEditionDirs: string[];
   tempRoots: string[];
   platform: NodeJS.Platform;
 }
 
-export function defaultClassifyEnv(params: { appDataDir: string | null; dialogueRoots: string[] }): ClassifyEnv {
+export function defaultClassifyEnv(params: {
+  appDataDir: string | null;
+  dialogueRoots: string[];
+  peerEditionDirs?: readonly string[];
+}): ClassifyEnv {
   const tmp = safeRealpath(os.tmpdir());
   const tempRoots = [os.tmpdir(), tmp, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
     .filter((v): v is string => !!v);
@@ -21,6 +26,7 @@ export function defaultClassifyEnv(params: { appDataDir: string | null; dialogue
     homeDir: os.homedir(),
     appDataDir: params.appDataDir,
     dialogueRoots: params.dialogueRoots,
+    peerEditionDirs: [...(params.peerEditionDirs ?? [])],
     tempRoots: [...new Set(tempRoots)],
     platform: process.platform,
   };
@@ -54,12 +60,24 @@ export function isCindyAppDataPath(cwd: string, env: ClassifyEnv): boolean {
   return top.startsWith('cindy') || top.startsWith('xdt');
 }
 
+const PEER_EDITION_DIALOGUE = /^(?:owners\/[^/]+\/)?dialogues\/[^/]/;
+
+export function isPeerEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean {
+  return env.peerEditionDirs.some((dir) => {
+    if (!isInside(cwd, dir, env.platform)) return false;
+    const root = key(dir, env.platform).replace(/\/+$/, '');
+    return PEER_EDITION_DIALOGUE.test(key(cwd, env.platform).slice(root.length + 1));
+  });
+}
+
 export function isTempPath(cwd: string, env: ClassifyEnv): boolean {
   return env.tempRoots.some((root) => isInside(cwd, root, env.platform));
 }
 
 export function hiddenCategoryFor(cwd: string | null, env: ClassifyEnv): HiddenCategory | null {
   if (!cwd) return null;
+  if (isPeerEditionDialoguePath(cwd, env)) return null;
+  if (env.peerEditionDirs.some((dir) => isInside(cwd, dir, env.platform))) return 'cindy';
   if (isCindyAppDataPath(cwd, env)) return 'cindy';
   if (isTempPath(cwd, env)) return 'temp';
   return null;
