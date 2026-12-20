@@ -496,6 +496,33 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
 });
 
 describe('listSessionTasks 后台 Bash', () => {
+  it('启动回执在任务更新缺少 taskType 时仍保持运行中', () => {
+    const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg' });
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('call', 'toolu-bg', 'Bash', { command: 'sleep 300', run_in_background: true }),
+        toolResult('receipt', 'toolu-bg', 'Command running in background with ID: job-1.'),
+      ],
+      taskUpdates: aliasedMap(update),
+      isSessionStreaming: true,
+    });
+
+    expect(running).toMatchObject([{ taskId: 'job-1', kind: 'bash', status: 'running' }]);
+    expect(completed).toEqual([]);
+  });
+
+  it('历史 Bash 没有结果或任务更新时按停止收口', () => {
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('call', 'toolu-history', 'Bash', { command: 'sleep 300', run_in_background: true }),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+    });
+
+    expect(running).toEqual([]);
+    expect(completed).toMatchObject([{ kind: 'bash', status: 'stopped', toolUseId: 'toolu-history' }]);
+  });
 
   it.each([true, false])('groups a Bash launch by its command lifecycle (streaming=%s)', (isSessionStreaming) => {
     const messages = [
