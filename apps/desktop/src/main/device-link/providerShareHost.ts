@@ -454,7 +454,7 @@ function withdrawUnavailable(rt: Runtime, unavailable: ReadonlySet<string>): voi
 }
 
 const ownedPorts: OwnedShareSnapshotPorts<Runtime> = {
-  current, ownerScopeKey: activeOwnerScopeKey, selfDeviceId: getDeviceId, listOwned: () => providerShareApi.listOwned(),
+  current, ownerScopeKey: () => activeOwnerScopeKey(), selfDeviceId: () => getDeviceId(), listOwned: () => providerShareApi.listOwned(),
   apply: applySnapshot, schedule: rt => schedule(rt), bumpAccess: () => { accessRevision++; }, notifyAccess: notifyAccessChange,
   notifySnapshot() {
     for (const listener of snapshotListeners) {
