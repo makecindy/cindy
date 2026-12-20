@@ -4190,7 +4190,7 @@
       "wakeWord": {
         "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
         "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
+        "hint": "Say a buddy hotword to open that buddy and start a realtime voice call. The default is “hi, {name}”.",
         "ariaLabel": "Toggle voice wake word",
         "unsupported": "Voice wake word is not supported on this computer.",
         "sensitivity": {
@@ -4210,12 +4210,12 @@
         "errors": {
           "unsupported": "Voice wake word is not supported on this computer.",
           "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
+          "noHotwords": "No usable hotwords. Check that buddy names use Chinese or English.",
           "microphone": "Microphone unavailable. Check permission and device.",
           "engine": "The wake word engine failed to start. Turn it off and on again."
         },
         "phrases": {
-          "label": "Wakeable companions",
+          "label": "Wakeable buddies",
           "hint": "{{count}} hotwords enabled."
         }
       }
@@ -16438,12 +16438,12 @@
     "wakeWord": {
       "label": "Voice wake word",
       "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
+      "ariaLabel": "Buddy wake word",
       "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "A voice call is already active. End it before waking another buddy.",
+        "noTarget": "Could not open that buddy session. Reopen it from the buddy list.",
+        "notConfigured": "This buddy has no voice model configured. Choose one in voice settings."
       },
       "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
     },

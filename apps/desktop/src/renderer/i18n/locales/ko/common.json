@@ -3672,7 +3672,7 @@
         "shared": "공유 인식 및 오디오",
         "dictionary": "개인 음성 사전",
         "dictation": "음성 받아쓰기",
-        "wakeWord": "Voice wake word"
+        "wakeWord": "음성 웨이크 단어"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -4150,35 +4150,35 @@
         "secondaryRealtimeHint": "실시간 음성으로 재정의된 동반자에 사용됩니다."
       },
       "wakeWord": {
-        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
-        "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
-        "ariaLabel": "Toggle voice wake word",
-        "unsupported": "Voice wake word is not supported on this computer.",
+        "privacy": "웨이크 단어는 이 컴퓨터에서만 인식됩니다. 오디오는 업로드되지 않으며, 통화가 연결되면 설정한 음성 서비스에 따라 처리됩니다.",
+        "label": "음성 웨이크 단어",
+        "hint": "동반자의 호출어를 말하면 해당 동반자를 열고 실시간 음성 통화를 시작합니다. 기본값은 “hi, {name}”입니다.",
+        "ariaLabel": "음성 웨이크 단어 전환",
+        "unsupported": "이 컴퓨터는 음성 웨이크 단어를 지원하지 않습니다.",
         "sensitivity": {
-          "label": "Sensitivity",
-          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
-          "low": "Low",
-          "balanced": "Balanced",
-          "high": "High"
+          "label": "감도",
+          "hint": "높을수록 깨우기 쉽지만 비슷한 소리에 반응할 가능성이 높아집니다.",
+          "low": "낮음",
+          "balanced": "균형",
+          "high": "높음"
         },
         "status": {
-          "label": "Listener",
-          "hint": "Only local keyword detection runs while waiting for a hotword.",
-          "listening": "Listening",
-          "idle": "Idle",
-          "error": "Unavailable"
+          "label": "리스너",
+          "hint": "호출어를 기다리는 동안 로컬 키워드 감지만 실행합니다.",
+          "listening": "듣는 중",
+          "idle": "유휴",
+          "error": "사용 불가"
         },
         "errors": {
-          "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
-          "microphone": "Microphone unavailable. Check permission and device.",
-          "engine": "The wake word engine failed to start. Turn it off and on again."
+          "unsupported": "이 컴퓨터는 음성 웨이크 단어를 지원하지 않습니다.",
+          "modelMissing": "웨이크 단어 모델이 없습니다. 앱을 다시 설치해 주세요.",
+          "noHotwords": "사용할 수 있는 호출어가 없습니다. 동반자 이름이 중국어 또는 영어인지 확인해 주세요.",
+          "microphone": "마이크를 사용할 수 없습니다. 권한과 장치를 확인해 주세요.",
+          "engine": "웨이크 단어 엔진을 시작하지 못했습니다. 껐다가 다시 켜 주세요."
         },
         "phrases": {
-          "label": "Wakeable companions",
-          "hint": "{{count}} hotwords enabled."
+          "label": "깨울 수 있는 동반자",
+          "hint": "호출어 {{count}}개 사용 중."
         }
       }
     },
@@ -16355,16 +16355,16 @@
       "metaGoal": "목표"
     },
     "wakeWord": {
-      "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
-      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "label": "음성 웨이크 단어",
+      "hint": "기본값은 “{{phrase}}”입니다. 비워 두면 기본 호출어를 사용합니다.",
+      "ariaLabel": "동반자 웨이크 단어",
+      "supportedHint": "중국어와 영어 이름을 지원합니다. 다른 문자는 아직 지원하지 않습니다.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "음성 통화가 진행 중입니다. 종료한 뒤 다른 동반자를 깨워 주세요.",
+        "noTarget": "해당 동반자의 작업을 열지 못했습니다. 동반자 목록에서 다시 열어 주세요.",
+        "notConfigured": "이 동반자에 설정된 음성 모델이 없습니다. 음성 설정에서 선택해 주세요."
       },
-      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
+      "unsupportedName": "이 이름은 아직 음성 웨이크를 지원하지 않습니다. 중국어 또는 영어 이름을 사용해 주세요."
     },
     "configSync": {
       "title": "“{{name}}” 설정 복사",

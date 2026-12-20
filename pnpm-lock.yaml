@@ -531,6 +531,9 @@ importers:
       picomatch:
         specifier: ^4.0.5
         version: 4.0.5
+      pinyin-pro:
+        specifier: 3.29.5
+        version: 3.29.5
       postcss:
         specifier: 8.5.28
         version: 8.5.28

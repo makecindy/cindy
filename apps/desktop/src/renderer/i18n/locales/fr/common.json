@@ -3758,7 +3758,7 @@
         "shared": "Reconnaissance et audio partagés",
         "dictionary": "Dictionnaire vocal personnel",
         "dictation": "Dictée vocale",
-        "wakeWord": "Voice wake word"
+        "wakeWord": "Mot d’éveil vocal"
       },
       "serviceSource": {
         "label": "Service vocal",
@@ -4236,35 +4236,35 @@
         "secondaryRealtimeHint": "Utilisé pour les amis réglés en voix temps réel."
       },
       "wakeWord": {
-        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
-        "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
-        "ariaLabel": "Toggle voice wake word",
-        "unsupported": "Voice wake word is not supported on this computer.",
+        "privacy": "Les mots d’éveil sont reconnus uniquement sur cet ordinateur. L’audio n’est pas envoyé ; une fois l’appel connecté, l’audio suit votre service vocal configuré.",
+        "label": "Mot d’éveil vocal",
+        "hint": "Dites le mot d’éveil d’un ami pour l’ouvrir et démarrer un appel vocal en temps réel. Par défaut : « hi, {name} ».",
+        "ariaLabel": "Activer le mot d’éveil vocal",
+        "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
         "sensitivity": {
-          "label": "Sensitivity",
-          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
-          "low": "Low",
-          "balanced": "Balanced",
-          "high": "High"
+          "label": "Sensibilité",
+          "hint": "Plus elle est élevée, plus il est facile de réveiller l’assistant et plus les sons similaires peuvent déclencher une réaction.",
+          "low": "Faible",
+          "balanced": "Équilibrée",
+          "high": "Élevée"
         },
         "status": {
-          "label": "Listener",
-          "hint": "Only local keyword detection runs while waiting for a hotword.",
-          "listening": "Listening",
-          "idle": "Idle",
-          "error": "Unavailable"
+          "label": "Écoute",
+          "hint": "Seule la détection locale de mots-clés s’exécute en attendant un mot d’éveil.",
+          "listening": "À l’écoute",
+          "idle": "Inactif",
+          "error": "Indisponible"
         },
         "errors": {
-          "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
-          "microphone": "Microphone unavailable. Check permission and device.",
-          "engine": "The wake word engine failed to start. Turn it off and on again."
+          "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
+          "modelMissing": "Le modèle de mot d’éveil est manquant. Réinstallez l’application.",
+          "noHotwords": "Aucun mot d’éveil utilisable. Vérifiez que les noms des amis sont en chinois ou en anglais.",
+          "microphone": "Microphone indisponible. Vérifiez l’autorisation et l’appareil.",
+          "engine": "Le moteur de mot d’éveil n’a pas démarré. Désactivez-le puis réactivez-le."
         },
         "phrases": {
-          "label": "Wakeable companions",
-          "hint": "{{count}} hotwords enabled."
+          "label": "Amis réveillables",
+          "hint": "{{count}} mots d’éveil activés."
         }
       }
     },
@@ -16584,16 +16584,16 @@
       "metaGoal": "Objectif"
     },
     "wakeWord": {
-      "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
-      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "label": "Mot d’éveil vocal",
+      "hint": "Par défaut : « {{phrase}} ». Laissez vide pour utiliser la valeur par défaut.",
+      "ariaLabel": "Mot d’éveil de l’ami",
+      "supportedHint": "Les noms en chinois et en anglais sont pris en charge ; les autres écritures ne le sont pas encore.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "Un appel vocal est déjà en cours. Terminez-le avant de réveiller un autre ami.",
+        "noTarget": "Impossible d’ouvrir la tâche de cet ami. Rouvrez-la depuis la liste des amis.",
+        "notConfigured": "Cet ami n’a pas de modèle vocal configuré. Choisissez-en un dans les paramètres vocaux."
       },
-      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
+      "unsupportedName": "Ce nom n’est pas encore pris en charge pour l’éveil vocal. Utilisez un nom en chinois ou en anglais."
     },
     "configSync": {
       "title": "Copier la configuration de « {{name}} »",

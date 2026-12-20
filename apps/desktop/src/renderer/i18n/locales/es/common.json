@@ -3758,7 +3758,7 @@
         "shared": "Reconocimiento y audio compartidos",
         "dictionary": "Diccionario de voz personal",
         "dictation": "Dictado por voz",
-        "wakeWord": "Voice wake word"
+        "wakeWord": "Palabra de activación de voz"
       },
       "serviceSource": {
         "label": "Servicio de voz",
@@ -4236,35 +4236,35 @@
         "secondaryRealtimeHint": "Usado para amigos configurados en tiempo real."
       },
       "wakeWord": {
-        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
-        "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
-        "ariaLabel": "Toggle voice wake word",
-        "unsupported": "Voice wake word is not supported on this computer.",
+        "privacy": "Las palabras de activación se reconocen solo en este equipo. El audio no se sube; una vez conectada la llamada, el audio sigue tu servicio de voz configurado.",
+        "label": "Palabra de activación de voz",
+        "hint": "Di la palabra de activación de un amigo para abrirlo e iniciar una llamada de voz en tiempo real. La predeterminada es “hi, {name}”.",
+        "ariaLabel": "Activar la palabra de activación de voz",
+        "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
         "sensitivity": {
-          "label": "Sensitivity",
-          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
-          "low": "Low",
-          "balanced": "Balanced",
-          "high": "High"
+          "label": "Sensibilidad",
+          "hint": "Cuanto más alta, más fácil será activarla y más probable que reaccione a sonidos similares.",
+          "low": "Baja",
+          "balanced": "Equilibrada",
+          "high": "Alta"
         },
         "status": {
-          "label": "Listener",
-          "hint": "Only local keyword detection runs while waiting for a hotword.",
-          "listening": "Listening",
-          "idle": "Idle",
-          "error": "Unavailable"
+          "label": "Escucha",
+          "hint": "Mientras espera una palabra de activación, solo se ejecuta la detección local de palabras clave.",
+          "listening": "Escuchando",
+          "idle": "Inactivo",
+          "error": "No disponible"
         },
         "errors": {
-          "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
-          "microphone": "Microphone unavailable. Check permission and device.",
-          "engine": "The wake word engine failed to start. Turn it off and on again."
+          "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
+          "modelMissing": "Falta el modelo de palabra de activación. Vuelve a instalar la aplicación.",
+          "noHotwords": "No hay palabras de activación utilizables. Comprueba que los nombres de los amigos estén en chino o inglés.",
+          "microphone": "Micrófono no disponible. Comprueba el permiso y el dispositivo.",
+          "engine": "El motor de palabras de activación no se pudo iniciar. Desactívalo y vuelve a activarlo."
         },
         "phrases": {
-          "label": "Wakeable companions",
-          "hint": "{{count}} hotwords enabled."
+          "label": "Amigos que se pueden activar",
+          "hint": "{{count}} palabras de activación habilitadas."
         }
       }
     },
@@ -16584,16 +16584,16 @@
       "metaGoal": "Objetivo"
     },
     "wakeWord": {
-      "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
-      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "label": "Palabra de activación de voz",
+      "hint": "La predeterminada es “{{phrase}}”. Déjalo vacío para usar la predeterminada.",
+      "ariaLabel": "Palabra de activación del amigo",
+      "supportedHint": "Se admiten nombres en chino e inglés; otros alfabetos aún no.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "Ya hay una llamada de voz activa. Termínala antes de activar a otro amigo.",
+        "noTarget": "No se pudo abrir la tarea de ese amigo. Vuelve a abrirla desde la lista de amigos.",
+        "notConfigured": "Este amigo no tiene un modelo de voz configurado. Elige uno en la configuración de voz."
       },
-      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
+      "unsupportedName": "Este nombre aún no es compatible con la activación por voz. Usa un nombre en chino o inglés."
     },
     "configSync": {
       "title": "Copiar configuración de «{{name}}»",

@@ -43,6 +43,8 @@ export function WakeWordRuntime() {
 
   useEffect(() => {
     let disposed = false;
+    const api = window.electronAPI?.wakeWord;
+    if (!api) return;
     const start = async () => {
       if (engineRef.current || startingRef.current || disposed) return;
       startingRef.current = true;
@@ -53,10 +55,10 @@ export function WakeWordRuntime() {
         latencyMs: 20,
         keepAlive: false,
         audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        onInterrupted: () => window.electronAPI.wakeWord.reportCaptureError('interrupted'),
+        onInterrupted: () => api.reportCaptureError('interrupted'),
         onStateChange: () => undefined,
       });
-      engine.onPcm16k((chunk) => window.electronAPI.wakeWord.sendAudio(chunk.pcm16k));
+      engine.onPcm16k((chunk) => api.sendAudio(chunk.pcm16k));
       try {
         await engine.start();
         if (disposed || !desiredRef.current) {
@@ -65,7 +67,7 @@ export function WakeWordRuntime() {
         }
         engineRef.current = engine;
       } catch (error) {
-        window.electronAPI.wakeWord.reportCaptureError(
+        api.reportCaptureError(
           error instanceof Error ? error.message : String(error),
         );
       } finally {
@@ -77,12 +79,12 @@ export function WakeWordRuntime() {
       engineRef.current = null;
       if (engine) void engine.stop();
     };
-    const unsubscribe = window.electronAPI.wakeWord.onCapture((command) => {
+    const unsubscribe = api.onCapture((command) => {
       desiredRef.current = command.enabled;
       if (command.enabled) void start();
       else stop();
     });
-    void window.electronAPI.wakeWord.getStatus().then((status) => {
+    void api.getStatus().then((status) => {
       if (!disposed && status.listening) {
         desiredRef.current = true;
         void start();
@@ -96,8 +98,10 @@ export function WakeWordRuntime() {
   }, []);
 
   useEffect(
-    () =>
-      window.electronAPI.wakeWord.onDetected((detection) => {
+    () => {
+      const api = window.electronAPI?.wakeWord;
+      if (!api) return undefined;
+      return api.onDetected((detection) => {
         if (callRef.current.open) {
           toast.warning(t('bots.wakeWord.errors.busy'));
           return;
@@ -105,7 +109,8 @@ export function WakeWordRuntime() {
         startAttemptRef.current = false;
         navigate(sessionPath(detection.bot.id, detection.sessionId));
         setPending(detection);
-      }),
+      });
+    },
     [navigate, t],
   );
 
@@ -152,7 +157,7 @@ export function WakeWordRuntime() {
         };
         if (accepted) setPendingTiming(timing);
         else {
-          window.electronAPI.wakeWord.reportTiming(timing);
+          window.electronAPI?.wakeWord?.reportTiming(timing);
           toast.warning(t('bots.voiceMode.errors.busy'));
         }
       } catch (error) {
@@ -167,7 +172,7 @@ export function WakeWordRuntime() {
   useEffect(() => {
     if (!pendingTiming) return;
     const timer = setTimeout(() => {
-      window.electronAPI.wakeWord.reportTiming(pendingTiming);
+      window.electronAPI?.wakeWord?.reportTiming(pendingTiming);
       setPendingTiming(null);
     }, CONNECT_TIMEOUT_MS);
     return () => clearTimeout(timer);
@@ -176,7 +181,7 @@ export function WakeWordRuntime() {
   useEffect(() => {
     if (!pendingTiming || !callStatus) return;
     if (callStatus.open && callStatus.state.phase === 'listening') {
-      window.electronAPI.wakeWord.reportTiming({ ...pendingTiming, connectedAt: Date.now() });
+      window.electronAPI?.wakeWord?.reportTiming({ ...pendingTiming, connectedAt: Date.now() });
       setPendingTiming(null);
     }
   }, [callStatus, pendingTiming]);

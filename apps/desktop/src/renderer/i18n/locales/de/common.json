@@ -3710,7 +3710,7 @@
         "shared": "Gemeinsame Erkennung & Audio",
         "dictionary": "Persönliches Sprachwörterbuch",
         "dictation": "Sprachdiktat",
-        "wakeWord": "Voice wake word"
+        "wakeWord": "Sprach-Weckwort"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -4188,35 +4188,35 @@
         "secondaryRealtimeHint": "Für Freunde mit Echtzeit-Überschreibung."
       },
       "wakeWord": {
-        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
-        "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
-        "ariaLabel": "Toggle voice wake word",
-        "unsupported": "Voice wake word is not supported on this computer.",
+        "privacy": "Weckwörter werden nur auf diesem Computer erkannt. Audio wird nicht hochgeladen; sobald ein Gespräch verbunden ist, wird Audio gemäß deinem konfigurierten Sprachdienst verarbeitet.",
+        "label": "Sprach-Weckwort",
+        "hint": "Sage das Weckwort eines Freundes, um ihn zu öffnen und ein Echtzeit-Sprachgespräch zu starten. Standard ist „hi, {name}“.",
+        "ariaLabel": "Sprach-Weckwort umschalten",
+        "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
         "sensitivity": {
-          "label": "Sensitivity",
-          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
-          "low": "Low",
-          "balanced": "Balanced",
-          "high": "High"
+          "label": "Empfindlichkeit",
+          "hint": "Höher ist leichter zu wecken und reagiert wahrscheinlicher auf ähnliche Geräusche.",
+          "low": "Niedrig",
+          "balanced": "Ausgewogen",
+          "high": "Hoch"
         },
         "status": {
-          "label": "Listener",
-          "hint": "Only local keyword detection runs while waiting for a hotword.",
-          "listening": "Listening",
-          "idle": "Idle",
-          "error": "Unavailable"
+          "label": "Zuhörer",
+          "hint": "Während des Wartens auf ein Weckwort läuft nur die lokale Schlüsselerkennung.",
+          "listening": "Hört zu",
+          "idle": "Inaktiv",
+          "error": "Nicht verfügbar"
         },
         "errors": {
-          "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
-          "microphone": "Microphone unavailable. Check permission and device.",
-          "engine": "The wake word engine failed to start. Turn it off and on again."
+          "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
+          "modelMissing": "Das Weckwort-Modell fehlt. Installiere die App neu.",
+          "noHotwords": "Keine verwendbaren Weckwörter. Prüfe, ob die Namen der Freunde chinesisch oder englisch sind.",
+          "microphone": "Mikrofon nicht verfügbar. Prüfe Berechtigung und Gerät.",
+          "engine": "Die Weckwort-Engine konnte nicht gestartet werden. Schalte sie aus und wieder ein."
         },
         "phrases": {
-          "label": "Wakeable companions",
-          "hint": "{{count}} hotwords enabled."
+          "label": "Weckbare Freunde",
+          "hint": "{{count}} Weckwörter aktiviert."
         }
       }
     },
@@ -16437,16 +16437,16 @@
       "metaGoal": "Ziel"
     },
     "wakeWord": {
-      "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
-      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "label": "Sprach-Weckwort",
+      "hint": "Standard ist „{{phrase}}“. Leer lassen, um den Standard zu verwenden.",
+      "ariaLabel": "Weckwort für Freund",
+      "supportedHint": "Chinesische und englische Namen werden unterstützt; andere Schriften noch nicht.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "Ein Sprachgespräch ist bereits aktiv. Beende es, bevor du einen anderen Freund weckst.",
+        "noTarget": "Die Aufgabe dieses Freundes konnte nicht geöffnet werden. Öffne sie erneut aus der Freundesliste.",
+        "notConfigured": "Für diesen Freund ist kein Sprachmodell konfiguriert. Wähle eines in den Spracheinstellungen."
       },
-      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
+      "unsupportedName": "Dieser Name wird für das Sprach-Weckwort noch nicht unterstützt. Verwende einen chinesischen oder englischen Namen."
     },
     "configSync": {
       "title": "Konfiguration von „{{name}}“ kopieren",

@@ -30,10 +30,12 @@ export function VoiceWakeWordCard({
 
   useEffect(() => {
     let disposed = false;
-    void window.electronAPI.wakeWord.getStatus().then((next) => {
+    const api = window.electronAPI?.wakeWord;
+    if (!api) return;
+    void api.getStatus().then((next) => {
       if (!disposed) setStatus(next);
     });
-    const unsubscribe = window.electronAPI.wakeWord.onStatus(setStatus);
+    const unsubscribe = api.onStatus(setStatus);
     return () => {
       disposed = true;
       unsubscribe();

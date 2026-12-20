@@ -22,11 +22,13 @@ export function CompanionWakeWordSettings({ botId, disabled }: { botId: string; 
 
   useEffect(() => {
     let disposed = false;
+    const api = window.electronAPI?.wakeWord;
+    if (!api) return;
     const apply = (status: { unresolved: string[] }) => {
       if (!disposed) setUnresolved(status.unresolved.includes(botId));
     };
-    void window.electronAPI.wakeWord.getStatus().then(apply);
-    const unsubscribe = window.electronAPI.wakeWord.onStatus(apply);
+    void api.getStatus().then(apply);
+    const unsubscribe = api.onStatus(apply);
     return () => {
       disposed = true;
       unsubscribe();

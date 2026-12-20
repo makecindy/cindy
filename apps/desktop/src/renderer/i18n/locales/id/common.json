@@ -3707,7 +3707,7 @@
         "shared": "Pengenalan suara dan audio bersama",
         "dictionary": "Kamus suara pribadi",
         "dictation": "Dikte suara",
-        "wakeWord": "Voice wake word"
+        "wakeWord": "Kata pemicu suara"
       },
       "serviceSource": {
         "label": "Layanan suara",
@@ -4185,35 +4185,35 @@
         "secondaryRealtimeHint": "Digunakan untuk rekan yang memilih suara waktu nyata."
       },
       "wakeWord": {
-        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
-        "label": "Voice wake word",
-        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
-        "ariaLabel": "Toggle voice wake word",
-        "unsupported": "Voice wake word is not supported on this computer.",
+        "privacy": "Kata pemicu hanya dikenali di komputer ini. Audio tidak diunggah; setelah panggilan tersambung, audio mengikuti layanan suara yang Anda konfigurasi.",
+        "label": "Kata pemicu suara",
+        "hint": "Ucapkan kata pemicu rekan untuk membukanya dan memulai panggilan suara real-time. Bawaannya adalah “hi, {name}”.",
+        "ariaLabel": "Alihkan kata pemicu suara",
+        "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
         "sensitivity": {
-          "label": "Sensitivity",
-          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
-          "low": "Low",
-          "balanced": "Balanced",
-          "high": "High"
+          "label": "Sensitivitas",
+          "hint": "Semakin tinggi, semakin mudah dibangunkan dan semakin mungkin bereaksi pada suara serupa.",
+          "low": "Rendah",
+          "balanced": "Seimbang",
+          "high": "Tinggi"
         },
         "status": {
-          "label": "Listener",
-          "hint": "Only local keyword detection runs while waiting for a hotword.",
-          "listening": "Listening",
-          "idle": "Idle",
-          "error": "Unavailable"
+          "label": "Pendengar",
+          "hint": "Hanya deteksi kata kunci lokal yang berjalan saat menunggu kata pemicu.",
+          "listening": "Mendengarkan",
+          "idle": "Menganggur",
+          "error": "Tidak tersedia"
         },
         "errors": {
-          "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
-          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
-          "microphone": "Microphone unavailable. Check permission and device.",
-          "engine": "The wake word engine failed to start. Turn it off and on again."
+          "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
+          "modelMissing": "Model kata pemicu hilang. Pasang ulang aplikasi.",
+          "noHotwords": "Tidak ada kata pemicu yang dapat dipakai. Periksa apakah nama rekan menggunakan bahasa Mandarin atau Inggris.",
+          "microphone": "Mikrofon tidak tersedia. Periksa izin dan perangkat.",
+          "engine": "Mesin kata pemicu gagal dimulai. Matikan lalu nyalakan lagi."
         },
         "phrases": {
-          "label": "Wakeable companions",
-          "hint": "{{count}} hotwords enabled."
+          "label": "Rekan yang dapat dibangunkan",
+          "hint": "{{count}} kata pemicu aktif."
         }
       }
     },
@@ -16416,16 +16416,16 @@
       "summaryDone_one": "{{count}} selesai"
     },
     "wakeWord": {
-      "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
-      "ariaLabel": "Companion wake word",
-      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "label": "Kata pemicu suara",
+      "hint": "Bawaannya adalah “{{phrase}}”. Biarkan kosong untuk memakai bawaan.",
+      "ariaLabel": "Kata pemicu rekan",
+      "supportedHint": "Nama berbahasa Mandarin dan Inggris didukung; aksara lain belum didukung.",
       "errors": {
-        "busy": "A voice call is already active. End it before waking another companion.",
-        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
-        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+        "busy": "Panggilan suara sedang aktif. Akhiri dulu sebelum membangunkan rekan lain.",
+        "noTarget": "Tidak dapat membuka tugas rekan tersebut. Buka lagi dari daftar rekan.",
+        "notConfigured": "Rekan ini belum memiliki model suara. Pilih salah satu di pengaturan suara."
       },
-      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
+      "unsupportedName": "Nama ini belum didukung untuk pemicu suara. Gunakan nama berbahasa Mandarin atau Inggris."
     },
     "configSync": {
       "title": "Salin Konfigurasi “{{name}}”",

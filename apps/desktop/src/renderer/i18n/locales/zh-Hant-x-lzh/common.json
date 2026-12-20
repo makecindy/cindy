@@ -3672,7 +3672,7 @@
         "shared": "共參辨識與音訊",
         "dictionary": "私家語音詞典",
         "dictation": "語音聽寫",
-        "wakeWord": "语音唤醒"
+        "wakeWord": "語音喚醒"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -4150,35 +4150,35 @@
         "secondaryRealtimeHint": "供別擇即時語音之同伴用。"
       },
       "wakeWord": {
-        "privacy": "唤醒词只在这台电脑上识别，音频不会上传；接通语音后按已配置的语音服务处理音频。",
-        "label": "语音唤醒",
-        "hint": "说出伙伴的热词即可打开对应伙伴并开始实时语音。默认热词是「hi，伙伴名」。",
-        "ariaLabel": "切换语音唤醒",
-        "unsupported": "这台电脑暂不支持语音唤醒。",
+        "privacy": "喚醒詞唯於此機辨識，音訊不上傳；接通後，音訊從所設語音服務。",
+        "label": "語音喚醒",
+        "hint": "言同伴之熱詞，即開該同伴並起即時語音。預設熱詞為「hi，同伴名」。",
+        "ariaLabel": "切換語音喚醒",
+        "unsupported": "此機暫不支援語音喚醒。",
         "sensitivity": {
-          "label": "灵敏度",
-          "hint": "越高越容易唤醒，也更容易被相似发音误触。",
-          "low": "低（更少误触）",
-          "balanced": "标准",
-          "high": "高（更灵敏）"
+          "label": "靈敏度",
+          "hint": "愈高愈易喚醒，亦更易為相似之音誤觸。",
+          "low": "低（少誤觸）",
+          "balanced": "標準",
+          "high": "高（更靈敏）"
         },
         "status": {
-          "label": "监听状态",
-          "hint": "等待热词时只做本机关键词检测。",
-          "listening": "正在监听",
-          "idle": "未监听",
+          "label": "監聽狀態",
+          "hint": "待熱詞時唯作本機關鍵詞檢測。",
+          "listening": "方監聽",
+          "idle": "未監聽",
           "error": "不可用"
         },
         "errors": {
-          "unsupported": "这台电脑暂不支持语音唤醒。",
-          "modelMissing": "唤醒模型缺失，请重新安装应用。",
-          "noHotwords": "没有可用的唤醒词，请检查伙伴名称是否为中文或英文。",
-          "microphone": "麦克风不可用，请检查权限和设备。",
-          "engine": "唤醒引擎启动失败，请重新开启。"
+          "unsupported": "此機暫不支援語音喚醒。",
+          "modelMissing": "喚醒模型缺失，請重裝應用。",
+          "noHotwords": "無可用的喚醒詞，請察同伴之名是否為中文或英文。",
+          "microphone": "麥克風不可用，請察權限與裝置。",
+          "engine": "喚醒引擎未啟，請重開之。"
         },
         "phrases": {
-          "label": "可唤醒的伙伴",
-          "hint": "已启用 {{count}} 个热词。"
+          "label": "可喚醒之同伴",
+          "hint": "已啟 {{count}} 個熱詞。"
         }
       }
     },
@@ -16355,16 +16355,16 @@
       "metaGoal": "所期"
     },
     "wakeWord": {
-      "label": "语音唤醒词",
-      "hint": "默认是「{{phrase}}」。留空即使用默认热词。",
-      "ariaLabel": "伙伴语音唤醒词",
-      "supportedHint": "支持中文和英文名字；其他语言的名字暂不支持。",
+      "label": "語音喚醒詞",
+      "hint": "預設是「{{phrase}}」。留空即用預設熱詞。",
+      "ariaLabel": "同伴語音喚醒詞",
+      "supportedHint": "支援中文與英文名字；他語之名暫不支援。",
       "errors": {
-        "busy": "已有语音通话进行中，先结束当前通话再唤醒其他伙伴。",
-        "noTarget": "没有找到该伙伴的会话，请从伙伴列表重新打开。",
-        "notConfigured": "这个伙伴还没有配置语音模型，请先在语音设置里选择。"
+        "busy": "已有語音通話進行中，先畢之，再喚醒他同伴。",
+        "noTarget": "未得該同伴之差事，請自同伴列表重開。",
+        "notConfigured": "此同伴未配語音模型，請先於語音設定擇之。"
       },
-      "unsupportedName": "这个名称暂不支持语音唤醒，请换成中文或英文名。"
+      "unsupportedName": "此名暫不支援語音喚醒，請改用中文或英文名。"
     },
     "configSync": {
       "title": "錄「{{name}}」之置",
