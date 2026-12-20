@@ -164,8 +164,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   function needsRemoteCatalogRecovery(peer: string | null): boolean {
     if (!remoteCatalogs || remoteCatalogs.scope !== ports.scope()) return true;
-    return remoteCatalogs.incomplete || remoteCatalogs.provisional
-      || (peer !== null && !remoteCatalogs.value.has(peer) && !remoteCatalogs.pluginEngines.has(peer));
+    if (remoteCatalogs.incomplete) return true;
+    if (peer === null) return remoteCatalogs.provisional && !Number.isFinite(remoteCatalogs.at);
+    return remoteCatalogs.provisional
+      || (!remoteCatalogs.value.has(peer) && !remoteCatalogs.pluginEngines.has(peer));
   }
 
   function invalidateRemoteCatalogs(): void {

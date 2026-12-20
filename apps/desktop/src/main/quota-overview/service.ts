@@ -823,7 +823,6 @@ export class QuotaOverviewService {
     if (peer !== null) {
       const device = devices.find(item => item.deviceId === peer);
       if (!device || cached.unreachable.has(peer)) return 'quota';
-      if (!isRemoteQuotaDevice(device)) return null;
     } else if (cached.incomplete) return 'quota';
     return needsMenubarRemoteCatalogRecovery(peer) ? 'catalog' : null;
   }

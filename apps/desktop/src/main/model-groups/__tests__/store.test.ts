@@ -711,6 +711,7 @@ describe('model groups store', () => {
       expect(remoteViews).toHaveBeenCalledTimes(3);
       expect(runtime.needsRemoteCatalogRecovery('peer-mac')).toBe(false);
       expect(runtime.needsRemoteCatalogRecovery('another-mac')).toBe(true);
+      expect(runtime.needsRemoteCatalogRecovery(null)).toBe(false);
       invalidateMenubarRemoteCatalog();
       await read();
       await vi.advanceTimersByTimeAsync(0);

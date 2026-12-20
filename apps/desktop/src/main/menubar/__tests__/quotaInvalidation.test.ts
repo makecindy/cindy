@@ -1436,6 +1436,22 @@ it.each([true, false])('recovers a second computer after directory failure (prev
   } finally { release(); }
 });
 
+it('refreshes the route catalog when a route-only computer reconnects', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'older', appVersion: '0.0.0', remoteControlEnabled: false }] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  const invalidate = vi.fn();
+  readRemoteAndRoutes([], invalidate, () => true);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    signalConnectivity({ kind: 'peer-online', deviceId: 'older' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
+});
+
 it('defers route-only reconnects until the session stabilizes and reuses healthy quota readings', async () => {
   mocks.deviceLink = true;
   mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
