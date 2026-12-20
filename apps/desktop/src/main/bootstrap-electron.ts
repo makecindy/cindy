@@ -1382,6 +1382,7 @@ import { registerHostProjectSearch } from './file-browser/search/hostProjectSear
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
+import { installWallpaperOcclusion } from './wallpaperOcclusion.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
@@ -6388,6 +6389,7 @@ const createWindow = () => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  const setWallpaperProjection = installWallpaperOcclusion(mainWindow);
   installWindowNavigationGestures(mainWindow, { role: 'main' });
   attachWorkLouderCodexWindowReveal(mainWindow);
 
@@ -6427,6 +6429,7 @@ const createWindow = () => {
       mainWindowHasLiveProjection = active;
       projectionVisibilityRestorePending = !active;
       syncMainWindowBackgroundThrottling();
+      setWallpaperProjection(active);
     },
   );
   mainWindow.webContents.setWindowOpenHandler(details => {
