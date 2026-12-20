@@ -446,7 +446,7 @@ try {
         assert.match(status,/已创建模拟申请 1/);
         assert.equal(pageApprovals,1);
         assert.deepEqual(savedState,saved,'legacy page must not change saved state');
-        console.log('Interactive view view state browser checks passed: save receipt, first-render restoration, failed-read capability omission, legacy tool call');
+        console.log('Interactive view state browser checks passed: save receipt, first-render restoration, failed-read capability omission, legacy tool call');
         return;
       }
       if (process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1') {

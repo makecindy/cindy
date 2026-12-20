@@ -1155,7 +1155,7 @@ export async function handleGhostCall(
 
 const FORGE_GUIDE_PAGES_SECTION = "pages";
 const FORGE_GUIDE_PAGES_HINT =
-  '编写插件交互视图前传 {"section":"pages"} 读《Cindy 交互视图页面生成手册》。';
+  '编写插件交互视图前传 {"section":"pages"} 读《Cindy 交互视图生成手册》。';
 
 export async function handleForgeGuide(
   deps: CindyGhostsMcpDeps,

@@ -191,3 +191,30 @@ test('brand CLI permits stable protocol identifiers and narrow terminology exemp
   });
   assert.equal(result.status, 0, result.stderr);
 });
+
+for (const [file, content, location] of [
+  ['apps/mobile/locales/en.json', '{"NSPhotoLibraryUsageDescription":"Browse MCP Apps"}', 'key "NSPhotoLibraryUsageDescription"'],
+  ['apps/desktop/help-knowledge/plugins.md', '打开 MCP App。', '1'],
+  ['apps/desktop/README.md', 'Open an MCP App', '1'],
+  ['packages/example/README.zh-CN.md', '使用 MCP Apps', '1'],
+  ['packages/plugin-protocol/author/README.md', 'Build MCP Apps', '1'],
+  ['apps/desktop/resources/bot-packages/example/1.0.0/manifest.json', String.raw`{"description":"MCP\u0020Apps"}`, 'key "description"'],
+  ['apps/desktop/resources/bot-packages/example/1.0.0/manifest.json', String.raw`{"description":"MCP\nApp"}`, 'key "description"'],
+  ['docs/example.md', '打开 MCP 应用。', '1'],
+  ['apps/desktop/src/main/prompt.ts', 'export const title = "MCP应用";', '1'],
+]) {
+  test(`brand CLI rejects obsolete wording in ${file}: ${content}`, () => {
+    const result = runGuardWithFiles({ [file]: content });
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stderr.includes(`${file}:${location}`), result.stderr);
+  });
+}
+
+test('brand CLI exempts only the quoted ban and reports later occurrences on the same line', () => {
+  const file = 'docs/product-rules/plugin-views.md';
+  const result = runGuardWithFiles({ [file]: '不得使用「MCP App / MCP Apps」。打开 MCP App。' });
+  assert.equal(result.status, 1, result.stdout);
+  const hits = result.stderr.split('\n').filter(line => line.includes(`${file}:1 uses`));
+  assert.equal(hits.length, 1, result.stderr);
+  assert.match(hits[0], /uses "MCP App"/);
+});
