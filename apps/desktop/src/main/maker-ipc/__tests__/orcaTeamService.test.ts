@@ -636,7 +636,6 @@ function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
       queuePaused: false,
     })),
     getWorkerQueuePaused: vi.fn(() => false),
-    getWorkerQueueHeld: vi.fn(() => false),
     sendAutoBridgeToLead: vi.fn(async () => ({ accepted: true })),
     getSessionQueueSnapshot: vi.fn(async () => ({
       pendingQueue: [],
@@ -1257,7 +1256,6 @@ describe('OrcaTeamService', () => {
         throw new Error('stop rejected');
       }),
       getWorkerQueuePaused: vi.fn(() => true),
-      getWorkerQueueHeld: vi.fn(() => false),
     });
 
     await expect(
@@ -4564,7 +4562,7 @@ it('release closes under its own send fence and fails closed on close error',asy
  expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
 });
 
-describe('Orca worker queue stop point', () => {
+describe('Orca worker queue message pause', () => {
   const leadOrigin = { kind: 'orca' as const, senderLabel: 'Lead', displayText: '原始任务' };
 
   function queuedItem(clientId: string, origin?: AgentInputQueuedMessage['origin']) {
@@ -4613,7 +4611,7 @@ describe('Orca worker queue stop point', () => {
     ]);
   });
 
-  it('refuses to steer or merge across the stop point', async () => {
+  it('refuses to steer or merge a paused message', async () => {
     const steerStoredQueuedMessage = vi.fn(async () => ({ kind: 'steered' as const }));
     const mergeQueuedMessages = vi.fn(() => true);
     const queue = [heldItem('q-held', leadOrigin), queuedItem('q-next', leadOrigin)];
@@ -4651,7 +4649,7 @@ describe('Orca worker queue stop point', () => {
     expect(mergeQueuedMessages).not.toHaveBeenCalled();
   });
 
-  it('stops a merge that discovers the stop point inside the synchronous replacement', async () => {
+  it('stops a merge that discovers a paused message inside the synchronous replacement', async () => {
     let heldAtCheck = false;
     const mergeQueuedMessages = vi.fn(
       (_sessionId: string, _ids: string[], build: (targets: AgentInputQueuedMessage[]) => AgentInputQueuedMessage | null) =>
@@ -4687,7 +4685,7 @@ describe('Orca worker queue stop point', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('rejects moves across the stop point but keeps ordering on each side', async () => {
+  it('moves rows across a paused message without a boundary check', async () => {
     const moveQueuedMessage = vi.fn(() => 2);
     const { service } = createDeps({
       getSessionQueueSnapshot: vi.fn(async () => ({
@@ -4713,21 +4711,15 @@ describe('Orca worker queue stop point', () => {
         position,
       });
 
-    await expect(move('q-first', 1)).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'QUEUE_HELD_BOUNDARY',
-    });
-    await expect(move('q-after', 0)).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'QUEUE_HELD_BOUNDARY',
-    });
-    expect(moveQueuedMessage).not.toHaveBeenCalled();
+    await expect(move('q-first', 1)).resolves.toMatchObject({ ok: true });
+    await expect(move('q-after', 0)).resolves.toMatchObject({ ok: true });
+    expect(moveQueuedMessage).toHaveBeenCalledTimes(2);
 
     await expect(move('q-last', 2)).resolves.toMatchObject({ ok: true });
     await expect(move('q-held', 3)).resolves.toMatchObject({ ok: true, position: 2 });
   });
 
-  it('keeps prefix ordering that does not cross the stop point', async () => {
+  it('keeps ordering moves ahead of a paused message', async () => {
     const moveQueuedMessage = vi.fn(() => 0);
     const { service } = createDeps({
       getSessionQueueSnapshot: vi.fn(async () => ({
@@ -4756,7 +4748,7 @@ describe('Orca worker queue stop point', () => {
     expect(moveQueuedMessage).toHaveBeenCalledOnce();
   });
 
-  it('rejects a move that would cross a stop point set during the authority check', async () => {
+  it('still moves a row when another message is paused during the authority check', async () => {
     let settled = false;
     const moveQueuedMessage = vi.fn(() => 0);
     const { service } = createDeps({
@@ -4783,13 +4775,13 @@ describe('Orca worker queue stop point', () => {
         queuedMessageId: 'q-third',
         position: 0,
       }),
-    ).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_HELD_BOUNDARY' });
-    expect(moveQueuedMessage).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ ok: true });
+    expect(settled).toBe(true);
+    expect(moveQueuedMessage).toHaveBeenCalledOnce();
   });
 
-  it('marks a queued dispatch receipt when the target queue has a stop point', async () => {
+  it('does not mark queued dispatch receipts with a queue-wide pause', async () => {
     const { deps, service } = createDeps({
-      getWorkerQueueHeld: vi.fn(() => true),
     });
     vi.mocked(deps.dispatchWorkerMessage).mockImplementationOnce(async (params) => ({
       ok: true,
@@ -4811,10 +4803,11 @@ describe('Orca worker queue stop point', () => {
       message: '任务',
     });
 
-    expect(result).toMatchObject({ ok: true, wakeKind: 'queued', queueHeld: true });
+    expect(result).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(result).not.toHaveProperty('queueHeld');
   });
 
-  it('lets the Lead set a stop point on its own dispatch and release its own queue', async () => {
+  it('lets the Lead pause its own dispatch and resume one or all paused messages', async () => {
     let queue: AgentInputQueuedMessage[] = [queuedItem('q-mine', leadOrigin)];
     const holdQueuedMessage = vi.fn(() => {
       queue = [{ ...queue[0]!, held: true }];
@@ -4839,12 +4832,16 @@ describe('Orca worker queue stop point', () => {
     ).resolves.toEqual({ ok: true, workerId: null, queuedMessageId: 'q-mine' });
     expect(holdQueuedMessage).toHaveBeenCalledWith('lead-1', 'q-mine', { assertAuthorized: undefined });
 
+    await expect(service.releaseOwnQueueHold({ callerLeadSessionId: 'lead-1', queuedMessageId: 'q-mine' }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenLastCalledWith('lead-1', { assertAuthorized: undefined }, 'q-mine');
+
     await expect(service.releaseOwnQueueHold({ callerLeadSessionId: 'lead-1' }))
       .resolves.toEqual({ ok: true, released: true });
-    expect(releaseQueueHold).toHaveBeenCalledWith('lead-1', { assertAuthorized: undefined });
+    expect(releaseQueueHold).toHaveBeenLastCalledWith('lead-1', { assertAuthorized: undefined });
   });
 
-  it('refuses a stop point on a worker row the Lead did not send', async () => {
+  it('refuses to pause a worker row the Lead did not send', async () => {
     const holdQueuedMessage = vi.fn();
     const { service } = createDeps({
       getSessionQueueSnapshot: vi.fn(async () => ({

@@ -1,4 +1,7 @@
-import { distinguishDesktopDisplays } from "./remoteDesktop.js";
+import {
+  desktopPermissionReady,
+  distinguishDesktopDisplays,
+} from "./remoteDesktop.js";
 import type {
   RemoteDesktopCapabilities,
   RemoteDesktopDisplayMode,
@@ -10,6 +13,42 @@ import type {
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
 const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
 const PRIVACY_RETIRE_TIMEOUT_MS = 2_000;
+const PRIVACY_START_UNSUPPORTED = Symbol.for(
+  "cindy.remoteDesktop.privacyStartUnsupported",
+);
+
+type PrivacyStartUnsupportedError = Error & {
+  [PRIVACY_START_UNSUPPORTED]?: true;
+};
+
+function createPrivacyStartUnsupportedError(): Error {
+  const error = new Error(
+    "DESKTOP_PRIVACY_UNAVAILABLE",
+  ) as PrivacyStartUnsupportedError;
+  Object.defineProperty(error, PRIVACY_START_UNSUPPORTED, {
+    value: true,
+    enumerable: false,
+  });
+  return error;
+}
+
+export function supportsRemoteDesktopPrivacyStart(
+  caps: RemoteDesktopCapabilities | null | undefined,
+): boolean {
+  return (
+    caps?.canControl === true &&
+    caps.autoControl === true &&
+    caps.privacyScreen === true &&
+    caps.privacyScreenOnStart === true
+  );
+}
+
+export function isRemoteDesktopPrivacyStartUnsupported(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as PrivacyStartUnsupportedError)[PRIVACY_START_UNSUPPORTED] === true
+  );
+}
 
 async function withPrivacyDeadline<T>(
   pending: Promise<T>,
@@ -138,12 +177,24 @@ export class RemoteDesktopViewerSession {
       protectedStart !== false &&
       (protectedStart !== true ||
         options.control !== true ||
-        caps.canControl !== true ||
-        caps.autoControl !== true ||
-        caps.privacyScreen !== true ||
-        caps.privacyScreenOnStart !== true)
-    )
-      throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+        !supportsRemoteDesktopPrivacyStart(caps))
+    ) {
+      const unsupported =
+        protectedStart === true &&
+        options.control === true &&
+        caps.platform === "win32" &&
+        caps.canControl === true &&
+        caps.autoControl === true &&
+        caps.privacyScreen === true &&
+        caps.displays.length > 0 &&
+        (!caps.permissions ||
+          (desktopPermissionReady(caps.permissions.screenRecording) &&
+            desktopPermissionReady(caps.permissions.accessibility))) &&
+        caps.privacyScreenOnStart !== true;
+      throw unsupported
+        ? createPrivacyStartUnsupportedError()
+        : new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    }
     const display = options.screen
       ? { id: "live-screen" }
       : (caps.displays.find((d) => d.id === options.displayId) ??

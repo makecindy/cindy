@@ -86,6 +86,19 @@ function expectInstall(entry: StoredInstall | null | undefined): StoredInstall {
 }
 
 describe('addInstall', () => {
+  it('rechecks migration authority after reading the locked registry and preserves both copies on refusal', async () => {
+    const name = 'guarded-install';
+    await addInstall(name, globalPath, makeEntry({ version: '1' }));
+    const paths = [manifestPath(name), backupManifestPath(name)];
+    const before = paths.map(file => fs.readFileSync(file));
+    let revoked = false;
+    await expect(addInstall(name, globalPath, makeEntry({ version: '2' }), {
+      async beforePublish() { revoked = true; },
+      check() { if (revoked) throw new Error('migration expired'); },
+    })).rejects.toThrow('migration expired');
+    expect(paths.map(file => fs.readFileSync(file))).toEqual(before);
+  });
+
   it.each(['legacy manifest', 'backup manifest'])('does not publish a %s repair when a guarded import expires during the read', async (source) => {
     const skillName = 'my-skill';
     const existing = createSkillDir(skillName);

@@ -279,6 +279,7 @@ describe('sendToSession ordering', () => {
       'dispatchOrEnqueueOrcaInterAgentMessage: OrcaInterAgentDispatcher',
     );
     expect(dispatcherWiring).not.toContain('useHostSendTransaction');
+    expect(dispatcherWiring).toMatch(/prepareLiveModelGroupRoute: \(sessionId, hasImages\) =>\s*runDesktopModelGroupBeforeSend\(sessionId, \{[^}]*bootstrapAfterSwitch: true[^}]*hasImages/);
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 

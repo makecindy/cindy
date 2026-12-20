@@ -39,6 +39,7 @@ import { botTaskStatusLabelKey } from './botTaskStatusLabel';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export const MAX_NESTED_VISIBLE = 3;
 
@@ -406,14 +407,14 @@ export function BotSidebarNestedTasks({
       return;
     }
     ensureOnPartnerRoute();
-    void openBotGlanceTab({
+    void settleUserSidebarOpen(openBotGlanceTab({
       sessionId: partnerSessionId,
       bot,
       cloudHome,
       selectedTaskId: item.session.id,
       selectedTaskDeviceId: item.session.deviceLinkDeviceId ?? null,
       userInitiated: true,
-    });
+    }));
   };
 
   const visibleTasks = showAllInline ? activeTasks : activeTasks.slice(0, MAX_NESTED_VISIBLE);
@@ -587,14 +588,14 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         navigate(entry.partnerRoute);
       }
     }
-    void openBotGlanceTab({
+    void settleUserSidebarOpen(openBotGlanceTab({
       sessionId: partnerSessionId,
       bot: entry.bot,
       cloudHome: entry.cloudHome,
       selectedTaskId: entry.item.session.id,
       selectedTaskDeviceId: entry.item.session.deviceLinkDeviceId ?? null,
       userInitiated: true,
-    });
+    }));
   };
 
   const errorLabel = t(botTaskStatusLabelKey('error'));

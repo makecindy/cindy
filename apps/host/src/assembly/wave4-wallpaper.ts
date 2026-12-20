@@ -15,7 +15,9 @@ function bindWallpaper(ctx: HostAssemblyContext) {
   function bind(channel: typeof image | typeof video): HostIpcBinding {
     return async (args, request) => {
       if (request.caller !== 'local' || !request.nativeHostInstance || !request.callerDocument ||
-          !request.assertCallerAuthorized || !request.registerReplyCheck || ctx.mediaAdmission?.() !== ctx.admission) denied();
+          !request.assertCallerAuthorized || !request.registerReplyCheck) denied();
+      const lease = ctx.admission;
+      if (ctx.mediaAdmission?.() !== lease) denied();
       const grant = ctx.mediaRuntime?.().capture(request) ?? denied();
       const perform = grant.operation('wallpaper', channel) ?? denied();
       grant.scope.assertBeforeCommit();
@@ -23,7 +25,7 @@ function bindWallpaper(ctx: HostAssemblyContext) {
       grant.scope.assertCurrent();
       if (url === null) return null;
       if (typeof url !== 'string') denied();
-      receipts ??= createWallpaperReceipts(ctx.profileDir);
+      receipts ??= createWallpaperReceipts(lease);
       const current = await receipts(args[0], channel === image ? 'image' : 'video', url);
       grant.scope.assertCurrent();
       if (!current()) denied();

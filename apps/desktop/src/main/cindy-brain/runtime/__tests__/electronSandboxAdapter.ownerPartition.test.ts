@@ -118,6 +118,8 @@ import { handleGhostConnectionsRequest } from '../ghostConnectionsEndpoint.js';
 import { handleGhostOauthRequest } from '../ghostOauthEndpoint.js';
 import { handleGhostSecretsRequest } from '../ghostSecretsEndpoint.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../../ghostWebviewPartition.js';
+import { setHostClientMode } from '../../../host-client-mode.js';
+import { EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON } from '../../pluginPipeOwnershipCore.js';
 import {
   electronSandboxAdapter,
   sendToCurrentGhostLogic,
@@ -821,6 +823,24 @@ describe('electronSandboxAdapter owner partition', () => {
     expect(() => handle.destroy()).not.toThrow();
     expect(win.destroy).not.toHaveBeenCalled();
     expect(ghostIdForLogicWebContents(logicId)).toBeNull();
+  });
+
+  it('附着模式下拒绝新建 Electron 逻辑沙箱且屏蔽 logicWebContents 验身映射', () => {
+    const existing = electronSandboxAdapter.create(ghost('before-attach'));
+    const existingWin = harness.BrowserWindow.mock.results[0]!.value as { webContents: { id: number } };
+    const existingId = existingWin.webContents.id;
+    expect(ghostIdForLogicWebContents(existingId)).not.toBeNull();
+    setHostClientMode(true);
+    try {
+      expect(ghostIdForLogicWebContents(existingId)).toBeNull();
+      expect(() => electronSandboxAdapter.create(ghost('during-attach'))).toThrow(
+        EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON,
+      );
+      expect(harness.BrowserWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      setHostClientMode(false);
+      existing.destroy();
+    }
   });
 });
 

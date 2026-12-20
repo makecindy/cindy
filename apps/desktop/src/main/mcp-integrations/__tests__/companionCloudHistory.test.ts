@@ -17,6 +17,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 }));
 
 import { fakeApi } from '../../companion-cloud/__tests__/fakes.js';
+import { splitMirrorText } from '../../companion-cloud/mirror.js';
 import { readCompanionRoomHistory, searchCompanionRooms } from '../../companion-cloud/room.js';
 import { getMessagesForHistory } from '../../localDb/chatHistoryReader.js';
 import {
@@ -131,8 +132,9 @@ function insertLocalMessage(input: {
   createdAt: number;
   clientId?: string;
   rewindAt?: number | null;
+  content?: string;
 }) {
-  const content = input.role === 'user' ? JSON.stringify({ text: input.text }) : JSON.stringify(input.text);
+  const content = input.content ?? (input.role === 'user' ? JSON.stringify({ text: input.text }) : JSON.stringify(input.text));
   h.sqlite!.prepare(
     `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -292,6 +294,111 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: true,
         roles: ['assistant'], fromMs: null, toMs: null,
       })).resolves.toMatchObject({ hits: [] });
+    });
+
+    it('flags own-room search incomplete when explicit selection skips unattributed cloud hits after rotation', async () => {
+      linkPreviousSession('deleted');
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'old-archived', role: 'user' as const, text: 'lighthouse', createdAt: 1_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'cloud-only', role: 'assistant' as const, text: 'lighthouse cloud', createdAt: 2_000 },
+          ],
+          failed: [], incomplete: false,
+        })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: 'lighthouse', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).resolves.toEqual({ hits: [], failed: [], incomplete: true });
+    });
+
+    it('does not flag own-room search incomplete when every cloud hit resolves to a selected session source', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({
+        id: 'receipt', sessionId: 'bot-a-main', clientId: 'chat-direct:exec:current',
+        role: 'user', text: 'current', createdAt: 3_000,
+      });
+      const hit = { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'current', role: 'user' as const, text: 'current', createdAt: 2_000 };
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({ hits: [hit], failed: [], incomplete: false })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: 'current', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user'], fromMs: null, toMs: 2_500,
+      })).resolves.toEqual({ hits: [{ ...hit, sessionId: 'bot-a-main' }], failed: [], incomplete: false });
+    });
+
+    it('deduplicates a partially uploaded attachment cloud hit in explicit search without flagging incomplete', async () => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text: 'Agenda', images: [{ url: 'local-map', originalName: 'map.png' }],
+        files: [{ path: '/notes.pdf', name: 'notes.pdf', size: 28 * 1024 * 1024 }],
+      });
+      insertLocalMessage({ id: 'trip', sessionId: 'bot-a-main', role: 'user', text: 'Agenda', content, createdAt: 8_000 });
+      const room = { id: 'actor-a', externalId: 'bot-a', name: 'Cindy', room: async () => 'room-a' };
+      const { api } = fakeApi(() => [{
+        id: 'trip-copy', seq: '1', authorId: 'human', createdAt: new Date(8_000).toISOString(),
+        content: [
+          { type: 'text', text: 'Agenda\n[附件: notes.pdf]' },
+          { type: 'media', mediaId: 'm1', caption: 'map.png' },
+        ],
+      }]);
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn((_id, query, filter) => searchCompanionRooms(api, [room], query, filter)),
+      });
+      const search = {
+        query: 'Agenda', localCandidateIds: ['trip'], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user'] as Array<'user'>, fromMs: null, toMs: null,
+      };
+      await expect(callbacks.searchCompanionRooms(search)).resolves.toEqual({ hits: [], failed: [], incomplete: false });
+      const cloudOnly = await callbacks.searchCompanionRooms({ ...search, localCandidateIds: [] });
+      expect(cloudOnly?.hits).toEqual([{
+        teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'trip-copy', role: 'user',
+        text: 'Agenda\n[附件: notes.pdf]', createdAt: 8_000, sessionId: 'bot-a-main',
+      }]);
+    });
+
+    it('resolves mirrored local messages in an explicit selection without flagging own-room search incomplete', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'u1', sessionId: 'bot-a-main', role: 'user', text: '蓝色灯塔', createdAt: 5_000 });
+      insertLocalMessage({ id: 'a1', sessionId: 'bot-a-main', role: 'assistant', text: '收到。暗号：蓝色灯塔', content: '收到。暗号：蓝色灯塔', createdAt: 5_100 });
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'cloud-u1', role: 'user' as const, text: '蓝色灯塔', createdAt: 5_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'cloud-a1', role: 'assistant' as const, text: '收到。暗号：蓝色灯塔', createdAt: 5_100 },
+          ],
+          failed: [], incomplete: false,
+        })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: '蓝色灯塔', localCandidateIds: ['u1', 'a1'], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).resolves.toEqual({ hits: [], failed: [], incomplete: false });
+    });
+
+    it('stays incomplete for a cloud hit that only shares role and time with a local row of another source', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'u1', sessionId: 'bot-a-main', role: 'user', text: '蓝色灯塔', createdAt: 5_000 });
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'cloud-u1', role: 'user' as const, text: '蓝色灯塔', createdAt: 5_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'old-other', role: 'user' as const, text: '橙色罗盘', createdAt: 5_000 },
+          ],
+          failed: [], incomplete: false,
+        })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: '蓝色灯塔', localCandidateIds: ['u1'], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user'], fromMs: null, toMs: null,
+      })).resolves.toEqual({ hits: [], failed: [], incomplete: true });
     });
 
     it('deduplicates all local pagination candidates in a scoped companion search and isolates other companions', async () => {
@@ -560,6 +667,155 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       });
       const result = await callbacks.searchCompanionRooms({ ...search, requestedSessionIds: null, scopedSessionIds: broad.sessionIds });
       expect(result?.hits.map(hit => hit.messageId)).toEqual(['old', 'current', 'unknown']);
+    });
+
+    it('flags cloudIncomplete when explicit selection skips cloud messages without a local source after rotation', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'current-local', sessionId: 'bot-a-main', role: 'user', text: 'current local', createdAt: 3_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'old-archived', seq: '1', role: 'user' as const, text: 'archived secret', createdAt: 1_000 },
+            { id: 'cloud-only', seq: '2', role: 'assistant' as const, text: 'cloud only current', createdAt: 4_000 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '3',
+        })),
+      });
+      const explicit = await getMessages(baseArgs({ sessionIds: ['bot-a-main'], requestedSessionIds: ['bot-a-main'], order: 'asc' }));
+      expect(explicit).toMatchObject({
+        ok: true, cloudIncomplete: true,
+        page: { items: [{ id: 'current-local', sessionId: 'bot-a-main' }] },
+      });
+      const broad = await getMessages(baseArgs({
+        sessionIds: ['bot-a-main', 'bot-a-old'], requestedSessionIds: null, scopeUnrestricted: true, order: 'asc',
+      }));
+      expect(broad).toMatchObject({
+        ok: true,
+        page: { items: [
+          { id: 'cloud:old-archived', sessionId: 'bot-a-main' },
+          { id: 'current-local', sessionId: 'bot-a-main' },
+          { id: 'cloud:cloud-only', sessionId: 'bot-a-main' },
+        ] },
+      });
+      expect(broad.ok && broad.cloudIncomplete).toBeUndefined();
+    });
+
+    it('does not flag cloudIncomplete when every cloud message in the window resolves to the selected session', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({
+        id: 'receipt', sessionId: 'bot-a-main', clientId: 'chat-direct:exec:current',
+        role: 'user', text: 'marker current', createdAt: 3_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'current', seq: '1', role: 'user' as const, text: 'marker current', createdAt: 1_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const res = await getMessages(baseArgs({ toMs: 2_000, order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'cloud:current', sessionId: 'bot-a-main' }] } });
+      expect(res.ok && res.cloudIncomplete).toBeUndefined();
+    });
+
+    it('does not flag cloudIncomplete when explicit selection only sees mirrored copies of local messages', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'u1', sessionId: 'bot-a-main', role: 'user', text: '请只回复：收到。暗号：蓝色灯塔', createdAt: 5_000 });
+      insertLocalMessage({ id: 'a1', sessionId: 'bot-a-main', role: 'assistant', text: '收到。暗号：蓝色灯塔', content: '收到。暗号：蓝色灯塔', createdAt: 5_100 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'cloud-u1', seq: '1', role: 'user' as const, text: '请只回复：收到。暗号：蓝色灯塔', createdAt: 5_000 },
+            { id: 'cloud-a1', seq: '2', role: 'assistant' as const, text: '收到。暗号：蓝色灯塔', createdAt: 5_100 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '3',
+        })),
+      });
+      const res = await getMessages(baseArgs({ order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'u1' }, { id: 'a1' }], hasMore: false } });
+      expect(res.ok && res.cloudIncomplete).toBeUndefined();
+    });
+
+    it('keeps cloudIncomplete when a cloud message only shares role and time with a local row of another source', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'u1', sessionId: 'bot-a-main', role: 'user', text: '蓝色灯塔', createdAt: 5_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'cloud-u1', seq: '1', role: 'user' as const, text: '蓝色灯塔', createdAt: 5_000 },
+            { id: 'old-other', seq: '2', role: 'user' as const, text: '橙色罗盘', createdAt: 5_000 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '3',
+        })),
+      });
+      const res = await getMessages(baseArgs({ order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, cloudIncomplete: true, page: { items: [{ id: 'u1' }], hasMore: false } });
+    });
+
+    it.each([
+      ['one skipped file', 'Agenda', ['map.png'], 'Agenda\n[附件: notes.pdf]', false],
+      ['no typed text', '', ['map.png'], '[附件: notes.pdf]', false],
+      ['other attachment', 'Agenda', ['other.png'], 'Agenda\n[附件: notes.pdf]', true],
+      ['oversized file cannot be the upload', 'Agenda', ['notes.pdf'], 'Agenda\n[附件: map.png]', true],
+      ['unknown extra upload', 'Agenda', ['map.png', 'other.png'], 'Agenda\n[附件: notes.pdf]', true],
+      ['different text', 'Agenda', ['map.png'], 'Other\n[附件: notes.pdf]', true],
+      ['no upload evidence', 'Agenda', [], 'Agenda\n[附件: notes.pdf]', true],
+    ] as const)('checks the exact partial mirror for an explicit session: %s', async (_, text, names, cloudText, incomplete) => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text, images: [{ url: 'local-map', originalName: 'map.png' }],
+        files: [{ path: '/notes.pdf', name: 'notes.pdf', size: 28 * 1024 * 1024 }],
+      });
+      insertLocalMessage({ id: 'trip', sessionId: 'bot-a-main', role: 'user', text, content, createdAt: 8_000 });
+      const attachments = names.map((name, index) => ({ name, mediaId: 'm' + index }));
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'trip-copy', seq: '1', role: 'user' as const, text: cloudText, attachments, createdAt: 8_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const res = await getMessages(baseArgs({ order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'trip', sessionId: 'bot-a-main' }], hasMore: false } });
+      expect(res.ok && res.cloudIncomplete).toBe(incomplete ? true : undefined);
+    });
+
+    it('matches a skipped duplicate name only once and only for the cloud message with the uploaded file', async () => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text: 'Draft', files: [{ path: '/first', name: 'plan.pdf' }, { path: '/second', name: 'plan.pdf' }],
+      });
+      insertLocalMessage({ id: 'draft', sessionId: 'bot-a-main', role: 'user', text: 'Draft', content, createdAt: 9_000 });
+      const copy = {
+        id: 'copy', seq: '1', role: 'user' as const, text: 'Draft\n[附件: plan.pdf]', createdAt: 9_000,
+        attachments: [{ mediaId: 'm1', name: 'plan.pdf' }],
+      };
+      const messages = [copy];
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages, incomplete: false, failed: null, snapshotBefore: '3' })),
+      });
+      const first = await getMessages(baseArgs({}));
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'draft' }] } });
+      expect(first.ok && first.cloudIncomplete).toBeUndefined();
+      messages.push({ ...copy, id: 'unrelated', seq: '2', attachments: [{ mediaId: 'm2', name: 'invoice.pdf' }] });
+      await expect(getMessages(baseArgs({}))).resolves.toMatchObject({ ok: true, cloudIncomplete: true });
+    });
+
+    it('treats split mirrored pieces of one long local message as covered without cloudIncomplete', async () => {
+      linkPreviousSession('deleted');
+      const long = `${'甲'.repeat(20_000)}${'乙'.repeat(10_100)}`;
+      insertLocalMessage({ id: 'long-1', sessionId: 'bot-a-main', role: 'assistant', text: long, content: long, createdAt: 6_000 });
+      const pieces = splitMirrorText(long);
+      expect(pieces.length).toBeGreaterThan(1);
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: pieces.map((text, index) => ({
+            id: `cloud-long-${index}`, seq: String(index + 1), role: 'assistant' as const, text, createdAt: 6_000,
+          })),
+          incomplete: false, failed: null, snapshotBefore: String(pieces.length + 1),
+        })),
+      });
+      const res = await getMessages(baseArgs({ order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'long-1' }], hasMore: false } });
+      expect(res.ok && res.cloudIncomplete).toBeUndefined();
     });
 
     it('uses the linked session metadata for each selected source, even outside the local search candidates', async () => {
@@ -1132,6 +1388,38 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       });
       const switchedRes = await switched(baseArgs());
       expect(switchedRes).toEqual({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' });
+    });
+
+    it('deduplicates local-home companion hits returned by searchOtherRooms while keeping cloud-only hits', async () => {
+      insertLocalMessage({ id: 'loc-dup', sessionId: 'bot-a-main', role: 'user', text: 'coffee local', createdAt: 1_000, clientId: 'cloud-history:m-dup' });
+      insertLocalMessage({ id: 'loc-rewound', sessionId: 'bot-a-main', role: 'assistant', text: 'coffee gone', createdAt: 2_000, rewindAt: 2_500 });
+      const { callbacks } = makeHarness({
+        searchOtherRooms: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-dup', role: 'user' as const, text: 'coffee local', createdAt: 1_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-rewound', role: 'assistant' as const, text: 'coffee gone', createdAt: 2_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-pruned', role: 'assistant' as const, text: 'coffee from cloud archive', createdAt: 500 },
+            { teammateId: 'bot-remote', teammateName: 'Remote', messageId: 'm-rem', role: 'user' as const, text: 'coffee remote', createdAt: 3_000 },
+          ],
+          failed: [],
+          incomplete: false,
+        })),
+      });
+      const res = await callbacks.searchCompanionRooms({
+        query: 'coffee',
+        localCandidateIds: ['loc-dup'],
+        callerSessionId: 'ordinary',
+        requestedSessionIds: null,
+        scopedSessionIds: null,
+        scopeUnrestricted: true,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+      expect(res?.hits).toEqual([
+        { teammateId: 'bot-remote', teammateName: 'Remote', messageId: 'm-rem', role: 'user', text: 'coffee remote', createdAt: 3_000 },
+        { teammateId: 'bot-a', teammateName: 'Cindy', sessionId: 'bot-a-main', messageId: 'm-pruned', role: 'assistant', text: 'coffee from cloud archive', createdAt: 500 },
+      ]);
     });
   });
 });

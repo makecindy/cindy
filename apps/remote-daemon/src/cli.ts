@@ -10,6 +10,7 @@ import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSetting
 import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
+import { createWindowsDiagnosticLog } from './platform/windowsDiagnostics.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
   installPlatformService,
@@ -17,6 +18,7 @@ import {
 } from './service/serviceManager.js';
 import { APPLY_UPGRADE_EXIT_CODE, superviseDaemon } from './service/supervisor.js';
 import { prepareWindowsMediaRuntime } from './service/windowsMediaRuntime.js';
+import { syncWindowsDaemonSupervisor } from './service/windowsNodeRuntime.js';
 import { computeDirectorySha256, VersionedDaemonStore } from './upgrade/versionedStore.js';
 
 function parseArgValue(args: string[], flag: string): string | undefined {
@@ -118,6 +120,12 @@ export async function runCli(argv: string[]): Promise<number> {
       await daemon.close().catch(() => {});
       throw error;
     });
+    if (managed && process.platform === 'win32') {
+      const reportSupervisorSync = createWindowsDiagnosticLog(store.paths.logsDir, 'supervisorSync');
+      await syncWindowsDaemonSupervisor(store, version, entry, {
+        onFailure: reportSupervisorSync,
+      }).catch(() => undefined);
+    }
     if (grant) {
       let last = JSON.stringify(initialSettings);
       let missingSince = 0;

@@ -115,7 +115,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     const url = await endpoint(); check();
     try {
       const result = await session.auth.apiFetch<T>(`/v1${path}`, { baseUrl: url, method, cache: 'no-store', ...(body !== undefined ? { body } : {}),
-        ...(actorId ? { headers: { 'X-Chat-Actor': actorId } } : {}), ...(signal ? { signal } : {}), assertCurrent: check });
+        headers: { 'X-Chat-Join-Control': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) }, ...(signal ? { signal } : {}), assertCurrent: check });
       check();
       return result;
     } catch (error) {
@@ -1690,8 +1690,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [valid, enabled, api, groupId, reload]);
   const reactors = useCallback(async (messageId: string, emoji: string, signal?: AbortSignal) => {
     if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
-    return api.client.reactors(groupId, messageId, emoji, signal);
-  }, [valid, enabled, api, groupId]);
+    const current = page.current?.identity === identity ? page.current : undefined;
+    const recentMembers = current && (
+      freshRead.current
+      || (fullRead.current.identity === identity && Date.now() - fullRead.current.at < FULL_READ_REUSE_MS)
+    ) ? current.page.snapshot.members : undefined;
+    const list = await api.client.reactors(groupId, messageId, emoji, signal, {
+      members: recentMembers,
+      selfId: current?.self,
+    });
+    return valid() ? list : [];
+  }, [valid, enabled, identity, api, groupId]);
   const listThreads = useCallback(async (options: Omit<ChatThreadListOptions, 'members'> = {}, signal?: AbortSignal): Promise<ChatThreadListPage> => {
     if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
     const waitMs = api.rateLimitRemainingMs();

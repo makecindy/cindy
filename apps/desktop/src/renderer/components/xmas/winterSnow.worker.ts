@@ -24,7 +24,8 @@ interface Flake {
   wakeY: number;
 }
 
-const FRAME_MS = 1000 / 60 - 1;
+const IDLE_FRAME_MS = 1000 / 30 - 1;
+const POINTER_FRAME_MS = 1000 / 60 - 1;
 const MAX_GAP_MS = 100;
 const WAKE_RADIUS = 118;
 
@@ -202,7 +203,7 @@ function trackPointer(dt: number) {
 function step(now: number) {
   raf = requestAnimationFrame(step);
   const gap = now - lastTime;
-  if (lastTime && gap < FRAME_MS) return;
+  if (lastTime && gap < (pointer.moved ? POINTER_FRAME_MS : IDLE_FRAME_MS)) return;
   const dt = lastTime && gap < MAX_GAP_MS ? gap / 1000 : 1 / 60;
   lastTime = now;
   elapsed += dt;

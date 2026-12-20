@@ -40,6 +40,37 @@ function plainText(raw: unknown, max: number): string | undefined {
   return [...text].length > max ? [...text].slice(0, max).join('') : text;
 }
 
+export interface GhostCardTaskShortcut {
+  icon: 'gamepad' | 'globe' | 'panel';
+  title?: string;
+}
+
+export function createTaskShortcutCooldown(getChannel: string) {
+  let until = 0;
+  return {
+    active: () => Date.now() < until,
+    recordMiss(error: unknown): boolean {
+      if (!error || typeof error !== 'object' || !('message' in error) || typeof error.message !== 'string') return false;
+      const code = 'code' in error ? error.code : undefined;
+      if (code !== undefined && code !== 'IPC_ERROR' && code !== 'NOT_FOUND') return false;
+      const prefix = '[NOT_FOUND] ';
+      const message = error.message.startsWith(prefix) ? error.message.slice(prefix.length)
+        : code === 'NOT_FOUND' ? error.message : undefined;
+      if (message !== 'Card does not exist' && message !== 'Task shortcuts unavailable' &&
+          message !== "remote resource collection 'plugin-results' does not exist" &&
+          message !== `no local IPC handler for channel '${getChannel}'`) return false;
+      until = Date.now() + 5 * 60_000;
+      return true;
+    },
+  };
+}
+
+export function normalizeGhostCardTaskShortcut(icon: unknown, rawTitle?: unknown): GhostCardTaskShortcut | undefined {
+  if (icon !== 'gamepad' && icon !== 'globe' && icon !== 'panel') return undefined;
+  const title = plainText(rawTitle, 80);
+  return title ? { icon, title } : { icon };
+}
+
 export function normalizeGhostCardPendingLabel(raw: unknown): string | undefined {
   return plainText(raw, GHOST_CARD_PENDING_LABEL_MAX_LEN);
 }

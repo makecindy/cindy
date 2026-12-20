@@ -10,6 +10,7 @@ import {
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
   findMobileTurnQuestionLead,
+  measureMobileTurnReplySpanHeightPx,
   shouldResetTurnTopOverride,
   visibleMarkdownTextForHeightEstimate,
   type MobileTurnReplyLike,
@@ -649,7 +650,7 @@ const callbackNames = [
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd', 'handleHistoryTouchCancel',
   'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
-  'handleContentSize', 'handleListLayout', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
+  'handleContentSize', 'handleListLayout', 'handleItemSizeChanged', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
 ] as const;
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
@@ -696,14 +697,18 @@ function productionHarness(options: {
   realTailFollower?: boolean;
   topOverlayHeight?: number;
   bottomOverlayHeight?: number;
+  listBottomPadding?: number;
   viewportHeight?: number;
   positionAtIndex?: (index: number) => number | undefined;
+  sizes?: Map<string, number>;
+  contentLength?: () => number;
   resolveAnchorOffset?: (anchor: any) => number | null;
 } = {}) {
   const ref = <T>(current: T) => ({ current });
   const viewportHeight = options.viewportHeight ?? 800;
   const topOverlayHeight = options.topOverlayHeight ?? 96;
   const bottomOverlayHeight = options.bottomOverlayHeight ?? 132;
+  const listBottomPadding = options.listBottomPadding ?? bottomOverlayHeight;
 
   const listDataRef = ref<MobileMessageRenderItem[]>([]);
   const scrollMetricsRef = ref({
@@ -715,7 +720,7 @@ function productionHarness(options: {
   const topOverlayHeightRef = ref<number | undefined>(topOverlayHeight);
   const bottomOverlayHeightRef = ref<number | undefined>(bottomOverlayHeight);
   const listTopPaddingRef = ref(topOverlayHeight);
-  const listBottomPaddingRef = ref(bottomOverlayHeight);
+  const listBottomPaddingRef = ref(listBottomPadding);
 
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
@@ -781,9 +786,11 @@ function productionHarness(options: {
   const mockListRef = ref({
     getState: () => ({
       scrollLength: scrollMetricsRef.current.viewportHeight,
+      contentLength: options.contentLength ? options.contentLength() : scrollMetricsRef.current.contentHeight,
       scroll: scrollMetricsRef.current.offsetY,
       data: listDataRef.current,
       sizeAtIndex: () => 100,
+      ...(options.sizes ? { sizes: options.sizes } : {}),
       ...(options.positionAtIndex ? { positionAtIndex: options.positionAtIndex } : {}),
     }),
     scrollToEnd: vi.fn((_opts?: { animated?: boolean }) => {
@@ -796,6 +803,7 @@ function productionHarness(options: {
   const setIsAwayFromBottom = vi.fn();
   const setHasNewMessages = vi.fn();
   const checkTurnTopAnchorRef = ref<any>(null);
+  const localSendTimes = new Map<string, number>();
   const scheduledFrames: Array<() => void> = [];
   const scheduleFrame = (cb: FrameRequestCallback) => {
     scheduledFrames.push(() => cb(0));
@@ -826,6 +834,7 @@ function productionHarness(options: {
     disclosureResizePendingRef,
     disclosureFollowSuspendedRef,
     disclosureViewportRef,
+    followingDisclosureKeyRef: ref<string | null>(null),
     createMobileTailFollower,
     expandedBlockMemory: { isFoldableBlockExpanded },
     focusedItemKeyRef,
@@ -907,6 +916,8 @@ function productionHarness(options: {
     readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,
+    localSendStartedAt: (itemKey: string) => localSendTimes.get(itemKey) ?? null,
+    LOCAL_SEND_FRESH_MS: 15_000,
   };
 
   const callbacks = new Function(...Object.keys(environment), compiled)(
@@ -914,7 +925,6 @@ function productionHarness(options: {
   ) as Record<CallbackName, (...args: unknown[]) => any>;
 
   checkTurnTopAnchorRef.current = callbacks.checkTurnTopAnchor;
-  const localSendTimes = new Map<string, number>();
   const lastAppliedFocusKeyRef = ref<string | null>(null);
   const followedLocalSendKeysRef = ref(new Set<string>());
   const runFocusAndSendEffects = (key: string, request: string) => {
@@ -2515,6 +2525,219 @@ function productionHarness(options: {
       h2.callbacks.handleJumpToBottom();
       expect(h2.reopeningAnchorRef.current).toBeNull();
       expect(h2.explicitBottomOverrideKeyRef.current).toBe('a1');
+    });
+
+    it('measureMobileTurnReplySpanHeightPx computes exact span height only when all reply segments are known', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Show chart'),
+        makeMessageItem('a1', 'assistant', 'Part 1'),
+        makeMessageItem('a2', 'assistant', 'Part 2'),
+      ];
+      expect(measureMobileTurnReplySpanHeightPx(items, 1, undefined)).toBeNull();
+      expect(measureMobileTurnReplySpanHeightPx(items, 1, { sizes: new Map([['a1', 300]]) })).toBeNull();
+
+      const fullSizes = new Map([['a1', 300], ['a2', 260]]);
+      expect(measureMobileTurnReplySpanHeightPx(items, 1, { sizes: fullSizes })).toBe(560);
+      expect(
+        measureMobileTurnReplySpanHeightPx(items, 1, {
+          sizes: fullSizes,
+          positionAtIndex: (idx) => (idx === 1 ? 200 : idx === 2 ? 520 : 0),
+        }),
+      ).toBe(580);
+    });
+
+    it('anchors to question via handleItemSizeChanged when rich answer measures taller than short text estimate', () => {
+      const sizes = new Map<string, number>([['u1', 60]]);
+      let contentLength = 900;
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        sizes,
+        contentLength: () => contentLength,
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Plot revenue chart'),
+        makeMessageItem('a1', 'assistant', 'Chart summary:\n```cindy-ui\n{"seq":1,"op":"create","id":"c","kind":"chart"}\n```'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 900);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+
+      sizes.set('a1', 640);
+      contentLength = 1500;
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('uses the larger of bottomOverlayHeight and listBottomPadding for unobscured readable height', () => {
+      const sizes = new Map<string, number>([['u1', 80], ['a1', 500]]);
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        listBottomPadding: 12,
+        viewportHeight: 800,
+        sizes,
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Compact question'),
+        makeMessageItem('a1', 'assistant', 'Short text with tall table'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1100;
+      h.scrollMetricsRef.current.offsetY = 300;
+
+      h.callbacks.handleContentSize(400, 1100);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('uses knownSizes fallback for question lead when positionAtIndex is unavailable and skips re-anchoring during disclosure resize', () => {
+      const sizes = new Map<string, number>([['u1', 70], ['wg-known', 120], ['a1', 620]]);
+      const expandedWork = {
+        ...makeWorkGroupItem('wg-known'),
+        deferred: { expanded: true },
+        children: [makeThinkingItem('th-1', 'step 1')],
+      } as MobileMessageRenderItem;
+
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        sizes,
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Check status'),
+        expandedWork,
+        makeMessageItem('a1', 'assistant', 'Summary'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1400;
+      h.scrollMetricsRef.current.offsetY = 600;
+
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+      }));
+
+      h.callbacks.releaseTurnTopAnchor(true, 'work-group:wg-known');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      h.callbacks.handleItemSizeChanged({ itemKey: 'wg-known' });
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not blacklist a newly streaming reply when send follow-latest fires after reply starts', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Section ${i + 1} with thorough explanation`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Previous question'),
+        makeMessageItem('a1', 'assistant', longBody),
+        makeMessageItem('message-send-2', 'user', 'Follow-up question'),
+        makeMessageItem('a2', 'assistant', 'First line of reply'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1700;
+      h.scrollMetricsRef.current.offsetY = 900;
+
+      h.callbacks.handleFollowLatestRequest('send:3:message-send-2');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Previous question'),
+        makeMessageItem('a1', 'assistant', longBody),
+        makeMessageItem('message-send-2', 'user', 'Follow-up question'),
+        makeMessageItem('a2', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 2900;
+      h.callbacks.handleContentSize(400, 2900);
+
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a2');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 2,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('does not unpin an already-anchored reply when a late send follow-latest callback fires', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} detailed answer`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('message-send-3', 'user', 'Explain distributed consensus'),
+        makeMessageItem('a3', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a3');
+      h.mockTailFollower.requestEnd.mockClear();
+
+      h.callbacks.handleFollowLatestRequest('send:4:message-send-3');
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a3');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).not.toHaveBeenCalled();
+    });
+
+    it('still overrides the previous turn when send follow-latest fires before the new user item renders', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} from previous turn`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'First question'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.reopeningAnchorRef.current?.source).toBe('turn-top');
+
+      h.callbacks.handleFollowLatestRequest('send:5:message-send-new');
+      expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.reopeningAnchorRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).toHaveBeenCalledWith(true, true);
+    });
+
+    it('anchors to question top instead of slamming to bottom when local send and long reply arrive in the same batch', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Batched line ${i + 1} with details`).join('\n');
+      h.localSendTimes.set('message-batch-1', Date.now());
+      h.listDataRef.current = [
+        makeMessageItem('message-batch-1', 'user', 'Batch question'),
+        makeMessageItem('a-batch-1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 1800;
+      h.scrollMetricsRef.current.offsetY = 1000;
+
+      h.runFocusAndSendEffects('', 'focus-0');
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a-batch-1');
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.requestEnd).not.toHaveBeenCalled();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
     });
   });
 });

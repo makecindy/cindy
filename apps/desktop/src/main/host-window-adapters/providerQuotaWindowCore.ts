@@ -36,7 +36,7 @@ function deny(): never {
   throw new Error('Provider quota operation unavailable');
 }
 
-function route(provider: Provider, agent: Request['agent']): Source {
+export function providerQuotaRoute(provider: Provider, agent: Request['agent']): Source {
   if (provider.source !== 'user' || provider.auth.method !== 'apiKey') return 'credential';
   const routes = Object.values(provider.routing);
   if ((agent ? [provider.routing[agent]] : routes).some(isQianfanPersonalUsageRoute)) return 'qianfan';
@@ -132,7 +132,7 @@ export function createProviderQuotaWindowCore(ports: ProviderQuotaWindowPorts) {
     if (!active || !target.owner || !target.document || !target.partition || !sameProviderWindow(target, active)) deny();
     const provider = active.readProvider(request.providerId);
     if (!provider || provider.id !== request.providerId) deny();
-    return { active, provider, source: route(provider, request.agent) };
+    return { active, provider, source: providerQuotaRoute(provider, request.agent) };
   }
   type Action = 'connect' | 'confirm' | 'disconnect';
   async function execute(scope: ProviderOperation, input: Request, expected?: Source, action?: Action, confirmation?: string): Promise<Result> {

@@ -76,7 +76,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import {
@@ -369,6 +369,7 @@ export function ErrorBanner({
   const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
   const piRetryHistoryKey =
     errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? errorReasonI18nKey
@@ -385,6 +386,7 @@ export function ErrorBanner({
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
+  const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
   const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
@@ -392,7 +394,7 @@ export function ErrorBanner({
   const acpModelNotOffered = agentKind === 'acp' && inputNotDispatched && !isRecoverable
     && isAcpModelNotOfferedStartupError(error);
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
-  const reselectModel = reselectRequired || acpModelNotOffered ? onReselectFailedModel : undefined;
+  const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -591,15 +593,13 @@ export function ErrorBanner({
     showQueuedSendRecovery = canRetryQueueHead;
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
-  } else if (windowRefused) {
-    displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+  } else if (windowRefused || usageUnknown) {
+    displayError = t(`ipcError.${ipcRefusal.code}`);
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
   } else if (isProviderSafetyRefusal) {
-    displayError = externalProviderName
-      ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.providerSafetyRefusal');
+    displayError = localizeSafetyRefusal(t, error, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
     hasSpecialGuidance = false;
   } else if (piRetryHistoryKey) {
@@ -957,7 +957,7 @@ export function ErrorBanner({
         return;
       }
       setSyncedSinceError(true);
-      toast.success(t('chat.errorBanner.syncAuthSuccess'));
+      toast.success(t(syncResult.daemonRestart.deferred ? 'chat.errorBanner.syncAuthDeferred' : 'chat.errorBanner.syncAuthSuccess'));
     } catch (e) {
       const ipcErr = extractIpcError(e);
       const msg = ipcErr?.message ?? (e instanceof Error ? e.message : String(e));

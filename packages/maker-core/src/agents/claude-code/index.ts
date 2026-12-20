@@ -901,6 +901,7 @@ const CAPABILITIES: Capabilities = {
 export class ClaudeCodeAgent extends BaseAgent {
   readonly kind = 'claude-code' as const;
   readonly capabilities: Capabilities;
+  private readonly checkoutProcessExits = new WeakMap<NonNullable<StartSessionOptions['imProjectQuery']>, Set<Promise<void>>>();
 
   constructor(deps: AgentDeps) {
     super(deps);
@@ -1546,8 +1547,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -1640,7 +1642,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
@@ -1998,7 +1999,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       return { continue: true };
     };
     let confirmationGeneration: number | undefined;
-    const externalReadHint = 'Permission mode does not check out a read-only snapshot. For a user-requested external read requiring WebFetch, WebSearch or Bash, use approved project queries first. If unavailable, call cindy_request_worktree with purpose external_read for user confirmation. Never bypass a denial.';
+    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
+      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
+      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -2046,7 +2049,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
         return {
           continue: true,
-          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: externalReadHint },
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
         };
       }
       return {
@@ -2971,6 +2974,23 @@ export class ClaudeCodeAgent extends BaseAgent {
     let replayableUserInput: SdkUserInput | null = null;
     let lastSendTitle: string | undefined;
     let closed = false;
+    const checkoutQuery = imQuery?.snapshot && !opts.remoteHostId ? imQuery : undefined;
+    const checkoutProcessExits = (checkoutQuery && this.checkoutProcessExits.get(checkoutQuery)) ?? new Set<Promise<void>>();
+    if (checkoutQuery) this.checkoutProcessExits.set(checkoutQuery, checkoutProcessExits);
+    async function waitForLocalCheckoutProcesses(): Promise<void> {
+      if (checkoutProcessExits.size === 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.all(checkoutProcessExits),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for the local Claude process to exit')), 2_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     let activeRemoteQuery: { close: () => Promise<void>; detach?: () => Promise<void> } | null = null;
     const turnState: TurnState = {
       text: '',
@@ -3005,6 +3025,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.uiEmittedText = '';
       runtimeState.streamStopTokenByKey.clear();
       turnState.pendingApiError = null;
+      turnState.pendingRefusal = null;
+      turnState.pendingRefusalFallback = null;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
       turnState.generation += 1;
@@ -3343,9 +3365,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               })] : []),
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
-              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + externalReadHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
               : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
-            imQuery.snapshot ? { purpose: z.literal('external_read').optional() } : {}, async input => {
+            imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
               const generation = turnState.generation;
               if (snapshot) {
@@ -4030,9 +4052,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           env: appliedMidConversationSystemFallback
             ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
             : env,
-          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
+          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || checkoutQuery
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
+                  if (checkoutQuery && closed) throw new Error('Claude checkout session is closed');
+                  const checkoutExit = checkoutQuery ? Promise.withResolvers<void>() : undefined;
                   if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
                     recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
                   }
@@ -4051,18 +4075,24 @@ export class ClaudeCodeAgent extends BaseAgent {
                             : {}),
                         }
                       : {}),
-                    registerProcess: (pid) =>
-                      this.deps.registerLocalAgentProcess?.({
+                    registerProcess: (pid) => {
+                      if (checkoutExit) checkoutProcessExits.add(checkoutExit.promise);
+                      return this.deps.registerLocalAgentProcess?.({
                         pid,
                         kind: 'claude',
                         role: 'task-host',
                         sessionId: opts.sessionId ?? null,
-                      }),
+                      });
+                    },
                     trackDebugFile: process.env.XDT_CC_DEBUG_NET === '1' && ccDebugFile
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
                     onExit: (observation) => {
+                      if (checkoutExit) {
+                        checkoutProcessExits.delete(checkoutExit.promise);
+                        checkoutExit.resolve();
+                      }
                       exitDiagnostics.noteExit(turnState.generation, observation);
                       const { pid, exitCode, signal, abortRequested } = observation;
                       const details = {
@@ -6744,7 +6774,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async close() {
-        if (closed) return;
+        if (closed) return waitForLocalCheckoutProcesses();
         runtimeState.settledProxyUsage = undefined;
         resetClaudeGenerationTiming(runtimeState.generation);
         discardActiveContinuation('session_closed');
@@ -6775,6 +6805,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn('remoteQuery.close threw (best-effort)', { error: String(e) });
           }
         }
+        await waitForLocalCheckoutProcesses();
       },
 
       ...(opts.remoteHostId

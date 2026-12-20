@@ -75,7 +75,7 @@ const log = createLogger('session-share-import');
 
 const DRAFT_TTL_MS = 10 * 60 * 1000;
 
-const SHARE_FILE_READ_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
+export const SHARE_FILE_READ_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 
 interface ShareDraft {
   filePath: string;
@@ -207,6 +207,10 @@ export interface CommitShareImportRuntimeScope {
     memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     availableAcpProviders?: ReadonlySet<string>;
     beforeCommit?: () => void;
+    peerCopy?: {
+      sourceSessionId: string;
+      prepare(messageId: string, provider: string): void;
+    };
     externalTranscripts?: ReadonlyMap<string, string>;
   };
   assertStillValid(): void;
@@ -964,6 +968,12 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     const messages = await guarded(() => readMessagesJsonl(zip, 'messages.jsonl'));
     if (messages.length === 0) throw codedError('SHARE_FILE_INVALID', 'bundle has no messages');
     const mediaMap = await guarded(() => readMediaMap(zip));
+    const peerCopy = runtimeScope.migration?.peerCopy;
+    if (peerCopy && (sessionSnapshot.migrationSourceId !== peerCopy.sourceSessionId ||
+        manifest.orca || manifest.agentKind !== 'acp' || manifest.exportFidelity !== 'db-only' ||
+        manifest.transcripts.length || manifest.activeSdkSessionId || manifest.sdkSessionIds.length ||
+        manifest.counts.media || mediaMap.some((entry) => entry.zipPath)))
+      throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
 
     const workerPlans: WorkerImportPlan[] = [];
     if (manifest.orca) {
@@ -1658,6 +1668,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 ).size)
           ) {
             throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+          }
+          if (peerCopy) {
+            if (conflictExisting.length || !leadSessionRow.providerId || !dbMessages[0]?.id)
+              throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+            peerCopy.prepare(dbMessages[0].id, leadSessionRow.providerId);
           }
           runtimeScope.migration?.beforeCommit?.();
           const input = {

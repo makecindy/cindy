@@ -16,17 +16,17 @@ vi.mock('node:child_process', async (original) => ({
 }));
 afterEach(() => vi.resetAllMocks());
 
-function fixture(onInput?: () => void, logsDir?: string) {
+function fixture(onInput?: () => void, logsDir?: string, platform: 'win32' | 'darwin' = 'win32') {
   const display = { id: 'left', name: 'Left', x: -1920, y: 100, width: 1920, height: 1080 };
   const adapter = createDefaultPlatformAdapter({
-    platform: 'win32',
+    platform,
     inputBinaryPath: process.execPath,
     probeDisplaysOverride: async () => [display],
     onInput,
     logsDir,
   });
   return new RemoteDesktopService({
-    adapter: { ...adapter, hostMute: { available: async () => true, set: async () => {} } },
+    adapter: { ...adapter, clipboard: undefined, hostMute: { available: async () => true, set: async () => {} } },
     getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
   });
 }
@@ -62,6 +62,60 @@ function acknowledge(writes: string[], normalDesktop: () => boolean) {
     return Object.assign(new EventEmitter(), { stdout, stdin, stderr: new PassThrough() });
   });
 }
+
+it('keeps the Mac keyboard manual for an old helper or an injected input handler', async () => {
+  native.exec.mockImplementation((_file, _args, _options, done) => {
+    done(null, { stdout: 'ready\n' });
+    return { stdin: { end: vi.fn() } };
+  });
+  for (const onInput of [undefined, vi.fn()]) {
+    const service = fixture(onInput, undefined, 'darwin');
+    try {
+      const caps = await service.handleRequest('phone', { op: 'capabilities' });
+      expect(caps).toMatchObject({ canControl: true });
+      expect(caps).not.toHaveProperty('editableClick');
+    } finally {
+      service.dispose();
+    }
+  }
+  expect(native.exec.mock.calls.filter(call => call[1][0] === '--editable-check')).toHaveLength(1);
+});
+
+it('checks the acknowledged Mac click at its actual screen point only once', async () => {
+  const writes: string[] = [];
+  acknowledge(writes, () => false);
+  const end = vi.fn();
+  native.exec.mockImplementation((_file, args, _options, done) => {
+    const stdout = args[0] === '--editable-check' ? 'editable-v1' : args[0] === '--editable-at' ? 'editable' : 'ready';
+    done(null, { stdout });
+    return { stdin: { end } };
+  });
+  const service = fixture(undefined, undefined, 'darwin');
+  try {
+    expect(await service.handleRequest('phone', { op: 'capabilities' })).toMatchObject({ editableClick: true });
+    const { lease } = await service.handleRequest('phone', {
+      op: 'start', displayId: 'left', control: true, lockOnExit: false,
+    }) as RemoteDesktopLease;
+    const events = [true, false].map((down) => ({ kind: 'button', button: 0, down, x: 0.5, y: 0.5 }));
+    const click = (sequence: number, batch = events) =>
+      service.handleRequest('phone', { op: 'input', lease, sequence, events: batch });
+    const query = (sequence: number) => service.handleRequest('phone', { op: 'editableClick', lease, sequence });
+    await click(1, [events[0]]);
+    await click(2, [events[1]]);
+    expect(await query(1)).toEqual({ editable: false });
+    expect(await query(2)).toEqual({ editable: true });
+    expect(await query(2)).toEqual({ editable: false });
+    await click(3, [events[1]]);
+    expect(await query(3)).toEqual({ editable: false });
+    expect(native.spawn.mock.calls[0][1]).toEqual([]);
+    expect(JSON.parse(writes[1])[0]).toMatchObject({ x: -960, y: 640 });
+    expect(native.exec.mock.calls.map(call => call[1]).filter(args => args[0] === '--editable-at'))
+      .toEqual([['--editable-at', '-960', '640']]);
+    expect(end).not.toHaveBeenCalled();
+  } finally {
+    service.dispose();
+  }
+});
 
 it('logs only controlled query failures to the standby log and keeps serving input', async () => {
   const logs = await fs.mkdtemp(path.join(os.tmpdir(), 'editable-query-'));

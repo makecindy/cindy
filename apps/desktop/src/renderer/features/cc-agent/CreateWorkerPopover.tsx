@@ -232,8 +232,12 @@ export interface CreateWorkerPopoverProps {
   teamProgress?: WorkerTeamCreationProgress;
   appendTeam?: WorkerTeamAppend;
   appendTeamLimits?: WorkerTeamLimits | null;
+  appendMemberEdit?: WorkerTeamViewProps['onSaveExistingMember'];
+  appendMemberRuntime?: WorkerTeamViewProps['existingMemberRuntime'];
+  appendMemberIdentityReadOnlyReason?: string;
   appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
   teamEnable?: {
+    remoteFirstTeam?: boolean;
     leadName: string;
     editDraft?: WorkerTeamDraft;
     newTask?: {
@@ -366,6 +370,9 @@ function CreateWorkerPopoverForm({
   appendTeam,
   appendTeamLimits,
   appendMemberArchive,
+  appendMemberEdit,
+  appendMemberRuntime,
+  appendMemberIdentityReadOnlyReason,
   teamMember,
 }: CreateWorkerPopoverProps & {
   controllerDevices?: readonly SelectableDevice[];
@@ -409,7 +416,7 @@ function CreateWorkerPopoverForm({
   const [memberPreparations, setMemberPreparations] = useState<ReadonlyMap<string, TeamMemberPreparation>>(() => new Map());
   const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
   const isNewTaskTeam = Boolean(teamEnable?.newTask);
-  const teamAvailable = Boolean(teamEnable && (isNewTaskTeam || (leadSessionId && (!leadDeviceId || appendTeam))) && !sshRemote
+  const teamAvailable = Boolean(teamEnable && (isNewTaskTeam || (leadSessionId && (!leadDeviceId || appendTeam || teamEnable.remoteFirstTeam))) && !sshRemote
     && !isSharedTaskPeer(leadDeviceId ?? '')
     && typeof window !== 'undefined' && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled());
   const showTeam = teamAvailable && teamSelected;
@@ -427,7 +434,7 @@ function CreateWorkerPopoverForm({
   const teamDraftScope = useMemo(() => {
     if (!teamAvailable) return null;
     if (appendTeamId) return workerTeamAppendDraftScope(owner, appendTeamId);
-    if (!isNewTaskTeam) return workerTeamDraftScope(owner, leadSessionId);
+    if (!isNewTaskTeam) return workerTeamDraftScope(owner, leadSessionId, leadDeviceId);
     return newTaskWorkerTeamDraftScope(owner, newTaskDraftKey, leadDeviceId);
   }, [teamAvailable, appendTeamId, isNewTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
   const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
@@ -2516,14 +2523,15 @@ function CreateWorkerPopoverForm({
     };
   const preparedFor = (values: WorkerDraftValues, id: string) => {
     if (rolePreferencesPending || values.awaitingRolePreferences) return null;
-    if (teamEnable?.newTask?.recheckPermissionDefaults && !permissionState && !values.permissionChosen) return null;
+    if ((teamEnable?.remoteFirstTeam || teamEnable?.newTask?.recheckPermissionDefaults) && !permissionState && !values.permissionChosen) return null;
     const prepared = memberPreparations.get(id)?.prepared;
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
       || prepared.values[key as keyof WorkerDraftValues] === values[key as keyof WorkerDraftValues]) ? prepared : null;
   };
   const preparedTeam = teamDraft.members.map(({ id, values }) => preparedFor(values, id));
   const permissionWrites = preparedTeam.flatMap(entry => entry?.workerPermissionMode ? [entry.workerPermissionMode] : []);
-  const originalPermission = permissionState ? permissionState.override : workerPermissionOverride(prefs, owner.dataOwnerId);
+  const originalPermission = permissionState ? permissionState.override
+    : teamEnable?.remoteFirstTeam ? null : workerPermissionOverride(prefs, owner.dataOwnerId);
   const needsPermissionSnapshot = (mode: OrcaWorkerPermissionMode | undefined): mode is OrcaWorkerPermissionMode =>
     mode !== undefined && permissionWrites.some(written => written !== mode);
   const permissionConflicts = new Set(appendTeamId ? [] : teamDraft.members.flatMap(({ id }, index) => {
@@ -2751,6 +2759,10 @@ function CreateWorkerPopoverForm({
           lead={teamProgress?.canvas?.lead ?? teamLead}
           draft={teamProgress?.draft ?? teamDraft}
           existingMembers={appendTeam?.existingMembers}
+          existingTeamId={appendTeam?.id}
+          onSaveExistingMember={appendMemberEdit}
+          existingMemberRuntime={appendMemberRuntime}
+          identityReadOnlyReason={appendMemberIdentityReadOnlyReason}
           occupiedLabels={appendTeam?.occupiedLabels}
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
@@ -11,7 +12,7 @@ import {
   isAutoRecoveringRemoteError,
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, HistoryViewHandoff, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
@@ -636,24 +637,17 @@ describe('resending a missing remote input after explicit confirmation', () => {
   });
   const empty = () => ({ ...projection(), sessionId: 'session-a' });
 
-  it('returns to ordinary failure, then retries exactly once with the same ID', async () => {
+  it('retries exactly once with the same ID during the requested check', async () => {
     const { store, deps, runner } = await setup();
     await store.add(waiting());
     deps.history.mockRejectedValue(missing());
     deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    const failed = store.getSnapshot()[0]!;
-    expect(failed).toMatchObject({ state: 'failed', item: waiting().item });
-    expect(failed.historyConfirmation).toBeUndefined();
-    expect(deps.enqueue).not.toHaveBeenCalled();
-    runner.wake();
-    await runner.run();
-    expect(deps.projection).toHaveBeenCalledOnce();
-
-    await store.update(failed, { state: 'queued' });
     deps.enqueue.mockResolvedValue(projection('id-1', 'pending'));
-    runner.wake();
     await runner.run();
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: waiting().item }), true);
+    expect(deps.projection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: waiting().item }), true);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', item: waiting().item });
+    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
     expect(deps.enqueue.mock.calls[0]?.[0].prepared?.clientId).toBe('id-1');
     deps.history.mockResolvedValue(true);
@@ -662,6 +656,59 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['accepted', 'read interrupted', 'retry lost', 'legacy', 'expired', 'unproven', 'already pending', 'restart'] as const)(
+    'recovers a lost direct enqueue once, only for a live, proven durable miss (%s)', async outcome => {
+      const { store, deps, storage } = await setup();
+      await store.add({ ...message(), clearBoundaryMs: null });
+      const delivery = createDurableOutboxDelivery({ ...deps, canSkipPreSendProjection: () => true });
+      const timeout = new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost');
+      deps.enqueue.mockRejectedValueOnce(timeout);
+      if (outcome === 'retry lost') deps.enqueue.mockRejectedValueOnce(timeout);
+      if (outcome !== 'unproven') deps.history.mockRejectedValue(missing());
+      const remote = outcome === 'already pending' ? { ...empty(), ...projection('id-1', 'pending') }
+        : outcome === 'legacy' ? { ...empty(), inputDeliveryVersion: undefined } : empty();
+      deps.projection.mockResolvedValue(remote);
+      await delivery.run();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', retrySafe: false });
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      if (outcome === 'restart') {
+        const restarted = createDurableOutbox(storage);
+        await restarted.activate('alice');
+        await createDurableOutboxDelivery({ ...deps, store: restarted }).run();
+        expect(restarted.getSnapshot()[0]?.historyConfirmation).toBe('unconfirmed');
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+        return;
+      }
+      if (outcome === 'read interrupted') {
+        deps.projection.mockRejectedValueOnce(timeout);
+        delivery.wake();
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+      }
+      const clock = outcome === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000) : undefined;
+      try {
+        delivery.wake();
+        await delivery.run();
+        const retried = outcome === 'accepted' || outcome === 'read interrupted' || outcome === 'retry lost';
+        if (retried) {
+          expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }), true);
+          expect(deps.projection).toHaveBeenLastCalledWith(expect.objectContaining({ item: message().item }), true);
+          expect(deps.enqueue.mock.calls[1]?.[0].prepared).toEqual(deps.enqueue.mock.calls[0]?.[0].prepared);
+        }
+        if (outcome === 'accepted' || outcome === 'read interrupted' || outcome === 'already pending') {
+          expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+        } else {
+          expect(store.getSnapshot()[0]?.historyConfirmation).toBe('unconfirmed');
+        }
+        delivery.wake();
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledTimes(retried ? 2 : 1);
+      } finally {
+        clock?.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ['legacy channel', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable')],
@@ -679,9 +726,25 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
 
+  it.each(['pending', 'accepted', 'removed'] as const)('uses a fresh durable %s receipt without resending', async state => {
+    const { store, deps, runner } = await setup();
+    await store.add(waiting());
+    deps.history.mockRejectedValue(missing());
+    deps.projection.mockResolvedValue({ ...empty(), ...projection('id-1', state) });
+    await runner.run();
+    if (state === 'removed') expect(store.getSnapshot()).toEqual([]);
+    else {
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', retrySafe: true });
+      expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+    }
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(deps.projection).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['pending queue', { pendingQueue: [{ clientId: 'id-1' } as QueuedRemoteMessage] }],
-    ['durable receipt', { deliveryReceipts: [{ clientId: 'id-1', state: 'pending' as const }] }],
+    ['legacy receipt', { inputDeliveryVersion: undefined, deliveryReceipts: [{ clientId: 'id-1', state: 'pending' as const }] }],
     ['being dispatched', { queueSnapshot: { dispatchClientId: 'id-1' } }],
     ['another task', { sessionId: 'another-task' }],
   ] as const)('keeps a precisely missing input unconfirmed without a matching empty projection (%s)', async (_name, patch) => {
@@ -709,17 +772,16 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
 
-  it('accepts late delivery evidence before the Retry tap can resend', async () => {
-    const { store, deps, runner } = await setup();
+  it('accepts late delivery evidence arriving during the retry check', async () => {
+    const { store, deps } = await setup();
     await store.add(waiting());
+    let observed = false;
     deps.history.mockRejectedValue(missing());
-    deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
-    await store.update(store.getSnapshot()[0]!, { state: 'queued' });
-    deps.history.mockResolvedValue(true);
-    runner.wake();
-    await runner.run();
+    deps.projection.mockImplementationOnce(async () => {
+      observed = true;
+      return empty();
+    });
+    await createDurableOutboxDelivery({ ...deps, observedHistory: () => observed }).run();
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
@@ -729,8 +791,6 @@ describe('resending a missing remote input after explicit confirmation', () => {
     await store.add(waiting());
     deps.history.mockRejectedValue(missing());
     deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    await store.update(store.getSnapshot()[0]!, { state: 'queued' });
     const restarted = createDurableOutbox(storage);
     deps.enqueue.mockImplementationOnce(async () => {
       await restarted.activate('alice');
@@ -828,10 +888,10 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
       && message.sessionId === record.item.sessionId && message.clientId === record.item.clientId),
     cacheHistory: async record => confirmedHistoryUserClientIds(view.getSnapshot(), []).has(record.item.clientId),
   });
-  const activity = () => {
+  const activity = (snapshot = view.getSnapshot()) => {
     const records = store.getSnapshot();
     const clientIds = new Set(records.filter(record => record.historyConfirmed).map(record => record.item.clientId));
-    const replied = repliedHistoryUserClientIds(view.getSnapshot(), raw, { sessionId: target.sessionId, clientIds });
+    const replied = repliedHistoryUserClientIds(snapshot, raw, { sessionId: target.sessionId, clientIds });
     return hasActiveOutboxHandoff(records, target, {
       relayOnline: true, targetAvailable: true, deviceUnresponsive: false, autoRecoveringError: false, syncInProgress: false,
     }, replied);
@@ -855,10 +915,23 @@ it('clears follow-up activity after its finished reply while keeping the ledger 
   expect(activity()).toBe(true);
   raw = [...first, followUp, completedReply];
   expect(activity()).toBe(false);
+  const cached = { ...view.getSnapshot(), stale: true, items: projectHistoryView([...first, followUp], false) };
+  const handoff = new HistoryViewHandoff<RemoteMessage>(row => row.agentMeta?.isStreaming === true);
+  const later = [row('e3', 'user', 5), { ...row('e3-reply', 'assistant', 6), agentMeta: { turnCompleted: true } }];
+  for (const live of [raw, [completedReply], [completedReply, ...later], [followUp, completedReply, ...later]]) {
+    raw = live;
+    const visible = handoff.reconcile(cached, raw).messages;
+    expect(visible.map(row => row.clientId)).toEqual([
+      'e1', 'e1-reply', 'e2', 'e2-reply', ...(live.includes(later[0]) ? ['e3', 'e3-reply'] : []),
+    ]);
+    expect(activity(cached)).toBe(false);
+  }
+  runner.wake();
+  await runner.run();
   expect(store.getSnapshot()).toHaveLength(1);
   expect(deps.cleanup).not.toHaveBeenCalled();
 
-  page = raw;
+  page = [...first, ...raw];
   await view.refresh();
   runner.wake();
   await runner.run();
@@ -2767,18 +2840,80 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
 
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
     const link = { status: 'online', getPresenceAvailability: () => true };
+    const checks = { isDeviceUnresponsive: () => false, isDeviceRevoked: () => false };
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'available' },
     })).toBe(true);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'unavailable',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'unavailable' },
     })).toBe(false);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
+      ...checks, localNetwork: { status: 'available' },
       isDeviceUnresponsive: (id) => id === 'mac-1',
     })).toBe(false);
+  });
+
+  it.each([
+    { status: 'offline', presence: true, direct: false, blocked: undefined },
+    { status: 'online', presence: null, direct: false, blocked: undefined },
+    { status: 'online', presence: false, direct: true, blocked: undefined },
+    { status: 'online', presence: true, direct: false, blocked: 'revoked' },
+    { status: 'online', presence: null, direct: true, blocked: 'circuit' },
+  ])('keeps a LAN peer paused with %j despite an online relay', ({ status, presence, direct, blocked }) => {
+    const link = {
+      status: 'online',
+      getConnectionState: (id: string) => id === 'pc' ? { status, usingRetainedDirect: direct } : { status: 'online' },
+      getPresenceAvailability: (id: string) => id === 'pc' ? presence : true,
+    };
+    expect(canConnectOutboxPeer(link, 'pc', {
+      localNetwork: { status: 'unavailable', connectedType: 'WIFI' },
+      isDeviceUnresponsive: id => id === 'pc' && blocked === 'circuit',
+      isDeviceRevoked: id => id === 'pc' && blocked === 'revoked',
+    })).toBe(false);
+  });
+
+  it.each(['presence', 'retained direct'] as const)('delivers once on a connected LAN with %s evidence', async evidence => {
+    const { store, deps } = await setup();
+    const record = message();
+    await store.add(record);
+    const direct = evidence === 'retained direct';
+    const link = {
+      status: direct ? 'offline' : 'online',
+      getConnectionState: () => ({ status: 'online', usingRetainedDirect: direct }),
+      getPresenceAvailability: () => direct ? null : true,
+    };
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      canRun: r => canConnectOutboxPeer(link, r.deviceId, {
+        localNetwork: localNetworkStore.getSnapshot(),
+        isDeviceUnresponsive: () => false,
+        isDeviceRevoked: () => false,
+      }),
+    });
+    const scan = async () => {
+      delivery.wake(record.deviceId);
+      await delivery.run();
+    };
+    try {
+      localNetworkStore.update({ type: 'NONE', isConnected: false });
+      await scan();
+      expect(deps.projection).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toEqual([record]);
+      localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: false });
+      deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+      await scan();
+      expect(store.getSnapshot()[0]?.state).toBe('confirming');
+      deps.projection.mockResolvedValue(projection(record.item.clientId, 'pending'));
+      await scan();
+      await scan();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(deps.enqueue.mock.calls[0]?.[0].item.clientId).toBe(record.item.clientId);
+      expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    } finally {
+      delivery.stop();
+      localNetworkStore.update();
+    }
   });
 
   it('re-enters afterHostSessionReady after a transient failure before enqueuing the first message', async () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
+import { messageReadingPosition } from '@/session/messageReadingPosition';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
@@ -444,6 +445,8 @@ describe('persistent history integration', () => {
     const entry = getRemoteHistoryView('d', 'task', source);
     const leave = mount(entry, source);
     await entry.view.refresh();
+    const bookmark = { anchor: { key: entry.view.getSnapshot().items[0]!.key, viewportOffset: -36 }, atEnd: false };
+    messageReadingPosition('d', 'task').write(bookmark);
     leave();
     releaseDetachedRemoteHistoryViews();
     if (mode === 'overflow') {
@@ -456,6 +459,9 @@ describe('persistent history integration', () => {
       releases.push(mountRemoteHistoryView(reopened, source, true, resolve));
     });
     expect(JSON.stringify(reopened.view.getSnapshot().items)).toContain('network');
+    expect(messageReadingPosition('d', 'task').read()).toEqual(bookmark);
+    expect(reopened.view.getSnapshot().items[0]?.key).toBe(bookmark.anchor.key);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('old disk');
     await vi.advanceTimersByTimeAsync(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('network');

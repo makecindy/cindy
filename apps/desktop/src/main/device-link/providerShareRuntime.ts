@@ -25,12 +25,12 @@ import {
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
 } from './providerShareMemberTokenLimitCore.js';
+import { executeProviderShareRunLimitsCommand, parseProviderShareRunLimitsCommand } from './providerShareRunLimitsCore.js';
 import {
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
   supportsMemberBudget,
 } from './providerShareBudgetRuntime.js';
-import { isRemoteAgentLimitsPatch } from '../../shared/remoteAgentLimits.js';
 import { supportsSubscriptionFastPolicy, unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
@@ -43,7 +43,6 @@ import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { PROVIDER_MEDIA_FIELDS } from '@cindy/model-providers';
 
 import {
-  PROVIDER_SHARE_LINK_TTL_MS,
   PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   MAX_FRAME_BYTES,
@@ -73,7 +72,10 @@ import {
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
 import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
@@ -94,6 +96,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
+import { catalogModelReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import {
   getReferenceModelPricing,
   readModelPriceOverridesSnapshot,
@@ -159,6 +162,7 @@ import {
 } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import {
+  applyLocalLinkRevocation,
   applyLocalMemberChange,
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
@@ -736,11 +740,10 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
     case 'get-run-limits':
     case 'reset-run-limits':
+    case 'set-run-limits':
+      return parseProviderShareRunLimitsCommand(value);
     case 'shared-provider-ids':
       return { action: value.action };
-    case 'set-run-limits':
-      if (!isRemoteAgentLimitsPatch(value.limits)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
-      return { action: value.action, limits: { ...value.limits } };
     case 'owned':
       if (value.includeUsage !== undefined && typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid owned usage scope');
       return { action: 'owned', range: usageRange(value.range),
@@ -751,6 +754,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'usage-history', providerId: text(value.providerId, 'providerId') };
     case 'create-link':
       return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
+    case 'revoke-link': {
+      const linkId = text(value.linkId, 'linkId', 64);
+      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
+      return { action: 'revoke-link', linkId };
+    }
     case 'approve':
     case 'reject':
       return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
@@ -823,6 +831,7 @@ function createUsageEstimator() {
   let overrides: ModelPriceOverridesSnapshot | undefined;
   const referencePricing = new Map<string, ReturnType<typeof getReferenceModelPricing>>();
   let catalogProviders: ReturnType<typeof getActiveCatalog>['providers'] | undefined;
+  let modelRegistry: ReturnType<typeof getActiveCatalog>['modelRegistry'] | undefined;
   const getCatalogProvider = (providerId: string | null) => {
     if (!providerId) return undefined;
     catalogProviders ??= getActiveCatalog().providers;
@@ -880,11 +889,19 @@ function createUsageEstimator() {
       if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
       return sdkMoney;
     }
+    const isNativePluginEngineRow =
+      row.kind === 'acp'
+      && pluginEngineKeyFromProviderId(row.providerId) !== null
+      && pluginEngineHostProviderIdFromProviderId(row.providerId) === null;
     try {
       const pricing = row.providerId === 'xd'
         ? await (gatewayPricing ??= getGatewayModelPricing())
         : referenceCatalog(row.day);
-      const price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      let price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      if (!price && isNativePluginEngineRow && row.providerId) {
+        modelRegistry ??= getActiveCatalog().modelRegistry;
+        price = catalogModelReferencePriceQuote(row.providerId, model, modelRegistry, { at: row.day });
+      }
       if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {
         const money = perTurnAverageMoney(row, price);
         if (money) return money;
@@ -923,6 +940,7 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
       providerLabel: share.providerLabel,
       createdAt: share.createdAt,
       requests: share.requests,
+      ...(share.links !== undefined ? { links: share.links } : {}),
       members: await Promise.all(share.members.map(async (member): Promise<ProviderShareMemberView> => {
         const record = usage.find((item) => item.shareId === share.shareId && item.memberId === member.memberId);
         const tokenLimit = readOwnedMemberTokenLimitStatus(share.providerId, member.memberId, {
@@ -1176,9 +1194,8 @@ async function createLink(
   }
   markProviderShareHostActive();
   void refreshProviderShareHost('link');
-  const expiresAt = new Date(Date.now() + PROVIDER_SHARE_LINK_TTL_MS - LINK_TTL_SAFETY_MS).toISOString();
   const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
 }
 
 function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
@@ -1427,13 +1444,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'get-run-limits':
     case 'set-run-limits':
-    case 'reset-run-limits': {
-      if (command.action !== 'get-run-limits') {
-        await saveRemoteAgentLimits(command.action === 'reset-run-limits' ? null : command.limits);
-        assertCurrent();
-      }
-      return { ...readRemoteAgentLimitsState(), usage: remoteAgentLimitUsage() };
-    }
+    case 'reset-run-limits':
+      return executeProviderShareRunLimitsCommand(command, {
+        read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
+      }, assertCurrent);
     case 'shared-provider-ids':
       return {
         ready: running,
@@ -1455,6 +1469,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       rememberIssuedClipboardText(created.link, created.expiresAt);
       return created;
     }
+    case 'revoke-link':
+      requireRunning();
+      await providerShareApi.revokeLink(command.linkId);
+      assertCurrent();
+      applyLocalLinkRevocation(command.linkId);
+      void refreshProviderShareHost('revoke-link');
+      return { ok: true };
     case 'approve':
     case 'reject':
       requireRunning();
@@ -1561,7 +1582,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     rememberIssuedClipboardText(created.link, created.expiresAt);
     return created;
   }
-  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
+  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member' || command.action === 'revoke-link';
   const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
@@ -1570,8 +1591,6 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   }
   return result;
 }
-
-const LINK_TTL_SAFETY_MS = 5_000;
 
 function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
   if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');
@@ -1589,7 +1608,7 @@ function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) 
   return assertCurrent;
 }
 
-export function registerProviderShareIpc(): void {
+export function registerProviderShareIpc(options: { hostClientMode?: boolean } = {}): void {
   ipcMain.handle(PROVIDER_SHARE_IPC.READ_NOTES, async (event, owner: unknown) => {
     const assertCurrent = receivedNoteCaller(event, owner);
     const notes = await providerShareReceivedNotes.readStrict();
@@ -1646,7 +1665,7 @@ export function registerProviderShareIpc(): void {
     hasShares: () => getProviderShareHostSnapshot().length > 0,
     denial: providerShareGuestDenial,
   });
-  ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
+  if (!options.hostClientMode) ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Not available to shared tasks');
     if (!context) assertTrustedAppRendererEvent(event);
