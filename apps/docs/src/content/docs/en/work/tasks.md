@@ -32,6 +32,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
@@ -50,8 +52,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-18
-verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
+verified: 2026-12-20
+verifiedRevision: c89b4bb7b4093e574b1228fcb79601933f3a0632
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -102,6 +104,8 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
+
+On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 

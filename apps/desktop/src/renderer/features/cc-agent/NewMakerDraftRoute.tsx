@@ -36,7 +36,7 @@ import {
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
-import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
+import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, deviceLinkNameSources, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import {
   attachedSourceRouteForPluginEngine,
@@ -1198,8 +1198,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveAgentDeviceId,
   ]);
   const modelGroupLocationName = useMemo(
-    () => modelGroupLocationNameFrom([...selectableDevices, ...providerShareDevices]),
-    [selectableDevices, providerShareDevices],
+    () => modelGroupLocationNameFrom(
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      {
+        shareName: providerShareDeviceName,
+        isReceivedShare: isReceivedProviderShare,
+        remoteLocations: controlledModelRoute.devices,
+      },
+    ),
+    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const catalogDeviceId = modelCatalogKey(
     effectiveAgentDeviceId ?? effectiveDeviceLinkDeviceId, controlledModelRoute.catalogHostDeviceId,

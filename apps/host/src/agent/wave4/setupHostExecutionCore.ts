@@ -1,0 +1,92 @@
+import { parseSetupSnapshot } from '@cindy/device-link';
+import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
+import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
+import { SETUP_HOST_EXECUTION_VERSION } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
+import type { SetupMigrationApplyResponse, SetupMigrationProgress } from '../../../../desktop/src/shared/setupMigration.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+
+type Reply = Record<string, unknown> | null | undefined;
+export type SetupWriterRetire = (admission: () => void, summary: () => string | null) => Promise<void>;
+
+export interface SetupHostExecutionPorts {
+  root: string;
+  binding: SetupWriterBinding;
+  planId: string;
+  senderId: number;
+  admission(): void;
+  retain?(retire: SetupWriterRetire): void;
+  window(op: Record<string, unknown>): Promise<Reply>;
+  service(writer: () => void): Pick<SetupMigrationService, 'buildPreview' | 'apply'>;
+}
+
+function expired(): never {
+  return throwIpcError('SETUP_PLAN_EXPIRED', 'Original migration window required');
+}
+
+function unsupported(): never {
+  return throwIpcError('PRECONDITION_FAILED', 'Original window cannot hand migration to this service');
+}
+
+export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Promise<SetupMigrationApplyResponse> {
+  const { planId } = ports;
+  ports.admission();
+  const capabilities = await ports.window({ action: 'capabilities' });
+  if (capabilities?.setupHostExecution !== SETUP_HOST_EXECUTION_VERSION) unsupported();
+  ports.admission();
+  const offered = await ports.window({ action: 'handoff', planId, version: SETUP_HOST_EXECUTION_VERSION });
+  const { offer, token, deviceId, name, keys } = offered ?? {};
+  if (typeof offer !== 'string' || typeof token !== 'string' || typeof deviceId !== 'string' || !deviceId ||
+      typeof name !== 'string' || !Array.isArray(keys) || keys.length !== 1 || typeof keys[0] !== 'string' ||
+      !keys[0].startsWith('skill:')) expired();
+  const snapshot = parseSetupSnapshot(offered!.snapshot);
+  const lease = await claimSetupApplyWriter(ports.root, ports.binding, token, ports.admission);
+  const current = () => { ports.admission(); lease.assertCurrent(); };
+  const window = async (op: Record<string, unknown>) => {
+    current();
+    const reply = await ports.window({ ...op, planId, offer });
+    current();
+    if (reply?.planId !== planId) expired();
+  };
+  let delivery = Promise.resolve();
+  let lost: unknown;
+  const progress = (item: SetupMigrationProgress) => {
+    delivery = delivery.then(() => window({ action: 'progress', progress: item })).catch(error => { lost ??= error; });
+  };
+  let answer: SetupMigrationApplyResponse | undefined;
+  let failure: { error: unknown } | undefined;
+  try {
+    const service = ports.service(lease.assertCurrent);
+    const scope = { document: ports.binding, generation: 0, senderId: ports.senderId,
+      assertCurrent: current, assertDelivery: current };
+    const plan = await service.buildPreview({ deviceId, name }, snapshot, ports.binding.owner, ports.senderId, scope,
+      async (id: string) => {
+        if (id !== local.planId) expired();
+        await window({ action: 'check' });
+        return async (finish?: () => void) => {
+          await window({ action: 'check' });
+          finish?.();
+        };
+      });
+    const local = { planId: plan.planId };
+    const item = plan.skills.find(skill => skill.key === keys[0]);
+    if (!item || item.state !== 'ready' || !item.localTransfer) expired();
+    answer = await service.apply({ planId: plan.planId, keys: [keys[0]], approvedPluginKeys: [] }, ports.senderId,
+      async () => false, progress);
+    await delivery;
+    if (lost) throw lost;
+    await window({ action: 'finished', results: answer.results });
+  } catch (error) {
+    failure = { error };
+  }
+  await delivery;
+  try {
+    await lease.release();
+  } catch (error) {
+    ports.retain?.((admission, summary) => lease.retire({
+      root: ports.root, account: ports.binding, admission, summary,
+    }));
+    failure ??= { error };
+  }
+  if (failure) throw failure.error;
+  return answer!;
+}

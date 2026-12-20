@@ -535,6 +535,17 @@ export function subagentSpawnResultIndicatesRunning(
   );
 }
 
+export function backgroundBashResultIndicatesRunning(
+  toolName: string | undefined,
+  toolInput: unknown,
+  result: string | null | undefined,
+): boolean {
+  if (toolName !== 'Bash' || !toolInput || typeof toolInput !== 'object') return false;
+  if ((toolInput as Record<string, unknown>).run_in_background !== true) return false;
+  const trimmed = typeof result === 'string' ? result.trim() : '';
+  return /^Command running in background with ID:\s+\S+/i.test(trimmed);
+}
+
 export function formatAgentTaskTitle(
   provider: AgentTaskUpdate['provider'],
   title: string | undefined,

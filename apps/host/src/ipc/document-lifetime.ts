@@ -52,6 +52,8 @@ const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, 
 const contexts = new WeakMap<object, {
   binding?: AnyWindowBinding;
   isCaptureRetiring?: () => boolean;
+  documentId: string;
+  streamId?: string;
   signal: AbortSignal;
   check(): void;
   capture(sessionId: string, retained: readonly ProjectRootIdentity[]): {
@@ -77,6 +79,15 @@ export function getHostCaptureTrafficBinding(context: object): {
   life.check();
   if (!life.binding || !isCaptureTrafficWindowBinding(life.binding)) return null;
   return { binding: life.binding, isRetiring: () => life.isCaptureRetiring?.() === true };
+}
+
+export function requireHostWindowDocument(context: object) {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  const binding = life.binding;
+  if (!binding || isCaptureTrafficWindowBinding(binding)) return deny();
+  const streamId = life.streamId ?? deny();
+  return Object.freeze({ documentId: life.documentId, streamId, signal: life.signal, ...binding });
 }
 
 export function getHostDocumentLifetime(context: object) {
@@ -417,6 +428,8 @@ export function createHostDocumentRegistry(now = Date.now) {
       let captured = false;
       contexts.set(context, {
         binding: life.windowBinding,
+        documentId: life.document,
+        streamId: life.stream?.id,
         isCaptureRetiring: isCaptureTrafficWindowBinding(life.windowBinding) ? () => life.captureRetiring === true : undefined,
         signal: life.abort.signal,
         check,
