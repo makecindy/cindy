@@ -50,7 +50,7 @@ function checkManifest(record: PendingCopy, owner: string) {
   if (Array.isArray(files)) {
     if (record.peerCopyDigest !== unsentDigest(files) || !files.length || files.length > 1024 ||
         next > files.length || outcome === 'complete') invalid();
-    return { files, refs: files.map(ref => take(ref)), next, outcome };
+    return { files, refs: files.map(ref => take(ref)), next, outcome, receive: undefined };
   }
   const receive = parseTaskMigrationRequest({
     action: 'receive', id: record.id, sourceSessionId: record.sessionId, targetProject: null, files,
@@ -64,12 +64,12 @@ function checkManifest(record: PendingCopy, owner: string) {
     for (const part of parts) refs.push(take(part.ref, part.sha256, part.size));
   }
   if (next > refs.length) invalid();
-  return { files, refs, next, outcome };
+  return { files, refs, next, outcome, receive };
 }
 
 export async function settleTaskCopy(input: {
   owner: string; record: PendingCopy; settlement: TaskSettlement;
-  cancel: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
+  cancel: boolean; retry?: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
 }): Promise<OutgoingCopy> {
   const { record, settlement, owner, signal } = input;
   const preSend = () => {
@@ -81,7 +81,8 @@ export async function settleTaskCopy(input: {
   const plan = 'peerCleanup' in record ? checkManifest(record, owner) : undefined;
   if (!plan && record.peerCopyDigest !== undefined) invalid();
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
-  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record);
+  const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
+  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend);
   preSend();
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();

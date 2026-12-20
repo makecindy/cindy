@@ -289,7 +289,8 @@ export function createTaskCopySource(input: {
             guard();
           };
           const result = await settleTaskCopy({
-            owner, record: pending(), settlement: authority, cancel: action.action === 'cancel', signal: grant.signal,
+            owner, record: pending(), settlement: authority, cancel: action.action === 'cancel', retry: action.action === 'retry',
+            signal: grant.signal,
             check: pending, publish,
           });
           const { error: _error, errorPath: _path, errorSize: _size, ...settled } = result;

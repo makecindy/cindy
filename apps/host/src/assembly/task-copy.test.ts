@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import JSZip from 'jszip';
 import {
   buildPeerAttachmentRef, parsePeerAttachmentRef, TASK_MIGRATION_CHANNEL, TASK_MIGRATION_LOCAL_CHANNEL,
   type MigrationFile, type TaskMigrationRequest,
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
-import { openPayload } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
 import { copyDigest } from '../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
-import { readPeerWorkspace } from '../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import { acpProviderIdForHarness } from '@cindy/maker-core';
 import { TaskCopyPeerDiscardError } from '../device-link/taskCopyPeerAttachmentCore.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { taskCopyHost } from '../test-support/taskCopyHost.js';
+import { startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 
@@ -90,9 +91,7 @@ function fakePeer() {
   return { link, remote: state, stored };
 }
 
-async function copyFixture(t: TestContext) {
-  const peer = fakePeer();
-  const f = await taskCopyHost(t, peer.link);
+async function sourceHost(t: TestContext, f: Awaited<ReturnType<typeof taskCopyHost>>) {
   const project = path.join(f.root, 'source-project');
   await fs.mkdir(project);
   await fs.writeFile(path.join(project, 'note.md'), 'example');
@@ -124,39 +123,113 @@ async function copyFixture(t: TestContext) {
   const journal = migrationScope();
   const record = () => journal.read('task') as (Record<string, unknown> & { peerCleanup?: { files: unknown } }) | null;
   const start = { action: 'start', sessionId: 'task', targetDeviceId: 'peer', targetProject: null };
-  return { ...f, ...peer, project, session, open, record, start };
+  return { ...f, project, session, open, record, start };
 }
 
-test('Host copies a plain ACP task to a peer through the device operation and settles it exactly once', async t => {
-  const f = await copyFixture(t);
+async function copyFixture(t: TestContext) {
+  const peer = fakePeer();
+  return { ...await sourceHost(t, await taskCopyHost(t, peer.link)), ...peer };
+}
+
+/** The source Host in this process copies to a second Host process that runs the real receiver over a relay. */
+async function liveCopy(context: TestContext) {
+  const t = lifoCleanup(context);
+  const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
+  const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link }));
+  const relay = await startCopyRelay(step => t.after(step));
+  const child = fork(new URL('../test-support/task-copy-peer.ts', import.meta.url), [relay.url], {
+    cwd: new URL('../../', import.meta.url),
+    execArgv: [
+      ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', './src/loaders/test-slow-fs.ts'] : []),
+      '--import', './src/loaders/test-region.mjs', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
+    ],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    if (child.connected) child.disconnect();
+    assert.deepEqual(await exit, [0, null]);
+  });
+  const [ready] = await Promise.race([once(child, 'message'), exit.then(code => assert.fail('peer exited ' + code))]);
+  assert.notEqual(ready.pid, process.pid);
+  holder.link = await startCopyLink(f.profile, 'self', relay.url, f.state);
+  t.after(() => holder.link?.stop());
+  await until(() => relay.devices.has('peer') && relay.devices.has('self'), 'relay pairing');
+  const ask = async (op: string, id?: string) => {
+    const reply = once(child, 'message');
+    child.send({ op, id });
+    return (await reply)[0] as { rows: Array<{ id: string; workingDir: string; content: string }>; stage: string | null; commitPending: boolean | null };
+  };
+  return { ...f, relay, ask };
+}
+
+test('Host copies a plain ACP task into a real peer Host over Device Link and settles it exactly once', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
   const call = f.open();
-  assert.deepEqual(await call(null, { action: 'caps' }),
-    { supported: true, deviceId: 'self', copyEstimate: true, agents: ['acp'], acpProviders: [f.providerId] });
-  assert.deepEqual(await call('peer', { action: 'caps' }),
-    { supported: true, deviceId: 'peer', copyEstimate: true, agents: ['acp'], acpProviders: [f.providerId] });
   assert.deepEqual((await call(null, { action: 'estimate', sessionId: 'task' })).estimate, { fileCount: 1, bytes: 7 });
+  const caps = await call('peer', { action: 'caps' });
+  assert.equal(caps.deviceId, 'peer');
+  assert.deepEqual(caps.acpProviders, [f.providerId]);
   const result = await call(null, f.start);
-  const id = f.remote.received!.id;
+  const id = result.targetSessionId as string;
   assert.deepEqual(result, { supported: true, deviceId: 'self', stage: 'complete', targetDeviceId: 'peer', targetSessionId: id });
-  assert.deepEqual(f.remote.calls.slice(-7), ['caps', 'preflight', 'receive', 'receipt', 'discard', 'discard', 'discard']);
-  assert.equal(f.remote.uploads, 3);
-  assert.equal(f.stored.size, 0);
-  const workspace = readPeerWorkspace(f.remote.bytes!.manifest, false, id);
-  assert.equal(workspace.unpackedBytes, 7);
-  assert.equal(workspace.git, undefined);
-  const zip = await JSZip.loadAsync(openPayload(f.remote.bytes!.session).zipBytes);
-  assert.match(await zip.file('messages.jsonl')!.async('string'), /hello/);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+  const peer = await f.ask('inspect', id);
+  assert.equal(peer.stage, 'active');
+  assert.deepEqual(peer.rows.map(row => row.id), [id]);
+  assert.match(peer.rows[0].content, /hello/);
+  assert.equal(await fs.readFile(path.join(peer.rows[0].workingDir, 'note.md'), 'utf8'), 'example');
   const saved = f.record()!;
   assert.equal(saved.stage, 'complete');
   assert.equal(saved.peerCleanup, undefined);
-  assert.equal(saved.peerCopyDigest, copyDigest(f.remote.received!));
   assert.deepEqual(await f.open()(null, { action: 'status', sessionId: 'task' }), result);
-  f.remote.received = undefined;
-  const again = await f.open()(null, f.start);
-  assert.equal(again.stage, 'complete');
-  assert.notEqual(again.targetSessionId, id);
-  assert.equal(f.remote.uploads, 6);
+  assert.equal((await f.ask('inspect', id)).rows.length, 1);
 });
+
+test('Host recovers a lost receive reply from a real peer Host by receipt without importing twice', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
+  f.relay.onResult = action => {
+    if (action !== 'receive') return 'forward';
+    f.relay.onResult = undefined;
+    f.relay.devices.get('self')?.terminate();
+    return 'drop';
+  };
+  await assert.rejects(f.open()(null, f.start));
+  assert.equal(f.record()!.stage, 'transferring');
+  await until(() => f.relay.devices.has('self'), 'source reconnect');
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.equal(settled.stage, 'complete');
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+  const peer = await f.ask('inspect', settled.targetSessionId as string);
+  assert.equal(peer.stage, 'active');
+  assert.equal(peer.rows.length, 1);
+});
+
+for (const next of ['retry', 'cancel'] as const) {
+  test('Host can ' + next + ' after a real peer Host definitely rolls back its import', { timeout: 120000 }, async t => {
+    const f = await liveCopy(t);
+    await f.ask('rollback-next-import');
+    await assert.rejects(f.open()(null, f.start));
+    const id = f.record()!.targetSessionId as string;
+    const rolledBack = await f.ask('inspect', id);
+    assert.deepEqual([rolledBack.stage, rolledBack.commitPending, rolledBack.rows.length], ['receiving', false, 0]);
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    const settled = await call(null, { action: next, sessionId: 'task' });
+    const peer = await f.ask('inspect', id);
+    if (next === 'retry') {
+      assert.equal(settled.stage, 'complete');
+      assert.deepEqual([peer.stage, peer.rows.length], ['active', 1]);
+    } else {
+      assert.equal(settled.stage, 'cancelled');
+      assert.deepEqual([peer.stage, peer.rows.length], ['cancelled', 0]);
+    }
+    assert.equal(f.record()!.stage, settled.stage);
+    assert.equal(f.relay.actions.filter(action => action === 'receive').length, next === 'retry' ? 2 : 1);
+  });
+}
 
 test('Host refuses every unsupported copy before writing a record or uploading a byte', async t => {
   const f = await copyFixture(t);
@@ -191,29 +264,6 @@ test('Host refuses every unsupported copy before writing a record or uploading a
   assert.equal(f.record(), null);
   f.busy.delete('task');
   assert.equal((await call(null, f.start)).stage, 'complete');
-});
-
-test('Host recovers a lost receive reply by receipt without uploading again', async t => {
-  const f = await copyFixture(t);
-  f.remote.loseReceive = true;
-  await assert.rejects(f.open()(null, f.start), /MIGRATION_TARGET_UNREACHABLE/);
-  const pending = f.record()!;
-  assert.equal(pending.stage, 'transferring');
-  assert.ok(pending.peerCleanup && !Array.isArray(pending.peerCleanup.files));
-  assert.equal(f.stored.size, 3);
-  const call = f.open();
-  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
-  await assert.rejects(f.open()(null, { action: 'retry', sessionId: 'task' }), /MIGRATION_ACCESS_REVOKED/);
-  f.remote.digest = 'f'.repeat(64);
-  await assert.rejects(call(null, { action: 'retry', sessionId: 'task' }), /MIGRATION_ID_CONFLICT/);
-  assert.equal(f.stored.size, 3);
-  f.remote.digest = '';
-  const status = f.open();
-  assert.equal((await status(null, { action: 'status', sessionId: 'task' })).cancellable, true);
-  assert.equal((await status(null, { action: 'retry', sessionId: 'task' })).stage, 'complete');
-  assert.equal(f.remote.uploads, 3);
-  assert.equal(f.stored.size, 0);
-  assert.equal(f.record()!.stage, 'complete');
 });
 
 test('Host cancels an interrupted upload by tombstoning the peer and discarding every issued part', async t => {

@@ -22,7 +22,14 @@ import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { lifoCleanup } from './cleanup.mjs';
 
-export async function taskCopyHost(context: TestContext, peer: object = {}) {
+export interface TaskCopyHostOptions {
+  deviceId?: string;
+  remote?: string;
+  taskLink?: () => unknown;
+}
+
+export async function taskCopyHost(context: TestContext, peer: object = {}, options: TaskCopyHostOptions = {}) {
+  const { deviceId = 'self', remote = 'peer' } = options;
   const t = lifoCleanup(context);
   const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'task-copy-host-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -86,7 +93,7 @@ export async function taskCopyHost(context: TestContext, peer: object = {}) {
   const services = {
     eventHub: createEventHub(), account: { realm: 'global' }, layout: { configDir: root, version: '1.0.0' },
     agentGraph: { maker: { getSession: () => undefined } }, currentGateway: () => null, busy: new Set<string>(),
-    captureWave4: owners.capture, currentDeviceId: 'self',
+    captureWave4: owners.capture, currentDeviceId: deviceId,
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
     taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: {
       profileHoldGeneration, isTurnRunning: (id: string) => services.busy.has(id), hasPendingQueuedWork: () => false,
@@ -95,15 +102,15 @@ export async function taskCopyHost(context: TestContext, peer: object = {}) {
     hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} }, hostLog: { warn() {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
     captureDeviceAuthority(peer: string, access: string, authorize: () => void) {
-      if (peer !== 'peer' || access !== 'write') return null;
+      if (peer !== remote || access !== 'write') return null;
       const epoch = session.epoch;
       const check = () => { authorize(); assert.equal(session.epoch, epoch); };
       return { check, assertDeliveryCurrent: check, catalogCurrent: () => true };
     },
   };
-  const link = { getSelfDeviceId: () => 'self', ...peer };
+  const link = { getSelfDeviceId: () => deviceId, ...peer };
   const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
-    current, appPath: root, taskLink: () => link,
+    current, appPath: root, taskLink: options.taskLink ?? (() => link),
   } as unknown as Parameters<typeof batchTwoSources>[1]);
   (await owners.beginStartup())({ current, batch: {}, second, rotate: async () => assert.fail(), im: { official: () => null } } as never);
   t.after(owners.retire);

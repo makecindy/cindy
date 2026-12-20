@@ -48,7 +48,7 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
   const { link, peer } = captured;
   return {
     ...captured,
-    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy) {
+    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest) {
       const preSend = () => { check(); captured.writable(); };
       const { id, sessionId: sourceSessionId, sourceDeviceId } = record;
       if (expected.id !== id || expected.sessionId !== sourceSessionId || expected.targetDeviceId !== peer) conflict();
@@ -69,6 +69,14 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
       };
       let stage = await query('receipt');
       if (cancel && (!stage || stage === 'receiving')) stage = await query('cancel-receive');
+      else if (!cancel && !stage && resend) {
+        // No receipt stage means the peer holds no import, not even an unknown one, so the same delivery is safe to repeat.
+        if (resend.action !== 'receive' || resend.id !== id || resend.sourceSessionId !== sourceSessionId ||
+            copyDigest(resend) !== expected.peerCopyDigest) conflict();
+        preSend();
+        await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend });
+        stage = await query('receipt');
+      }
       if (stage === 'cancelled') return 'cancelled' as const;
       if (stage === 'active') return 'complete' as const;
       throw new Error('MIGRATION_OUTCOME_UNKNOWN');
