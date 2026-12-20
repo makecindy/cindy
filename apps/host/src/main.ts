@@ -253,8 +253,7 @@ import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
-import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
-import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
+import { createHostGroupStorage } from './assembly/provider-group-storage.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
@@ -325,6 +324,7 @@ import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
+import { settingsObservationRuntimeFor } from './assembly/device-link-settings-observation-runtime.js';
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
 import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
@@ -2750,10 +2750,7 @@ setSessionOpeningModelAdmission(async body => {
   return { ...body, ...execution, effort: execution.effort ?? '',
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
-const hostProviderGroups = createProviderGroupStore({
-  withAvailabilityPolicyMutation: async () => { throw new Error('[UNSUPPORTED_CAPABILITY] Host cannot change provider groups'); },
-});
-const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
+const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
@@ -4037,6 +4034,7 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
@@ -5047,6 +5045,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
+  hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
@@ -6376,7 +6375,8 @@ function startDeviceLink(): void {
       return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
     },
   });
-  deviceLink = createHostDeviceLink({
+  deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
+    ...hook,
     maintenance,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
@@ -6617,7 +6617,7 @@ function startDeviceLink(): void {
       createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
         codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     }),
-  });
+  }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
