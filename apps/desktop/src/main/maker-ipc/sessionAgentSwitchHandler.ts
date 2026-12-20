@@ -1072,7 +1072,7 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
-  const clearPreviousOverride = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
+  const clearPreviousOverride = params.modelChoiceCommit?.binding || params.routeChangeAttribution?.by === 'model-group'
     ? captureSessionRuntimeOverrideCleanup(sessionId) : undefined;
   if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
   const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
