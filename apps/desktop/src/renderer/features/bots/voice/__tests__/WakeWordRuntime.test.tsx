@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
 import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { VoiceCallStatus } from '../../../../../shared/voiceConversation';
 import type { WakeWordDetection } from '../../../../../shared/wakeWordIpc';
 import { WakeWordRuntime } from '../WakeWordRuntime';
-import { sendVoiceCallCommand, useVoiceCallSlot } from '../voiceCallStore';
+import { readVoiceCallConfiguration } from '../voiceConfiguration';
+import { sendVoiceCallCommand, useVoiceCallSlot, useVoiceCallStatus } from '../voiceCallStore';
 
 const wake = vi.hoisted(() => ({
   detected: null as ((detection: WakeWordDetection) => void) | null,
   capture: null as ((command: { enabled: boolean }) => void) | null,
   engines: [] as Array<{
-    options: { onInterrupted?: () => void };
+    options: { deviceId?: string; onInterrupted?: () => void };
     stopped: boolean;
   }>,
+  settingsChanged: null as
+    ((snapshot: { settings: { microphoneDeviceId: string | null } }) => void) | null,
+  microphoneDeviceId: null as string | null,
   reportCaptureError: vi.fn(),
   reportTiming: vi.fn(),
 }));
@@ -22,19 +27,33 @@ vi.mock('../voiceCallStore', () => ({
   sendVoiceCallCommand: vi.fn(async () => true),
   useVoiceCallSlot: vi.fn(() => null),
   useVoiceCallStatus: vi.fn(() => null),
-  useVoiceCallSummary: vi.fn(() => ({ open: false, botName: null, deviceId: null, sessionId: null, callId: null })),
+  useVoiceCallSummary: vi.fn(() => ({
+    open: false,
+    botName: null,
+    deviceId: null,
+    sessionId: null,
+    callId: null,
+  })),
 }));
 vi.mock('../voiceConfiguration', () => ({
   readVoiceCallConfiguration: vi.fn(async () => ({ selection: { modelId: 'realtime' } })),
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  getVoiceInputSettings: () => ({ microphoneDeviceId: wake.microphoneDeviceId }),
+  subscribeVoiceInputSettings: (
+    callback: (settings: { microphoneDeviceId: string | null }) => void,
+  ) => {
+    wake.settingsChanged = (snapshot) => callback(snapshot.settings);
+    return () => {
+      wake.settingsChanged = null;
+    };
+  },
 }));
 vi.mock('@/voice-input/WebMicAudioEngine', () => ({
   WebMicAudioEngine: class {
-    options: { onInterrupted?: () => void };
+    options: { deviceId?: string; onInterrupted?: () => void };
     stopped = false;
-    constructor(options: { onInterrupted?: () => void }) {
+    constructor(options: { deviceId?: string; onInterrupted?: () => void }) {
       this.options = options;
       wake.engines.push(this);
     }
@@ -55,7 +74,15 @@ function renderRuntime() {
   return render(
     <MemoryRouter initialEntries={['/']}>
       <Routes>
-        <Route path="*" element={<><WakeWordRuntime /><LocationProbe /></>} />
+        <Route
+          path="*"
+          element={
+            <>
+              <WakeWordRuntime />
+              <LocationProbe />
+            </>
+          }
+        />
       </Routes>
     </MemoryRouter>,
   );
@@ -64,11 +91,14 @@ function renderRuntime() {
 beforeEach(() => {
   wake.detected = null;
   wake.capture = null;
+  wake.settingsChanged = null;
+  wake.microphoneDeviceId = null;
   wake.engines.length = 0;
   wake.reportCaptureError.mockClear();
   wake.reportTiming.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
   vi.mocked(useVoiceCallSlot).mockReturnValue(null);
+  vi.mocked(useVoiceCallStatus).mockReturnValue(null);
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     wakeWord: {
       getStatus: async () => ({
@@ -82,11 +112,15 @@ beforeEach(() => {
       onStatus: () => () => undefined,
       onCapture: (callback: (command: { enabled: boolean }) => void) => {
         wake.capture = callback;
-        return () => { wake.capture = null; };
+        return () => {
+          wake.capture = null;
+        };
       },
       onDetected: (callback: (detection: WakeWordDetection) => void) => {
         wake.detected = callback;
-        return () => { wake.detected = null; };
+        return () => {
+          wake.detected = null;
+        };
       },
       sendAudio: vi.fn(),
       reportCaptureError: wake.reportCaptureError,
@@ -94,35 +128,80 @@ beforeEach(() => {
     },
   };
 });
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const readySlot = () => ({
+  element: document.createElement('div'),
+  openTask: () => undefined,
+  blocked: false,
+});
+
+const rerenderRuntime = (view: ReturnType<typeof renderRuntime>) =>
+  view.rerender(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route
+          path="*"
+          element={
+            <>
+              <WakeWordRuntime />
+              <LocationProbe />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+const detection: WakeWordDetection = {
+  bot: { id: 'bot-1', name: '小明', kind: 'companion' },
+  sessionId: 'session-1',
+  phrase: 'hi 小明',
+  detectedAt: 1000,
+};
+
+const makeCallStatus = (
+  phase: VoiceCallStatus['state']['phase'],
+  overrides: Partial<VoiceCallStatus> = {},
+): VoiceCallStatus => ({
+  open: true,
+  bot: detection.bot,
+  sessionId: detection.sessionId,
+  callId: 'call-1',
+  state: {
+    phase,
+    transcript: '',
+    unsent: '',
+    level: 0,
+    error: null,
+    muted: false,
+    microphonePending: false,
+    microphoneError: false,
+    speakerFiltered: false,
+    exitCountdown: null,
+  },
+  loading: false,
+  blocked: false,
+  configurationError: false,
+  questionPending: false,
+  questionElsewhere: false,
+  ...overrides,
+});
 
 describe('WakeWordRuntime', () => {
   it('opens the detected companion session and starts the call once the composer slot is ready', async () => {
     const view = renderRuntime();
-    const detection: WakeWordDetection = {
-      bot: { id: 'bot-1', name: '小明', kind: 'companion' },
-      sessionId: 'session-1',
-      phrase: 'hi 小明',
-      detectedAt: 1000,
-    };
     await act(async () => {
       wake.detected?.(detection);
     });
     expect(screen.getByTestId('path').textContent).toBe('/bots/bot-1/session/session-1');
     expect(sendVoiceCallCommand).not.toHaveBeenCalled();
 
-    vi.mocked(useVoiceCallSlot).mockReturnValue({
-      element: document.createElement('div'),
-      openTask: () => undefined,
-      blocked: false,
-    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
     await act(async () => {
-      view.rerender(
-        <MemoryRouter initialEntries={['/']}>
-          <Routes>
-            <Route path="*" element={<><WakeWordRuntime /><LocationProbe /></>} />
-          </Routes>
-        </MemoryRouter>,
-      );
+      rerenderRuntime(view);
     });
 
     expect(sendVoiceCallCommand).toHaveBeenCalledWith({
@@ -150,5 +229,179 @@ describe('WakeWordRuntime', () => {
       wake.capture?.({ enabled: true });
     });
     expect(wake.engines).toHaveLength(2);
+  });
+
+  it('restarts capture on the newly selected microphone', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(1);
+    expect(wake.engines[0].options.deviceId).toBeUndefined();
+
+    await act(async () => {
+      wake.microphoneDeviceId = 'mic-2';
+      wake.settingsChanged?.({ settings: { microphoneDeviceId: 'mic-2' } });
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.engines).toHaveLength(2);
+    expect(wake.engines[1].options.deviceId).toBe('mic-2');
+
+    await act(async () => {
+      wake.settingsChanged?.({ settings: { microphoneDeviceId: 'mic-2' } });
+    });
+    expect(wake.engines).toHaveLength(2);
+  });
+
+  it('starts capture on the changed microphone only once capture is enabled', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.microphoneDeviceId = 'mic-2';
+      wake.settingsChanged?.({ settings: { microphoneDeviceId: 'mic-2' } });
+    });
+    expect(wake.engines).toHaveLength(0);
+
+    await act(async () => {
+      wake.capture?.({ enabled: true });
+    });
+    expect(wake.engines).toHaveLength(1);
+    expect(wake.engines[0].options.deviceId).toBe('mic-2');
+  });
+
+  it('cancels a timed-out wake attempt before it starts a call', async () => {
+    vi.useFakeTimers();
+    let resolveConfiguration:
+      ((value: Awaited<ReturnType<typeof readVoiceCallConfiguration>>) => void) | undefined;
+    vi.mocked(readVoiceCallConfiguration).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConfiguration = resolve;
+      }),
+    );
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(8000);
+    });
+    await act(async () => {
+      resolveConfiguration?.({
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'realtime',
+          voice: 'v',
+          protocol: 'openai-realtime',
+        },
+        sentencePlayback: true,
+        openingGreeting: true,
+      });
+      await Promise.resolve();
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+  });
+
+  it('reports the awakened call timing only for the matched call', async () => {
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    expect(sendVoiceCallCommand).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('connecting'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: detection.sessionId, connectedAt: expect.any(Number) }),
+    );
+  });
+
+  it('discards the pending wake timing when the awakened call fails', async () => {
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('error'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledTimes(1);
+    expect(wake.reportTiming).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: detection.sessionId, startAccepted: true }),
+    );
+    expect(wake.reportTiming.mock.calls[0][0].connectedAt).toBeUndefined();
+  });
+
+  it('discards the pending wake timing once the awakened call closes', async () => {
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('connecting'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('connecting', { open: false }));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledTimes(1);
+    expect(wake.reportTiming.mock.calls[0][0].connectedAt).toBeUndefined();
+
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not attribute an unrelated call to the awakened companion', async () => {
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(
+        makeCallStatus('listening', {
+          bot: { id: 'bot-2', name: '小红', kind: 'companion' },
+          sessionId: 'session-2',
+          callId: 'call-2',
+        }),
+      );
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: detection.sessionId, startAccepted: true }),
+    );
+    expect(wake.reportTiming.mock.calls[0][0].connectedAt).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
+import { getVoiceInputSettings, subscribeVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
@@ -20,6 +20,11 @@ const log = createLogger('wake-word');
 const READY_TIMEOUT_MS = 8000;
 const CONNECT_TIMEOUT_MS = 15000;
 
+type PendingWakeTiming = {
+  timing: WakeWordTiming;
+  seenOpen: boolean;
+};
+
 const sessionPath = (botId: string, sessionId: string) =>
   `/bots/${encodeURIComponent(botId)}/session/${encodeURIComponent(sessionId)}`;
 
@@ -34,29 +39,49 @@ export function WakeWordRuntime() {
   callRef.current = call;
   const callStatus = useVoiceCallStatus();
   const [pending, setPending] = useState<WakeWordDetection | null>(null);
-  const [pendingTiming, setPendingTiming] = useState<WakeWordTiming | null>(null);
+  const [pendingTiming, setPendingTiming] = useState<PendingWakeTiming | null>(null);
   const slot = useVoiceCallSlot(pending?.sessionId ?? null);
   const engineRef = useRef<WebMicAudioEngine | null>(null);
-  const startingRef = useRef(false);
   const desiredRef = useRef(false);
   const startAttemptRef = useRef(false);
+  const attemptRef = useRef(0);
 
   useEffect(() => {
     let disposed = false;
+    let token = 0;
+    let starting = false;
+    let startingDevice: string | undefined;
+    let engineDevice: string | undefined;
+    let settingsDevice = getVoiceInputSettings().microphoneDeviceId ?? undefined;
     const api = window.electronAPI?.wakeWord;
     if (!api) return;
-    const start = async () => {
-      if (engineRef.current || startingRef.current || disposed) return;
-      startingRef.current = true;
+    const stop = () => {
+      token += 1;
+      starting = false;
+      startingDevice = undefined;
+      const engine = engineRef.current;
+      engineRef.current = null;
+      engineDevice = undefined;
+      if (engine) void engine.stop().catch(() => undefined);
+    };
+    const start = async (deviceId: string | undefined) => {
+      token += 1;
+      const myToken = token;
+      starting = true;
+      startingDevice = deviceId;
       const engine = new WebMicAudioEngine({
         workletUrl: getVoiceInputWorkletUrl(),
-        deviceId: getVoiceInputSettings().microphoneDeviceId ?? undefined,
+        deviceId,
         chunkMs: 100,
         latencyMs: 20,
         keepAlive: false,
         audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         onInterrupted: () => {
-          if (engineRef.current === engine) engineRef.current = null;
+          if (myToken !== token) return;
+          if (engineRef.current === engine) {
+            engineRef.current = null;
+            engineDevice = undefined;
+          }
           void engine.stop().catch(() => undefined);
           api.reportCaptureError('interrupted');
         },
@@ -65,62 +90,81 @@ export function WakeWordRuntime() {
       engine.onPcm16k((chunk) => api.sendAudio(chunk.pcm16k));
       try {
         await engine.start();
-        if (disposed || !desiredRef.current) {
-          await engine.stop();
+        if (disposed || !desiredRef.current || myToken !== token) {
+          await engine.stop().catch(() => undefined);
           return;
         }
         engineRef.current = engine;
+        engineDevice = deviceId;
       } catch (error) {
-        api.reportCaptureError(
-          error instanceof Error ? error.message : String(error),
-        );
+        if (!disposed && myToken === token) {
+          api.reportCaptureError(error instanceof Error ? error.message : String(error));
+        }
       } finally {
-        startingRef.current = false;
+        if (myToken === token) {
+          starting = false;
+          startingDevice = undefined;
+        }
       }
     };
-    const stop = () => {
-      const engine = engineRef.current;
+    const sync = () => {
+      if (disposed) return;
+      if (!desiredRef.current) {
+        stop();
+        return;
+      }
+      if (engineRef.current && engineDevice === settingsDevice) return;
+      if (starting && startingDevice === settingsDevice) return;
+      const previous = engineRef.current;
       engineRef.current = null;
-      if (engine) void engine.stop();
+      engineDevice = undefined;
+      if (previous) void previous.stop().catch(() => undefined);
+      void start(settingsDevice);
     };
     const unsubscribe = api.onCapture((command) => {
       desiredRef.current = command.enabled;
-      if (command.enabled) void start();
-      else stop();
+      sync();
+    });
+    const unsubscribeSettings = subscribeVoiceInputSettings((next) => {
+      const nextDevice = next.microphoneDeviceId ?? undefined;
+      if (disposed || nextDevice === settingsDevice) return;
+      settingsDevice = nextDevice;
+      sync();
     });
     void api.getStatus().then((status) => {
       if (!disposed && status.listening) {
         desiredRef.current = true;
-        void start();
+        sync();
       }
     });
     return () => {
       disposed = true;
       unsubscribe();
+      unsubscribeSettings();
       stop();
     };
   }, []);
 
-  useEffect(
-    () => {
-      const api = window.electronAPI?.wakeWord;
-      if (!api) return undefined;
-      return api.onDetected((detection) => {
-        if (callRef.current.open) {
-          toast.warning(t('bots.wakeWord.errors.busy'));
-          return;
-        }
-        startAttemptRef.current = false;
-        navigate(sessionPath(detection.bot.id, detection.sessionId));
-        setPending(detection);
-      });
-    },
-    [navigate, t],
-  );
+  useEffect(() => {
+    const api = window.electronAPI?.wakeWord;
+    if (!api) return undefined;
+    return api.onDetected((detection) => {
+      if (callRef.current.open) {
+        toast.warning(t('bots.wakeWord.errors.busy'));
+        return;
+      }
+      attemptRef.current += 1;
+      startAttemptRef.current = false;
+      navigate(sessionPath(detection.bot.id, detection.sessionId));
+      setPending(detection);
+    });
+  }, [navigate, t]);
 
   useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(() => {
+      attemptRef.current += 1;
+      startAttemptRef.current = false;
       setPending(null);
       toast.warning(t('bots.wakeWord.errors.noTarget'));
     }, READY_TIMEOUT_MS);
@@ -130,6 +174,7 @@ export function WakeWordRuntime() {
   useEffect(() => {
     if (!pending || !slot || startAttemptRef.current) return;
     startAttemptRef.current = true;
+    const attemptId = attemptRef.current;
     const readyAt = Date.now();
     const detection = pending;
     void (async () => {
@@ -141,6 +186,7 @@ export function WakeWordRuntime() {
           (config) => Boolean(config.selection),
           () => true,
         );
+        if (attemptId !== attemptRef.current) return;
         if (!configured) {
           navigate(voiceSettingsPath(detection.bot.id, detection.sessionId));
           toast.warning(t('bots.wakeWord.errors.notConfigured'));
@@ -151,6 +197,7 @@ export function WakeWordRuntime() {
           sessionId: detection.sessionId,
           bot: detection.bot,
         }).catch(() => false);
+        if (attemptId !== attemptRef.current) return;
         const timing: WakeWordTiming = {
           botId: detection.bot.id,
           sessionId: detection.sessionId,
@@ -159,16 +206,21 @@ export function WakeWordRuntime() {
           startAcceptedAt: Date.now(),
           startAccepted: accepted,
         };
-        if (accepted) setPendingTiming(timing);
+        if (accepted) setPendingTiming({ timing, seenOpen: false });
         else {
           window.electronAPI?.wakeWord?.reportTiming(timing);
           toast.warning(t('bots.voiceMode.errors.busy'));
         }
       } catch (error) {
-        log.warn('wake word start failed', error instanceof Error ? error.message : String(error));
-        toast.warning(t('bots.wakeWord.errors.noTarget'));
+        if (attemptId === attemptRef.current) {
+          log.warn(
+            'wake word start failed',
+            error instanceof Error ? error.message : String(error),
+          );
+          toast.warning(t('bots.wakeWord.errors.noTarget'));
+        }
       } finally {
-        setPending(null);
+        if (attemptId === attemptRef.current) setPending(null);
       }
     })();
   }, [navigate, pending, slot, t]);
@@ -176,18 +228,44 @@ export function WakeWordRuntime() {
   useEffect(() => {
     if (!pendingTiming) return;
     const timer = setTimeout(() => {
-      window.electronAPI?.wakeWord?.reportTiming(pendingTiming);
+      window.electronAPI?.wakeWord?.reportTiming(pendingTiming.timing);
       setPendingTiming(null);
     }, CONNECT_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [pendingTiming]);
 
   useEffect(() => {
-    if (!pendingTiming || !callStatus) return;
-    if (callStatus.open && callStatus.state.phase === 'listening') {
-      window.electronAPI?.wakeWord?.reportTiming({ ...pendingTiming, connectedAt: Date.now() });
+    if (!pendingTiming) return;
+    const { timing } = pendingTiming;
+    const report = (connectedAt?: number) => {
+      window.electronAPI?.wakeWord?.reportTiming(
+        connectedAt === undefined ? timing : { ...timing, connectedAt },
+      );
       setPendingTiming(null);
+    };
+    if (!callStatus) {
+      if (pendingTiming.seenOpen) report();
+      return;
     }
+    const matchesAwakenedCall =
+      callStatus.bot.id === timing.botId && callStatus.sessionId === timing.sessionId;
+    if (!matchesAwakenedCall) {
+      if (pendingTiming.seenOpen || callStatus.open) report();
+      return;
+    }
+    if (callStatus.open) {
+      if (callStatus.state.phase === 'listening') {
+        report(Date.now());
+        return;
+      }
+      if (callStatus.state.phase === 'error') {
+        report();
+        return;
+      }
+      if (!pendingTiming.seenOpen) setPendingTiming({ ...pendingTiming, seenOpen: true });
+      return;
+    }
+    if (callStatus.state.phase === 'error' || pendingTiming.seenOpen) report();
   }, [callStatus, pendingTiming]);
 
   return null;
