@@ -386,11 +386,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
 
   function restoreTunnels(startup?: Captured): void {
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
+      if (target.userDeleted) continue;
       if (ports.peer(deviceId)?.desktop && ports.controlDisabled(deviceId)) {
         if (!controlOff.has(deviceId)) { controlOff.add(deviceId); changed(); }
         continue;
       }
-      if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !running.has(deviceId)
+      if (target.status === 'ready' && target.hostAdded && !running.has(deviceId)
         && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
         if (startup) refreshInBackground(deviceId, startup.generation);
         else schedule(deviceId, { kind: 'refresh' });
