@@ -208,22 +208,29 @@ export async function saveAndConnect(
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
   const ownerChanged = credentialsUnchanged && options.replacementOwnerOpenId &&
     storage.readOwnerOpenId() !== options.replacementOwnerOpenId;
-  if (ownerChanged && options.replacementOwnerOpenId) {
+  const persistOwner = () => {
+    if (!ownerChanged || !options.replacementOwnerOpenId) return;
     options.assertWritable?.();
     persistReplacementOwner(options.replacementOwnerOpenId);
-  }
+  };
   if (credentialsUnchanged) {
     const status = wsClient.getCurrentStatus();
     if (status === 'connected') {
+      persistOwner();
       if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info('[feishu/ipc] saveAndConnect skipped: same credentials already connected');
       return { verdict: 'connected' };
     }
     if (status === 'testing' || status === 'reconnecting') {
+      persistOwner();
       if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
       return { verdict: 'pending' };
     }
+    if (options.assertWritable && !(await sdkReadyForAttempt(attempt, options.assertWritable))) {
+      return { verdict: 'error' };
+    }
+    persistOwner();
     return reconnectSavedCredentials(options.assertWritable);
   }
 
@@ -242,12 +249,7 @@ export async function saveAndConnect(
     });
   };
   if (options.assertWritable) {
-    options.assertWritable();
-    if (!getFeishuSdk()) {
-      await loadFeishuSdk();
-      if (S().credentialAttempt !== attempt) return { verdict: 'error' };
-    }
-    options.assertWritable();
+    if (!(await sdkReadyForAttempt(attempt, options.assertWritable))) return { verdict: 'error' };
     const writeFailed = new Error('Feishu credential write failed');
     let start: ReturnType<typeof startReplacement> | undefined;
     try {
@@ -268,6 +270,17 @@ export async function saveAndConnect(
   if (!storage.writeCredentials(creds)) return { verdict: 'error' };
   await wsClient.stop(stopOptions);
   return { verdict: await startReplacement() };
+}
+
+async function sdkReadyForAttempt(attempt: number, assertWritable: () => void): Promise<boolean> {
+  assertWritable();
+  if (!getFeishuSdk()) {
+    const generation = wsClient.getLifecycleGeneration();
+    await loadFeishuSdk();
+    if (S().credentialAttempt !== attempt || wsClient.getLifecycleGeneration() !== generation) return false;
+  }
+  assertWritable();
+  return true;
 }
 
 function persistReplacementOwner(ownerOpenId: string): void {
@@ -297,12 +310,7 @@ export async function reconnectSavedCredentials(assertWritable?: () => void): Pr
     ...(assertWritable ? { assertWritable } : {}),
   });
   if (assertWritable) {
-    assertWritable();
-    if (!getFeishuSdk()) {
-      await loadFeishuSdk();
-      if (S().credentialAttempt !== attempt) return { verdict: 'error' };
-    }
-    assertWritable();
+    if (!(await sdkReadyForAttempt(attempt, assertWritable))) return { verdict: 'error' };
     let start: ReturnType<typeof startSaved> | undefined;
     await wsClient.stop({ ...stopOptions, beforeTeardown: assertWritable, afterTeardown() { start = startSaved(); } });
     return { verdict: await start! };
