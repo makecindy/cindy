@@ -52,7 +52,7 @@ export type VoiceInputSyncErrorResult = {
   message: string;
 };
 
-export const VOICE_INPUT_EXTRA_LANGUAGES = ['es'] as const;
+export const VOICE_INPUT_EXTRA_LANGUAGES = ['es', 'th'] as const;
 export type VoiceInputExtraLanguage = (typeof VOICE_INPUT_EXTRA_LANGUAGES)[number];
 export type VoiceInputLanguage = 'auto' | SupportedLocale | VoiceInputExtraLanguage;
 export type VoiceInputDictionaryEntrySource = 'manual' | 'automatic';
@@ -1151,7 +1151,7 @@ function normalizeSpeakerFilterStrictnessOverride(
   return { speakerFilterStrictness: override, speakerFilterStrictnessOverride: override };
 }
 
-function isVoiceInputLanguage(value: unknown): value is VoiceInputLanguage {
+export function isVoiceInputLanguage(value: unknown): value is VoiceInputLanguage {
   if (value === 'auto') return true;
   return typeof value === 'string' && (
     (SUPPORTED_LOCALES as readonly string[]).includes(value)

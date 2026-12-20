@@ -76,8 +76,7 @@ function applyLinuxX11DefaultShortcutMigration(
 
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields, isSettingBoolean } from '../maker-host/settings-inspection.js';
-import { SUPPORTED_LOCALES } from '../../shared/locale.js';
-import { normalizeVoiceInputShortcut } from '../../shared/voiceInputData.js';
+import { isVoiceInputLanguage, normalizeVoiceInputShortcut } from '../../shared/voiceInputData.js';
 
 export function inspectVoiceInputSettings(ownerRoot: string, platform = process.platform) {
   const inspection = inspectSettingsJson(path.join(ownerRoot, DATA_FILE_NAME), (raw) => {
@@ -85,7 +84,7 @@ export function inspectVoiceInputSettings(ownerRoot: string, platform = process.
     const settings = { ...(raw.settings ?? {}) } as Record<string, unknown>;
     for (const key of ['dictionaryEntries', 'dictionaryCandidates', 'suppressedAutomaticDictionaryTexts', 'customDictionary']) delete settings[key];
     validateOptionalSettingsFields(settings, {
-      language: value => value === 'auto' || (typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value)),
+      language: isVoiceInputLanguage,
       microphoneDeviceId: value => value === null || typeof value === 'string',
       muteSystemAudio: isSettingBoolean, playInteractionSound: isSettingBoolean, playStartSound: isSettingBoolean,
       fastActivationEnabled: isSettingBoolean, refinementEnabled: isSettingBoolean,
