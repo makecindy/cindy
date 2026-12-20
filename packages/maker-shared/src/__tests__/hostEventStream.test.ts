@@ -91,6 +91,29 @@ describe('Host event transport', () => {
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
 
+  it('forwards document-bound plugin window opens and drops the stream on an open without its original window', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    const draft = { requestId: 'draft-1', ghostId: 'ask-demo', name: 'n', prompt: 'p', document: 'doc-1' };
+    const view = { instanceId: 'ask-demo', sessionId: 'session-1', document: 'doc-1' };
+    const preview = { ghostId: 'ask-demo', name: 'Ask', sessionId: 'session-1', url: 'https://example.test/', document: 'doc-1' };
+    h.frame({ type: 'host_prompt', channel: 'ghosts:schedule-draft', payload: draft });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: view });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:preview-open', payload: preview });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'ghosts:schedule-draft', payload: draft },
+      { type: 'plugin_push', channel: 'ghosts:task-view-open', payload: view },
+      { type: 'plugin_push', channel: 'ghosts:preview-open', payload: preview },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: { instanceId: 'ask-demo', sessionId: 'session-1' } });
+    await tick();
+    expect(h.events).toHaveLength(4);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
+
   it('decodes split UTF-8, CRLF and multiline SSE data', () => {
     const got: unknown[] = [];
     const decode = createHostFrameDecoder(frame => got.push(frame));
