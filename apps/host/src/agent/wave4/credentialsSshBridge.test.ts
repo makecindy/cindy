@@ -468,7 +468,7 @@ test('Host SSH edits and attached Desktop device pins interleave without losing 
   assert.deepEqual(parsed.hosts.map(entry => entry.id).sort(),
     ['device-0', 'device-1', 'device-2', 'device-3', 'fixture', 'host-1', 'host-2']);
   assert.equal(parsed.hosts.find(entry => entry.id === 'fixture')!.hostname, 'edited.invalid');
-  assert.equal((await fsp.readFile(f.userConfig, 'utf8')).match(/^Include .*cindy\.conf$/gm)?.length, 1);
+  assert.equal((await fsp.readFile(f.userConfig, 'utf8')).split(/\r?\n/).filter(line => /^Include\s/.test(line)).length, 1);
   hostKeys.reload();
   assert.deepEqual([...(await hostKeys.readSnapshot()).entries()].sort(),
     [0, 1, 2, 3].map(i => ['cindy-device-' + i, 'SHA256:device-' + i]));
