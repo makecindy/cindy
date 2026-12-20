@@ -1,4 +1,5 @@
-import { inheritTaskListEntry } from '@/session/taskListNavigationPolicy';
+import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
+import { inheritSessionEntry } from '@/session/taskListNavigationPolicy';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { randomUUID } from 'expo-crypto';
 import { useAuth } from '@/auth/AuthContext';
@@ -49,19 +50,20 @@ function RemoteResourceResolverScreenContent() {
   const { accountGeneration } = useAuth();
   const binding = `${accountGeneration}:${connectionEpoch}`;
   const currentBinding = useRef(binding); currentBinding.current = binding;
-  const params = useLocalSearchParams<{
+  const { sessionEntry, taskListEntry, ...params } = useLocalSearchParams<{
     collectionId?: string;
     resourceId?: string;
     resourceKind?: string;
     deviceId?: string;
     deviceName?: string;
     title?: string;
+    sessionEntry?: string;
     taskListEntry?: string;
   }>();
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);
-  const returnsToTaskList = resourceKind === 'bot' || params.taskListEntry === 'sidebar';
+  const returnsToTaskList = sessionReturnsToTaskList({ sessionEntry, taskListEntry }, resourceKind === 'bot', false);
   const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
   const handleBack = useCallback(() => {
     if (returnsToTaskList) returnToList();
@@ -144,7 +146,7 @@ function RemoteResourceResolverScreenContent() {
       }
       recovery.current?.succeeded();
       setPreparation(null);
-      router.replace(inheritTaskListEntry({
+      router.replace(inheritSessionEntry({
         pathname: '/sessions/[sessionId]',
         params: {
           deviceId,
@@ -154,14 +156,14 @@ function RemoteResourceResolverScreenContent() {
           resourceId,
           resourceKind,
         },
-      }, params));
+      }, { sessionEntry, taskListEntry }));
     } catch (cause) {
       if (profileOpenRef.current) return true;
       if (resolveGenerationRef.current === generation && currentBinding.current === binding) {
         setError(humanizeRemoteError(cause)); recovery.current?.failed(cause);
       }
     }
-  }, [binding, collectionId, deviceId, deviceName, host, i18n.language, invoke, openLink, resourceId, resourceKind, params.taskListEntry, router, status, t]);
+  }, [binding, collectionId, deviceId, deviceName, host, i18n.language, invoke, openLink, resourceId, resourceKind, router, sessionEntry, status, t, taskListEntry]);
 
   useFocusEffect(useCallback(() => {
     let disposed = false;
@@ -268,7 +270,7 @@ function RemoteResourceResolverScreenContent() {
         onOpenSearch={historySessionId ? () => { pendingHistory.current = historySessionId; setProfileOpen(false); } : undefined}
         resource={visiblePreparation.resource}
         collectionId={collectionId} deviceId={deviceId} deviceName={deviceName} online={status === 'online'}
-        onDeleted={returnToList}
+        onDeleted={handleBack}
       /> : null}
     </SafeAreaView>
   );

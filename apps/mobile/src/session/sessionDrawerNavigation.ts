@@ -112,9 +112,11 @@ function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], e
   while (keptEnd > 0 && isCollapsiblePeerRoute(routes[keptEnd - 1])) {
     keptEnd -= 1;
   }
+  const source = routes[keptEnd - 1]?.name;
+  if (source === 'devices/[deviceId]') return { keptEnd, sessionEntry: 'drillDown' as const };
   return {
     keptEnd,
-    sessionEntry: isTaskListOriginRoute(routes[keptEnd - 1]?.name) ? 'taskList' as const : undefined,
+    sessionEntry: isTaskListOriginRoute(source) ? 'taskList' as const : undefined,
   };
 }
 

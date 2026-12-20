@@ -260,6 +260,35 @@ describe('new session handoff stack collapsing', () => {
     });
   });
 
+  it('returns a newly created project task to the project in both creation handoffs', () => {
+    const state = {
+      type: 'stack',
+      index: 2,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'project', name: 'devices/[deviceId]', params: { deviceId: 'mac', workingDir: '/project' } },
+        { key: 'editor', name: 'sessions/new', params: { deviceId: 'mac', workingDir: '/project' } },
+      ],
+    };
+    const destination = { sessionId: 'created', deviceId: 'mac', deviceName: 'Mac' };
+    const replace = vi.fn();
+    const dispatch = vi.fn();
+    replaceCreatedSessionRoute({ getState: () => state, dispatch }, { replace }, destination);
+    expect(dispatch).not.toHaveBeenCalled();
+    const params = { ...destination, sessionEntry: 'drillDown' };
+    expect(replace).toHaveBeenCalledExactlyOnceWith({ pathname: '/sessions/[sessionId]', params });
+    expect(sessionReturnsToTaskList(params, false, false)).toBe(false);
+
+    const attachmentParams = createdSessionRouteParams(state, destination);
+    expect(attachmentParams).toEqual(params);
+    const released = releaseCreatedSessionEditorState({
+      ...state,
+      index: 3,
+      routes: [...state.routes, { key: 'created', name: 'sessions/[sessionId]', params: attachmentParams }],
+    }, 'editor');
+    expect(released?.routes.map(route => route.key)).toEqual(['home', 'project', 'created']);
+  });
+
   it('keeps the diagnostic source through handoff, failure and retry', () => {
     const dispatch = vi.fn();
     const replace = vi.fn();
