@@ -4,6 +4,7 @@ import { isHostProfileAdopted, type AdmissionLease } from '@cindy/maker-core/han
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
+import { createDesktopScanner } from '../profile-coexistence.js';
 import type { CleanupParticipants } from './mediaCleanupHandoffCore.js';
 
 type Check = () => void;
@@ -20,6 +21,10 @@ export interface MediaCleanupParticipantPorts {
   windows: MediaCleanupWindows;
   admission(): AdmissionLease | null;
   scanWriters(): Promise<readonly number[]>;
+}
+
+export function scanProfileWriters(profile: string) {
+  return createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true })();
 }
 
 function unavailable(): never {

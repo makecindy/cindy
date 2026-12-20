@@ -110,7 +110,8 @@ async function fixture(context: TestContext) {
     get targetedConfirmations() { return state.roster ? confirmations : null; },
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
     taskWriteAdmission: authority,
-    assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration },
+    assertHostIpcWritable: assertWritable,
+    inputQueue: { profileHoldGeneration, mediaProtection: () => ({ revision: 0, pending: 0, failed: false, texts: [] }) },
     hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} }, hostLog: { warn() {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
   };
@@ -1218,7 +1219,7 @@ test('attachment cleanup keeps only the files still referenced by the other wind
   await f.removed();
 });
 
-test('storage cleanup is a Host write that keeps every file without the window roster, from a remote device or without a signed Desktop drain', async t => {
+test('storage cleanup is a Host write that keeps every file without the window roster, from a remote device or from an unbound window', async t => {
   const f = await scanFixture(t);
   assert.ok(entries.some(entry => entry.channel === cleanup && entry.access === 'write'));
   const a = await f.open();
@@ -1237,5 +1238,6 @@ test('storage cleanup is a Host write that keeps every file without the window r
   f.transport.remote = false;
   const reply = await a.invoke(cleanup, params);
   assert.notEqual(reply.status, 200, JSON.stringify(reply.body));
+  assert.match(JSON.stringify(reply.body), /cleanup scope unavailable/);
   await kept();
 });

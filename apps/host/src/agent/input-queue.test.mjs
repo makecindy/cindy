@@ -3148,6 +3148,23 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.dispose();
 });
 
+test('media protection sees a failed save and the unsaved item that still holds its media', async () => {
+  let fail = true;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  const media = 'cindy-media://blob/' + 'a'.repeat(64) + '.png';
+  await assert.rejects(h.queue.enqueue('s', { clientId: 'unsaved-media', text: media }), /disk full/);
+  const failed = h.queue.mediaProtection();
+  assert.equal(failed.failed, true);
+  assert.ok(failed.texts.some(text => text.includes(media)));
+  fail = false;
+  await h.queue.resume('s');
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  const recovered = h.queue.mediaProtection();
+  assert.equal(recovered.failed, false);
+  assert.ok(recovered.revision > failed.revision);
+  await h.queue.dispose();
+});
+
 test('a rejected queue mutation does not strand the queue', async () => {
   const h = createHarness();
   await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });

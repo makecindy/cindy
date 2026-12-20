@@ -197,14 +197,9 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   return stamped;
 }
 
-let persistRevision = 0;
-let pendingPersists = 0;
-
-export function inputQueuePersistence() {
-  return { revision: persistRevision, pending: pendingPersists };
-}
-
 export function createInputQueue(deps) {
+  let persistRevision = 0;
+  let pendingPersists = 0;
   let profileHold = null;
   let drainingHold = null;
   let ownerStopping = false;
@@ -2820,6 +2815,11 @@ export function createInputQueue(deps) {
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
       flushQueueSnapshots: id => flushed(id).catch(() => undefined),
+      mediaProtection: () => ({
+        revision: persistRevision, pending: pendingPersists,
+        failed: closing || profileHold !== null || [...states.values()].some(state => state.persistenceError),
+        texts: coordinator.collectQueuedPayloadTexts(),
+      }),
       flushAssistantSamplingMetadata: (id, check) => executor.autoResumeHistory(id).flushAssistantSamplingMetadata(id, check),
       setCurrentTurnNotification(sessionId, mode) {
         const scheduler = deps.getScheduler?.();

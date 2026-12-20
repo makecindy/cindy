@@ -963,3 +963,24 @@ for (const signal of ['instance record', 'singleton lock']) {
     f.item.exists(true);
   });
 }
+
+test('the reboot witness, profile lock files and the ledger manifest stay outside the single ledger check', async t => {
+  const f = await fixture(t, false, true);
+  const names = [
+    'handover-reboot.sqlite', 'handover-reboot.sqlite-journal', 'device-link-ownership-A.lock.db',
+    'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite', 'regional-im-0a1b.lock.sqlite',
+    path.basename(f.db.name) + '.migration-runtime.json',
+  ];
+  for (const name of names) fs.writeFileSync(path.join(f.profile, name), '', { flag: 'wx' });
+  const alias = path.join(path.dirname(f.profile), 'alias.lock.db');
+  fs.linkSync(path.join(f.profile, 'device-link-ownership-A.lock.db'), alias);
+  assert.notEqual((await f.a.call()).body.result?.protectionComplete, true);
+  assert.equal(f.events.includes('delete'), false);
+  f.item.exists(true);
+  fs.unlinkSync(alias);
+  const reply = await f.a.call();
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
+  for (const name of names) assert.ok(fs.existsSync(path.join(f.profile, name)), name);
+});

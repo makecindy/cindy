@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import { admitHostProfile } from '../handover-admission.js';
-import { captureMediaCleanupParticipants } from './mediaCleanupParticipantsCore.js';
+import { captureSingletonLock } from '../platform-startup-barrier.js';
+import { observeProfileSingleton } from '../profile-coexistence.js';
+import { captureMediaCleanupParticipants, scanProfileWriters } from './mediaCleanupParticipantsCore.js';
 
 async function fixture(t: TestContext) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'media-participants-')));
@@ -103,4 +107,31 @@ test('a missing lease, a ledger outside the profile and another profile are refu
   fs.mkdirSync(bare);
   await assert.rejects(f.capture({ profile: bare, ledger: path.join(bare, 'a.db'), scanWriters }), /PRECONDITION_FAILED/);
   assert.equal(scanned, 0);
+});
+
+test('the production scan exempts only the Host singleton holder of this profile', {
+  skip: process.platform !== 'darwin', timeout: 10_000,
+}, async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'media-writers-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(profile);
+  const keeper = spawn(process.execPath, ['-e', "process.send('ready');setInterval(() => {}, 10000)"],
+    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const exited = once(keeper, 'exit');
+  const lifetime = new AbortController();
+  try {
+    await once(keeper, 'message');
+    const pid = keeper.pid!;
+    fs.symlinkSync('fixture-' + pid, path.join(profile, 'SingletonLock'));
+    observeProfileSingleton(profile, keeper, lifetime.signal, captureSingletonLock(profile, pid));
+    assert.deepEqual(await scanProfileWriters(profile), []);
+    lifetime.abort();
+    assert.deepEqual(await scanProfileWriters(profile), [pid]);
+    assert.equal(fs.readlinkSync(path.join(profile, 'SingletonLock')), 'fixture-' + pid);
+  } finally {
+    lifetime.abort();
+    keeper.kill();
+    await exited;
+  }
 });

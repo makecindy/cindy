@@ -1,11 +1,18 @@
 type Check = () => void;
 
+export interface QueueProtection {
+  revision: number;
+  pending: number;
+  failed: boolean;
+  texts: readonly string[];
+}
+
 export interface CleanupProtectionPorts {
   current: Check;
   queued(): Promise<readonly string[]>;
   drafts(): readonly string[];
   deliveries(): readonly string[];
-  queue(): { revision: number; pending: number };
+  queue(): QueueProtection;
   hashes(texts: readonly string[]): Iterable<string>;
 }
 
@@ -23,13 +30,14 @@ export function createCleanupProtection(ports: CleanupProtectionPorts) {
     ports.current();
     const drafts = ports.drafts();
     const draftKey = JSON.stringify(drafts);
-    const live = new Set(ports.hashes([...urls, ...queued, ...drafts, ...pending]));
+    const live = new Set(ports.hashes([...urls, ...queued, ...drafts, ...pending, ...before.texts]));
     const settled = () => {
       const now = ports.queue();
-      return now.pending === 0 && now.revision === before.revision && JSON.stringify(ports.deliveries()) === deliveries &&
+      return now.pending === 0 && !now.failed && now.revision === before.revision &&
+        [...ports.hashes(now.texts)].every(hash => live.has(hash)) && JSON.stringify(ports.deliveries()) === deliveries &&
         JSON.stringify(ports.drafts()) === draftKey;
     };
-    const complete = before.pending === 0 && settled();
+    const complete = before.pending === 0 && !before.failed && settled();
     return {
       live, complete,
       assertCurrent() {

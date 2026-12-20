@@ -14,10 +14,9 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { includeStoredMediaReferences } from '../agent/wave4/mediaStoredReferencesCore.js';
-import { inputQueuePersistence } from '../agent/input-queue.mjs';
-import { createDesktopScanner } from '../agent/profile-coexistence.js';
-import { captureMediaCleanupParticipants } from '../agent/wave4/mediaCleanupParticipantsCore.js';
-import { createCleanupProtection } from '../agent/wave4/mediaCleanupProtectionCore.js';
+import { captureMediaCleanupParticipants, scanProfileWriters } from '../agent/wave4/mediaCleanupParticipantsCore.js';
+import { createCleanupProtection, type QueueProtection } from '../agent/wave4/mediaCleanupProtectionCore.js';
+import type { createInputQueue } from '../agent/input-queue.mjs';
 import { createMediaRemoteCleanup } from '../agent/wave4/mediaRemoteCleanup.js';
 import type { createHostConfirmations } from '../host-confirmations.js';
 import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js';
@@ -38,6 +37,7 @@ declare module './family-ports.js' {
       register: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
       windows?(): Partial<Pick<ReturnType<typeof createHostConfirmations>,
         'captureDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
+      queue?(): ReturnType<typeof createInputQueue> | null;
     };
   }
 }
@@ -114,7 +114,8 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     const windows = runtime().windows?.();
     const captureDocument = windows?.captureDocument, captureDocuments = windows?.captureDocuments;
     const captureWindowSet = windows?.captureWindowSet;
-    if (!captureDocument || !captureDocuments || !captureWindowSet) denied();
+    const queue = runtime().queue?.();
+    if (!captureDocument || !captureDocuments || !captureWindowSet || !queue) denied();
     const owner = { ...request.owner };
     const ownerId = owner.dataOwnerId;
     const snapshot = getCurrentDbClientSnapshot();
@@ -123,11 +124,11 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     const current = () => {
       grant.scope.assertCurrent();
       assertHostTaskOwner(authority, owner);
-      if (snapshot !== getCurrentDbClientSnapshot()) denied();
+      if (snapshot !== getCurrentDbClientSnapshot() || runtime().queue?.() !== queue) denied();
     };
     const participants = await captureMediaCleanupParticipants({
       profile, ledger: ownerDatabasePath(profile, ownerId), owner, admission, windows: { captureDocuments, captureWindowSet },
-      scanWriters: () => createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true, readOnly: true })(),
+      scanWriters: () => scanProfileWriters(profile),
     });
     current();
     const run = createMediaRemoteCleanup({
@@ -142,7 +143,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
         clearRemoteMediaMemory: () => () => {},
         protection: createCleanupProtection({
           current, queued: loadAllQueueSnapshotPayloads, drafts: () => getHostProtectedDraftMediaUrlsSync(ownerId),
-          deliveries: collectPluginAttachmentPayloadTexts, queue: inputQueuePersistence,
+          deliveries: collectPluginAttachmentPayloadTexts, queue: (): QueueProtection => queue.mediaProtection(),
           hashes: texts => hostChatAttachments.collectCindyMediaHashes([...texts]),
         }),
       },
