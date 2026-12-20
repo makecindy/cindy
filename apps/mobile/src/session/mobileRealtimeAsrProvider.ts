@@ -437,7 +437,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void {
     const durationMs = trace?.durationMs ?? estimatePcmDurationMs(chunk.byteLength, trace?.sampleRate ?? this.pcmSampleRate);
     const entry = this.bufferUnconfirmedAudio(
-      arrayBufferToBase64(chunk),
+      trace?.base64Pcm16 ?? arrayBufferToBase64(chunk),
       durationMs,
       this.assignRealtimeAudioTurnId(chunk, durationMs),
     );

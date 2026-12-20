@@ -45,6 +45,7 @@ export type AudioTrace = {
   chunkIndex: number;
   sampleRate: number;
   durationMs: number;
+  base64Pcm16?: string;
   startCueEchoWindow?: boolean;
 };
 

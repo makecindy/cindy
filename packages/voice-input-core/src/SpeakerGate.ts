@@ -79,7 +79,15 @@ type HeldChunk = {
   samples: Int16Array;
   trace?: AudioTrace;
   start: number;
+  muted?: boolean;
 };
+
+function emittedTrace(trace: AudioTrace | undefined, muted: boolean): AudioTrace | undefined {
+  if (!trace || !muted || trace.base64Pcm16 === undefined) return trace;
+  const copy = { ...trace };
+  delete copy.base64Pcm16;
+  return copy;
+}
 
 class EngineTimeoutError extends Error {}
 
@@ -149,8 +157,8 @@ export class SpeakerGate implements AudioGate {
   }
 
   *pendingAudioChunks(): Iterable<{ pcm: ArrayBuffer; trace?: AudioTrace }> {
-    for (const { samples, trace } of this.held) {
-      yield { pcm: samples.buffer as ArrayBuffer, trace };
+    for (const { samples, trace, muted } of this.held) {
+      yield { pcm: samples.buffer as ArrayBuffer, trace: emittedTrace(trace, Boolean(muted)) };
     }
   }
 
@@ -290,7 +298,7 @@ export class SpeakerGate implements AudioGate {
       const chunk = this.held[0];
       if (chunk.start + chunk.samples.length > this.released) break;
       this.held.shift();
-      emit(chunk.samples.buffer as ArrayBuffer, chunk.trace);
+      emit(chunk.samples.buffer as ArrayBuffer, emittedTrace(chunk.trace, Boolean(chunk.muted)));
     }
   }
 
@@ -321,6 +329,7 @@ export class SpeakerGate implements AudioGate {
       const chunkEnd = chunk.start + chunk.samples.length;
       if (chunkEnd <= start || chunk.start >= end) continue;
       chunk.samples.fill(0, Math.max(start, chunk.start) - chunk.start, Math.min(end, chunkEnd) - chunk.start);
+      chunk.muted = true;
     }
   }
 

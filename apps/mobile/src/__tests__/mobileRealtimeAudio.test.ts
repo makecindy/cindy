@@ -98,6 +98,27 @@ describe('mobileRealtimeAudio', () => {
     expect(native.stopAndDrain).toHaveBeenCalledOnce();
   });
 
+  it('passes the native base64 pcm16 through on the delivered chunk trace', async () => {
+    let listener!: (event: unknown) => void;
+    const packet = { chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, sampleRate: 16000, durationMs: .125 };
+    const native = {
+      addListener: vi.fn((name: string, callback: (event: unknown) => void) => {
+        if (name === 'onAudioChunk') listener = callback;
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onChunk = vi.fn();
+    const stop = await startMobileRealtimeAudio({ onChunk });
+    listener(packet);
+    await stop(20);
+    expect(onChunk.mock.calls[0][0].trace.base64Pcm16).toBe(packet.base64Pcm16);
+    expect([...new Int16Array(onChunk.mock.calls[0][0].pcm16)]).toEqual([1000, 1000]);
+  });
+
   it('coalesces concurrent native prewarm calls and allows a later prewarm', async () => {
     let finish!: () => void;
     const native = { prewarm: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) };
