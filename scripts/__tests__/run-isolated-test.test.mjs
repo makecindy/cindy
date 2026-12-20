@@ -405,6 +405,7 @@ test("node test worker limits respect file counts, explicit caps and the option 
     [["--test", "one.mjs"], 1, ["--test", "--test-concurrency=1", "one.mjs"]],
     [["--test-concurrency=2", "--test", "--", "*.test.js"], 2, ["--test-concurrency=1", "--test", "--", "*.test.js"]],
     [["--require", "loader", "--test", "--test-concurrency=1"], 1, ["--require", "loader", "--test", "--test-concurrency=1"]],
+    [["--test-coverage-exclude", "fixtures/**", "--test", "--test-concurrency=3", "a.mjs", "b.mjs", "c.mjs"], 3, ["--test-coverage-exclude", "fixtures/**", "--test", "--test-concurrency=1", "a.mjs", "b.mjs", "c.mjs"]],
   ]) {
     let released = false;
     const code = await withNodeTestBudget(["node", ...args], {}, command => {

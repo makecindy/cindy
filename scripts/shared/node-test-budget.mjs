@@ -6,6 +6,9 @@ const valueFlags = new Set([
   "-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "-C",
   "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination",
   "--test-timeout", "--test-shard", "--env-file", "--env-file-if-exists",
+  "--test-coverage-include", "--test-coverage-exclude", "--test-coverage-branches",
+  "--test-coverage-functions", "--test-coverage-lines", "--test-rerun-failures",
+  "--test-global-setup", "--experimental-test-coverage-include",
 ]);
 
 function testOptions(command) {
