@@ -243,6 +243,7 @@ import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../..
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
 import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
+import { createModelServices } from './assembly/model-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
 import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
@@ -3967,6 +3968,7 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
   deletionFlight?.invalidateDocuments(() => hostConfirmations?.retireDocuments());
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
+const modelServices = createModelServices({ maintenance: wiredMaintenance, operation: modelOperation, modelAccess: () => modelAccess, pricing: usagePricing });
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
   llamaCppOwner: localModels.current,
@@ -3983,15 +3985,8 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
     return lease && !hostWriteRefusal() ? hostConfirmations?.captureDocument(context, readSessionOwnerStamp, lease) ?? null : null;
   },
   get targetedConfirmations() { return wiredMaintenance.capture() ? hostConfirmations : null; },
-  get modelAccessSync() {
-    const captured = wiredMaintenance.capture();
-    const original = modelAccess;
-    if (!captured || !original) return null;
-    return modelOperation.capture(original.sync, () => {
-      captured.assertCurrent();
-      if (modelAccess !== original) throwIpcError('PRECONDITION_FAILED', 'Model service retired');
-    }, captured.deliver);
-  },
+  get modelAccessSync() { return modelServices.modelAccessSync(); },
+  gatewayMedia: modelServices.gatewayMedia,
   admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
