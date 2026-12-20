@@ -189,6 +189,16 @@ describe('trusted shell updates', () => {
     expect(selection.getRangeAt(0)).toBe(range);
     expect(String(selection)).toBe('甲');
   });
+  it('keeps rendered markup when an update omits html and swaps the DOM when html returns', () => {
+    const result = build();
+    window.eval(tableMessageUpdateScript({ revision: 'a', html: result.html, css: '', selectable: true, links: {} }));
+    const cell = document.querySelector('tbody td')!;
+    window.eval(tableMessageUpdateScript({ revision: 'b', css: '', selectable: true, links: {} }));
+    expect(document.querySelector('tbody td')).toBe(cell);
+    const changed = build('Changed\n\n| X | Y |\n|---|---|\n| 1 | 2 |');
+    window.eval(tableMessageUpdateScript({ revision: 'c', html: changed.html, css: '', selectable: true, links: {} }));
+    expect(document.querySelector('tbody td')?.textContent).toBe('1');
+  });
   it('preserves an existing selected text node during style/link updates and treats author JS as data', () => {
     const result = build('[中文 空格](https://example.test)\n\n' + markdown);
     const payload: TableMessageDocument = { revision: '1', css: '', html: result.html, selectable: true,
@@ -282,6 +292,21 @@ describe('actual message carrier lifecycle', () => {
     expect(native.height).not.toBe(900);
   });
 
+  it('omits unchanged html from re-injections and resends html after a reload', () => {
+    draw();
+    const first = load();
+    expect(typeof first.html).toBe('string');
+    native.fontScale = 1.6;
+    draw(source, true, 250, 'xl');
+    const reflow = payload();
+    expect(reflow.revision).not.toBe(first.revision);
+    expect(reflow.html).toBeUndefined();
+    expect(reflow.links['0']).toMatchObject({ text: '外链', lit: true });
+    act(() => native.props.onLoadStart());
+    const reloaded = load();
+    expect(reloaded.revision).toBe(reflow.revision);
+    expect(reloaded.html).toBe(first.html);
+  });
   it('keeps the new carrier pinned when an old carrier in the same message releases its range', () => {
     let list!: ReturnType<typeof useTableDocumentList>;
     function Probe() { list = useTableDocumentList(runtime); return null; }
