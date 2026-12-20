@@ -77,7 +77,7 @@ export interface HostPluginPipePorts {
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   handleNotify(id: string, payload: unknown): unknown;
   handleBadge(id: string, payload: unknown): unknown;
@@ -352,6 +352,9 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);
+      }
+      if (type === 'confirm-request' && ports.pluginWindowPrompts) {
+        return await ports.pluginWindowPrompts.handleConfirmRequest(id, payload, isLive);
       }
       if (type === 'model-picker-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleModelPickerRequest(id, payload, isLive);
