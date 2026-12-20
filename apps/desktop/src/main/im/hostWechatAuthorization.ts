@@ -69,6 +69,8 @@ interface ActiveSlot {
   readonly page: number;
   readonly target: RegionalPushDocumentTarget;
   readonly seen: Set<string>;
+  generation: number;
+  cancelledGeneration: number;
   committed: boolean;
   sawAuthProgress: boolean;
   retire(): void;
@@ -108,6 +110,7 @@ export function createHostWechatAuthorizationDelivery(ports: HostWechatAuthoriza
   const slotsByStream = new WeakMap<DocumentScopedImPushStream, Map<string, ActiveSlot>>();
   const openMaps = new Set<Map<string, ActiveSlot>>();
   const trackedStreams = new WeakSet<DocumentScopedImPushStream>();
+  let nextSlotGeneration = 0;
   let closed = false;
 
   function currentOwner(): RegionalPushOwner | null {
@@ -177,6 +180,8 @@ export function createHostWechatAuthorizationDelivery(ports: HostWechatAuthoriza
       page,
       target,
       seen: new Set(),
+      generation: 0,
+      cancelledGeneration: 0,
       committed: false,
       sawAuthProgress: false,
       retire() {
@@ -250,22 +255,42 @@ export function createHostWechatAuthorizationDelivery(ports: HostWechatAuthoriza
     if (!registration) {
       throw createIpcError('PERMISSION_DENIED', 'WeChat authorization window unavailable');
     }
+    const activeSlot = slotsByStream.get(stream)?.get(document.id);
+    const prevGeneration = activeSlot?.generation ?? 0;
+    const prevSawAuthProgress = activeSlot?.sawAuthProgress ?? false;
+    const prevCommitted = activeSlot?.committed ?? false;
+    const nextGeneration = activeSlot ? ++nextSlotGeneration : 0;
+    if (activeSlot) {
+      activeSlot.generation = nextGeneration;
+      activeSlot.sawAuthProgress = false;
+      activeSlot.committed = false;
+    }
     try {
       const result = await invoke();
       const liveSlot = slotsByStream.get(stream)?.get(document.id);
-      if (liveSlot) liveSlot.committed = true;
+      if (liveSlot && liveSlot === activeSlot && liveSlot.generation === nextGeneration) {
+        liveSlot.committed = true;
+      }
       return result;
     } catch (error) {
-      if (
-        !alreadyRegistered
-        && (
-          isDefiniteHostRejection(error)
-          || stream.signal.aborted
-          || document.signal.aborted
-          || !sameOwner(owner, currentOwner())
-        )
-      ) {
-        registration.retire();
+      const definiteOrDead = (
+        isDefiniteHostRejection(error)
+        || stream.signal.aborted
+        || document.signal.aborted
+        || !sameOwner(owner, currentOwner())
+      );
+      if (definiteOrDead) {
+        if (!alreadyRegistered) {
+          registration.retire();
+        } else if (activeSlot && activeSlot.generation === nextGeneration) {
+          if (activeSlot.cancelledGeneration >= prevGeneration) {
+            activeSlot.retire();
+          } else {
+            activeSlot.generation = prevGeneration;
+            activeSlot.sawAuthProgress = prevSawAuthProgress;
+            activeSlot.committed = prevCommitted;
+          }
+        }
       }
       throw error;
     }
@@ -277,11 +302,16 @@ export function createHostWechatAuthorizationDelivery(ports: HostWechatAuthoriza
     invoke: () => Promise<T>,
   ): Promise<T> {
     const stream = ports.currentStream();
+    const targetSlot = stream && document.id ? slotsByStream.get(stream)?.get(document.id) : undefined;
+    const targetGeneration = targetSlot?.generation;
     try {
       return await invoke();
     } finally {
-      if (stream && document.id) {
-        slotsByStream.get(stream)?.get(document.id)?.retire();
+      if (targetSlot && targetGeneration !== undefined) {
+        if (targetGeneration > targetSlot.cancelledGeneration) {
+          targetSlot.cancelledGeneration = targetGeneration;
+        }
+        if (targetSlot.generation === targetGeneration) targetSlot.retire();
       }
     }
   }
