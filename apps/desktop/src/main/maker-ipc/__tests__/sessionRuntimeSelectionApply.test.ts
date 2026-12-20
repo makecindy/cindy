@@ -274,14 +274,42 @@ describe('Pi account-pool model window selection', () => {
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 
-  it.each([0, Number.NaN, 220_000, null])('keeps Pi history protected when live usage is %s', async totalTokens => {
+  it.each(['hot', 'rebuild'] as const)('protects Pi history if a %s preview requires a rebuild at apply', async firstAction => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('rebuild', 'local', { finalWindow: 100_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    f.live.previewModelSwitch.mockResolvedValueOnce({
+      action: firstAction, targetContextWindow: 240_000, windowVerified: true, reason: '',
+    });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 110_000 }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(getContextUsage).toHaveBeenCalledTimes(firstAction === 'hot' ? 1 : 0);
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([
+    ['PI_RPC_TIMEOUT', 'PI_RPC_TIMEOUT'],
+    ['untrusted-rpc-code', 'PI_USAGE_READ_FAILED'],
+  ])('logs one controlled diagnostic when the Pi usage probe rejects with %s', async (code, diagnostic) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local');
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const failure = Object.assign(new Error('private RPC response'), { code });
+    Object.assign(f.live, { getContextUsage: vi.fn().mockRejectedValue(failure) });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.log.warn.mock.calls).toEqual([['set-model: Pi context usage read failed', { diagnostic }]]);
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([0, Number.NaN, 220_000])('keeps Pi history protected when live usage is %s', async totalTokens => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    const getContextUsage = vi.fn(async () => {
-      if (totalTokens === null) throw new Error('get_session_stats unavailable');
-      return { totalTokens };
-    });
+    const getContextUsage = vi.fn(async () => ({ totalTokens }));
     Object.assign(f.live, { getContextUsage });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
     expect(getContextUsage).toHaveBeenCalledOnce();

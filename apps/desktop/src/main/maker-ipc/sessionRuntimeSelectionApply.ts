@@ -1312,10 +1312,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
             !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
           if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+              (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
               contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
-            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch(() => undefined);
+            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
+              const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
+                ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
+              log.warn('set-model: Pi context usage read failed', { diagnostic });
+              return undefined;
+            });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
             if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
@@ -1671,6 +1677,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
+                if (verifiedPiContextTokens !== undefined) {
+                  throwIpcError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                    'Pi cannot verify the replacement window before retiring the current runtime');
+                }
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
                 const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
                 const { contextTokensKnown, contextTokens } = resolveModelSwitchContextTokens(runtimeStatus, usage?.contextTokens);
