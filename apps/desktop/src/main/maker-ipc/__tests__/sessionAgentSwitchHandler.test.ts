@@ -1680,6 +1680,13 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
+  it('returns the pending revision when a same-engine selection is staged', async () => {
+    const h = selectionHarness();
+    const result = await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-5.6-sol' });
+    expect(result).toMatchObject({ switched: false, deferred: true, pendingSwitchRevision: 1 });
+    expect(h.pending.revision?.('s1')).toBe(1);
+  });
+
   function sharedSelectionHarness(sessionId = 's1') {
     const h = selectionHarness();
     let current = true;

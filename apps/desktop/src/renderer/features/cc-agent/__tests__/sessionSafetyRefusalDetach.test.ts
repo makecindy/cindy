@@ -188,6 +188,35 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(retryLastError).not.toHaveBeenCalled();
   });
 
+  it('does not auto-retry a model picker recovery without a staged switch revision', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    const currentRecoveryClientId = 'user-1';
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker: vi.fn() },
+    });
+    handleOpenFailedModelPicker();
+
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+    });
+
+    await handleModelPickerSelectionApplied();
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
   it('retries the captured queue head with the staged switch revision', async () => {
     const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
     let currentRecoveryClientId: string | null = 'user-1';

@@ -5867,19 +5867,18 @@ function CCAgentSessionContent({
   const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
     const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
     failedModelPickerRecoveryClientIdRef.current = null;
-    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId) return;
+    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId
+      || options?.expectedSwitchRevision === undefined) return;
     if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
     invalidateHistoryRecoveryNavigation();
     await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
     if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
     const recovery = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
-    const expected = options?.expectedSwitchRevision !== undefined && recovery?.kind === 'queue-head'
-      ? {
-          expectedQueueHeadClientId: capturedRecoveryClientId,
-          expectedSwitchRevision: options.expectedSwitchRevision,
-        }
-      : undefined;
-    await retryLastError(capturedRecoveryClientId, expected);
+    if (recovery?.kind !== 'queue-head') return;
+    await retryLastError(capturedRecoveryClientId, {
+      expectedQueueHeadClientId: capturedRecoveryClientId,
+      expectedSwitchRevision: options.expectedSwitchRevision,
+    });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {

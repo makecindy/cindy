@@ -1405,6 +1405,9 @@ export async function performSessionAgentSwitch(
         model,
         engineReady: true,
         deferred: result.deferred,
+        ...(result.deferred && deps.pendingSwitches?.revision
+          ? { pendingSwitchRevision: deps.pendingSwitches.revision(sessionId) }
+          : {}),
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
       };
     }
