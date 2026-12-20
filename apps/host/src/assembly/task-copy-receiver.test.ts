@@ -1,125 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import sync, { realpathSync } from 'node:fs';
+import sync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import JSZip from 'jszip';
-import { acpProviderIdForHarness } from '@cindy/maker-core';
 import { buildPeerAttachmentRef, TASK_MIGRATION_CHANNEL } from '@cindy/device-link';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
-import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
-import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
-import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { buildPlainFile } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
-import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createRecoveryArchive } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
-import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { admitHostProfile } from '../agent/handover-admission.js';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
-import { createEventHub } from '../events.mjs';
-import { createHostConfirmations } from '../host-confirmations.js';
-import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { taskCopyHost as fixture } from '../test-support/taskCopyHost.js';
 import { captureTaskCopyReceiver } from './task-copy-receiver.js';
-import { batchTwoSources } from './wiring/services.js';
-
-async function fixture(context: TestContext) {
-  const t = lifoCleanup(context);
-  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'task-copy-receiver-')));
-  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
-  process.env.CINDY_HOST_APP_DATA_DIR = root;
-  t.after(async () => {
-    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
-    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
-    await fs.rm(root, { recursive: true, force: true });
-  });
-  const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
-  const importSource = path.join(root, 'previous');
-  await fs.mkdir(profile, { recursive: true });
-  await fs.mkdir(importSource);
-  const state = { held: false, generation: 0, pending: false };
-  const occupancy = await admitHostProfile(profile, root, {
-    target: profile, importSource, assertCurrent() {},
-    verifyRetirement: async directory => ({
-      profile: directory, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused',
-    }),
-  }, () => state.held);
-  t.after(occupancy.release);
-  const lease = occupancy.admission;
-  assert.ok(lease);
-  configureUserDataDir(profile);
-  configureAppDataDir(root);
-  const switchOwner = (ownerId: string | null) => configureHostOwner({ userDataDir: profile, ownerId });
-  switchOwner('synthetic-a');
-  t.after(() => switchOwner(null));
-  const owner = getActiveDataOwnerPushStamp();
-  const account = ownerScopedUserDataPath();
-  await fs.mkdir(account, { recursive: true });
-  const raw = new Database(path.join(account, 'fixture.sqlite'));
-  t.after(() => raw.close());
-  raw.exec(`
-    CREATE TABLE orca_teams(id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
-    CREATE TABLE orca_workers(id TEXT PRIMARY KEY, session_id TEXT, team_id TEXT);
-  `);
-  for (const table of [schema.mediaRefs, schema.mediaBlobs, schema.sessions, schema.messages, schema.sessionPrRefs, schema.ghostCards,
-    schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents] as SQLiteTable[]) {
-    const { name, columns } = getTableConfig(table);
-    raw.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
-      (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
-  }
-  raw.exec('CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id)');
-  const client = createDbClientForHandle({ db: raw, drizzle: drizzle(raw, { schema }) });
-  setCurrentDbClient(client, owner.dataOwnerId!);
-  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
-  const profileHoldGeneration = () => state.generation;
-  const isOwnerBoundaryPending = () => state.pending;
-  const assertWritable = () => { lease.assertCurrent(); };
-  const authority = { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending, assertWritable, profileHoldGeneration };
-  const current = () => getActiveDataOwnerPushStamp().ownerGeneration === owner.ownerGeneration && !state.pending;
-  const owners = createWave4RuntimeOwners({
-    ...authority, profileDir: profile, instanceId: 'receiver-host', admission: () => lease,
-    heldReason: () => state.held ? 'held' : null, maker: () => null, orca: () => null,
-    captureDocument: (req, original) => confirmations.captureDocument(req, getActiveDataOwnerPushStamp, original),
-  });
-  const confirmations = owners.bindConfirmations(createHostConfirmations({ current }));
-  t.after(() => confirmations.close());
-  const session = { epoch: 1 };
-  const services = {
-    eventHub: createEventHub(), account: { realm: 'global' }, layout: { configDir: root },
-    captureWave4: owners.capture, currentDeviceId: 'self',
-    runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
-    taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration },
-    hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} }, hostLog: { warn() {} },
-    generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
-    captureDeviceAuthority(peer: string, access: string, authorize: () => void) {
-      if (peer !== 'peer' || access !== 'write') return null;
-      const epoch = session.epoch;
-      const check = () => { authorize(); assert.equal(session.epoch, epoch); };
-      return { check, assertDeliveryCurrent: check, catalogCurrent: () => true };
-    },
-  };
-  const link = { getSelfDeviceId: () => 'self' };
-  const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
-    current, appPath: root, taskLink: () => link,
-  } as unknown as Parameters<typeof batchTwoSources>[1]);
-  (await owners.beginStartup())({ current, batch: {}, second, rotate: async () => assert.fail(), im: { official: () => null } } as never);
-  t.after(owners.retire);
-  owners.registerOwnerPorts(owner, lease, { binding: { assertCurrent() {}, close: async () => {} } });
-  const providerId = acpProviderIdForHarness('example:agent');
-  const harness = { key: 'example:agent', availability: { state: 'available' } };
-  context.mock.method(getPluginHarnessRegistry(), 'list', () => [harness]);
-  const hold = () => { state.held = true; ++state.generation; };
-  return { root, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner };
-}
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 

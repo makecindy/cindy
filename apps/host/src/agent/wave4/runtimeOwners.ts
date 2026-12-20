@@ -127,6 +127,8 @@ import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitR
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
+import { assembleTaskCopySource } from '../../assembly/task-copy.js';
+import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -966,6 +968,8 @@ export interface BatchTwoPorts {
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
   taskLink?(): TaskCopyReceiverLink | null;
+  taskVersion?: string;
+  drainTaskHistories?(): Promise<void>;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1416,6 +1420,12 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
   const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  const copies = new Set<Promise<unknown>>();
+  const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
+    signal: lifetime,
+    writable() { verify(); ports.assertWritable(); lease.assertCurrent(); },
+    track(job) { copies.add(job); void job.finally(() => copies.delete(job)).catch(() => {}); },
+  });
   function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
@@ -1467,6 +1477,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
@@ -1546,7 +1557,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     const drain = drafts?.retire();
     if (bound) { await Promise.all([drain, drainRegional()]); return; }
     try {
-      await Promise.all([queue, drain, sharing?.close(), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
