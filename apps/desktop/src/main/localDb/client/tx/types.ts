@@ -529,6 +529,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;

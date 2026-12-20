@@ -474,6 +474,7 @@ describe('foreign source adapters', () => {
     addSession('wb-3', '2026-11-22-23-52-07', 'workbuddy', '<user_query>导出发票</user_query>');
     addSession('wb-4', '用户改过的名字', 'workbuddy', raw);
     addSession('native-1', broken, null, raw);
+    addSession('shared-1', broken, 'shared', raw);
     addSession('wb-5', broken, 'workbuddy', raw.replace(/<user_query>[\s\S]*$/, ''));
 
     expect(repairImportedSessionTitles(db)).toBe(3);
@@ -485,6 +486,7 @@ describe('foreign source adapters', () => {
       'wb-3': '导出发票@5',
       'wb-4': '用户改过的名字@5',
       'native-1': `${broken}@5`,
+      'shared-1': `${broken}@5`,
       'wb-5': `${broken}@5`,
     });
     expect(repairImportedSessionTitles(db)).toBe(0);
@@ -560,6 +562,8 @@ describe('foreign source adapters', () => {
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-switched', 'codex', 'codex-cur-1', 'active');
     db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)').run('m1', 's-switched', 'cc', JSON.stringify({ sdkSessionId: 'claude-old-1' }));
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-native', 'claude-code', 'claude-del-native', 'deleted');
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-share', 'codex', 'rebuilt', 'deleted');
+    db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-share', 'shared', 'codex:original');
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-import', 'claude-code', 'claude-del-imp', 'deleted');
     db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-import', 'claude', 'claude-del-imp');
     try {
@@ -571,6 +575,7 @@ describe('foreign source adapters', () => {
       expect(existing.imported.has('codex:codex-cur-1')).toBe(true);
       expect(existing.imported.has('claude:claude-old-1')).toBe(true);
       expect(existing.nativeDeleted.has('claude:claude-del-native')).toBe(true);
+      expect(existing.nativeDeleted.has('codex:rebuilt')).toBe(true);
       expect(existing.imported.has('claude:claude-del-imp')).toBe(false);
       expect(existing.nativeDeleted.has('claude:claude-del-imp')).toBe(false);
       expect(sdkKeysFor('acp', 'agy-conv-1')).toEqual(['antigravity:agy-conv-1', 'deepseek:agy-conv-1']);

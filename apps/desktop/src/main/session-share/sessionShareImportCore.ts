@@ -555,6 +555,7 @@ function buildSessionRow(params: {
   workingDir: string;
   worktreePath: string | null;
   activeSdkSessionId: string | null;
+  shareOriginId?: string;
   now: number;
 }): SessionImportShareSessionRow {
   const {
@@ -623,6 +624,7 @@ function buildSessionRow(params: {
     providerId,
     status: params.status ?? 'active',
     sdkSessionId: isAcp ? null : activeSdkSessionId,
+    shareOriginId: params.shareOriginId,
     totalTokenUsage: num(snapshot.totalTokenUsage, 0),
     totalCostUsd: num(snapshot.totalCostUsd, 0),
     contextTokens: num(snapshot.contextTokens, 0),
@@ -1148,20 +1150,26 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         plan.manifest.activeSdkSessionId,
       );
     }
+    const shareOriginId = (kind: XdtshareAgentKind, id: string | null) =>
+      !runtimeScope.migration && id && (kind === 'cc' || kind === 'codex') ? `${kind}:${id}` : undefined;
     const conflictExisting: Array<{ id: string; status: 'active' | 'archived' }> = [];
     for (const { agentKind, activeSdkSessionId: original } of members) {
       const resumeId = resolveActiveSdkSessionId(agentKind, original);
       if (!resumeId || !original) continue;
-      const legacyId = agentKind === 'pi' ? path.join(piSessionsRoot, original) : original;
+      const legacyId = runtimeScope.migration ? resumeId
+        : agentKind === 'pi' ? path.join(piSessionsRoot, original) : original;
       const existing = await guarded(() =>
         dbClient.queryOne<{
           id: string;
           status: 'active' | 'archived';
         }>(
           `SELECT id, status FROM sessions
-           WHERE agent_kind = ? AND sdk_session_id IN (?, ?) AND status != 'deleted'
-           ORDER BY sdk_session_id = ? DESC LIMIT 1`,
-          [agentKind, resumeId, runtimeScope.migration ? resumeId : legacyId, resumeId],
+           WHERE status != 'deleted' AND (
+             (agent_kind = ? AND sdk_session_id IN (?, ?))
+             OR id = (SELECT session_id FROM session_imports WHERE source = 'shared' AND source_session_id = ?)
+           )
+           ORDER BY sdk_session_id IS ? ASC LIMIT 1`,
+          [agentKind, resumeId, legacyId, shareOriginId(agentKind, resumeId) ?? null, legacyId],
         ),
       );
       if (existing) {
@@ -1440,6 +1448,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           scopedRows.threadDynamicTools = scopedRows.threadDynamicTools.filter((row) => row.thread_id === threadId);
           scopedRows.threadSpawnEdges = scopedRows.threadSpawnEdges.filter((row) => row.parent_thread_id === threadId);
         }
+        const rolloutStamp = rolloutRef &&
+          /^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-/.exec(path.posix.basename(rolloutRef.path))?.[1];
         const written = await ports.importSharedCodexThread({
           threadId,
           migration: Boolean(runtimeScope.migration),
@@ -1451,7 +1461,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\.jsonl$)/i,
                 (nativeId) => nativeContext.id(nativeId),
               )
-            : `rollout-${new Date(now).toISOString().slice(0, 19).replaceAll(':', '-')}-${threadId}.jsonl`,
+            : `rollout-${rolloutStamp ?? '1970-01-01T00-00-00'}-${threadId}.jsonl`,
           newCwd: restore.workingDir,
           title: restore.title,
           updatedAt: now,
@@ -1495,8 +1505,10 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           createdAt: m.createdAt,
           rewindAt: m.rewindAt,
         }));
-      const restoredId = (kind: XdtshareAgentKind, prefix: string, id: string | null) =>
-        runtimeScope.migration || kind === 'pi' || restoredContexts.has(prefix) ? id : null;
+      const restoredIdentity = (kind: XdtshareAgentKind, prefix: string, id: string | null) =>
+        runtimeScope.migration || kind === 'pi' || restoredContexts.has(prefix)
+          ? { activeSdkSessionId: id }
+          : { activeSdkSessionId: null, shareOriginId: shareOriginId(kind, id) };
       const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind);
       const draftPrefs = opts.draftPrefs ?? null;
       const hasDraftModel = (prefs: ShareImportDraftPrefs | null | undefined, apply: boolean) =>
@@ -1529,7 +1541,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         fallbackRoute: fallbackRoutes.get(manifest.agentKind) ?? null,
         workingDir,
         worktreePath,
-        activeSdkSessionId: restoredId(manifest.agentKind, '', activeSdkSessionId),
+        ...restoredIdentity(manifest.agentKind, '', activeSdkSessionId),
         now,
       });
       const dbMessages =
@@ -1590,7 +1602,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                     : 'active',
                 workingDir: plan.workingDir ?? workingDir,
                 worktreePath,
-                activeSdkSessionId: restoredId(plan.manifest.agentKind, plan.prefix, plan.activeSdkSessionId),
+                ...restoredIdentity(plan.manifest.agentKind, plan.prefix, plan.activeSdkSessionId),
                 now,
               });
               const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);

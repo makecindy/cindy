@@ -395,12 +395,14 @@ describe('db worker tx handlers', () => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
       await client.exec('ALTER TABLE sessions ADD COLUMN plan_mode_enabled INTEGER DEFAULT 0');
+      await client.exec(`CREATE TABLE session_imports (session_id TEXT PRIMARY KEY, source TEXT, source_session_id TEXT,
+        mode TEXT, status TEXT, imported_at INTEGER, updated_at INTEGER, UNIQUE(source, source_session_id))`);
       for (const id of ['replaced', 'untouched']) {
         await seedSession(client, id);
         await client.exec("INSERT INTO messages (id,client_id,session_id,role,content,created_at) VALUES (?,?,?,'assistant','{}',1)", [id, id, id]);
         await client.exec("INSERT INTO mcp_app_view_states VALUES (?,?, 'fixture','revision',NULL,?,2)", [id, id, '{}']);
       }
-      const session = { id: 'imported', title: 'Imported task', workspaceKind: 'project', model: 'fixture',
+      const session = { id: 'imported', title: 'Imported task', workspaceKind: 'project', model: 'fixture', shareOriginId: 'cc:origin',
         workingDir: null, worktreePath: null, providerId: null, sdkSessionId: null,
         codexHistoryHasProductPrompt: null, clearedAt: null, userSendAt: null,
         effort: 'high', permissionMode: 'ask', status: 'active', totalTokenUsage: 0, totalCostUsd: 0,
@@ -416,6 +418,10 @@ describe('db worker tx handlers', () => {
         .toEqual([{ id: 'replaced', status: 'active' }, { id: 'untouched', status: 'active' }]);
       await client.exec('DROP TRIGGER fail_state_delete');
       await client.tx('session.importShare', args);
+      expect(await client.query("SELECT session_id FROM session_imports WHERE source='shared' AND source_session_id='cc:origin'"))
+        .toEqual([{ session_id: 'imported' }]);
+      await expect(client.tx('session.importShare', { session: { ...session, id: 'race' }, messages: [] })).rejects.toThrow('Share already imported');
+      expect(await client.query("SELECT id FROM sessions WHERE id='race'")).toEqual([]);
       expect(await client.query("SELECT status FROM sessions WHERE id='replaced'")).toEqual([{ status: 'deleted' }]);
       expect(await client.query('SELECT session_id FROM mcp_app_view_states')).toEqual([{ session_id: 'untouched' }]);
     }, { useInlineWorker });

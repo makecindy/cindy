@@ -666,6 +666,15 @@ describe('sessionShareImport', () => {
         expect(JSON.parse(await fsp.readFile(b.rolloutPath!, 'utf8')).payload).toEqual({ id: second, session_id: second });
         await fsp.appendFile(b.rolloutPath!, 'continued');
         expect(await fsp.readFile(a.rolloutPath!, 'utf8')).not.toContain('continued');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+        try {
+          expect(await restore('b')).toBe(second);
+          const reimport = await storage.importSharedCodexThread(calls[2]);
+          expect(reimport.rolloutWritten).toBe(false);
+          expect(reimport.rolloutPath).toBe(b.rolloutPath);
+          expect(await fsp.readFile(reimport.rolloutPath!, 'utf8')).toContain('continued');
+          expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(second)).toBe(b.rolloutPath);
+        } finally { clock.mockRestore(); }
       } finally { db.close(); }
     } else {
       const filename = (id: string) => agentKind === 'pi' ? id : path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${id}.jsonl`);
@@ -1450,7 +1459,7 @@ describe('sessionShareImport', () => {
       expectedSessionFile,
     );
     expect(codexMock.importCalls).toHaveLength(0);
-    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), expectedSessionFile]);
+    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), null, path.join(piSessionsRoot, PI_SID)]);
   });
 
   it.each(['cc', 'codex'] as const)('uses only the bundled messages for %s when native history is absent', async agentKind => {

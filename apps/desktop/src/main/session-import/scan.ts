@@ -90,6 +90,7 @@ export async function readExistingKeysFromDb(
   const importRecords = await db.query<{ sessionId: string; source: string; sourceSessionId: string; status: string }>(`
     SELECT i.session_id AS sessionId, i.source, i.source_session_id AS sourceSessionId, s.status AS status
     FROM session_imports i JOIN sessions s ON s.id = i.session_id
+    WHERE i.source != 'shared'
   `);
   const importedSessionIds = new Set<string>();
   for (const r of importRecords) {
