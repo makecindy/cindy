@@ -989,7 +989,9 @@ export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): strin
     : run.failureKind === 'precheck' ? 'precheck' : 'text';
 }
 
-export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailureKind {
+export function classifyScheduleFailure(
+  run: Pick<RemoteScheduleRun, 'failureKind' | 'preRunHookResult' | 'errorMsg'>,
+): ScheduleFailureKind {
   if (run.failureKind) return run.failureKind;
   if (run.preRunHookResult?.decision === 'block') {
     return /rate limit/i.test(run.preRunHookResult.stderr ?? '') ? 'rate-limit' : 'precheck';
@@ -1015,14 +1017,16 @@ export function isMergedPrFollowEndedRun(
   );
 }
 
-function isHealthyCheckRecoveryRun(run: RemoteScheduleRun): boolean {
+type ScheduleFailureRun = Omit<RemoteScheduleRun, 'id'>;
+
+function isHealthyCheckRecoveryRun(run: ScheduleFailureRun): boolean {
   return (
-    (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true)
+    ((run.status === 'success' || run.status === 'failed' || run.status === 'skipped') && run.preRunHookResult?.checkSucceeded === true)
     || isMergedPrFollowEndedRun(run)
   );
 }
 
-function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+function canRecoverByHealthyCheck(run: ScheduleFailureRun): boolean {
   if (classifyScheduleFailure(run) !== 'execution') return true;
   return run.status === 'interrupted' && run.errorMsg === 'app restarted'
     && !run.sessionId?.trim() && !run.preRunHookResult
@@ -1030,27 +1034,43 @@ function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
 }
 
 export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<string> {
+  return activeScheduleFailuresByRunId(runs, (run) => run.id);
+}
+
+export function activeScheduleFailuresByRunId<T extends ScheduleFailureRun>(
+  runs: readonly T[],
+  runId: (run: T) => string,
+): Set<string> {
   const successes = new Map<string, FailedScheduleRunSnapshot>();
   const checks = new Map<string, FailedScheduleRunSnapshot>();
+  const rememberLatest = (target: Map<string, FailedScheduleRunSnapshot>, scheduleId: string, candidate: FailedScheduleRunSnapshot) => {
+    const previous = target.get(scheduleId);
+    if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) target.set(scheduleId, candidate);
+  };
   for (const run of runs) {
-    const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
-    const targets = [
-      ...(run.status === 'success' ? [successes] : []),
-      ...(isHealthyCheckRecoveryRun(run) ? [checks] : []),
-    ];
-    for (const target of targets) {
-      const previous = target.get(run.scheduleId);
-      if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) target.set(run.scheduleId, candidate);
-    }
+    const successful = run.status === 'success';
+    const checked = isHealthyCheckRecoveryRun(run);
+    if (!successful && !checked) continue;
+    const candidate = { runId: runId(run), firedAt: toMillis(run.firedAt) };
+    if (successful) rememberLatest(successes, run.scheduleId, candidate);
+    if (checked) rememberLatest(checks, run.scheduleId, candidate);
   }
-  return new Set(runs.filter((run) => {
-    if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
-    if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) return false;
+
+  const active = new Set<string>();
+  for (const run of runs) {
+    if (!isFailedScheduleRun(run) || run.failureRecovered === true) continue;
+    if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) continue;
     const success = successes.get(run.scheduleId);
     const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
-    return ![success, check].some((recovered) => recovered
-      && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
-  }).map((run) => run.id));
+    const id = runId(run);
+    if (success || check) {
+      const candidate = { runId: id, firedAt: toMillis(run.firedAt) };
+      if ((success && compareFailedScheduleRuns(success, candidate) > 0) ||
+        (check && compareFailedScheduleRuns(check, candidate) > 0)) continue;
+    }
+    active.add(id);
+  }
+  return active;
 }
 export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: FailedScheduleRunSnapshot): number {
   return a.firedAt - b.firedAt || (a.runId > b.runId ? 1 : a.runId < b.runId ? -1 : 0);
