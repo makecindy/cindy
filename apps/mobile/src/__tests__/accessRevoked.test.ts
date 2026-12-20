@@ -7,6 +7,7 @@ import {
   withAccessRevokedHandling,
 } from '@/device-link/accessRevoked';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { cachedHomeSearchOrigins, createHomeSearchSessionFilter, listConversationSearchProjects } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   beginPluginResourceRead,
@@ -57,6 +58,36 @@ describe('mobile device-link access revocation', () => {
     remoteSessionStore.clear();
     revokedDevicesStore.clearAll();
     clearPluginResultCardCache();
+  });
+
+  it('scopes projects by physical device and drops revoked tasks before their shard is removed', () => {
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'dev-a', name: 'Studio' }]);
+    remoteSessionStore.setDeviceSessions('dev-a', 'Studio', [{ ...session('current'), workingDir: '/other' }]);
+    remoteSessionStore.setDeviceSessions('legacy', 'Studio', [session('cached')]);
+    const visible = (selectedDeviceId: string | null) => {
+      const rows = remoteSessionStore.getSessions();
+      const deviceScope = { selectedDeviceId, revokedDeviceIds: revokedDevicesStore.getSnapshot() };
+      const cachedOrigins = cachedHomeSearchOrigins(rows, [{ deviceId: 'other', name: 'Other', canOpen: true, state: 'ready' }], {
+        ...deviceScope, rosterState: 'partial', budgetExpired: false,
+      });
+      const projects = listConversationSearchProjects(rows, new Set(cachedOrigins.map(o => o.deviceId)), undefined, deviceScope);
+      const filter = createHomeSearchSessionFilter([], { agentKind: 'cc' }, Date.now(), {
+        projects: 'all', cachedOrigins, deviceScope,
+      });
+      return { total: rows.length, ids: rows.filter(filter).map(row => row.id), keys: projects.map(p => p.key) };
+    };
+    expect(visible('legacy')).toEqual({ total: 2, ids: ['cached'], keys: ['dev-a:/repo'] });
+    const observed: ReturnType<typeof visible>[] = [];
+    const unsubscribe = revokedDevicesStore.subscribe(() => observed.push(visible(null)));
+    try {
+      expect(applyAccessRevokedFrame({
+        v: PROTOCOL_VERSION, kind: 'link-close', src: 'legacy', payload: { reason: 'revoked' },
+      })).toBe(true);
+      expect(observed).toEqual([{ total: 2, ids: ['current'], keys: ['dev-a:/other'] }]);
+      expect(visible(null)).toEqual({ total: 1, ids: ['current'], keys: ['dev-a:/other'] });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('recognizes protocol and desktop IPC revoked errors', () => {
