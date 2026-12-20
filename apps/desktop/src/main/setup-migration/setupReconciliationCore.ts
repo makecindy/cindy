@@ -67,12 +67,13 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       }
     }
     let disable: string | null = null;
+    const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
     await reconcile(item.key, target, async () => {
       const skill = await deps.findSkill(item.name);
       const unversionedLocal = item.catalogScope === null && item.version === null;
       if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
       if (skill.enabled === item.enabledOnSource) return true;
-      if (item.enabledOnSource || !input.keys.has(item.key)) return false;
+      if (!finishDisable) return false;
       disable = skill.absolutePath;
       return true;
     }, () => {

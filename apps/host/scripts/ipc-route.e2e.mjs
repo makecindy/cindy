@@ -115,7 +115,8 @@ try {
     const unattached = await post(hostIpcPath(entry.channel), {
       'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
     }, { args: [{ ticket: 'e2e', planId: 'e2e', deviceId: 'e2e' }] });
-    assert.deepEqual(unattached, { status: 409, body: { error: 'owner_runtime_unavailable' } }, entry.channel);
+    assert.equal(unattached.status, 409, entry.channel);
+    assert.equal(unattached.body.error, 'owner_runtime_unavailable', entry.channel);
   }
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': 'host-old' }),

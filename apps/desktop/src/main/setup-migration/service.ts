@@ -791,7 +791,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   return { buildPreview, legacyMigrated: deps.legacyMigrated, looksNew: deps.looksNew,
-    sources, preview, apply, applyWindowRequest, reserveHostPlan, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+    sources, preview, apply, applyWindowRequest, reserveHostPlan, refreshChecklist: evaluateChecklist, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;

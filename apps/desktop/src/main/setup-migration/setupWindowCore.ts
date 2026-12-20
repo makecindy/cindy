@@ -15,7 +15,7 @@ import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupW
 type Window = {
   capture(sender: IpcMainInvokeEvent['sender']): SetupActionScope;
   owner(): string | null;
-  service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan'>;
+  service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan' | 'refreshChecklist'>;
   fence?: Pick<ReturnType<typeof createSetupApplyFence>, 'seal' | 'withdraw' | 'settled'>;
   executionRoot?(): string;
   executionOwner?(): string | null;
@@ -108,7 +108,9 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
       }
       reserved.settle(true);
       fence.settled(handoff.offer);
-      return { response };
+      if (!Array.isArray(response.checklist)) return { response };
+      const checklist = await native.service.refreshChecklist(response.checklist).catch(() => response.checklist);
+      return { response: owner === native.owner() ? { ...response, checklist } : response };
     } catch (error) {
       await close();
       const offer = handoff.offer;

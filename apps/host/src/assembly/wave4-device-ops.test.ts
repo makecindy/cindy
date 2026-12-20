@@ -1821,7 +1821,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
   const effects = { host: 0, desktop: 0, archives: 0, confirms: 0, progress: [] as string[],
     events: [] as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationProgress[],
     onConfirm: async () => {}, confirmAnswer: true, dropReply: false, onAnswer: async (_action: string) => {},
-    onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {} };
+    onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {},
+    checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
     const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
     return { errors: [], items: names.filter(name => !name.startsWith('.')).map(name => ({ kind: 'skill' as const,
@@ -1919,7 +1920,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       localSkills: setupLocalSkillState(() => list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
       builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
-      looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: () => null,
+      looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
       listDevices: unused, invokeRemote: unused, settingsGroups: [],
       readState: () => store.readStrict(), writeState: unused,
       updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
@@ -2492,6 +2493,45 @@ test('setup a same-name Skill the user creates after the preview is not overwrit
   t.diagnostic(`same-name-after-preview replan=${JSON.stringify(states(again))}`);
   assert.deepEqual(states(again), [['skill:notes', 'present']]);
   assert.match(f.body('notes'), /written after the preview/);
+});
+
+test('setup reports items this computer already has as done after the Host migrates a local Skill', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({
+    skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }], transfer: 2,
+    access: { remoteControlEnabled: false, remoteDesktopEnabled: true, keepAwake: false },
+    hints: { builtinKeys: ['openai'], imChannels: ['slack', 'telegram'], sshHostCount: 0 },
+  });
+  const configured = new Set(['remote-desktop', 'builtin-key:openai', 'im-channel:slack']);
+  f.effects.checklistDone = item => configured.has(item.id) ? true : null;
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.checklist.map(item => item.id).sort(), ['builtin-key:openai', 'im-channel:slack', 'im-channel:telegram', 'remote-desktop']);
+  const answer = await f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.equal(f.effects.host, 1);
+  assert.deepEqual(answer.checklist.map(item => [item.id, item.done === true]).sort(),
+    [['builtin-key:openai', true], ['im-channel:slack', true], ['im-channel:telegram', false], ['remote-desktop', true]]);
+  const state = await f.desktop.service.state();
+  assert.deepEqual(state.lastRun?.checklist.filter(item => !item.done).map(item => item.id), ['im-channel:telegram']);
+});
+
+test('setup never disables a same-name Skill the user created while a source-disabled import is still unconfirmed', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: false, catalogScope: null, origin: null }], transfer: 2 });
+  f.effects.onPack = async () => { f.effects.onPack = async () => {}; f.hold(); };
+  await assert.rejects(f.a.apply(await f.a.request()));
+  await f.stopped();
+  assert.equal(f.installed(), false);
+  await f.userSkill('notes', 'written by the user while the import was unconfirmed');
+  f.state.held = false;
+  f.restart();
+  const b = await f.window(2);
+  const plan = await b.plan();
+  const again = await b.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] })
+    .then(answer => answer.results, (error: unknown) => codeOf(error) ?? String(error));
+  assert.ok(!Array.isArray(again) || again.every(item => item.outcome !== 'done'), 'the user Skill is not reported as migrated');
+  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), true, 'the user Skill stays enabled');
+  assert.match(f.body('notes'), /written by the user while the import was unconfirmed/);
 });
 
 test('setup the user edits the first migrated Skill before the interrupted second one continues and the edit is kept', async t => {

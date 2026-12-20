@@ -21,6 +21,7 @@ const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
+  importedAwaitingDisable(key: string): boolean;
   reconcile(key: string, target: string,
     readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
   resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
@@ -328,6 +329,18 @@ export async function captureSetupExecution(root: () => string, current: () => v
           if (!open || finished) stale();
         },
         pending: key => matches(key).length > 0 || unconfirmedSteps(key).length > 0,
+        importedAwaitingDisable(key) {
+          const own = digest(key);
+          const disable = digest('disable:' + key);
+          const transfer = digest(stepKey('transfer', key));
+          const open = matches(key);
+          const proven = history.some(old => old.source === run.source && old.settled && (
+            old.effects.some(entry => entry.key === own && entry.result === 'returned') ||
+            (old.effects.some(entry => entry.key === transfer && entry.result === 'returned') &&
+              old.effects.some(mark => mark.key === batchOf(old.run) && mark.result === 'returned'))));
+          return proven && !unconfirmedSteps(key).length && open.some(entry => entry.key === disable && entry.result !== 'returned') &&
+            open.every(entry => entry.result === 'returned' ? entry.key === own || entry.key === disable : entry.key === disable);
+        },
         async resume(key, absent) {
           const transfer = digest(stepKey('transfer', key));
           const open = unconfirmedSteps(key);
