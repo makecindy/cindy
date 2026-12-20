@@ -4,6 +4,7 @@ const m = vi.hoisted(() => ({
   dbClient: null as unknown,
   isNotReady: (error: unknown) => /not ready/i.test(String(error)),
   engineStarts: [] as Array<{ keywordsPath: string; threshold: number }>,
+  keywordSources: [] as Array<Array<{ botId: string; phrase: string }>>,
   engineStops: [] as string[],
   engineResets: 0,
   sent: [] as Array<{ channel: string; payload: unknown }>,
@@ -16,6 +17,7 @@ const m = vi.hoisted(() => ({
   sendResults: [] as boolean[],
   detected: null as ((label: string) => void) | null,
   focus: vi.fn(),
+  mainWindow: null as { webContents: Record<string, unknown> } | null,
   logInfo: vi.fn(),
   logWarn: vi.fn(),
 }));
@@ -47,7 +49,7 @@ vi.mock('../../../localDb/schema.js', () => ({
 }));
 vi.mock('../../../deepLink.js', () => ({
   focusMainWindow: (...args: unknown[]) => m.focus(...args),
-  getDeepLinkMainWindow: () => null,
+  getDeepLinkMainWindow: () => m.mainWindow,
   sendMainWindowMessage: (channel: string, payload: unknown) => {
     const delivered = m.sendResults.length > 0 ? m.sendResults.shift()! : true;
     if (delivered) m.sent.push({ channel, payload });
@@ -96,6 +98,7 @@ vi.mock('../model.js', () => ({
 vi.mock('../keywords.js', () => ({
   loadWakeWordLexicon: () => ({ tokens: new Set(), english: new Map() }),
   buildWakeWordKeywords: (sources: Array<{ botId: string; phrase: string }>) => {
+    m.keywordSources.push(sources);
     if (m.unresolved.length > 0) {
       return { lines: [], labels: new Map<string, string>(), unresolved: [...m.unresolved] };
     }
@@ -142,6 +145,7 @@ describe('WakeWordService', () => {
     vi.useFakeTimers();
     m.dbClient = null;
     m.engineStarts.length = 0;
+    m.keywordSources.length = 0;
     m.engineStops.length = 0;
     m.engineResets = 0;
     m.sent.length = 0;
@@ -150,6 +154,7 @@ describe('WakeWordService', () => {
     m.sendResults.length = 0;
     m.detected = null;
     m.focus.mockClear();
+    m.mainWindow = null;
     m.logInfo.mockClear();
     m.logWarn.mockClear();
     powerMonitor.removeAllListeners();
@@ -459,5 +464,51 @@ describe('WakeWordService', () => {
           (entry.payload as { enabled?: boolean }).enabled === false,
       ),
     ).toBe(true);
+  });
+
+  it('excludes paused companions from hotword sources before deduplication', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => [
+      { ...botRows[0], id: 'bot-paused', status: 'paused' },
+      { ...botRows[0], id: 'bot-active', status: 'active' },
+    ]);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(m.keywordSources).toEqual([[{ botId: 'bot-active', phrase: 'hi 小明' }]]);
+  });
+
+  it('replays capture after the loading main window becomes ready', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const listeners = new Map<string, () => void>();
+    let loading = true;
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => loading,
+        once: (event: string, listener: () => void) => {
+          listeners.set(event, listener);
+        },
+        removeListener: (event: string) => {
+          listeners.delete(event);
+        },
+      },
+    };
+    m.mainWindow = win;
+    m.sendResults.push(false);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(listeners.has('did-stop-loading')).toBe(true);
+    m.sent.length = 0;
+    loading = false;
+    listeners.get('did-stop-loading')?.();
+
+    expect(m.sent).toContainEqual({
+      channel: WAKE_WORD_CHANNELS.capture,
+      payload: { enabled: true },
+    });
   });
 });

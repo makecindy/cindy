@@ -93,6 +93,8 @@ export class WakeWordService {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private listeningListener: ((listening: boolean) => void) | null = null;
   private resumeAccountAfterRefresh = false;
+  private observedMainWindow: BrowserWindow | null = null;
+  private observedMainWindowLoadListener: (() => void) | null = null;
 
   constructor() {
     powerMonitor.on('lock-screen', () => this.setPaused('screen-lock', true));
@@ -157,6 +159,7 @@ export class WakeWordService {
     this.generation += 1;
     this.invalidateDetections();
     this.engine.stop('quit');
+    this.detachMainWindowLoadListener();
   }
 
   private scheduleRefresh(): void {
@@ -296,10 +299,7 @@ export class WakeWordService {
     }
     const overrides = this.settings.wakeWordPhrases ?? {};
     return rows
-      .filter(
-        (row: BotRow) =>
-          (row.status === 'active' || row.status === 'paused') && row.hiddenAt === null,
-      )
+      .filter((row: BotRow) => row.status === 'active' && row.hiddenAt === null)
       .map((row: BotRow): { target: WakeWordTarget } => ({
         target: {
           bot: {
@@ -390,7 +390,36 @@ export class WakeWordService {
   }
 
   private sendCapture(enabled: boolean): void {
-    sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled });
+    if (sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled })) return;
+    this.awaitMainWindowReady();
+  }
+
+  private awaitMainWindowReady(): void {
+    const win = getDeepLinkMainWindow();
+    if (!win || win.webContents.isDestroyed() || !win.webContents.isLoading()) return;
+    if (this.observedMainWindow === win) return;
+    this.detachMainWindowLoadListener();
+    const listener = () => {
+      this.detachMainWindowLoadListener();
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      if (win.webContents.isLoading()) {
+        this.awaitMainWindowReady();
+        return;
+      }
+      this.sendCapture(this.isCaptureActive());
+    };
+    this.observedMainWindow = win;
+    this.observedMainWindowLoadListener = listener;
+    win.webContents.once('did-stop-loading', listener);
+  }
+
+  private detachMainWindowLoadListener(): void {
+    const win = this.observedMainWindow;
+    const listener = this.observedMainWindowLoadListener;
+    this.observedMainWindow = null;
+    this.observedMainWindowLoadListener = null;
+    if (!win || !listener || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    win.webContents.removeListener('did-stop-loading', listener);
   }
 
   private updateStatus(patch: Partial<WakeWordStatus>): void {
