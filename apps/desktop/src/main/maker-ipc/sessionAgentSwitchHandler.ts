@@ -438,7 +438,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
-  reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
+  reselectionFailureCode?: 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -2372,9 +2372,12 @@ export function applyPendingAgentSwitchIfIdle(
         access?.();
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
-          throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+          const reselectionMessage = reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
-            : 'Select an available model before sending');
+            : reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN'
+              ? 'The current context usage cannot be verified; choose the model again'
+              : 'Select an available model before sending';
+          throwIpcError(reselectionCode, reselectionMessage);
         }
         const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };
         const applySelection = () => deps.selectSameAgentModel!(
@@ -2484,8 +2487,11 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
+      const deterministicModelSelectionFailure = applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN'
+        || applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+        || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE';
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent)
-        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+        && deterministicModelSelectionFailure) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
       }
@@ -2497,9 +2503,7 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection
-        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
-          || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+      if (intent.sameAgentSelection && deterministicModelSelectionFailure) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
           deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);

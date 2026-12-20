@@ -1878,6 +1878,26 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
+  it('holds a rejected selection after unknown context usage without retrying the same apply', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('current context usage is unknown'),
+      { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.pending.get('s1')).toMatchObject({
+      requiresModelReselection: true,
+      reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+    });
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
     const h = selectionHarness();
     h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B' });

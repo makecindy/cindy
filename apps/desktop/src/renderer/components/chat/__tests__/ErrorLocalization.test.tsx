@@ -141,6 +141,22 @@ it('offers model selection until the refused window is reselected', async () => 
   expect(retry).toHaveBeenCalledWith('original');
 });
 
+it('offers model selection after context usage cannot be verified', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '[MODEL_CONTEXT_USAGE_UNKNOWN] The current context usage cannot be verified; choose the model again';
+  const retry = vi.fn();
+  const choose = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={choose} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 
 it.each([
   [undefined, zhCN.chat.errorBanner.upstreamServerError],
