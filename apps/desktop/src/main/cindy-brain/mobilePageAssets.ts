@@ -29,10 +29,51 @@ export async function listMobilePageFiles(
     label: 'plugin mobile page',
   });
   if (!tree.files.includes(entry)) throw new Error('PLUGIN_PAGE_MISSING');
+  const paths = tree.files.filter(relative => WEB_FILE.test(relative) && isSafeGhostRelativePath(relative));
+  const root = tree.rootIdentity.realPath;
+  if (entry.startsWith('mobile/')) {
+    const local = paths.filter(isPanelResource);
+    const files = await snapshotPageFiles(ghost, local, root);
+    if (!(await usesLegacyResources(ghost, files, paths))) return files;
+  }
+  return snapshotPageFiles(ghost, paths, root);
+}
+
+function isPanelResource(relative: string): boolean {
+  return relative.startsWith('mobile/') || relative.startsWith('shared/');
+}
+
+async function usesLegacyResources(
+  ghost: InstalledGhost,
+  files: PluginPageFile[],
+  paths: string[],
+): Promise<boolean> {
+  const outside = new Set(paths.filter(p => !isPanelResource(p)).map(p => p.split('/')[0]));
+  if (!outside.size) return false;
+  for (const file of files) {
+    if (!/\.(?:html|m?js|css|json|svg)$/i.test(file.path)) continue;
+    const chunks: Buffer[] = [];
+    for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
+      const chunk = await readMobilePageChunk(ghost, file, offset);
+      chunks.push(Buffer.from(chunk.base64, 'base64'));
+    }
+    const source = Buffer.concat(chunks).toString('utf8');
+    if (/\.\.\/(?!(?:mobile|shared)\/)/.test(source)) return true;
+    for (const match of source.matchAll(/[/"'`]([\w.-]+)/g)) {
+      if (outside.has(match[1])) return true;
+    }
+  }
+  return false;
+}
+
+async function snapshotPageFiles(
+  ghost: InstalledGhost,
+  paths: string[],
+  root: string,
+): Promise<PluginPageFile[]> {
   const files: PluginPageFile[] = [];
   let totalBytes = 0;
-  for (const relative of tree.files) {
-    if (!WEB_FILE.test(relative) || !isSafeGhostRelativePath(relative)) continue;
+  for (const relative of paths) {
     const file = await resolveGhostContentPath(ghost.dir, relative, {
       expect: 'file',
       label: 'plugin mobile page',
@@ -43,7 +84,7 @@ export async function listMobilePageFiles(
     totalBytes += descriptor.size;
     if (totalBytes > PLUGIN_PAGE_MAX_BUNDLE_BYTES || files.length >= 10_000)
       throw new Error('PLUGIN_PAGE_BUNDLE_TOO_LARGE');
-    snapshots.set(descriptor, { stat, root: tree.rootIdentity.realPath });
+    snapshots.set(descriptor, { stat, root });
     files.push(descriptor);
   }
   return files;

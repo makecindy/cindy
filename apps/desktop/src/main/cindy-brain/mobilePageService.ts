@@ -140,6 +140,29 @@ function fitMobileReadme(content: GhostReadmeContent): GhostReadmeContent {
 const fail = (message = 'Plugin page is no longer available'): never => {
   throw new RemoteResourceRegistryError('NOT_FOUND', message);
 };
+
+const PAGE_REQUEST_TIMEOUT_MS = 12_000;
+
+async function withPageDeadline<T>(
+  run: (expired: () => boolean) => Promise<T>,
+  onTimeout?: () => void,
+): Promise<T> {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new RemoteResourceRegistryError('INTERNAL', 'Plugin page request timed out'));
+      onTimeout?.();
+    }, PAGE_REQUEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([run(() => expired), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
@@ -828,16 +851,24 @@ export class MobilePluginPages {
             notices: [],
             answered: new Map(),
           };
-          const files = await this.deps.bundle(ghost, entry);
-          this.check(page);
-          page.files = files;
-          try {
-            await this.deps.connect(ghost, page.id, mobile.channels);
+          const files = await withPageDeadline(async expired => {
+            const bundle = await this.deps.bundle(ghost, entry);
+            if (expired()) return fail();
             this.check(page);
-          } catch (error) {
-            this.close(page);
-            throw error;
-          }
+            page.files = bundle;
+            try {
+              await this.deps.connect(ghost, page.id, mobile.channels);
+            } catch (error) {
+              this.close(page);
+              throw error;
+            }
+            if (expired()) {
+              this.close(page);
+              return fail();
+            }
+            return bundle;
+          }, () => this.close(page));
+          this.check(page);
           this.pages.set(page.id, page);
           const result: PluginPageDocument = {
             pageId: page.id,
@@ -865,7 +896,13 @@ export class MobilePluginPages {
               (input.offset as number) > file.size
             )
               return fail();
-            const result = await this.deps.asset(ghost, file, input.offset as number);
+            const result = await withPageDeadline(
+              () => this.deps.asset(ghost, file, input.offset as number),
+              () => {
+                if (this.pages.get(page.id) === page) this.close(page);
+              },
+            );
+            if (this.pages.get(page.id) !== page) return fail();
             this.check(page);
             return { effects: [], result };
           }

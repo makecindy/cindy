@@ -10,7 +10,14 @@ function setup(
     ConstructorParameters<typeof MobilePluginPages>[0],
     'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
   > = {},
+  stall?: { stage: 'bundle' | 'connect' | 'asset'; blocked: Promise<void> },
 ) {
+  function waitOnce(stage: NonNullable<typeof stall>['stage']) {
+    if (stall?.stage !== stage) return;
+    const { blocked } = stall;
+    stall = undefined;
+    return blocked;
+  }
   let owner = 'a',
     now = 1_000,
     revision = 'r1';
@@ -33,7 +40,7 @@ function setup(
   const taskSettings = { read: vi.fn(() => ({} as never)), update: vi.fn(async () => ({} as never)) };
   const clearUnread = vi.fn(),
     post = vi.fn(),
-    disconnect = vi.fn(async () => {}),
+    disconnect = vi.fn(async (_plugin: string, _pageId: string) => {}),
     fetch = vi.fn(),
     validateDirectory = vi.fn(async (input: string) =>
       input === '/alias' ? '/real/folder' : input,
@@ -56,9 +63,15 @@ function setup(
     clearUnread,
     setEnabled,
     taskSettings,
-    bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
-    asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
-    connect: async () => {},
+    bundle: async () => {
+      await waitOnce('bundle');
+      return [{ path: 'panel.html', mime: 'text/html', size: 3 }];
+    },
+    asset: async () => {
+      await waitOnce('asset');
+      return { mime: 'text/html', base64: 'YWJj' };
+    },
+    connect: async () => waitOnce('connect'),
     post,
     poll: async () => [],
     disconnect,
@@ -115,6 +128,46 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
+  it.each(['bundle', 'connect', 'asset'] as const)(
+    'times out a stalled %s and keeps the retried page usable after late completion',
+    async stage => {
+      vi.useFakeTimers();
+      try {
+        let resume!: () => void;
+        const blocked = new Promise<void>(resolve => { resume = resolve; });
+        const h = setup({}, { stage, blocked });
+        const read = (pageId: string) => h.invoke('asset', { pageId, path: 'panel.html', offset: 0 });
+        const first = stage === 'asset' ? await h.open() : undefined;
+        const pending = first ? read(first.pageId) : h.open();
+        const failed = vi.fn();
+        const outcome = pending.catch(failed);
+        await vi.advanceTimersByTimeAsync(11_999);
+        expect(failed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(failed).toHaveBeenCalledWith(expect.objectContaining({
+          message: 'Plugin page request timed out',
+        }));
+        await outcome;
+        expect(h.disconnect).toHaveBeenCalledTimes(1);
+        const oldId = h.disconnect.mock.calls[0][1];
+        if (first) expect(oldId).toBe(first.pageId);
+
+        const next = await h.open();
+        expect(next.pageId).not.toBe(oldId);
+        resume();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.disconnect).toHaveBeenCalledTimes(stage === 'connect' ? 2 : 1);
+        expect(h.disconnect).toHaveBeenLastCalledWith('practice', oldId);
+        await expect(read(oldId)).rejects.toThrow('Plugin page is no longer available');
+        expect((await read(next.pageId)).result).toMatchObject({ base64: 'YWJj' });
+        await h.invoke('close', { pageId: next.pageId });
+        expect(h.disconnect).toHaveBeenLastCalledWith('practice', next.pageId);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },
