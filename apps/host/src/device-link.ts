@@ -1321,7 +1321,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...guardedGroupOps,
       },
     });
-    const collection = createTeammatesCollection({ settings: true });
+    const collection = createTeammatesCollection({ settings: true,
+      create: deps.companionEntry?.collection.actions?.some(action => action.id === 'open-create') === true });
     resources.register({
       collection,
       list: (context, request) => deps.companionEntry?.list(context, request)
