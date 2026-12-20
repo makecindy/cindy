@@ -171,6 +171,7 @@ async function setup(context: TestContext, options: {
   picker?: boolean;
   beforeCommitControl?: () => Promise<void>;
   afterCommitControl?: (status: number) => void;
+  drainClock?: Parameters<typeof createMaintenanceDrain>[2];
 } = {}) {
   const state = {
     held: null as string | null, holdGeneration: 0, refuseNext: false, refuseReply: false, approve: true,
@@ -212,7 +213,7 @@ async function setup(context: TestContext, options: {
       state.remoteReads[state.phase] = (state.remoteReads[state.phase] ?? 0) + 1;
       return state.remote;
     },
-  }, () => {});
+  }, () => {}, options.drainClock);
   let stops = 0;
   const stopped = Promise.withResolvers<void>();
   const runtime = assembleHostMaintenanceRuntime({
@@ -732,6 +733,11 @@ test('remote activity that starts after the drained prepare and before the stop 
   let gate: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
   const h = await setup(context, {
     picker: true,
+    drainClock: {
+      now: () => performance.now(),
+      schedule: () => ({}) as ReturnType<typeof setTimeout>,
+      clear: () => {},
+    },
     async beforeCommitControl() {
       if (!gate) return;
       gate.entered.resolve();
