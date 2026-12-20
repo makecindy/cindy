@@ -37,7 +37,7 @@ vi.mock('lucide-react-native', async () => {
   return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw', 'CircleAlert', 'Info', 'WifiOff'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', epoch: 1, appStateChange: (_state: string) => {} }));
 vi.mock("react-native", () => {
   const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
     createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
@@ -151,7 +151,7 @@ const changes = vi.hoisted(() => ({
   unsubscribe: vi.fn(async () => {}),
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, onRemoteResourceChanged: changes.listen,
+  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, connectionEpoch: h.epoch, onRemoteResourceChanged: changes.listen,
     subscribe: changes.subscribe, unsubscribe: changes.unsubscribe }),
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
@@ -167,6 +167,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   h.mode = 'light';
   h.focused = true;
+  h.epoch = 1;
   h.status = 'online';
   previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
@@ -1841,6 +1842,57 @@ function ShortcutTask({ id }: { id: string }) {
   const { shortcuts, overlay } = useTaskPluginShortcuts({ deviceId: 'device', sessionId: id, enabled: true });
   return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
 }
+
+it('stops shortcut retries, pushes and foreground reads on a legacy link until the epoch changes', async () => {
+  vi.useFakeTimers();
+  h.invoke.mockRejectedValue(new Error('[NOT_FOUND] Card does not exist'));
+  const root = createRoot(document.createElement('div'));
+  unmount = () => act(() => root.unmount());
+  const show = () => act(async () => root.render(<ShortcutTask id="task" />));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await show();
+  await tick(12_000);
+  for (let i = 0; i < 2; i++) {
+    changes.listen.mock.lastCall![0]('device', { collectionId: 'plugin-results' });
+    await tick(201);
+    h.appStateChange('background');
+    h.appStateChange('active');
+    await tick(201);
+  }
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.focused = false;
+  await show();
+  h.focused = true;
+  await show();
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.epoch++;
+  await show();
+  await tick(12_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await tick(5 * 60_000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  h.appStateChange('active');
+  await tick(201);
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+});
+
+it('keeps transient shortcut retries and ignores old link failures after reconnect', async () => {
+  vi.useFakeTimers();
+  const old = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('[TIMEOUT] read failed'))
+    .mockRejectedValue(Object.assign(new Error('Task shortcuts unavailable'), { code: 'NOT_FOUND' }));
+  const root = createRoot(document.createElement('div'));
+  unmount = () => act(() => root.unmount());
+  const show = () => act(async () => root.render(<ShortcutTask id="task" />));
+  await show();
+  h.epoch++;
+  await show();
+  old.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+});
 
 it('keeps cancel outside the scrolling shortcut title and multi-line notice', async () => {
   vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');

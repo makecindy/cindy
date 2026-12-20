@@ -36,6 +36,7 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   isTransportDisconnectOnly?(): boolean;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): AnyWindowBinding | undefined;
   authorizeCaptureRetiring?(
@@ -49,8 +50,11 @@ type Scope = { stream?: Stream; document: string; instance: string; owner: HostI
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  scope: Scope;
   binding?: AnyWindowBinding;
   isCaptureRetiring?: () => boolean;
+  documentId: string;
+  streamId?: string;
   signal: AbortSignal;
   check(): void;
   capture(sessionId: string, retained: readonly ProjectRootIdentity[]): {
@@ -78,10 +82,36 @@ export function getHostCaptureTrafficBinding(context: object): {
   return { binding: life.binding, isRetiring: () => life.isCaptureRetiring?.() === true };
 }
 
+export function requireHostWindowDocument(context: object) {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  const binding = life.binding;
+  if (!binding || isCaptureTrafficWindowBinding(binding)) return deny();
+  const streamId = life.streamId ?? deny();
+  return Object.freeze({ documentId: life.documentId, streamId, signal: life.signal, ...binding });
+}
+
+export function captureMediaWindow(context: object) {
+  const { scope, check } = contexts.get(context) ?? deny();
+  const { connectionGeneration } = requireHostWindowBinding(context);
+  const stream = scope.stream;
+  if (!stream?.windowKey || !stream.windowSignal || stream.windowSignal.aborted) return deny();
+  return { instanceId: scope.instance, documentId: scope.document, streamId: stream.id,
+    connectionGeneration, key: stream.windowKey, signal: stream.windowSignal, check };
+}
+
 export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
 }
 
 type Request = HostIpcHandlerContext;
@@ -407,7 +437,10 @@ export function createHostDocumentRegistry(now = Date.now) {
       }
       let captured = false;
       contexts.set(context, {
+        scope,
         binding: life.windowBinding,
+        documentId: life.document,
+        streamId: life.stream?.id,
         isCaptureRetiring: isCaptureTrafficWindowBinding(life.windowBinding) ? () => life.captureRetiring === true : undefined,
         signal: life.abort.signal,
         check,
@@ -439,6 +472,9 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
+      }
       if (reply) {
         const ctx = context as Request;
         const { stream, born, document, instance, windowBinding } = life;

@@ -49,9 +49,10 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, command.pluginPreview.remoteCard
-        ? { forwarded: true, isCurrent: () => isTargetCurrent?.(command.sessionId) === true }
-        : undefined);
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
+        forwarded: true,
+        ...(command.pluginPreview.remoteCard ? { isCurrent: () => isTargetCurrent?.(command.sessionId) === true } : {}),
+      });
     } else {
       await openUrlInSidebarBrowser(command.sessionId, command.url);
     }

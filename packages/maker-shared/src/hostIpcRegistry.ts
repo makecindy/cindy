@@ -77,6 +77,8 @@ export interface HostIpcEntry {
   readonly readActionField?: 'type';
   readonly readActions?: readonly string[];
   readonly readWhenFalseAt?: number;
+  readonly readWhenAbsent?: 'action' | 'readIds';
+  readonly readWhenNotTrue?: 'fetch';
   readonly sender: HostIpcSenderKind;
   readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
@@ -205,6 +207,16 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
 
 export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown[]): HostIpcAccess {
   if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
+  if (entry.access === 'write' && entry.readWhenAbsent !== undefined) {
+    const record = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+      ? args[0] as Record<string, unknown> : undefined;
+    if (record && record[entry.readWhenAbsent] === undefined) return 'read';
+  }
+  if (entry.access === 'write' && entry.readWhenNotTrue !== undefined) {
+    const record = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+      ? args[0] as Record<string, unknown> : undefined;
+    if (record && record[entry.readWhenNotTrue] !== true) return 'read';
+  }
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
       ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
