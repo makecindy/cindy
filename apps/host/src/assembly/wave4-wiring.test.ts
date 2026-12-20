@@ -1,3 +1,4 @@
+import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -165,7 +166,7 @@ test('createWave4Wiring hands the deletion port with its own store to both signe
   assert.equal(plain.startupSources(startupInput).batch.account?.deletion, undefined);
   const owner = wiringServices(root);
   const bindings: HostPluginTaskExecutionPorts[] = [];
-  const runtime = { bindTaskExecutionPorts: (ports: HostPluginTaskExecutionPorts) => { bindings.push(ports); } };
+  const runtime = { profileDir: root, bindTaskExecutionPorts: (ports: HostPluginTaskExecutionPorts) => { bindings.push(ports); } };
   const created: string[] = [];
   let current = true;
   const bound = createWave4Wiring(() => owner, deps);
@@ -187,11 +188,19 @@ test('createWave4Wiring hands the deletion port with its own store to both signe
   assert.equal(legacy.batch.account?.store, startupStore);
   assert.equal(bindings.length, 0);
   startup();
-  assert.equal(bindings.length, 1);
-  const admission = bindings[0]!.capture();
-  admission('new-task');
-  bindings[0]!.sessionCreated('new-task');
-  assert.deepEqual(created, ['new-task']);
-  current = false;
-  assert.throws(() => admission('new-task'), /owner changed/);
+  assert.equal(bindings.length, 0);
+  const occupancy = await acquireHostAdmission(root, {
+    async verifyRetirement() {}, async fenceDatabases() {},
+  }, true);
+  try {
+    Object.assign(owner, { admission: occupancy.admission });
+    startup();
+    assert.equal(bindings.length, 1);
+    const admission = bindings[0]!.capture();
+    admission('new-task');
+    bindings[0]!.sessionCreated('new-task');
+    assert.deepEqual(created, ['new-task']);
+    current = false;
+    assert.throws(() => admission('new-task'), /owner changed/);
+  } finally { occupancy.release(); }
 });

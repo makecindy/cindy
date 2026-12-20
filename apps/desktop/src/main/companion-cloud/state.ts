@@ -34,6 +34,7 @@ const pref = z.object({
   revision: z.number().int().nonnegative(),
   prefRevision: z.number().int().nonnegative().optional(),
   local: z.boolean().optional(),
+  clearedAtMs: z.number().int().positive().optional(),
 });
 const bot = z.object({
   actorId: z.string(),

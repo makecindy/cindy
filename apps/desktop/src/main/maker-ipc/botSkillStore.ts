@@ -507,14 +507,19 @@ export async function seedBotSkillIfMissing(
   userDataDir: string,
   botId: string,
   input: BotSkillWriteInput,
+  assertWritable?: () => void,
 ): Promise<{ record: BotSkillRecord; created: boolean }> {
+  assertWritable?.();
   const normalized = normalizeBotSkillWriteInput(input);
   const existing = await readBotSkill(userDataDir, botId, normalized.slug);
   if (existing) return { record: existing, created: false };
 
+  assertWritable?.();
   await ensureLayout(userDataDir, botId);
+  assertWritable?.();
   const skillDir = resolveSkillDir(userDataDir, botId, normalized.slug);
   await fs.mkdir(skillDir, { recursive: true });
+  assertWritable?.();
   const filePath = path.join(skillDir, 'SKILL.md');
   try {
     await fs.writeFile(filePath, renderBotSkillFile(normalized), { encoding: 'utf8', flag: 'wx' });

@@ -1,6 +1,7 @@
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
+import { tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -19,7 +20,7 @@ import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-proj
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { requiresNativeOwnerEvent } from '../assembly/native-owner-events.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -114,6 +115,8 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import { forgetSessionLastLiveUsage } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
+import { ownerScopedPath as dataOwnerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { libraryGrantRevocationsPath } from '../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
@@ -4947,6 +4950,61 @@ test('context recovery: a recovery whose replay was accepted is neither awaited 
   assert.equal(r.errorRows('recovery-rebuilt').length, 0, 'no error row for a recovery that succeeded');
 });
 
+test('companion context rebuild refuses a running or stopped task with queued input and rebuilds an idle task once', { timeout: 10_000 }, async t => {
+  const rebuilt = [];
+  const h = createHarness({ createContextRecoveryRollover: () => ({
+    claim: () => 'idle', tryRecover: async () => false, prepareUnhealthySession: async () => false, cancelRecovery() {},
+    async prepareNativeSessionRecovery(id, target, check) { check(); rebuilt.push([id, target]); },
+  }) });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-restart';
+  await enqueue(h, id, { clientId: 'running', text: 'work' });
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'later' });
+  await h.queue.stop(id);
+  assert.equal(h.queue.isTurnRunning(id), false);
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(h.queue.hasPendingQueuedWork(id), true, 'the queued message is kept');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+  assert.deepEqual(rebuilt, []);
+  assert.equal(await h.queue.rebuildCompanionContext('companion-idle', () => {}), 'rebuilt');
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+  h.queue.holdForDesktop('profile is held');
+  await assert.rejects(h.queue.rebuildCompanionContext('companion-idle', () => {}), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+});
+
+test('companion context rebuild refuses a task while its context recovery rebuilds and replays, and leaves the recovery to finish on its own', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  const r = await assembledRecovery(t);
+  const { maker, queue } = r.h;
+  const id = 'restart-recovery';
+  const recovery = Promise.withResolvers();
+  t.after(() => recovery.resolve());
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async sessionId => { closing.resolve(); await recovery.promise; return close(sessionId); };
+  const first = await r.overflow(id);
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning(id));
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(queue.hasPendingQueuedWork(id), false);
+  const rebuilds = r.rows(id, 'context_rebuild').length;
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds);
+  maker.closeSession = close;
+  recovery.resolve();
+  await waitFor(() => { const next = maker.sessions.get(id); return next && next !== first && next.sent.length === 1; });
+  const replayed = maker.sessions.get(id);
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  replayed.emit({ type: 'done', data: {}, sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId });
+  await waitFor(() => !queue.isTurnRecovering(id) && !queue.isTurnRunning(id) && !queue.hasPendingQueuedWork(id));
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  assert.equal(r.rows(id, 'error').length, 0);
+});
+
 test('context recovery: two tasks recovering at shutdown share one wait limit', { timeout: 10_000 }, async t => {
   const rollover = { claim: (_id, _turn, recoverable) => (recoverable ? 'claimed' : 'idle'), tryRecover: () => new Promise(() => {}) };
   const r = recoveryHarness(t, rollover);
@@ -7893,6 +7951,95 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
   const visible = db.db.prepare("SELECT client_id FROM messages WHERE session_id = 'retry-task' AND rewind_at IS NULL").all();
   assert.deepEqual(visible.map(row => row.client_id), ['retry-user']);
   assert.equal(events.filter(event => event.type === 'message_deleted').length, 1);
+});
+
+test('Host session chips use bounded history only for this device on new and restored tasks', async t => {
+  const h = createHarness({ getLocalDeviceId: () => 'host-A' });
+  t.after(() => h.queue.dispose());
+  const href = 'cindy://session/quoted?device=host-A';
+  for (const id of ['new-task', 'restored-task']) {
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, {
+      clientId: id + '-ref', text: href,
+      agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }],
+    });
+    const wire = h.maker.getSession(id).sent[0];
+    assert.match(wire, /\[Referenced conversation\]/);
+    assert.match(wire, /Session ID: "quoted"/);
+    if (id === 'new-task') {
+      assert.match(wire, /\[Session links note\].+get_chat_history.+session_ids=\["<id>"\], limit=20/);
+    } else {
+      assert.match(wire, /Action: .+get_chat_history.+session_ids=\["quoted"\], limit=20/);
+    }
+    assert.doesNotMatch(wire, /another computer|host-A::|get_task_digest|send_to_session/);
+  }
+});
+
+test('Host plain session links require a matching local device before suggesting history', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const link = async (id, device) => {
+    await enqueue(h, id, { clientId: id + '-ref', text: 'read cindy://session/quoted?device=' + device });
+    return h.maker.getSession(id).sent[0];
+  };
+  const local = await link('same-device', 'host-A');
+  assert.match(local, /get_chat_history/);
+  assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+  const other = await link('other-device', 'host-B');
+  localDeviceId = null;
+  for (const wire of [other, await link('unknown-device', 'host-A')]) {
+    assert.doesNotMatch(wire, /get_chat_history/);
+    assert.match(wire, /cross-computer reading is unavailable/);
+  }
+});
+
+test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  for (const id of ['created-task', 'restored-task']) {
+    localDeviceId = 'host-A';
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, { clientId: id + '-first', text: 'read cindy://session/quoted?device=host-A' });
+    const session = h.maker.getSession(id);
+    assert.match(session.sent[0], /get_chat_history/);
+    assert.doesNotMatch(session.sent[0], /cross-computer reading is unavailable/);
+    const send = async (current, target, chip = false) => {
+      const count = session.sent.length;
+      const href = 'cindy://session/quoted?device=' + target;
+      await h.queue.enqueue(id, {
+        clientId: id + '-ref-' + count, text: chip ? href : 'read ' + href,
+        ...(chip ? { agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }] } : {}),
+      });
+      assert.equal(session.sent.length, count);
+      localDeviceId = current;
+      const sent = Promise.withResolvers();
+      const off = h.maker.onSent(sessionId => { if (sessionId === id) sent.resolve(); });
+      try {
+        session.emit({ type: 'done', data: {} });
+        await sent.promise;
+      } finally { off(); }
+      assert.equal(h.maker.getSession(id), session);
+      assert.equal(session.sent.length, count + 1);
+      const wire = session.sent[count];
+      if (chip) assert.match(wire, /\[Referenced conversation\]/);
+      return wire;
+    };
+    const local = await send('host-B', 'host-B');
+    assert.match(local, /get_chat_history/);
+    assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+    for (const wire of [await send('host-B', 'host-A'), await send(null, 'host-B'), await send(null, 'host-A')]) {
+      assert.doesNotMatch(wire, /get_chat_history/);
+      assert.match(wire, /cross-computer reading is unavailable/);
+    }
+    const restored = await send('host-A', 'host-A', true);
+    assert.match(restored, /get_chat_history/);
+    assert.doesNotMatch(restored, /another computer/);
+    const foreign = await send('host-B', 'host-A', true);
+    assert.match(foreign, /another computer/);
+    assert.doesNotMatch(foreign, /get_chat_history/);
+  }
 });
 
 test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
@@ -12752,6 +12899,22 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
   assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
 });
 
+test('session writer clear cannot commit during a home change and succeeds after release', async t => {
+  const id = 'writer-clear-transfer';
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const at = new Date(500).toISOString();
+  const release = tryBeginSessionWrite(id, 'handover');
+  try {
+    await assert.rejects(h.queue.sessionControls().clearSession(id, at), /COMPANION_HOME_CHANGING/);
+    assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
+  } finally { release(); }
+  await h.queue.sessionControls().clearSession(id, at);
+  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
+});
+
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {
   const id = 'writer-clear-restart';
   const at = Date.parse('2025-02-02T03:04:05.000Z');
@@ -13523,3 +13686,63 @@ test('session controls dispatch one ordinary compact only under its original acc
   await rejected;
   assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });
+
+async function revokedLibraryRestore(t, during) {
+  const reads = [];
+  const r = await modelChangeRuntime(t, { queue: {
+    readSessionExtraDirs: async id => {
+      const read = readSessionExtraDirsFromDb(id);
+      during?.();
+      read.then(dirs => reads.push(dirs), error => reads.push(error.message));
+      return read;
+    },
+    readSessionWritableDirs: readSessionWritableDirsFromDb,
+  } });
+  const userDir = path.join(r.db.root, 'user-read');
+  const libraryRoot = path.join(r.db.root, 'revoked-library');
+  mkdirSync(userDir, { recursive: true });
+  mkdirSync(libraryRoot, { recursive: true });
+  const ownerBase = dataOwnerScopedPath(realpathSync.native(getUserDataDir()), 'owner-recovery');
+  mkdirSync(ownerBase, { recursive: true });
+  writeFileSync(libraryGrantRevocationsPath(ownerBase), JSON.stringify({ version: 1, entries: [{
+    id: 'revoked-entry', ghostId: '_ns__local__alpha', ownerId: 'owner-recovery', root: libraryRoot, recordedAt: 1,
+    expectedBefore: { bindingGeneration: null, bindingRealPath: null, rootPhysicalId: null }, committed: true,
+  }] }), { mode: 0o600 });
+  await r.createTask('revoked-restore');
+  r.db.db.prepare('UPDATE sessions SET extra_dirs = ? WHERE id = ?')
+    .run(JSON.stringify([userDir, `cindy-library:${libraryRoot}`]), 'revoked-restore');
+  const started = [];
+  const create = r.h.maker.createSession.bind(r.h.maker);
+  r.h.maker.createSession = async (opts, ...rest) => { started.push(opts); return create(opts, ...rest); };
+  return { r, reads, started, userDir, libraryRoot };
+}
+
+test('cold restore keeps user directories and withholds a library whose revocation is still pending', async t => {
+  const { r, started, userDir, libraryRoot } = await revokedLibraryRestore(t);
+  const restored = await r.h.queue.restoreSession('revoked-restore', async () => {});
+  assert.deepEqual(restored.options.extraDirs, [userDir]);
+  assert.equal(started.length, 1);
+  assert.ok(!started[0].extraDirs.includes(libraryRoot));
+});
+
+for (const boundary of ['logout', 'account switch']) {
+  test(`cold restore whose directory read straddles a ${boundary} never starts a runtime with the revoked library`, async t => {
+    t = lifoCleanup(t);
+    const other = await recoveryDatabase(t);
+    const otherClient = getCurrentDbClientSnapshot().client;
+    let fired = false;
+    const fixture = await revokedLibraryRestore(t, () => {
+      if (fired) return;
+      fired = true;
+      if (boundary === 'logout') clearCurrentDbClient();
+      else setCurrentDbClient(otherClient, 'other-account');
+    });
+    await assert.rejects(fixture.r.h.queue.restoreSession('revoked-restore', async () => {}), /owner changed|DbClient not ready/);
+    assert.equal(fired, true);
+    assert.deepEqual(fixture.reads, ['session directories owner changed'], 'the straddling read is refused');
+    assert.deepEqual(fixture.started, [], 'no runtime starts for the previous owner');
+    assert.equal(fixture.r.h.maker.sessions.get('revoked-restore'), undefined);
+    await assertOwnerChangedDisposal(fixture.r.h.queue.dispose());
+    void other;
+  });
+}

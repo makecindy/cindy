@@ -48,6 +48,7 @@ export interface LocalSkillImportOwner {
   userId: string | null;
   dataOwnerId: string | null;
   assertCurrent(): void;
+  beforePublish?(): Promise<void>;
 }
 
 export interface ImportLocalParams {
@@ -486,6 +487,7 @@ export async function importLocalSkill(
   };
   const assertOwnerOrRollback = async () => {
     try {
+      if (owner?.beforePublish) await owner.beforePublish();
       assertOwner();
     } catch (err) {
       await rollback();
@@ -507,6 +509,7 @@ export async function importLocalSkill(
       };
     }
 
+    if (owner?.beforePublish) await assertOwnerOrRollback();
     try {
       const stagingIdentity = directoryIdentity(fs.lstatSync(stagingDir, { bigint: true }));
       if (!stagingIdentity) throw new Error('Could not identify staged skill directory');
@@ -550,7 +553,7 @@ export async function importLocalSkill(
         installedAt: nowSec,
         updatedAt: nowSec,
         origin: 'imported',
-      }, owner ? { check: assertOwner } : undefined);
+      }, owner ? { check: assertOwner, ...(owner.beforePublish && { beforePublish: owner.beforePublish }) } : undefined);
     } catch (err) {
       log.error('[importLocal] registry.addInstall failed, rolling back:', err);
       await rollback();
