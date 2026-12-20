@@ -1,23 +1,127 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { IpcMainInvokeEvent } from 'electron';
 import { parseSetupSnapshot } from '@cindy/device-link';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import type { SetupMigrationPlan } from '../../shared/setupMigration.js';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { captureProfileDirectory } from '../product-token-usage/revocationCore.js';
+import type { SetupMigrationApplyResponse, SetupMigrationPlan, SetupMigrationProgress } from '../../shared/setupMigration.js';
+import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
+import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
 
 type Window = {
   capture(sender: IpcMainInvokeEvent['sender']): SetupActionScope;
   owner(): string | null;
-  service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated'>;
+  service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan'>;
+  fence?: Pick<ReturnType<typeof createSetupApplyFence>, 'seal' | 'withdraw' | 'settled'>;
+  executionRoot?(): string;
+  executionOwner?(): string | null;
+  profile?(): string;
 };
 type Request = Record<string, unknown>;
+type Document = { id: string; signal: AbortSignal };
+export interface SetupHostApplyPort {
+  instance: string;
+  document(sender: IpcMainInvokeEvent['sender']): Document | null;
+  call(document: Document, body: Request): Promise<unknown>;
+}
 const requests = new Map<string, (op: Request, signal: AbortSignal) => Promise<unknown>>();
 let windowServices: Window | undefined;
+let hostApply: SetupHostApplyPort | undefined;
 
 export function installSetupWindow(input: Window) {
   windowServices = input;
+}
+
+export function installSetupHostApply(port: SetupHostApplyPort | undefined) {
+  hostApply = port;
+}
+
+export function dispatchSetupApply(event: IpcMainInvokeEvent, raw: unknown, emit: (progress: SetupMigrationProgress) => void,
+  local: () => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
+  const hosted = routeSetupApply(event, raw, emit);
+  return hosted ? hosted.then(routed => routed ? routed.response : local()) : local();
+}
+
+function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
+  emit: (progress: SetupMigrationProgress) => void): Promise<{ response: SetupMigrationApplyResponse } | null> | null {
+  const native = windowServices;
+  const port = hostApply;
+  const owner = native?.owner();
+  const dataOwner = native?.executionOwner?.();
+  if (!native?.fence || !native.executionRoot || !native.profile || !port || !owner || !dataOwner) return null;
+  const { sender, senderFrame: frame } = event;
+  const document = port.document(sender);
+  if (!document || document.signal.aborted) return null;
+  const reserved = native.service.reserveHostPlan(raw, sender.id);
+  if (!reserved) return null;
+  const fence = native.fence;
+  const verify = () => {
+    if (windowServices !== native || hostApply !== port || owner !== native.owner() ||
+        dataOwner !== native.executionOwner?.() || document.signal.aborted ||
+        sender.isDestroyed() || !frame || frame.parent || frame.detached || frame.isDestroyed() || sender.mainFrame !== frame) expired();
+    reserved.check();
+  };
+  return (async () => {
+    const ticket = randomUUID();
+    const { request } = reserved;
+    let open = true;
+    const inflight = new Set<Promise<unknown>>();
+    const root = native.executionRoot!();
+    const handoff = createSetupWindowHandoff({
+      fence, request,
+      binding: { owner: dataOwner, profile: root, instance: port.instance, document: document.id },
+      current: () => { if (!open) expired(); verify(); },
+      sameRoot(hostRoot, hostProfile) {
+        const profile = native.profile!();
+        if (hostRoot !== root || native.executionRoot!() !== root || ownerScopedPath(profile, dataOwner) !== root ||
+            hostProfile !== captureProfileDirectory(profile).identity) {
+          throw createIpcError('PRECONDITION_FAILED', 'Host uses another profile directory');
+        }
+      },
+      progress: emit,
+    });
+    const close = async () => {
+      open = false;
+      requests.delete(ticket);
+      await Promise.allSettled([...inflight]);
+    };
+    requests.set(ticket, (op, signal) => {
+      signal.throwIfAborted();
+      if (!open || op.document !== document.id || op.channel !== SETUP_HOST_EXECUTION_CHANNEL ||
+          op.deviceId !== request.deviceId) expired();
+      const answer = handoff.answer(op);
+      inflight.add(answer);
+      void answer.finally(() => inflight.delete(answer)).catch(() => {});
+      return answer;
+    });
+    try {
+      verify();
+      const reply = await port.call(document, { ticket, planId: request.planId, deviceId: request.deviceId });
+      await close();
+      const response = reply as SetupMigrationApplyResponse;
+      if (!handoff.offer || !handoff.results || !isDeepStrictEqual(response?.results, handoff.results)) {
+        throw createIpcError('RESULT_UNKNOWN', 'Migration result could not be confirmed');
+      }
+      reserved.settle(true);
+      fence.settled(handoff.offer);
+      return { response };
+    } catch (error) {
+      await close();
+      const offer = handoff.offer;
+      if (!offer) {
+        reserved.settle(false);
+        return null;
+      }
+      reserved.settle(true);
+      await fence.withdraw(offer, () => {}).catch(() => {});
+      fence.settled(offer);
+      throw error;
+    }
+  })();
 }
 
 function expired(): never {

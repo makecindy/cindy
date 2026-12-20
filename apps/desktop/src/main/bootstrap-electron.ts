@@ -37,7 +37,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_ENTRIES, HOST_IPC_ROUTE_DOCUMENT_POLICY, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -594,6 +594,8 @@ import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWin
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
@@ -2077,6 +2079,7 @@ function installHostClientMode(): boolean {
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
     contributionHandoff: contributionHandoffClient,
+    documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
@@ -2670,6 +2673,12 @@ function installHostClientMode(): boolean {
     },
     isFocusedSender: (event) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(event.sender)),
   });
+  if (delegation.instanceId) {
+    installSetupHostApply(createSetupHostApplyPort({
+      instance: delegation.instanceId, document: sender => capturePickerDocument?.(sender),
+      invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+    }));
+  }
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
   }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);

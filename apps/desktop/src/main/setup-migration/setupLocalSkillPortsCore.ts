@@ -1,0 +1,100 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
+import type { Skill } from '../skillhub/scanner.js';
+import type { SetupWriter } from './setupExecutionCore.js';
+import type { SetupTransferApplyDeps } from './transferApply.js';
+import { requestSetupTransfer } from './transfer.js';
+
+type Identity = { userId: string | null; dataOwnerId: string | null };
+type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
+  const byName = new Map<string, Skill>();
+  for (const skill of skills) {
+    if (skill.scope !== 'global' || skill.kind !== 'skill' || skill.builtIn || skill.managedByPlugin) continue;
+    const name = skill.registrySkillName ?? skill.name;
+    if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
+    if (!byName.has(name)) byName.set(name, skill);
+  }
+  return [...byName.values()];
+}
+
+export function setupLocalSkillState(list: () => Promise<Skill[]>) {
+  return async () => new Map((await list()).map((skill) => [
+    skill.registrySkillName ?? skill.name,
+    { enabled: skill.cindyEnabled !== false },
+  ]));
+}
+
+export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill[]>, busy: (name: string) => unknown) {
+  return async (name: string) => {
+    if (busy(name)) throw new Error('Skill busy');
+    const skill = (await list(name)).find((candidate) => (candidate.registrySkillName ?? candidate.name) === name);
+    if (busy(name)) throw new Error('Skill busy');
+    return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false,
+      version: skill.registryEntry?.version ?? null, catalogScope: skill.registryEntry?.catalogScope ?? null } : null;
+  };
+}
+
+export function setupTransferClient(deviceId: string, call: (target: string, request: unknown) => Promise<RemoteReply>):
+  SetupTransferApplyDeps['transfer'] {
+  return (input) => requestSetupTransfer({
+    invoke: async (target, request) => {
+      const reply = await call(target, request);
+      if (reply.ok) return reply.result;
+      throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    },
+    randomId: () => randomUUID(),
+  }, { deviceId, ...input });
+}
+
+export function setupLocalSkillImporter(ports: {
+  identity(): Identity;
+  inspect: typeof inspectLocalSkill;
+  install(params: ImportLocalParams): ReturnType<typeof importLocalSkill>;
+  changed(): void;
+}) {
+  const importIdentity = ports.identity();
+  const assertImportIdentity = () => {
+    const current = ports.identity();
+    if (current.userId !== importIdentity.userId || current.dataOwnerId !== importIdentity.dataOwnerId) {
+      throw Object.assign(new Error('The signed-in account changed'), { code: 'SETUP_PLAN_EXPIRED' });
+    }
+  };
+  return async (expectedName: string, archive: Buffer, assertCurrent: () => void, writer?: SetupWriter) => {
+    const owner = {
+      ...importIdentity,
+      beforePublish: writer?.check,
+      assertCurrent: () => {
+        writer?.assertCurrent();
+        assertCurrent();
+        assertImportIdentity();
+      },
+    };
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-setup-skill-'));
+    try {
+      const safeFileName = `${expectedName.replace(/[^A-Za-z0-9._-]/g, '_')}.zip`;
+      const zipPath = path.join(tempDir, safeFileName);
+      await fs.promises.writeFile(zipPath, archive);
+      const inspected = await ports.inspect({ filePath: zipPath });
+      if (!inspected.success) {
+        throw Object.assign(new Error(inspected.errorCode), { code: `SKILL_${inspected.errorCode}` });
+      }
+      if (inspected.name !== expectedName) {
+        throw Object.assign(new Error('SKILL_INVALID_NAME'), { code: 'SKILL_INVALID_NAME' });
+      }
+      owner.assertCurrent();
+      const imported = await ports.install({ filePath: zipPath, force: false, owner });
+      if (!imported.success) {
+        throw Object.assign(new Error(imported.errorCode), { code: `SKILL_${imported.errorCode}` });
+      }
+      ports.changed();
+      return { absolutePath: imported.absolutePath };
+    } finally {
+      await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  };
+}

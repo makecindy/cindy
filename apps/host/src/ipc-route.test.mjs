@@ -11,11 +11,12 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_IPC_NATIVE_INTERNAL_ENTRIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.ts';
 import {
   HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
@@ -443,6 +444,15 @@ test('Host bindings mirror the registry families, and the production table binds
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+  const routeChannels = route => route({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }).manifest().entries.map(entry => entry.channel);
+  const internal = HOST_IPC_NATIVE_INTERNAL_ENTRIES.map(entry => entry.channel);
+  assert.ok(internal.length > 0 && internal.every(channel => !findHostIpcEntry(channel)));
+  assert.deepEqual(routeChannels(createSkillhubHostIpcRoute).filter(channel => !findHostIpcEntry(channel)).sort(), [...internal].sort());
+  assert.deepEqual(routeChannels(createHostIpcRoute).filter(channel => internal.includes(channel)), []);
+  const misdeclared = { family: 'native-probe', resultFields: {}, bind: () => ({}), nativeInternal: () => ({ [CHANNEL]: () => [] }) };
+  assert.throws(() => createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext(), [...HOST_FAMILY_ASSEMBLY, misdeclared]),
+    /not a native internal entry/);
 });
 
 test('production plan writes require a live authenticated native document', { timeout: TEST_TIMEOUT_MS }, async t => {

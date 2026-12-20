@@ -71,7 +71,8 @@ import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutbox
 import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
 import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
-import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
+import { createSetupMigrationHost, type SetupHostExecutor, type SetupLink } from './setupMigrationCore.js';
+import { SETUP_HOST_EXECUTION_CHANNEL } from './setupHostExecutionCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { createSessionHistoryWrites, isSessionHistoryWriteChannel, type SessionHistoryWritePorts } from './sessionHistoryWriteCore.js';
@@ -955,6 +956,7 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupExecution?: SetupHostExecutor;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1404,7 +1406,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
-  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
+    execute: input.setupExecution });
   function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
@@ -1464,6 +1467,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
         case 'setup-migration:first-run-guide':
         case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
+        case SETUP_HOST_EXECUTION_CHANNEL: return input.setupExecution
+          ? value => migration(name, args(value), req, grant, senderFor(grant.registration)) : null;
         case 'setup-migration:sources': return () => {
           const { actions, caller } = setup(grant, req);
           return actions.sources(caller);

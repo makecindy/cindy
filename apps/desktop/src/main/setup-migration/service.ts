@@ -110,6 +110,7 @@ export interface SetupMigrationServiceDeps {
   hostClient?: boolean;
   executionRoot?(): string;
   executionWriter?(): void;
+  executionReclaim?(): Promise<void>;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
@@ -485,6 +486,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
+    if (deps.executionRoot) {
+      await deps.executionReclaim?.().catch(() => {});
+      check();
+    }
     const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check,
       () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'),
       deps.executionWriter)
@@ -748,8 +753,45 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return apply(parseApplyRequest(raw), senderId, prompt, emit);
   }
 
+  function reserveHostPlan(raw: unknown, senderId: number) {
+    let request: SetupMigrationApplyRequest;
+    try {
+      request = parseApplyRequest(raw);
+    } catch {
+      return null;
+    }
+    const owner = deps.ownerKey();
+    const stored = plans.get(request.planId);
+    if (!owner || !stored?.authorize || !stored.execute || stored.owner !== owner || stored.senderId !== senderId ||
+        stored.applying || stored.expiresAt <= deps.now() || !request.keys.length ||
+        new Set(request.keys).size !== request.keys.length || request.approvedPluginKeys.length !== 0) return null;
+    const items = request.keys.map((key) => stored.plan.skills.find((skill) => skill.key === key));
+    if (items.some((item) => !item || item.state !== 'ready' || !item.localTransfer)) return null;
+    stored.scope?.assertCurrent();
+    stored.applying = true;
+    let settled = false;
+    return {
+      request: {
+        planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
+        snapshot: structuredClone(stored.snapshot), keys: items.map((item) => item!.key),
+      },
+      check() {
+        requireCurrent(owner, stored.scope?.assertCurrent);
+        if (settled || plans.get(request.planId) !== stored || stored.expiresAt <= deps.now()) {
+          setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+        }
+      },
+      settle(handed: boolean) {
+        if (settled) return;
+        settled = true;
+        stored.applying = false;
+        if (handed && plans.get(request.planId) === stored) plans.delete(request.planId);
+      },
+    };
+  }
+
   return { buildPreview, legacyMigrated: deps.legacyMigrated, looksNew: deps.looksNew,
-    sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+    sources, preview, apply, applyWindowRequest, reserveHostPlan, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;

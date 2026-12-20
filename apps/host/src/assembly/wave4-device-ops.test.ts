@@ -17,7 +17,10 @@ import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_IPC_ROUTE_DOCUMENT_POLICY, HOST_IPC_ROUTE_ENTRIES,
+  hostIpcFingerprint, SETUP_HOST_EXECUTION_CHANNEL,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -38,14 +41,27 @@ import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
 
-import { SETUP_SNAPSHOT_CHANNEL } from '@cindy/device-link';
+import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL } from '@cindy/device-link';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { attachNativeInternalBindings, nativeInternalRoute } from './native-internal-ipc.js';
+import { createSetupHostApplyPort } from '../../../desktop/src/main/setup-migration/setupHostApplyPort.js';
+import { resolveAttachedServiceProfile } from '../../../desktop/src/main/attachedClientDataCore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createSetupApplyFence, readSetupWriter } from '../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
+import {
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillLookup, setupTransferClient,
+} from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
+import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
+import { getSkillInstallLockOwner } from '../../../desktop/src/main/skillhub/installLock.js';
+import { scanAllSkills } from '../../../desktop/src/main/skillhub/scanner.js';
+import { reconcileHostSkillProjectionOwner } from '../agent/skill-projection-owner.js';
 import type { SetupWriter } from '../../../desktop/src/main/setup-migration/setupExecutionCore.js';
 import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.js';
 import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
 import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
-import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
+import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 
 const guide = 'setup-migration:first-run-guide';
@@ -60,7 +76,13 @@ const reset = 'task-export-directory:reset';
 const taskManagement = 'task-management:request';
 const entries = HOST_IPC_FAMILIES['wave4-device-ops'];
 
-async function fixture(context: TestContext) {
+type FixtureOptions = {
+  hostExecution?: boolean;
+  services?(services: Record<string, unknown>): void;
+  second?(second: ReturnType<typeof batchTwoSources>): void;
+};
+
+async function fixture(context: TestContext, options: FixtureOptions = {}) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-device-ops-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -122,6 +144,7 @@ async function fixture(context: TestContext) {
   };
   const session = {
     epoch: 1, plans: 0, actions: [] as string[], onRead: async () => {},
+    transfer: undefined as undefined | ((request: unknown) => Promise<unknown>),
     value: snapshot({ skills: [{ name: 'sample', version: '1', enabled: true, catalogScope: 'market', origin: 'installed' }] }),
   };
   const link = {
@@ -134,9 +157,13 @@ async function fixture(context: TestContext) {
       return Object.assign(verify, { assertDeliveryCurrent: verify });
     },
     async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean) {
-      assert.equal(channel, SETUP_SNAPSHOT_CHANNEL);
       assert.equal(id, 'peer');
       assert.equal(fresh, true);
+      if (channel === SETUP_TRANSFER_CHANNEL && session.transfer) {
+        before();
+        return session.transfer(args[0]);
+      }
+      assert.equal(channel, SETUP_SNAPSHOT_CHANNEL);
       before();
       const { action } = args[0] as { action: string };
       session.actions.push(action);
@@ -145,6 +172,7 @@ async function fixture(context: TestContext) {
       return { ok: true, result: session.value };
     },
   };
+  options.services?.(services);
   const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
     current, appPath: root, setupLink: () => link,
     async listCompanionDevices() {
@@ -171,15 +199,19 @@ async function fixture(context: TestContext) {
       : 'List of devices attached\nphone device transport_id:' + state.transportId + '\n' : '';
     return { stdout, stdoutBuffer: Buffer.from(stdout), stderr: '', exitCode: valid ? 0 : 1 };
   };
+  options.second?.(second);
   (await owners.beginStartup())({ current, second, rotate: async () => assert.fail(), im: { official: () => null } });
   t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services as unknown as Parameters<typeof hostAssemblySources>[0]));
   const family = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-device-ops')!;
   const bindings = assembleHostFamilies([family], ctx)[family.family];
-  const route = createHostIpcRoute({
-    instanceId: 'device-host', entries, bindings, assertWritable, captureReplyScope: createHostReplyScopes(ctx),
-    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending,
-  });
+  const routeDeps = { instanceId: 'device-host', bindings, assertWritable, captureReplyScope: createHostReplyScopes(ctx),
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending };
+  const route = createHostIpcRoute(options.hostExecution
+    ? { ...routeDeps, ...nativeInternalRoute({ bindings: attachNativeInternalBindings(bindings, [family], ctx) }),
+      unsupported: HOST_IPC_ENTRIES.map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
+    : { ...routeDeps, entries });
+  const routeEntries = options.hostExecution ? HOST_IPC_ROUTE_ENTRIES : entries;
 
   const token = randomUUID();
   const control = 'internal:document-lifetime';
@@ -219,7 +251,7 @@ async function fixture(context: TestContext) {
     t.after(() => stream.stop());
     await ready.promise;
     const post = async (channel: string, body: object, native = true) => {
-      const entry = entries.find(item => item.channel === channel);
+      const entry = routeEntries.find(item => item.channel === channel);
       const response = await fetch(url + '/api/ipc/' + encodeURIComponent(channel), {
         method: 'POST', headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: doc,
           ...(!native && { origin: 'https://example.invalid' }), ...(entry && { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) }) },
@@ -1771,3 +1803,696 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
   assert.deepEqual([f.wire.requests, f.wire.confirms], [2, 2]);
   assert.deepEqual(f.wire.installs, ['sample']);
 });
+
+
+async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'wrong-root' | 'one-key' = 'host',
+  options: { liveOwner?: boolean } = {}) {
+  const skillsRoot = path.join(os.homedir(), '.agents', 'skills');
+  await fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true });
+  t.after(() => fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true }));
+  const sourceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-source-skills-'));
+  t.after(() => fs.rm(sourceRoot, { recursive: true, force: true }));
+  await fs.mkdir(path.join(sourceRoot, 'notes'));
+  await fs.writeFile(path.join(sourceRoot, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Synthetic notes\n---\nBody\n');
+  const unused = (): never => assert.fail('Unexpected migration effect');
+  const effects = { host: 0, desktop: 0, archives: 0, confirms: 0, progress: [] as string[],
+    onConfirm: async () => {}, confirmAnswer: true, dropReply: false, onAnswer: async (_action: string) => {},
+    onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {} };
+  const listCustomizations = async () => {
+    const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
+    return { errors: [], items: names.filter(name => !name.startsWith('.')).map(name => ({ kind: 'skill' as const,
+      engine: 'claude-code', scope: 'user', name, absolutePath: path.join(skillsRoot, name), mdPath: path.join(skillsRoot, name, 'SKILL.md') })) };
+  };
+  const scan = async () => (await scanAllSkills({ projects: [] }, { listCustomizations } as never)).skills;
+  let stopped = Promise.withResolvers<void>();
+  let admission: (() => void) | undefined;
+  const f = await fixture(t, {
+    hostExecution: true,
+    services(services) {
+      Object.assign(services, { account: { realm: 'global', authenticated: true }, accountUser: { id: 'synthetic-a' },
+        agentGraph: { maker: { listCustomizations } }, currentGateway: () => null });
+    },
+    second(second) {
+      const production = second.setupExecution!;
+      if (mode === 'host') second.setupExecution = async (ports, source) => {
+        admission = ports.admission;
+        try { return await production(ports, source); } finally { stopped.resolve(); }
+      };
+      if (mode === 'absent') second.setupExecution = undefined;
+      if (mode === 'old-window') second.setupExecution = (ports, source) =>
+        production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: 2 } : op) }, source);
+      if (mode === 'one-key') second.setupExecution = (ports, source) =>
+        production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, selection: undefined } : op) }, source);
+    },
+  });
+  f.after(f.services.eventHub.subscribe((event: { type: string; channel?: string; ownerStamp?: unknown }) => {
+    if (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED) {
+      assert.deepEqual(event.ownerStamp, getActiveDataOwnerPushStamp());
+      effects.onInstalled(++effects.host);
+    }
+  }));
+  await reconcileHostSkillProjectionOwner({ userDataDir: f.profile, ownerId: f.owner.dataOwnerId! });
+  const peer = createSetupTransferSource({
+    ownerKey: () => 'synthetic-peer', requesterName: async () => 'This', describeSecrets: async () => [],
+    describeSshHosts: async () => [], describeSkills: async names => [...names],
+    async packSkill(name) {
+      effects.archives++;
+      await effects.onPack(name);
+      return packSkillZip(path.join(sourceRoot, name), { timeoutMs: 30_000 });
+    },
+    sshKeyFingerprint: () => null,
+    async confirm() {
+      effects.confirms++;
+      await effects.onConfirm();
+      return effects.confirmAnswer;
+    },
+    collectSecrets: unused, authorizeSsh: unused,
+  });
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }], transfer: 2 });
+  f.session.transfer = async request => {
+    try {
+      return { ok: true, result: await peer(request, 'self') };
+    } catch (error) {
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec((error as Error).message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] setup transfer unavailable` } };
+    }
+  };
+  const transfer = (deviceId: string) => setupTransferClient(deviceId, async (_target, request) =>
+    await f.session.transfer!(request) as { ok: true; result: unknown });
+  const client = new WebSocket(f.url.replace('http:', 'ws:') + '/control/platform/socket', {
+    headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': 'device-host' },
+  });
+  const rpc = createHostPlatformRpc(client, {
+    assertCurrent() {},
+    async execute(op: unknown, signal: AbortSignal) {
+      const request = op as Record<string, unknown>;
+      if (request.method === 'identity') return { pid: process.pid, id: 'setup-window', protocol: 1 };
+      if (request.method === 'ready') return true;
+      assert.equal(request.method, 'setup.window');
+      const answer = await answerSetupWindow(request, signal);
+      await effects.onAnswer(String(request.action));
+      return answer;
+    },
+  });
+  f.after(() => { rpc.close(); f.bridge.close(); installSetupHostApply(undefined); });
+  await f.bridge.call({ method: 'ready' });
+  const store = setupMigrationStateStore(f.account);
+  const dataOwner = () => getActiveDataOwnerPushStamp().dataOwnerId;
+  const owner = () => 'client:' + dataOwner() + ':' + getActiveDataOwnerPushStamp().ownerGeneration;
+  const identity = () => ({ userId: 'synthetic-a', dataOwnerId: dataOwner() });
+  const list = async (requireUnique?: string) => setupGlobalSkills(await scan(), requireUnique);
+  const otherProfile = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-other-profile-'));
+  t.after(() => fs.rm(otherProfile, { recursive: true, force: true }));
+  const desktopProfile = () => resolveAttachedServiceProfile(mode === 'wrong-root' ? otherProfile : f.profile);
+  assert.equal(ownerScopedPath(f.profile, dataOwner()!), f.account);
+  const desktop = { fence: createSetupApplyFence(() => f.account), service: undefined as unknown as ReturnType<typeof createSetupMigrationService> };
+  const start = () => {
+    const fence = desktop.fence = createSetupApplyFence(() => f.account);
+    const service = desktop.service = createSetupMigrationService({
+      platform: 'darwin', now: Date.now, ownerKey: owner, hostClient: true,
+      executionRoot: () => f.account, executionWriter: () => fence.assertWriter(),
+      targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
+      localSkills: setupLocalSkillState(() => list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
+      builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
+      access: () => ({ remoteControlEnabled: false, keepAwake: false }),
+      looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: () => null,
+      listDevices: unused, invokeRemote: unused, settingsGroups: [],
+      readState: () => store.readStrict(), writeState: unused,
+      updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
+        { assertWritable: check, preserveDefaults: true, publishLocked }),
+      source: {
+        platform: 'darwin', now: Date.now, settingsGroups: [], readRendererPrefs: unused, readPlugins: unused,
+        pluginSetupReady: unused, readMarketSources: unused, readSkills: unused, readMcpServers: unused,
+        readProviders: unused, isUserProvider: unused, readBuiltinToolOverrides: unused, readAccess: unused,
+        readHints: unused, readSshHosts: unused,
+      },
+      transfer: deviceId => ({
+        transfer: transfer(deviceId),
+        importLocalSkill: setupLocalSkillImporter({ identity, inspect: inspectLocalSkill, changed: () => { effects.onDesktop(++effects.desktop); },
+          install: params => importLocalSkill({ userDataDir: () => f.profile,
+            getCurrentDataOwnerId: () => identity().dataOwnerId, getCurrentUserId: () => identity().userId }, params) }),
+        createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
+        pluginInstanceKey: unused, storePluginSecrets: unused, generateSshKey: unused, addSshHost: unused,
+      }),
+      apply: {
+        marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
+        findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
+        installSkill: unused, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
+      },
+    });
+    installSetupWindow({
+      service, owner, fence, executionRoot: () => f.account, executionOwner: dataOwner, profile: desktopProfile,
+      capture(sender) {
+        const check = () => { if ((sender as { isDestroyed(): boolean }).isDestroyed()) throw Error('closed'); };
+        return { senderId: sender.id, document: sender, generation: 1, assertCurrent: check, assertDelivery: check };
+      },
+    });
+  };
+  start();
+  const previewEntry = HOST_IPC_ROUTE_ENTRIES.find(item => item.channel === preview)!;
+  const api = await f.open();
+  const stream = { id: api.connection, instance: 'device-host', owner: f.owner, signal: new AbortController().signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => options.liveOwner
+      ? { ...getActiveDataOwnerPushStamp(), canEnterApp: !!getActiveDataOwnerPushStamp().dataOwnerId }
+      : { ...f.owner, canEnterApp: true },
+    applyAuthState() { assert.fail(); },
+    documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
+  });
+  let currentDocument!: (sender: Electron.WebContents) => { id: string; signal: AbortSignal };
+  let previewHandler!: (event: unknown, ...args: unknown[]) => Promise<unknown>;
+  const registered = registerHostIpcProxies({
+    ipcMain: { removeHandler() {}, handle(channel, handler) { if (channel === preview) previewHandler = handler as typeof previewHandler; } },
+    proxy, entries: [previewEntry],
+    admit: {
+      'trusted-app-renderer': () => {},
+      'trusted-main-shell-renderer': () => assert.fail(),
+      'trusted-main-window-main-frame': () => assert.fail(),
+    },
+    trackWebContents(track) { currentDocument = track; },
+  });
+  assert.deepEqual(registered, [preview]);
+  installSetupHostApply(createSetupHostApplyPort({
+    instance: 'device-host', document: sender => currentDocument(sender),
+    async invoke(entry, args, document) {
+      const reply = await proxy.invoke(entry, args, document);
+      if (effects.dropReply) throw Object.assign(new Error('lost receipt'), { code: 'RESULT_UNKNOWN' });
+      return reply;
+    },
+  }));
+  async function window(id: number) {
+    const view = { closed: false };
+    const frame = { isDestroyed: () => false, detached: false, parent: null };
+    const sender = Object.assign(new EventEmitter(), { id, mainFrame: frame, isDestroyed: () => view.closed });
+    const event = { sender, senderFrame: frame } as unknown as Parameters<typeof invokeSetupWindow>[0];
+    return {
+      view,
+      close() { view.closed = true; sender.emit('destroyed'); },
+      navigate() {
+        sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+        sender.emit('did-navigate');
+      },
+      async plan() {
+        return await previewHandler(event, 'peer') as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationPlan;
+      },
+      async request() {
+        const plan = await this.plan();
+        assert.deepEqual(plan.skills.map(item => [item.key, item.state, item.localTransfer ?? null]), [['skill:notes', 'ready', true]]);
+        return { planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] };
+      },
+      apply(raw: unknown) {
+        const emit = (item: { phase: string }) => { effects.progress.push(item.phase); };
+        return dispatchSetupApply(event, raw, emit, () => desktop.fence.admit(() =>
+          desktop.service.applyWindowRequest(raw, id, unused, emit)));
+      },
+    };
+  }
+  const a = await window(1);
+  const installed = () => sync.existsSync(path.join(skillsRoot, 'notes', 'SKILL.md'));
+  async function next(name: string) {
+    await fs.mkdir(path.join(sourceRoot, name));
+    await fs.writeFile(path.join(sourceRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Synthetic ${name}\n---\nBody\n`);
+    t.after(() => fs.rm(path.join(skillsRoot, name), { recursive: true, force: true }));
+    f.session.value = snapshot({ skills: [{ name, version: null, enabled: true, catalogScope: null, origin: null }], transfer: 2 });
+  }
+  async function pair() {
+    await next('second');
+    f.session.value = snapshot({ skills: ['notes', 'second'].map(name =>
+      ({ name, version: null, enabled: true, catalogScope: null, origin: null })), transfer: 2 });
+  }
+  const has = (name: string) => sync.existsSync(path.join(skillsRoot, name, 'SKILL.md'));
+  const body = (name: string) => sync.readFileSync(path.join(skillsRoot, name, 'SKILL.md'), 'utf8');
+  async function userSkill(name: string, text: string) {
+    await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
+    await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\n${text}\n`);
+  }
+  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, restart: start, next, pair,
+    async revoked() {
+      for (let attempt = 0; attempt < 3000; attempt++) {
+        try { admission!(); } catch { return; }
+        // real-wait: Host learns of the closed window only through the proxy's asynchronous document retirement.
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.fail('Host never observed the closed window');
+    },
+    stopped: async () => { await stopped.promise; stopped = Promise.withResolvers<void>(); },
+    writer: () => readSetupWriter(f.account) };
+}
+
+const codeOf = (error: unknown) => (error as { code?: string }).code;
+
+test('setup apply from the original window hands one local Skill to Host and reports progress and results', async t => {
+  const f = await hostExecution(t);
+  const request = await f.a.request();
+  const answer = await f.a.apply(request);
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [1, 0, 1, 1]);
+  assert.ok(f.installed());
+  assert.ok(f.effects.progress.includes('running') && f.effects.progress.at(-1) === 'done', f.effects.progress.join());
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  const again = await f.a.plan();
+  assert.deepEqual(again.skills.map(item => item.state), ['present']);
+  assert.equal(f.effects.host + f.effects.desktop, 1);
+});
+
+test('setup apply keeps the standalone Desktop path when Host or its profile does not accept before sealing', async t => {
+  for (const mode of ['absent', 'old-window', 'wrong-root'] as const) {
+    await t.test(mode, async t => {
+      const f = await hostExecution(t, mode);
+      const answer = await f.a.apply(await f.a.request());
+      assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }]);
+      assert.deepEqual([f.effects.host, f.effects.desktop], [0, 1]);
+      assert.equal(f.writer().writer, 'desktop');
+      assert.equal(f.writer().epoch, 0);
+    });
+  }
+});
+
+test('setup apply runs once for duplicate requests and refuses another window or a replaced source', async t => {
+  await t.test('duplicate', async t => {
+  const f = await hostExecution(t);
+  const request = await f.a.request();
+  const b = await f.window(2);
+  await assert.rejects(b.apply(request));
+  const answers = await Promise.allSettled([f.a.apply(request), f.a.apply(request)]);
+  assert.equal(answers.filter(item => item.status === 'fulfilled').length, 1, JSON.stringify(answers));
+  assert.equal(f.effects.host, 1);
+  });
+  await t.test('replaced source', async t => {
+  const g = await hostExecution(t);
+  const next = await g.a.request();
+  g.session.epoch++;
+  await assert.rejects(g.a.apply(next));
+  assert.deepEqual([g.effects.host, g.effects.desktop, g.effects.archives], [0, 0, 0]);
+  assert.equal(g.writer().writer, 'desktop');
+  });
+});
+
+test('setup apply after sealing never falls back when the window closes or Host is held', async t => {
+  await t.test('window closed', async t => {
+  const f = await hostExecution(t);
+  f.effects.onConfirm = async () => { f.a.close(); };
+  await assert.rejects(f.a.apply(await f.a.request()));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop], [0, 0]);
+  assert.equal(f.installed(), false);
+  const role = f.writer();
+  assert.equal(role.writer, 'host');
+  assert.equal((role as { claimed?: boolean }).claimed, true);
+  await assert.rejects((await f.window(2)).request());
+  f.restart();
+  await assert.rejects((await f.window(3)).request());
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.installed()], [0, 0, false]);
+  });
+  await t.test('held after takeover', async t => {
+  const g = await hostExecution(t);
+  g.effects.onConfirm = async () => { g.hold(); };
+  await assert.rejects(g.a.apply(await g.a.request()));
+  await g.stopped();
+  assert.deepEqual([g.effects.host, g.effects.desktop], [0, 0]);
+  const role = g.writer();
+  assert.equal(role.writer, 'host');
+  assert.equal((role as { claimed?: boolean }).claimed, true);
+  g.state.held = false;
+  await assert.rejects((await g.window(3)).request());
+  g.restart();
+  await assert.rejects((await g.window(4)).request());
+  assert.equal(g.writer().writer, 'host');
+  assert.deepEqual([g.effects.host, g.effects.desktop], [0, 0]);
+  assert.equal(g.installed(), false);
+  });
+});
+
+test('setup apply with a lost Host receipt is not replayed and reconciles after Desktop restarts', async t => {
+  const f = await hostExecution(t);
+  f.effects.dropReply = true;
+  await assert.rejects(f.a.apply(await f.a.request()), (error: unknown) => codeOf(error) === 'RESULT_UNKNOWN');
+  assert.deepEqual([f.effects.host, f.effects.desktop], [1, 0]);
+  assert.ok(f.installed());
+  assert.equal(f.writer().writer, 'desktop');
+  f.effects.dropReply = false;
+  f.restart();
+  const plan = await (await f.window(2)).plan();
+  assert.deepEqual(plan.skills.map(item => item.state), ['present']);
+  assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [1, 0, 1]);
+});
+
+test('setup apply held at the finished reply returns the role only through a fresh authorized preview', async t => {
+  const f = await hostExecution(t);
+  f.effects.onAnswer = async action => {
+    if (action !== 'finished') return;
+    f.effects.onAnswer = async () => {};
+    f.hold();
+  };
+  await assert.rejects(f.a.apply(await f.a.request()));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.installed()], [1, 0, true]);
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  await assert.rejects((await f.window(2)).plan());
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  f.state.held = false;
+  f.restart();
+  const plans = await Promise.all([3, 4].map(async id => (await f.window(id)).plan()));
+  assert.deepEqual(plans.map(plan => plan.skills.map(item => item.state)), [['present'], ['present']]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  await f.next('notes-next');
+  const later = await f.window(5);
+  const plan = await later.plan();
+  assert.deepEqual(plan.skills.map(item => [item.key, item.state]), [['skill:notes-next', 'ready']]);
+  const answer = await later.apply({ planId: plan.planId, keys: ['skill:notes-next'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'skill:notes-next', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [2, 0, 2]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 4 });
+});
+
+test('setup apply closed at the finished reply returns the role to a fresh window once the run drains', async t => {
+  const f = await hostExecution(t);
+  f.effects.onAnswer = async action => {
+    if (action !== 'finished') return;
+    f.effects.onAnswer = async () => {};
+    f.a.close();
+    await f.revoked();
+  };
+  await assert.rejects(f.a.apply(await f.a.request()));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.installed()], [1, 0, true]);
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  f.restart();
+  const plan = await (await f.window(3)).plan();
+  assert.deepEqual(plan.skills.map(item => item.state), ['present']);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [1, 0, 1]);
+});
+
+for (const boundary of ['none', 'account', 'generation', 'sign-out', 'navigation'] as const) {
+  test(`setup apply finished on Host before a late reply with ${boundary === 'none' ? 'no' : `a ${boundary}`} change delivers only to the unchanged context and keeps the receipt`, async t => {
+    const f = await hostExecution(t, 'host', { liveOwner: true });
+    let progressAtBoundary = -1;
+    f.effects.onAnswer = async action => {
+      if (action !== 'finished') return;
+      f.effects.onAnswer = async () => {};
+      progressAtBoundary = f.effects.progress.length;
+      if (boundary === 'account' || boundary === 'generation') f.switchOwner('synthetic-b');
+      if (boundary === 'generation') f.switchOwner('synthetic-a');
+      if (boundary === 'sign-out') f.switchOwner(null);
+      if (boundary === 'navigation') f.a.navigate();
+    };
+    const request = await f.a.request();
+    const outcome = await f.a.apply(request).then(answer => answer.results, (error: unknown) => codeOf(error) ?? String(error));
+    await f.stopped();
+    type Run = { settled: boolean; effects: Array<{ result: string }> };
+    const ledger = JSON.parse(await fs.readFile(path.join(f.account, 'setup-migration-apply.json'), 'utf8')) as
+      { current: Run; interrupted?: Run; outstanding?: Run[] };
+    const runs = [ledger.current, ...(ledger.interrupted ? [ledger.interrupted] : []), ...(ledger.outstanding ?? [])];
+    t.diagnostic(`late-reply boundary=${boundary} outcome=${JSON.stringify(outcome)} host=${f.effects.host} desktop=${f.effects.desktop} archives=${f.effects.archives} progressAfter=${f.effects.progress.length - progressAtBoundary} receipts=${JSON.stringify(runs.map(run => [run.settled, run.effects.map(item => item.result)]))}`);
+    assert.ok(progressAtBoundary >= 0);
+    if (boundary === 'none') {
+      assert.deepEqual(outcome, [{ key: 'skill:notes', outcome: 'done' }]);
+    } else {
+      assert.equal(outcome, 'RESULT_UNKNOWN', 'the result finished for the earlier context never reaches the new one');
+      assert.equal(f.effects.progress.length, progressAtBoundary, 'no progress is delivered after the boundary');
+    }
+    assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.installed()], [1, 0, 1, true],
+      'the Host effect ran once and Desktop neither fell back nor repeated it');
+    assert.ok(runs.length > 0 && runs.every(run => run.settled && run.effects.every(item => item.result === 'returned')),
+      'the Host receipt is kept as settled and returned');
+    if (boundary === 'account' || boundary === 'sign-out') f.switchOwner('synthetic-a');
+    f.restart();
+    const back = await f.desktop.service.state();
+    assert.equal(back.lastRun?.sourceName, 'Other', 'the original account reads back the finished run');
+    if (boundary === 'none' || boundary === 'navigation') {
+      const plan = await (await f.window(3)).plan();
+      assert.deepEqual(plan.skills.map(item => item.state), ['present'], 'a fresh window reads the installed Skill back');
+      assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [1, 0, 1]);
+    }
+  });
+}
+
+test('setup apply closed before any effect returns the claimed role and a fresh window runs the item once', async t => {
+  const f = await hostExecution(t);
+  f.effects.onAnswer = async action => {
+    if (action !== 'check') return;
+    f.effects.onAnswer = async () => {};
+    f.a.close();
+    await f.revoked();
+  };
+  await assert.rejects(f.a.apply(await f.a.request()));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.installed()], [0, 0, 0, false]);
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  f.restart();
+  const fresh = await f.window(2);
+  const answer = await fresh.apply(await fresh.request());
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [1, 0, 1]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 4 });
+});
+
+test('setup apply never hands the role to another window while the original run is still finishing', async t => {
+  const f = await hostExecution(t);
+  const late = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  f.effects.onAnswer = async action => {
+    if (action !== 'finished') return;
+    f.effects.onAnswer = async () => {};
+    entered.resolve();
+    await late.promise;
+    f.hold();
+  };
+  const first = assert.rejects(f.a.apply(await f.a.request()));
+  await entered.promise;
+  await f.next('notes-next');
+  const other = await f.window(2);
+  const plan = await other.plan();
+  assert.deepEqual(plan.skills.map(item => [item.key, item.state]), [['skill:notes-next', 'ready']]);
+  await assert.rejects(other.apply({ planId: plan.planId, keys: ['skill:notes-next'], approvedPluginKeys: [] }),
+    (error: unknown) => codeOf(error) === 'PRECONDITION_FAILED');
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  late.resolve();
+  await first;
+  await f.stopped();
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  f.state.held = false;
+  const again = await f.window(3);
+  const retry = await again.plan();
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const answer = await again.apply({ planId: retry.planId, keys: ['skill:notes-next'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'skill:notes-next', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [2, 0, 2]);
+});
+
+const both = (plan: { planId: string }) => ({ planId: plan.planId, keys: ['skill:notes', 'skill:second'], approvedPluginKeys: [] });
+const states = (plan: { skills: { key: string; state: string }[] }) => plan.skills.map(item => [item.key, item.state]);
+
+test('setup apply hands two local Skills selected together to Host in one run', async t => {
+  const f = await hostExecution(t);
+  await f.pair();
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready'], ['skill:second', 'ready']]);
+  const answer = await f.a.apply(both(plan));
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'skill:second', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [2, 0, 2, 1]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present'], ['skill:second', 'present']]);
+});
+
+test('setup apply keeps two Skills on Desktop when Host only accepts one', async t => {
+  const f = await hostExecution(t, 'one-key');
+  await f.pair();
+  const answer = await f.a.apply(both(await f.a.plan()));
+  assert.deepEqual(answer.results.map(item => item.outcome), ['done', 'done']);
+  assert.deepEqual([f.effects.host, f.effects.desktop], [0, 2]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+});
+
+test('setup apply held after the first of two Skills moves only the second once after a fresh authorization', async t => {
+  const f = await hostExecution(t);
+  await f.pair();
+  f.effects.onPack = async name => { if (name === 'second') { f.effects.onPack = async () => {}; f.hold(); } };
+  const original = both(await f.a.plan());
+  await assert.rejects(f.a.apply(original));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.has('notes'), f.has('second')], [1, 0, 2, true, false]);
+  const claimed = f.writer();
+  assert.equal((claimed as { claimed?: boolean }).claimed, true);
+  await assert.rejects((await f.window(2)).plan());
+  assert.deepEqual(f.writer(), claimed);
+  f.state.held = false;
+  f.restart();
+  const fresh = await f.window(3);
+  const plan = await fresh.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'present'], ['skill:second', 'ready']]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const request = { planId: plan.planId, keys: ['skill:second'], approvedPluginKeys: [] };
+  const retry = await fresh.apply(request);
+  assert.deepEqual(retry.results, [{ key: 'skill:second', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms, f.has('second')], [2, 0, 3, 2, true]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 4 });
+  await assert.rejects(fresh.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  await assert.rejects(f.a.apply(original));
+  assert.deepEqual(states(await fresh.plan()), [['skill:notes', 'present'], ['skill:second', 'present']]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [2, 0, 3, 2]);
+});
+
+test('setup apply cancelled after the first of two Skills skips the completed one and moves the second once', async t => {
+  const f = await hostExecution(t);
+  await f.pair();
+  f.effects.onPack = async name => {
+    if (name !== 'second') return;
+    f.effects.onPack = async () => {};
+    f.a.close();
+    await f.revoked();
+  };
+  await assert.rejects(f.a.apply(both(await f.a.plan())));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.has('notes'), f.has('second')], [1, 0, 2, true, false]);
+  f.restart();
+  const fresh = await f.window(2);
+  const plan = await fresh.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'present'], ['skill:second', 'ready']]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const again = await fresh.apply({ planId: plan.planId, keys: ['skill:second'], approvedPluginKeys: [] });
+  assert.deepEqual(again.results, [{ key: 'skill:second', outcome: 'done' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms, f.has('second')], [2, 0, 3, 2, true]);
+  const later = await fresh.plan();
+  assert.deepEqual(states(later), [['skill:notes', 'present'], ['skill:second', 'present']]);
+  const skipped = await fresh.apply(both(later));
+  assert.deepEqual(skipped.results, [{ key: 'skill:second', outcome: 'skipped' }]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [2, 0, 3, 2]);
+  const ledger = await read(path.join(f.account, 'setup-migration-apply.json'));
+  const released = ['skill:notes', 'transfer|skill:notes', 'skill:second']
+    .map(key => createHash('sha256').update(key).digest('hex'));
+  assert.deepEqual([ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]
+    .flatMap(entry => entry?.effects ?? []).filter((effect: { key: string }) => released.includes(effect.key)), []);
+});
+
+test('setup apply with the second Skill effect unresolved keeps the role across fresh windows', async t => {
+  const f = await hostExecution(t);
+  await f.pair();
+  f.effects.onInstalled = count => { if (count === 2) { f.effects.onInstalled = () => {}; f.hold(); } };
+  await assert.rejects(f.a.apply(both(await f.a.plan())));
+  await f.stopped();
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.has('notes'), f.has('second')], [2, 0, true, true]);
+  const claimed = f.writer();
+  assert.equal((claimed as { claimed?: boolean }).claimed, true);
+  const ledger = await read(path.join(f.account, 'setup-migration-apply.json'));
+  assert.equal(ledger.current.settled, false);
+  assert.ok(ledger.current.effects.some((entry: { result: string }) => entry.result === 'pending'));
+  f.state.held = false;
+  f.restart();
+  for (const id of [2, 3]) {
+    await assert.rejects((await f.window(id)).plan());
+    assert.deepEqual(f.writer(), claimed);
+  }
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [2, 0, 2]);
+});
+
+test('setup standalone Desktop resumes only the untouched second Skill and reads back one that landed unconfirmed', async t => {
+  await t.test('untouched', async t => {
+    const f = await hostExecution(t, 'absent');
+    await f.pair();
+    f.effects.onPack = async name => { if (name === 'second') { f.effects.onPack = async () => {}; f.a.close(); } };
+    await assert.rejects(f.a.apply(both(await f.a.plan())));
+    assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.has('second')], [0, 1, 2, false]);
+    const fresh = await f.window(2);
+    const plan = await fresh.plan();
+    assert.deepEqual(states(plan), [['skill:notes', 'present'], ['skill:second', 'ready']]);
+    const answer = await fresh.apply({ planId: plan.planId, keys: ['skill:second'], approvedPluginKeys: [] });
+    assert.deepEqual(answer.results, [{ key: 'skill:second', outcome: 'done' }]);
+    assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [0, 2, 3, 2]);
+    assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+  });
+  await t.test('landed unconfirmed', async t => {
+    const f = await hostExecution(t, 'absent');
+    await f.pair();
+    f.effects.onDesktop = count => { if (count === 2) { f.effects.onDesktop = () => {}; f.a.close(); } };
+    await assert.rejects(f.a.apply(both(await f.a.plan())));
+    assert.deepEqual([f.effects.desktop, f.effects.archives, f.has('second')], [2, 2, true]);
+    const pending = (await read(path.join(f.account, 'setup-migration-apply.json'))).current;
+    assert.ok(pending.effects.some((entry: { result: string }) => entry.result === 'pending'));
+    const fresh = await f.window(2);
+    const plan = await fresh.plan();
+    assert.deepEqual(states(plan), [['skill:notes', 'present'], ['skill:second', 'present']]);
+    const answer = await fresh.apply(both(plan));
+    assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'skipped' }, { key: 'skill:second', outcome: 'skipped' }]);
+    assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [0, 2, 2, 1]);
+  });
+});
+
+test('setup keeps an unversioned same-name Skill the user already has and never reports it as migrated', async t => {
+  const f = await hostExecution(t);
+  await f.userSkill('notes', 'my own notes');
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'present']]);
+  assert.match(f.body('notes'), /my own notes/);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [0, 0, 0, 0]);
+});
+
+test('setup a same-name Skill the user creates after the preview is not overwritten and not reported as done', async t => {
+  const f = await hostExecution(t);
+  const request = await f.a.request();
+  await f.userSkill('notes', 'written after the preview');
+  const outcome = await f.a.apply(request).then(answer => answer.results, (error: unknown) => codeOf(error) ?? String(error));
+  await f.stopped();
+  t.diagnostic(`same-name-after-preview outcome=${JSON.stringify(outcome)} host=${f.effects.host} desktop=${f.effects.desktop} archives=${f.effects.archives} confirms=${f.effects.confirms}`);
+  assert.match(f.body('notes'), /written after the preview/, 'the user file is untouched');
+  assert.ok(!Array.isArray(outcome) || outcome.every(item => item.outcome !== 'done'), 'the user Skill is not reported as migrated');
+  assert.equal(f.effects.desktop, 0);
+  f.restart();
+  const again = await (await f.window(2)).plan();
+  t.diagnostic(`same-name-after-preview replan=${JSON.stringify(states(again))}`);
+  assert.deepEqual(states(again), [['skill:notes', 'present']]);
+  assert.match(f.body('notes'), /written after the preview/);
+});
+
+test('setup the user edits the first migrated Skill before the interrupted second one continues and the edit is kept', async t => {
+  const f = await hostExecution(t);
+  await f.pair();
+  f.effects.onPack = async name => { if (name === 'second') { f.effects.onPack = async () => {}; f.hold(); } };
+  await assert.rejects(f.a.apply(both(await f.a.plan())));
+  await f.stopped();
+  assert.deepEqual([f.has('notes'), f.has('second')], [true, false]);
+  const migrated = f.body('notes');
+  await f.userSkill('notes', 'edited by the user after migration');
+  f.state.held = false;
+  f.restart();
+  const fresh = await f.window(3);
+  const plan = await fresh.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'present'], ['skill:second', 'ready']]);
+  const retry = await fresh.apply({ planId: plan.planId, keys: ['skill:second'], approvedPluginKeys: [] });
+  t.diagnostic(`edit-then-continue results=${JSON.stringify(retry.results)} host=${f.effects.host} desktop=${f.effects.desktop} archives=${f.effects.archives} confirms=${f.effects.confirms}`);
+  assert.deepEqual(retry.results, [{ key: 'skill:second', outcome: 'done' }]);
+  assert.match(f.body('notes'), /edited by the user after migration/);
+  assert.notEqual(f.body('notes'), migrated);
+  assert.match(f.body('second'), /Synthetic second/);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives], [2, 0, 3]);
+  assert.deepEqual(states(await fresh.plan()), [['skill:notes', 'present'], ['skill:second', 'present']]);
+});
+
+for (const mode of ['host', 'absent'] as const) {
+  test(`setup a declined confirmation migrates nothing and a fresh preview and authorization can migrate the Skill (${mode})`, async t => {
+    const f = await hostExecution(t, mode);
+    f.effects.confirmAnswer = false;
+    const first = await f.a.apply(await f.a.request()).then(answer => answer.results, (error: unknown) => codeOf(error) ?? String(error));
+    if (mode === 'host') await f.stopped();
+    t.diagnostic(`declined mode=${mode} first=${JSON.stringify(first)} installed=${f.installed()} host=${f.effects.host} desktop=${f.effects.desktop} archives=${f.effects.archives} confirms=${f.effects.confirms}`);
+    assert.equal(f.installed(), false);
+    assert.equal(f.effects.archives, 0, 'nothing was packed after the refusal');
+    f.effects.confirmAnswer = true;
+    f.restart();
+    const fresh = await f.window(2);
+    const plan = await fresh.plan();
+    t.diagnostic(`declined mode=${mode} replan=${JSON.stringify(states(plan))}`);
+    const second = await fresh.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] })
+      .then(answer => answer.results, (error: unknown) => codeOf(error) ?? String(error));
+    if (mode === 'host') await f.stopped();
+    t.diagnostic(`declined mode=${mode} second=${JSON.stringify(second)} installed=${f.installed()} host=${f.effects.host} desktop=${f.effects.desktop} archives=${f.effects.archives} confirms=${f.effects.confirms}`);
+    assert.deepEqual(second, [{ key: 'skill:notes', outcome: 'done' }]);
+    assert.equal(f.installed(), true);
+    assert.equal(f.effects.archives, 1);
+  });
+}

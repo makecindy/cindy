@@ -81,7 +81,7 @@ it.each(['ready', 'late', 'detached', 'relogin'])('binds the guide and group rea
   installSetupWindow({
     owner: () => owner.dataOwnerId,
     capture: () => ({ document: frame, senderId: 1, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
-    service: { legacyMigrated: () => false, looksNew: async () => true, buildPreview: vi.fn() },
+    service: { legacyMigrated: () => false, looksNew: async () => true, buildPreview: vi.fn(), reserveHostPlan: vi.fn() },
   });
   const group = findHostIpcEntry('maker:bot-group:get')!;
   const entries = [entry, group];

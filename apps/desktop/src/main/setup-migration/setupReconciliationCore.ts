@@ -38,10 +38,24 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   for (const item of plan.skills) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
     const target = JSON.stringify([item.catalogScope, item.version, item.enabledOnSource]);
+    if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
+      let resumed = false;
+      try {
+        resumed = await execution.resume(item.key, async () => !await deps.findSkill(item.name));
+      } catch {
+        await execution.check();
+      }
+      if (resumed) {
+        targets.set(item.key, target);
+        targets.set('disable:' + item.key, target);
+        continue;
+      }
+    }
     await reconcile(item.key, target, async () => {
       const skill = await deps.findSkill(item.name);
-      return !!skill && skill.enabled === item.enabledOnSource && skill.version === item.version &&
-        skill.catalogScope === item.catalogScope;
+      const unversionedLocal = item.catalogScope === null && item.version === null;
+      return !!skill && skill.enabled === item.enabledOnSource && skill.catalogScope === item.catalogScope &&
+        (skill.version === item.version || unversionedLocal);
     });
   }
   for (const item of plan.plugins) {
