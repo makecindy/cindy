@@ -30,7 +30,8 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
-import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
+import { installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
+import type { AgentSessionHandle, InteractionDecision, InteractionRequest, SessionSendOptions } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
@@ -11150,6 +11151,122 @@ describe('AgentInputCoordinator interaction-resolved wake', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+});
+
+describe('interactive view approval wakes pending input', () => {
+  function setupPageApprovals() {
+    const h = createHarness();
+    const sid = 'view-approval-session';
+    const session = { id: sid, setInteractionListener: vi.fn(), hasStartedClosing: vi.fn(() => false) };
+    const pageApprovalSessions = new Map();
+    const pending = new Map<string, (decision: InteractionDecision) => void>();
+    const settle = (id: string, decision: InteractionDecision) => pending.get(id)?.(decision);
+    const installDesktopInteractionListener = () => installDesktopInteractionHandler(session, request =>
+      new Promise(resolve => {
+        pending.set(request.requestId, decision => {
+          pending.delete(request.requestId);
+          h.setPendingInteraction(pending.size > 0);
+          resolve(decision);
+        });
+        h.setPendingInteraction(true);
+      }), settle);
+    const maker = { getSession: vi.fn<() => typeof session | undefined>(() => session) };
+    const getCurrentDbClientSnapshot = vi.fn<() => object>(() => session);
+    const isAppSessionBoundaryPending = vi.fn(() => false);
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('async (sessionId, request, signal) => {', source.indexOf('const pageApprovalSessions'));
+    const end = source.indexOf(', async (sessionId, serverId, toolName', start);
+    const bindings = { maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending, installDesktopInteractionListener,
+      pageApprovalSessions, requestHostInteraction, agentInputCoordinatorHolder: h.coordinator };
+    const approve = new Function(...Object.keys(bindings), 'return ' + source.slice(start, end).trim())(
+      ...Object.values(bindings),
+    ) as (sessionId: string, request: InteractionRequest, signal: AbortSignal) => Promise<InteractionDecision>;
+    const open = (id: string, fromPage = true) => {
+      const controller = new AbortController();
+      const request: InteractionRequest = {
+        kind: 'permission', requestId: id, toolName: 'oa_view_data', input: {},
+        ...(fromPage ? { metadata: { mcpApp: { clientId: 'card' } } } : {}),
+      };
+      const result = fromPage ? approve(sid, request, controller.signal)
+        : requestHostInteraction(session, request, controller.signal);
+      return {
+        finish: (outcome: 'allow' | 'deny' | 'unmount') => {
+          if (outcome === 'unmount') controller.abort();
+          else settle(id, { kind: 'permission', behavior: outcome });
+          return result;
+        },
+      };
+    };
+    return { h, sid, session, open, maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending, pageApprovalSessions };
+  }
+
+  it.each(['allow', 'deny', 'unmount'] as const)('sends the ordinary head once after the last approval ends (%s)', async outcome => {
+    const { h, sid, open, pageApprovalSessions } = setupPageApprovals();
+    const approvals = ['1', '2', '3', '4'].map(id => open(id));
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    await flush();
+
+    for (const approval of approvals.slice(0, -1)) {
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-1', 'q-2']);
+      await approval.finish('allow');
+      await flush();
+    }
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    await approvals[3].finish(outcome);
+    await flush();
+    expect(pageApprovalSessions.size).toBe(0);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'first' });
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-2']);
+  });
+
+  it.each(['other approval', 'lock', 'paused', 'running', 'active turn', 'closing', 'closed', 'account changed', 'account switching'] as const)(
+    'keeps ordinary input queued when the last view approval ends (%s)', async boundary => {
+      const { h, sid, session, open, maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending } = setupPageApprovals();
+      if (boundary === 'active turn') {
+        h.coordinator.enqueue(sid, makeItem('active', 'already dispatched'));
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+        h.sendToAgent.mockClear();
+        h.setRunning(false);
+      }
+      const page = open('view');
+      const other = boundary === 'other approval' ? open('tool', false) : null;
+      h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+      await flush();
+      if (boundary === 'lock') h.coordinator.setInteractionLock(sid, 'test-lock', true);
+      if (boundary === 'paused') h.coordinator.pausePendingQueueForRewind(sid);
+      if (boundary === 'running') h.setRunning(true);
+      if (boundary === 'closing') session.hasStartedClosing.mockReturnValue(true);
+      if (boundary === 'closed') {
+        maker.getSession.mockReturnValue(undefined);
+        h.coordinator.onSessionClosed(sid);
+      }
+      if (boundary === 'account changed') getCurrentDbClientSnapshot.mockReturnValue({});
+      if (boundary === 'account switching') isAppSessionBoundaryPending.mockReturnValue(true);
+
+      await page.finish('unmount');
+      await flush();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-1']);
+      await other?.finish('deny');
+    },
+  );
+
+  it('keeps the existing before-dispatch write check in the ordinary queue path', async () => {
+    const { h, sid, open } = setupPageApprovals();
+    const page = open('view');
+    h.beforeDispatchUserTurn.mockRejectedValueOnce(new Error('Private topic is unavailable'));
+    h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+    await flush();
+    await page.finish('allow');
+    await flush();
+    expect(h.beforeDispatchUserTurn).toHaveBeenCalledTimes(1);
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
   });
 });
 

@@ -25112,13 +25112,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     sendToAgentAccepted,
   }), async (sessionId, request, signal) => {
-    const session = maker.getSession(sessionId) ?? { id: sessionId, setInteractionListener: () => {} };
+    const owner = isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot();
+    const liveSession = maker.getSession(sessionId);
+    const session = liveSession ?? { id: sessionId, setInteractionListener: () => {} };
     installDesktopInteractionListener(session);
     pageApprovalSessions.set(request.requestId, session);
     try { return await requestHostInteraction(session, request, signal); }
     finally {
       pageApprovalSessions.delete(request.requestId);
       agentInputCoordinatorHolder?.onBotCapabilityRefreshReady(sessionId);
+      if (owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+        && maker.getSession(sessionId) === liveSession && !liveSession?.hasStartedClosing()) {
+        agentInputCoordinatorHolder?.onInteractionResolved(sessionId);
+      }
     }
   }, async (sessionId, serverId, toolName, args, originDescription, toolDefinition) => {
     const session = maker.getSession(sessionId);
