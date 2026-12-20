@@ -188,6 +188,34 @@ it.each([
   expect(home.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(expected);
 });
 
+describe('cached Home filters after a device ID change', () => {
+  const sessions = [session({
+    id: 'cached', title: 'Cached', agentKind: 'codex', deviceLinkDeviceId: 'legacy', canonicalDeviceId: 'dev-a',
+  })];
+  const options = { rosterState: 'partial' as const, budgetExpired: false, revokedDeviceIds: new Set<string>() };
+
+  it.each(['unfiltered', 'engine', 'project'])('keeps the relinked task for %s selection', selection => {
+    const cached = cachedHomeSearchOrigins(sessions, [], options);
+    const projects = listConversationSearchProjects(sessions, new Set(cached.map(origin => origin.deviceId)));
+    expect(projects.map(project => project.key)).toEqual(['dev-a:/repo']);
+    const scope = selection === 'project' ? ['dev-a:/repo'] : 'all';
+    const sessionFilter = selection === 'unfiltered' ? undefined : createHomeSearchSessionFilter(
+      [], selection === 'engine' ? { agentKind: 'codex' } : {}, Date.now(),
+      { projects: scope, cachedOrigins: scopedConversationSearchOrigins(cached, scope, projects) },
+    );
+    const home = buildMobileHomePresentation({ sessions, devices: [], searchQuery: '', sessionFilter });
+    expect(home.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(['cached']);
+  });
+
+  it.each(['legacy', 'dev-a'])('excludes the cached origin when %s is revoked', id => {
+    expect(cachedHomeSearchOrigins(sessions, [], { ...options, revokedDeviceIds: new Set([id]) })).toEqual([]);
+  });
+
+  it('does not restore a device omitted from the complete directory', () => {
+    expect(cachedHomeSearchOrigins(sessions, [], { ...options, rosterState: 'complete' })).toEqual([]);
+  });
+});
+
 it('scopes pending cached devices without reviving known hard-cleared devices', () => {
   const sessions = [
     session({ id: 'a', title: 'A', agentKind: 'codex' }),

@@ -157,9 +157,10 @@ function selectMobileHomeSessions({
   const normalizedSelectedDeviceId = normalizeSelectedDeviceId(deviceFilters, selectedDeviceId);
   const query = normalizeSearchQuery(searchQuery);
   const matched: Array<{ session: MobileHomeSessionLike; statusRank: number; activityTime: string }> = [];
-  for (const session of normalizedSessions) {
+  for (let i = 0; i < normalizedSessions.length; i++) {
+    const session = normalizedSessions[i]!;
     if (!matchesSelectedDevice(session, normalizedSelectedDeviceId)) continue;
-    if (sessionFilter && !sessionFilter(session)) continue;
+    if (sessionFilter && !sessionFilter(visibleSessions[i]!)) continue;
     if (!matchesStatusFilter(session, statusFilter, pendingInteractionIndex, scheduleIndex)) continue;
     if (query && !matchesSearchQuery(
       session,
