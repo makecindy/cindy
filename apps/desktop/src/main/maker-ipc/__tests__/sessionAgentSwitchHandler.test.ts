@@ -1898,6 +1898,7 @@ describe('same-engine selection at send', () => {
   it.each([
     { label: 'agent', code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' as const, overrides: { runtimeSource: 'agent' as const } },
     { label: 'config-staged', code: 'MODEL_SELECTION_UNAVAILABLE' as const, overrides: { configStaged: true as const } },
+    { label: 'config-staged context', code: 'MODEL_CONTEXT_USAGE_UNKNOWN' as const, overrides: { configStaged: true as const } },
   ])('drops a $label deterministic failure ($code) instead of blocking later sends', async ({ code, overrides }) => {
     const h = selectionHarness();
     h.pending.set('s1', {
@@ -1908,6 +1909,23 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not clear a newer config-staged selection after a stale context failure', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'pi', model: 'old', providerId: 'B', configStaged: true,
+    });
+    h.apply.mockImplementationOnce(async () => {
+      h.pending.set('s1', {
+        sameAgentSelection: true, targetAgentKind: 'pi', model: 'new', providerId: 'B', configStaged: true,
+      });
+      throw Object.assign(new Error('context usage is unknown'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    });
+
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.pending.get('s1')?.model).toBe('new');
   });
 
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
