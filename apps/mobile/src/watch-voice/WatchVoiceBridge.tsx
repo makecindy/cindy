@@ -1013,6 +1013,11 @@ export function WatchVoiceBridge({
       publishCallAndTranscript(false);
     });
 
+    const unsubStoreLevel = mobileVoiceCallStore.subscribeLevel(() => {
+      if (!mounted || settlingFailedStart) return;
+      publishCallAndTranscript(false);
+    });
+
     const handleReachability = (status: WatchReachabilityStatus) => {
       if (!mounted) return;
       const wasReachable = reachable;
@@ -1721,6 +1726,7 @@ export function WatchVoiceBridge({
       presenceRefreshRef.current = null;
       authSyncRef.current = null;
       unsubStore();
+      unsubStoreLevel();
       unsubWake();
       unsubRemoteSessions();
       unsubHistoryRefresh();
