@@ -1,4 +1,5 @@
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
@@ -950,6 +951,7 @@ function compactWorkingCopy(
         toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
         includeTempTargets: true,
         extractDiagnostics: extractToolResultDiagnostics,
+        compactCardResult: compactToolCardResult,
       });
       compactedToolResultRows = botSlimming.compactedToolResultRows;
       compactedToolResultOriginalBytes = botSlimming.compactedToolResultOriginalBytes;

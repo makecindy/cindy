@@ -1459,11 +1459,24 @@
       "checkFailed": "コンピュータの状態を確認できません。接続先のネットワーク接続を確認してください。",
       "checkInterrupted": "現在コンピュータの状態を確認できませんでした。次に表示したときに自動的に再確認します。",
       "unresponsive": "このコンピュータは現在応答していません。復旧すると自動的に再確認します。",
-      "screenRecordingRequired": "接続先 Mac のシステム設定 → プライバシーとセキュリティで、Cindy の画面収録を許可してください。求められた場合は Cindy を開き直してください。",
+      "screenRecordingRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリに画面収録を許可してください。求められたらそのアプリを開き直してください。",
       "noDisplay": "このコンピュータに利用可能なディスプレイがありません。"
     },
     "viewer": {
       "displayPanel": "画面とサウンド",
+      "fileDropHere": "ここにドロップしてこの端末のダウンロードに保存",
+      "fileTransfer": "ファイルを転送中…",
+      "fileCopied": "この端末にコピーしました。フォルダに貼り付けられます。",
+      "filePasted": "リモート端末に送信しました。貼り付け先をご確認ください。",
+      "fileDownloaded": "この端末のダウンロードに保存しました",
+      "fileFailed": "転送できませんでした。選択内容と権限を確認して再試行してください。",
+      "filePausedDirect": "一時停止中です。10 分以内に直接接続を復旧して再開してください。",
+      "filePaused": "転送を一時停止しました。10 分以内に再開できます",
+      "fileResume": "転送を再開",
+      "fileDropSaved": "リモートのフォルダに保存しました",
+      "fileTargetFailed": "Finder、エクスプローラー、デスクトップのフォルダまたは空白部分にドロップしてください",
+      "fileSpace": "受信側のディスクの空き容量が不足しています",
+      "fileTooLarge": "リレー接続や旧バージョンでは 1 回につき 1 GiB、2048 項目までです。分けて送るか、両端末を更新して直接接続してください。",
       "clipboardPanel": "クリップボード",
       "securityPanel": "セキュリティ",
       "controlGroup": "リモート操作",
@@ -1520,6 +1533,8 @@
     "privacyScreen": "接続中にプライバシースクリーンを表示",
     "privacyScreenHint": "リモート操作中、このパソコンの画面を覆います。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
+    "windowsPrivacyScreenHint": "接続前に接続先のパソコンの全画面を覆います。接続先のパソコンで Esc キーを 2 回押すと切断できます。",
+    "windowsPrivacyActive": "プライバシースクリーンがオンです。接続先のパソコンで Esc キーを 2 回押すと切断できます。",
     "privacyStarting": "プライバシースクリーンをオンにしています",
     "privacyStartFailed": "すべての画面が覆われたことを確認できないため、接続を停止しました。リモートパソコンのバージョンと権限を確認してください。",
     "privacyStartUnsupported": "このパソコンは接続前のプライバシースクリーン自動有効化にまだ対応していないため、接続を停止しました。",
@@ -1556,7 +1571,7 @@
     "credentialSigningRequired": "Mac の開発版に署名設定がありません。Mac で署名を設定して Cindy を再起動し、もう一度お試しください。",
     "credentialPasswordRejected": "Mac のログインパスワードを確認できませんでした。もう一度入力してください。",
     "credentialIdentityChanged": "コンピュータの識別情報を確認できません。未確認のデバイスにはパスワードを送信しません。",
-    "credentialAccessibilityRequired": "Mac で実行中の Cindy に操作の許可があるか確認してから、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
+    "credentialAccessibilityRequired": "接続先の Mac で、リモートデスクトップのガイドに表示されたアプリの操作権限を確認し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "credentialUnlockUnavailable": "この Mac を安全にロック解除できませんでした。ロック画面で自分のアカウントを選んで再接続してください。解決しない場合は Mac で手動解除してください。",
     "disconnecting": "切断中…",
     "loadingDisplayModes": "解像度を読み込み中…",
@@ -1589,8 +1604,16 @@
     },
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
-    "standbyDragHint": "{{app}} が表示されない場合は、ガイドまたは Finder からシステム設定の権限リストにドラッグし、スイッチをオンにしてください。",
+    "standbyIntro": "リモートデスクトップは独立したアプリで、Cindy と権限を共有しません。この Mac で個別に許可してください。",
+    "standbyScreenPurpose": "この Mac の画面をリモートで表示します。",
+    "standbyControlPurpose": "「アクセシビリティ」でキーボードとマウスの遠隔操作を許可します。",
+    "standbyFullControl": "Mac 全体の制御が必要です。一部のアプリのみ許可すると、キーボードとマウスで遠隔操作できません。",
+    "standbyDragHint": "システム設定で「{{app}}」を許可します。一覧にない場合は、フローティングウインドウの枠で囲まれたアプリを一覧にドラッグしてから許可します。",
+    "standbyAutoCheck": "許可の状態は自動で確認されます。",
+    "standbySteps": "詳しい手順を表示",
     "revealCurrentApp": "{{app}} を Finder に表示",
+    "listedAs": "システム設定で探す項目",
+    "revealInFinder": "Finder に表示",
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
@@ -2540,6 +2563,7 @@
         "uninstallFailed": "アンインストールに失敗",
         "oneShotFailed": "クイックテスト失敗",
         "codexSyncDone": "Codex 認証情報をリモートに送りました",
+        "codexSyncDeferred": "Codex 認証情報をリモートに送りました。現在のタスクが終わると反映されます",
         "codexSyncDoneDaemonRestartFailed": "Codex 認証情報はリモートに送信されましたが、古い daemon が再起動されませんでした — リモートに再接続するか daemon を再起動してから再試行してください",
         "codexSyncFailed": "Codex 認証情報の同期に失敗",
         "codexSyncNoLocal": "ローカルに Codex 認証情報が見つかりません — まず {{appName}} で Codex にログインしてください",
@@ -7934,7 +7958,28 @@
           "workingDeviceLabel": "作業用パソコン：{{name}}",
           "workingDeviceThisComputer": "このパソコン",
           "workingDeviceUnknown": "作業用パソコンはまだ同期されていません",
-          "workingDeviceUnnamed": "名前のないパソコン"
+          "workingDeviceUnnamed": "名前のないパソコン",
+          "groupSettings": {
+            "title": "グループチャット",
+            "deviceHint": "グループチャットの設定はこのコンピューターに保存されます。作業用コンピューターを切り替えると、切り替え先の設定が使われます。",
+            "requireMention": "グループでは @ メンションが必要",
+            "requireMentionHint": "オンにすると、グループでは Cindy を @ メンションしたメッセージにのみ返信します。スレッド内のメッセージや Cindy への直接返信も対象です。個別チャットには影響しません。",
+            "alwaysUseThread": "常にスレッドで返信",
+            "alwaysUseThreadHint": "オンにすると毎回スレッドで返信します。オフの場合は、新しいスレッドを作らずにメッセージの送信場所で返信します。",
+            "overrides": "グループごとにスレッド返信を設定",
+            "overrideCount_other": "{{count}} 件のグループを設定済み",
+            "default": "既定",
+            "mentionRequired": "@ メンションが必要",
+            "threadReply": "スレッドで返信",
+            "inherit": "共通設定に従う",
+            "replyInPlace": "スレッドを必須にしない",
+            "groupsHint": "Cindy をメンションした通常のグループが表示されます。",
+            "empty": "グループはまだありません。",
+            "loading": "グループを読み込み中…",
+            "listFailed": "グループ一覧を読み込めませんでした。",
+            "retry": "再試行",
+            "saveFailed": "グループ設定を同期できませんでした。もう一度お試しください。"
+          }
         },
         "discord": {
           "description": "Discord アカウントを連携し、DM やサーバーで公式 bot 経由で Cindy にタスクを依頼できます。",
@@ -8699,6 +8744,7 @@
           "reasonExpired": "クラウドホストの利用期間が終了しています。延長すると更新できます。",
           "reasonReleaseUnavailable": "新しいバージョンを現在取得できません。しばらくしてから再試行してください。",
           "reasonUnsupported": "このクラウドホストはここではまだ更新できません。",
+          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンラインで更新できません。Web コンソールで一度システムを再インストールすると、オンライン更新できるようになります。再インストールするとシステムディスクの環境とファイルは初期化されます。",
           "outcomeUpdated": "{{version}} に更新しました。",
           "outcomeAlreadyCurrent": "すでに最新です。",
           "outcomeBusy": "実行中のタスクがあったため、更新しませんでした。",
@@ -12687,11 +12733,13 @@
       "computers": "使用記録のある PC",
       "providers": "モデルプロバイダー",
       "accounts": "識別済みの購読アカウント",
-      "connected": "この PC で現在接続中",
+      "usedProviders": "年内に利用したプロバイダー",
+      "connected": "現在接続中",
       "rest": "その他",
       "empty": "使用なし",
       "tie": "同率",
       "changes": "首位交代回数",
+      "tokenUsage": "トークン使用量",
       "share": "トークン比率",
       "lead": "連続首位",
       "weeks": "週間",
@@ -14558,7 +14606,8 @@
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
-        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました",
+        "openOriginalSession": "元の会話を見る"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -17706,14 +17755,18 @@
       },
       "upstreamApplication": {
         "group": "{{provider}} の利用前にアカウントを用意する必要があります。事前に申請してください。",
-        "groupNoLink": "{{provider}} の利用前にアカウントを用意する必要があります。社内の手続きに沿って申請してください。",
+        "groupNoLink": "{{provider}} の利用前にアカウントを用意する必要があります。組織の手続きに沿って申請してください。",
         "row": "利用前にアカウントを用意する必要があります。事前に申請してください。",
-        "rowNoLink": "利用前にアカウントを用意する必要があります。社内の手続きに沿って申請してください。",
+        "rowNoLink": "利用前にアカウントを用意する必要があります。組織の手続きに沿って申請してください。",
         "action": "申請する",
         "title": "利用前にアカウントの準備が必要です",
         "description": "{{model}} を利用できるよう、事前にアカウントを用意します。あらかじめ申請してください。",
-        "descriptionNoLink": "{{model}} を利用できるよう、事前にアカウントを用意します。社内の手続きに沿って申請してください。",
-        "dismiss": "わかりました"
+        "descriptionNoLink": "{{model}} を利用できるよう、事前にアカウントを用意します。組織の手続きに沿って申請してください。",
+        "dismiss": "わかりました",
+        "customTitle": "このモデルを使う前に",
+        "customHint": "利用前に申請が必要です。クリックして詳細を確認してください。",
+        "provider": "プロバイダー：{{provider}}",
+        "destination": "{{domain}} を開きます"
       },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
@@ -19136,6 +19189,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "piRetryContextUnavailable": "メッセージは送信されませんでした。Pi は未完了の応答を再試行するためのコンテキスト容量を確認できませんでした。タスクを圧縮するか、新しいタスクで続けてください。",
       "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
@@ -19201,6 +19255,7 @@
       "syncAuthSyncing": "同期中…",
       "syncAuthTitle": "ローカルの Codex 認証情報をリモートの Cindy Codex home に同期",
       "syncAuthSuccess": "同期しました — 「再試行」をクリックして再送信してください",
+      "syncAuthDeferred": "同期しました — 現在のタスクが終わると反映されます。その後「再試行」をクリックして再送信してください",
       "syncAuthFailed": "同期に失敗しました：{{msg}}",
       "syncAuthDaemonRestartFailed": "認証情報はリモートに送信されましたが、古い daemon が再起動されませんでした — リモートに再接続してから再試行してください",
       "invalidEncryptedContent": "現在のプロバイダーでは履歴の一部を読み取れません。元のプロバイダーに戻すか、新しいタスクで続けてください。",
@@ -20439,6 +20494,10 @@
       "providerGroupMemberPaused": "このタスクに割り当てられたコンピューターは所属するコンピューターグループで割り当て停止中であり、代わりに使えるコンピューターがありません。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
       "providerGroupMemberRemoved": "このタスクに割り当てられたコンピューターは所属するコンピューターグループから削除されており、代わりに使えるコンピューターがありません。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
       "providerGroupMemberUnavailable": "このタスクに割り当てられたコンピューターは所属するコンピューターグループで割り当て停止中か、利用できなくなっています。コンピューターグループの設定を確認するか、別のモデル接続先を選んでください。",
+      "providerGroupModelCoolingUntil": "コンピューターグループでモデル {{model}} は {{resetAt}} までクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupModelCooling": "コンピューターグループでモデル {{model}} はクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupCoolingUntil": "コンピューターグループ内のコンピューターは {{resetAt}} までクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
+      "providerGroupCooling": "コンピューターグループ内のコンピューターはクールダウン中です。別のモデルに切り替えるか、終了後に再試行してください。",
       "legacy": "このタスクに割り当てられたサブスクリプションアカウントを利用できません。実行先のコンピューターでログイン状態と使用量を確認するか、別のモデル接続先を選んでください。アカウントは自動では切り替わりません。"
     },
     "forkRecovery": {
@@ -25307,6 +25366,7 @@
       "doneOrca": "協同 Worker {{count}} 件も併せてインポートしました",
       "conflictTitle": "このタスクは既に存在します",
       "conflictBody": "同じ識別子を持つタスクがこの端末に既に存在します（以前にインポート済み、または元のタスクがこの端末にあります）。再インポートすると、既存のタスクはこの共有ファイルの内容で上書きされます。",
+      "conflictBodyReplaceUnavailable": "同じ識別子を持つタスクがこの端末に既に存在します。この端末では既存タスクの上書きにまだ対応していないため、既存のタスクはそのまま残ります。",
       "conflictOverwrite": "上書きしてインポート",
       "conflictCancel": "キャンセル",
       "failed": "インポートに失敗しました"
@@ -27522,6 +27582,37 @@
       },
       "start": "始める",
       "next": "この後"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "別のパソコンの Cindy をこのパソコンへ",

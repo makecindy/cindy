@@ -8,19 +8,22 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { extractPayloadToolResultMedia } from '@cindy/maker-shared/payload-summary';
+import { readTurnImageUrls } from '../../companion-cloud/turnImages';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
+import * as schema from '../schema';
 import {
   discardCancelledDbSlimmingMaintenance,
   estimateDbFilesBytes,
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
+import { readDbSlimmingAuxSummary } from '../dbSlimmingScan';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
   DbSlimmingWorkerStartupError,
 } from '../dbSlimmingWorkerClient';
-import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
   adoptDbSlimmingBackup,
@@ -47,6 +50,7 @@ vi.mock('../../logger.js', async (importOriginal) => {
   };
 });
 
+const { sessions } = schema;
 const REQUEST_ID = '9c5c7e99-6a6a-4d21-9152-4034a4959490';
 
 let tmpDir: string;
@@ -355,6 +359,71 @@ describe('runDbSlimmingMaintenance', () => {
     expect(fs.readdirSync(other)).toEqual([]);
     if (mode === 'replaced') expect(fs.readdirSync(directory)).toEqual([]);
     if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+  });
+
+  it('keeps the only visible turn images across repeated slimming and counts only compactable results', async () => {
+    const url = (id: string) => `cindy-media://blobs/${id.repeat(64)}.png`;
+    const padding = '图'.repeat(2800);
+    const directUrl = url('a').replace('.png', '.heic');
+    const direct = JSON.stringify({ xdt_image_url: directUrl, padding });
+    const nested = JSON.stringify({ ok: true, result: { xdt_media_produced: [url('b')], padding } });
+    const encoded = JSON.stringify(JSON.stringify({ xdt_image_urls: [url('c')], padding })
+      .replace('image', 'im\\u0061ge').replaceAll('/', '\\/'));
+    const hidden = JSON.stringify({ ok: true, result: { _xdt_render_image: false, xdt_image_urls: [url('d')], padding } });
+    const external = JSON.stringify({ xdt_image_url: 'https://example.com/image.png', padding });
+    const standalone = JSON.stringify({ ok: true, output: url('e'), padding });
+    const ordinary = JSON.stringify({ ok: true, output: padding }).replace('output', 'outp\\u0075t');
+    const inline = JSON.stringify({ ok: true, result: { xdt_media_inline: true, xdt_image_url: url('f') }, padding });
+    const compactable = { direct, nested, hidden, external, ordinary };
+    const bytes = Object.values(compactable).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, updated_at INTEGER);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER);
+        INSERT INTO sessions VALUES ('bot', 'active', 'bot', 9000);
+      `);
+      const add = db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'bot', ?, ?, ?)");
+      add.run('user', 'u', 'user', '"draw"', 100);
+      const results = { ...compactable, encoded, standalone, inline };
+      Object.entries(results).forEach(([key, content], index) => add.run(key, key, 'tool_result', content, 200 + index));
+      add.run('reply', 'r', 'assistant', '"done"', 300);
+      add.run('boundary', 'b', 'context_rebuild', '{}', 400);
+      add.run('new', 'n', 'tool_result', ordinary, 401);
+    } finally {
+      db.close();
+    }
+
+    for (const [id, count] of [[REQUEST_ID, 5], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
+      const summary = readDbSlimmingAuxSummary(dbFilePath);
+      const req = request({ id, scannedAt: Date.now() });
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      writeDbSlimmingRequest(tmpDir, req);
+      const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: req, log });
+      expect(outcome.result.status).toBe('completed');
+      const verify = new Database(dbFilePath, { readonly: true });
+      try {
+        const orm = drizzle(verify, { schema });
+        expect(await readTurnImageUrls(orm, 'bot', { id: 'reply', createdAt: 300 })).toEqual([directUrl, url('b'), url('c')]);
+        const read = (key: string) => verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(key) as string;
+        expect(extractPayloadToolResultMedia(read('nested'))).toMatchObject([{ kind: 'image', url: url('b') }]);
+        expect(read('encoded')).toBe(encoded);
+        expect(read('standalone')).toBe(standalone);
+        expect(read('inline')).toBe(inline);
+        expect(JSON.parse(read('hidden'))).toMatchObject({ _xdt_render_image: false, truncated: true });
+        expect(JSON.parse(read('external'))).toMatchObject({ truncated: true });
+        expect(JSON.parse(read('ordinary'))).toMatchObject({ type: 'tool_result_compacted' });
+        expect(read('new')).toBe(ordinary);
+        const stored = Object.keys(compactable).reduce((sum, key) => sum + Buffer.byteLength(read(key)), 0);
+        expect(summary).toMatchObject({ compactableToolResultCount: count, compactableToolResultBytes: count ? bytes - stored : 0 });
+      } finally {
+        verify.close();
+      }
+      expect(log.info).toHaveBeenCalledWith('database slimming storage diagnostics', expect.objectContaining({
+        compactedToolResultRows: summary.compactableToolResultCount,
+        compactedToolResultOriginalBytes: count ? bytes : 0,
+      }));
+    }
   });
 
   it('cleans only messages and their derived indexes in the frozen inactive-task scope', async () => {
@@ -2636,5 +2705,89 @@ describe('adoptDbSlimmingBackup', () => {
     });
     expect(JSON.stringify(meta)).not.toContain(tmpDir);
     expect(JSON.stringify(meta)).not.toContain('keep visible history');
+  });
+
+  it('preserves rich media/card tool_result rows and stream-compacts large pre-boundary batches during offline slimming', async () => {
+    const db = new Database(dbFilePath);
+    const richCard = JSON.stringify({
+      ok: true,
+      xdt_image_url: 'cindy-media://blobs/offline-img',
+      xdt_card_id: 'offline-card-1',
+      verbosePayload: 'V'.repeat(14 * 1024),
+    });
+    const richRaw = `xdt_video_url: cindy-media://blobs/vid ${'W'.repeat(12 * 1024)}`;
+    const images = Array.from({ length: 65 }, (_, index) => `cindy-media://blobs/image-${index}`);
+    const rich64 = JSON.stringify({ xdt_image_urls: images.slice(0, 63), xdt_audio_urls: ['cindy-media://blobs/audio'],
+      verbosePayload: 'V'.repeat(9 * 1024) });
+    const rich65 = JSON.stringify({ xdt_image_urls: images, verbosePayload: 'V'.repeat(9 * 1024) });
+    const overBudget = JSON.stringify({ xdt_image_urls: Array.from({ length: 10 }, (_, index) =>
+      `https://example.com/${'a'.repeat(1000)}/${index}.png`) });
+    const oversizeField = JSON.stringify({ xdt_image_url: `https://example.com/${'a'.repeat(9 * 1024)}.png` });
+    const plainBig = JSON.stringify({ stdout: 'P'.repeat(12 * 1024) });
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'desktop', updated_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+        INSERT INTO sessions VALUES ('bot-rich', 'active', 'bot', 9000);
+      `);
+      const insertMsg = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)');
+      for (let i = 0; i < 65; i += 1) {
+        insertMsg.run(`plain-${i}`, `c-plain-${i}`, 'bot-rich', 'tool_result', plainBig, 100 + i);
+      }
+      insertMsg.run('rich-card', 'c-rich-card', 'bot-rich', 'tool_result', richCard, 300);
+      insertMsg.run('rich-raw', 'c-rich-raw', 'bot-rich', 'tool_result', richRaw, 301);
+      insertMsg.run('rich-64', 'c-rich-64', 'bot-rich', 'tool_result', rich64, 302);
+      insertMsg.run('rich-65', 'c-rich-65', 'bot-rich', 'tool_result', rich65, 303);
+      insertMsg.run('rich-budget', 'c-rich-budget', 'bot-rich', 'tool_result', overBudget, 304);
+      insertMsg.run('long-field', 'c-long-field', 'bot-rich', 'tool_result', oversizeField, 305);
+      insertMsg.run('ctx-1', 'c-ctx-1', 'bot-rich', 'context_rebuild', '{}', 500);
+    } finally {
+      db.close();
+    }
+
+    const preview = readDbSlimmingAuxSummary(dbFilePath);
+    expect(preview.compactableToolResultCount).toBe(67);
+
+    const req = request({ archivedBeforeMs: 1_000, scannedAt: Date.now(), messageCount: 0, deletedTaskCount: 0, archivedTaskCount: 0 });
+    writeDbSlimmingRequest(tmpDir, req);
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      log,
+    });
+    expect(outcome.result.status).toBe('completed');
+
+    const verify = new Database(dbFilePath, { readonly: true });
+    try {
+      for (let i = 0; i < 65; i += 1) {
+        const content = verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(`plain-${i}`) as string;
+        expect(JSON.parse(content)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+      }
+      const projectedCardRaw = verify.prepare("SELECT content FROM messages WHERE id = 'rich-card'").pluck().get() as string;
+      const projectedCard = JSON.parse(projectedCardRaw) as Record<string, unknown>;
+      expect(projectedCard.xdt_image_url).toBe('cindy-media://blobs/offline-img');
+      expect(projectedCard.xdt_card_id).toBe('offline-card-1');
+      expect(Buffer.byteLength(projectedCardRaw, 'utf8')).toBeLessThan(Buffer.byteLength(richCard, 'utf8'));
+      const savedContent = verify.prepare('SELECT content FROM messages WHERE id = ?').pluck();
+      expect(JSON.parse(savedContent.get('rich-64') as string)).toMatchObject({
+        xdt_image_urls: images.slice(0, 63), xdt_audio_urls: ['cindy-media://blobs/audio'],
+      });
+      expect(savedContent.get('rich-raw')).toBe(richRaw);
+      expect(savedContent.get('rich-65')).toBe(rich65);
+      expect(savedContent.get('rich-budget')).toBe(overBudget);
+      expect(savedContent.get('long-field')).toBe(oversizeField);
+      const storedBytes = (verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get('plain-0') as string).length;
+      expect(preview.compactableToolResultBytes).toBe(
+        65 * (plainBig.length - storedBytes)
+          + richCard.length - projectedCardRaw.length
+          + rich64.length - (savedContent.get('rich-64') as string).length,
+      );
+    } finally {
+      verify.close();
+    }
+    expect(readDbSlimmingAuxSummary(dbFilePath)).toMatchObject({
+      compactableToolResultCount: 0, compactableToolResultBytes: 0,
+    });
   });
 });

@@ -141,6 +141,7 @@ function createSearchDb(): Database.Database {
       created_at INTEGER NOT NULL,
       rewind_at INTEGER
     );
+    CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
     CREATE TABLE bot_profiles (
       id TEXT PRIMARY KEY, display_name TEXT NOT NULL, status TEXT NOT NULL, hidden_at INTEGER
     );

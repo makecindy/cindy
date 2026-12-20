@@ -2072,6 +2072,10 @@ export function createMakerHookSessionRunner(
           activeHookTurnScope = {
             channel: 'hook',
             hookSource: ownerHookSource,
+            ...(req.feishuPlacementRequestId && req.source?.feishuGroup ? {
+              feishuPlacementRequestId: req.feishuPlacementRequestId,
+              feishuPlacementChatId: req.source.feishuGroup.chatId,
+            } : {}),
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,

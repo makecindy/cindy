@@ -1,3 +1,5 @@
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import { admitRetiredPluginWriter, hasPluginTaskRetirement } from './m7/pluginTaskRetirementCore.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -118,7 +120,7 @@ function receipt(db: DatabaseSync, scope: string, file: string) {
   if (rows.length !== 1 || row.scope !== scope || row.identity !== identity(file) ||
       typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
-  return { boot: row.boot, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
+  return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
 }
 
 export function verifyWindowsProfilePath(
@@ -161,7 +163,8 @@ export async function captureWindowsStartup(profile: string, ports = native) {
       db.exec('PRAGMA trusted_schema=OFF');
       const retired = receipt(db, scope, file);
       if (key !== identity(file) || scope !== cutoverScope(canonical)) refuse();
-      return { ports, profile: canonical, scope, key, boot, retired, accounts, modified: lstatSync(file, { bigint: true }).mtimeNs };
+      const plugin = hasPluginTaskRetirement(db, retired.owner);
+      return { ports, profile: canonical, scope, key, boot, retired, accounts, plugin, modified: lstatSync(file, { bigint: true }).mtimeNs };
     } finally { db.close(); }
   } finally { pin.close(); }
 }
@@ -288,8 +291,17 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     });
     let checkpoint: string | undefined;
+    let sealed = false;
     return {
       signal, release,
+      bindPluginTaskRetirement(lease: AdmissionLease) {
+        if (!snapshot.plugin || !sealed || lease.profile !== canonical) return;
+        admitRetiredPluginWriter(lease, db, retired.owner, () => {
+          verify();
+          if (!sealed || lease.profile !== canonical ||
+              resolveWindowsProfileDirectory(profile, ports === native || process.platform === 'win32') !== canonical) refuse();
+        });
+      },
       clientBarrier: { signal, assertCurrent, async release() {} },
       cutover: {
         ...proof,
@@ -304,6 +316,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           verify();
           if (verifications !== 2 || files(canonical) !== accounts) refuse();
           proof.sealRetirement?.();
+          sealed = true;
         },
       },
       async checkpoint() {

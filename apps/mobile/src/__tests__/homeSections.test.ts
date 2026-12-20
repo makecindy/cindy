@@ -41,6 +41,27 @@ function presentation(over: Partial<MobileHomePresentation>): MobileHomePresenta
 }
 
 describe('buildHomeSections', () => {
+  it('orders projects by the newest creation time including grouped runs, breaking ties by key', () => {
+    const task = (id: string, createdAt: string) => {
+      const item = listItem(id, '2026-06-01T00:00:00Z');
+      item.session.createdAt = createdAt;
+      return item;
+    };
+    const automation = task('bundle', '2026-05-01');
+    const run = task('run', '2026-06-03T02:00:00+02:00');
+    automation.automationGroup = {
+      key: 'bundle', baseKey: 'bundle', title: 'Recurring task', sessionCount: 1, items: [run],
+      primarySessionId: 'run', sessionIds: ['run'], children: [],
+    };
+    const beta = projectGroup('beta', '', [task('c', 'invalid'), task('b', '2026-06-03T00:00:00Z'), task('a', '2026-06-03')]);
+    const alpha = projectGroup('alpha', '', [task('old', '2026-05-05'), automation]);
+    const rows = buildGroupedHomeRows(presentation({ projects: [beta, alpha] }), { sortBy: 'created' });
+    expect(rows.map(row => row.key)).toEqual(['alpha', 'beta']);
+    expect(rows.map(row => row.kind === 'project' && row.project.sessions.map(item => item.session.id)))
+      .toEqual([['bundle', 'old'], ['a', 'b', 'c']]);
+    expect(beta.sessions.map(item => item.session.id)).toEqual(['c', 'b', 'a']);
+  });
+
   it('keeps dialogue group keys distinct across computers', () => {
     const chats = ['a', 'b'].map(id => {
       const item = listItem(id, '2026-06-02T00:00:00Z');

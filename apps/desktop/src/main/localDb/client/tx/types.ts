@@ -504,6 +504,7 @@ export interface CompactSessionToolResultsArgs {
   afterRowid?: number;
   maxScanRows?: number;
   maxCompactRows?: number;
+  minBytes?: number;
   skipMessageScan?: boolean;
   pruneSubagentTranscripts?: boolean;
   maxDeleteTranscriptRows?: number;

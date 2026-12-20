@@ -1,3 +1,4 @@
+import { movieFixture } from '../../__tests__/movieFixture.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -3826,6 +3827,80 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       text: 'look <b>',
       fileNames: ['photo'],
     });
+  });
+
+  it('sends the rotated default track and duration even with a custom display name', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'merged.mp4');
+    fs.writeFileSync(file, movieFixture());
+    expect(await im.sendFile(OWNER_ID, file, '年度回顾')).toMatchObject({ ok: true });
+    const [method, form] = upload.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual(['144', '256', '52']);
+    await im.sendMedia(OWNER_ID, { kind: 'document', absPath: file });
+    const [document, raw] = upload.mock.calls[1]!;
+    expect(document).toBe('sendDocument');
+    expect(['width', 'height', 'duration'].some(key => raw.has(key))).toBe(false);
+  });
+
+  it('keeps duration but omits ambiguous dimensions for scaled, perspective or non-unique tracks', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'uncertain.mp4');
+    for (const variant of ['scale', 'perspective', 'disabled', 'multiple']) {
+      const bytes = movieFixture();
+      const header = bytes.lastIndexOf('tkhd') + 4;
+      if (variant === 'scale') {
+        bytes.writeInt32BE(32768, header + 44);
+        bytes.writeInt32BE(-32768, header + 52);
+      } else if (variant === 'perspective') {
+        bytes.writeInt32BE(1, header + 48);
+      } else if (variant === 'disabled') {
+        bytes[header + 3] = 0;
+      } else {
+        bytes[bytes.indexOf('tkhd') + 7] = 1;
+      }
+      fs.writeFileSync(file, bytes);
+      expect(await im.sendFile(OWNER_ID, file)).toMatchObject({ ok: true });
+      const [method, form] = upload.mock.calls.at(-1)!;
+      expect(method).toBe('sendVideo');
+      expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual([null, null, '52']);
+    }
+  });
+
+  it('includes MP3 duration and falls back only on a definite animation rejection', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const track = path.join(tmpDir, 'music.mp3');
+    const frame = Buffer.alloc(417);
+    frame.writeUInt32BE(0xfffb9000);
+    fs.writeFileSync(track, Buffer.concat(Array(77).fill(frame)));
+    await im.sendFile(OWNER_ID, track);
+    expect(upload.mock.calls[0]?.[0]).toBe('sendAudio');
+    expect(upload.mock.calls[0]?.[1].get('duration')).toBe('2');
+    const gif = path.join(tmpDir, 'motion.gif');
+    fs.writeFileSync(gif, Buffer.from('47494638396178005600', 'hex'));
+    upload.mockRejectedValueOnce(new TelegramApiError('sendAnimation', 400, 'ANIMATION_INVALID'));
+    await im.sendFile(OWNER_ID, gif);
+    expect(upload.mock.calls.slice(1).map(([method]) => method)).toEqual(['sendAnimation', 'sendDocument']);
+    expect(upload.mock.calls[2]?.[1].has('width')).toBe(false);
+    upload.mockRejectedValueOnce(new Error('timeout'));
+    expect(await im.sendFile(OWNER_ID, gif)).toMatchObject({ ok: false });
+    expect(upload).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps GIFs animated between photo groups without changing their order', async () => {
+    await connect();
+    const handle = await im.startStreamingText(OWNER_ID);
+    for (const name of ['a.png', 'b.png', 'moving.GIF', 'c.png']) {
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, 'image');
+      handle.addExtraImageAbsPath?.(file);
+    }
+    await handle.finalize('图片');
+    expect(api.calls.map(c => c.method).filter(method => ['sendMediaGroup', 'sendAnimation', 'sendPhoto'].includes(method)))
+      .toEqual(['sendMediaGroup', 'sendAnimation', 'sendPhoto']);
   });
 
   it('sendFile prefers a playable MP4 in the original topic and keeps other files as documents', async () => {

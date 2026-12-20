@@ -184,6 +184,38 @@ it('pans a zoomed view with middle drag, preserves middle click and resets with 
   ]);
 });
 
+it('checks file hover once per paint while dragging and uses the actual release point', () => {
+  viewer.dispose();
+  const target = document.createElement('div');
+  target.id = 'file-target';
+  stage.append(target);
+  const bounds = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(400, 300, 200, 100));
+  const listeners = vi.spyOn(stage, 'addEventListener');
+  viewer = mountRemoteDesktopViewer(document, message => messages.push(message), {
+    desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES,
+  });
+  viewer.receive({ type: 'init', epoch: 'drag', width: 1000, height: 600, desktopFiles: true });
+  viewer.receive({ type: 'control', enabled: true });
+  const fire = (type: string, clientX: number) => {
+    const listener = listeners.mock.calls.find(([name]) => name === type)?.[1] as EventListener;
+    listener({ type, clientX, clientY: 350, isTrusted: true, button: 0, pointerId: 7, preventDefault() {} } as unknown as Event);
+  };
+  fire('pointerdown', 200);
+  for (const x of [300, 350, 400, 500]) fire('pointerrawupdate', x);
+  expect(target.hidden).toBe(false);
+  expect(bounds).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(17);
+  expect(bounds).toHaveBeenCalledOnce();
+  expect(target.hasAttribute('data-active')).toBe(true);
+  fire('pointerrawupdate', 550);
+  fire('pointerup', 750);
+  vi.advanceTimersByTime(50);
+  expect(bounds).toHaveBeenCalledTimes(2);
+  expect(target.hidden).toBe(true);
+  expect(target.hasAttribute('data-active')).toBe(false);
+  expect(messages.some(message => message.type === 'fileIntent')).toBe(false);
+});
+
 it('sends mouse moves from raw pointer updates without waiting for the next animation frame', () => {
   pointer('pointerrawupdate', 300, 352);
   pointer('pointermove', 300, 352);
@@ -352,6 +384,141 @@ it.each(['control', 'meta'])(
     );
   },
 );
+
+it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s paste once', modifier => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles: true,
+    fileClipboard: true, clipboardModifier: modifier, macKeyboard: modifier === 'meta' });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const flags = { ctrlKey: modifier === 'control', metaKey: modifier === 'meta', bubbles: true };
+  const key = (code: string) => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { code, ...flags }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { code, ...flags }));
+    vi.advanceTimersByTime(34);
+  };
+  key('KeyC');
+  key('KeyV');
+  const intents = () => messages.filter(m => m.type === 'fileIntent');
+  expect(intents().map(m => m.action)).toEqual(['copy']);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents()[0].pasteId });
+  vi.advanceTimersByTime(34);
+  expect(intents().map(m => m.action)).toEqual(['copy', 'paste']);
+  expect(events().filter(e => e.code === 'KeyV' && e.down)).toEqual([]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents()[1].pasteId, pasteText: true });
+  vi.advanceTimersByTime(34);
+  expect(events().filter(e => e.code === 'KeyV' && e.down)).toHaveLength(1);
+  viewer.receive({ type: 'fileClipboard', enabled: false });
+  key('KeyC');
+  expect(intents()).toHaveLength(2);
+  expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
+});
+
+function macToWindowsKeys() {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control' });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(70);
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  return (code: string, down: boolean) => {
+    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      bubbles: true, code, metaKey: code !== 'MetaLeft' || down,
+    }));
+    vi.advanceTimersByTime(70);
+  };
+}
+
+it.each(['copy', 'paste'])('keeps the Mac Command key out of Windows file %s even when held across input batches', action => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key(action === 'copy' ? 'KeyC' : 'KeyV', true);
+  key('MetaLeft', false);
+  const intents = messages.filter(m => m.type === 'fileIntent');
+  expect(intents.map(m => m.action)).toEqual([action]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it('pastes ordinary text once using Ctrl+V after Mac file detection and keeps Command held for the next chord', () => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key('KeyV', true);
+  const intent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: intent.pasteId, pasteText: true });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key').map(e => e.code)).toEqual([
+    'ControlLeft', 'KeyV', 'KeyV', 'ControlLeft',
+  ]);
+  messages = [];
+  key('KeyR', true);
+  key('MetaLeft', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaLeft', true], ['KeyR', true], ['KeyR', false], ['MetaLeft', false],
+  ]);
+});
+
+it('keeps an intentional Windows key tap and modified clicks but forgets a pending Command on blur', () => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key('MetaLeft', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([['MetaLeft', true], ['MetaLeft', false]]);
+  messages = [];
+  key('MetaLeft', true);
+  pointer('pointerdown');
+  pointer('pointerup');
+  key('MetaLeft', false);
+  expect(events().map(e => e.code ?? e.kind)).toEqual(['MetaLeft', 'button', 'button', 'MetaLeft']);
+  messages = [];
+  key('MetaLeft', true);
+  window.dispatchEvent(new Event('blur'));
+  key('MetaLeft', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it('does not replay Command pressed during an upload when it is released afterwards', () => {
+  const key = macToWindowsKeys();
+  viewer.receive({ type: 'fileProgress', active: true });
+  key('MetaLeft', true);
+  viewer.receive({ type: 'fileProgress', active: false });
+  key('MetaLeft', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it('does not latch a Windows key when the viewer only sees the end of a Mac copy chord', () => {
+  const key = macToWindowsKeys();
+  key('KeyC', true);
+  const intent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: intent.pasteId });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(70);
+  expect(events().map(e => e.kind)).toEqual(['button', 'button']);
+});
+
+it('does not replay clicks typed during a long file upload into a different window', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    desktopFiles: true, fileClipboard: true });
+  viewer.receive({ type: 'control', enabled: true });
+  viewer.receive({ type: 'fileProgress', active: true });
+  messages = [];
+  for (let i = 0; i < 40; i++) {
+    pointer('pointerdown');
+    pointer('pointerup');
+  }
+  viewer.receive({ type: 'fileProgress', active: false });
+  vi.advanceTimersByTime(34);
+  expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  expect(events().filter(e => e.kind === 'button')).toHaveLength(0);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(events().filter(e => e.kind === 'button')).toHaveLength(2);
+});
 
 it('leaves Ctrl+Win shortcuts out of Windows clipboard sync', () => {
   pointer('pointerdown');

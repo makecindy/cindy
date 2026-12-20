@@ -369,6 +369,7 @@ export function ErrorBanner({
   const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
   const piRetryHistoryKey =
     errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? errorReasonI18nKey
@@ -955,7 +956,7 @@ export function ErrorBanner({
         return;
       }
       setSyncedSinceError(true);
-      toast.success(t('chat.errorBanner.syncAuthSuccess'));
+      toast.success(t(syncResult.daemonRestart.deferred ? 'chat.errorBanner.syncAuthDeferred' : 'chat.errorBanner.syncAuthSuccess'));
     } catch (e) {
       const ipcErr = extractIpcError(e);
       const msg = ipcErr?.message ?? (e instanceof Error ? e.message : String(e));

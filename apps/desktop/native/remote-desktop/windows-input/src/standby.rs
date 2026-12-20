@@ -13,10 +13,17 @@ use windows_sys::{
         Foundation::*,
         Globalization::GetUserDefaultUILanguage,
         Graphics::{
-            Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Dwm::{
+                DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
+                DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS,
+            },
             Gdi::*,
         },
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId},
+            Threading::CreateMutexW,
+        },
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
 };
@@ -261,7 +268,10 @@ impl Mask {
             DeleteObject(region);
             return None;
         }
-        if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 ||
+        let excluded: BOOL = 1;
+        if DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32,
+            (&excluded as *const BOOL).cast(), mem::size_of::<BOOL>() as u32) != 0 ||
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 ||
             SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 ||
             !mask.valid(target, false) {
             return None;
@@ -324,7 +334,16 @@ fn receipt(sequence: u64, displays: usize) -> String {
     format!("covered-v2 {sequence} {displays}/{displays}")
 }
 
+fn console_matches(session: u32, console: u32) -> bool {
+    console != u32::MAX && session == console
+}
+
 fn usable() -> bool {
+    let mut session = u32::MAX;
+    unsafe {
+        if ProcessIdToSessionId(std::process::id(), &mut session) == 0 ||
+            !console_matches(session, WTSGetActiveConsoleSessionId()) { return false; }
+    }
     crate::desktop::user_desktop_active() && crate::desktop::locked() == Some(false)
 }
 
@@ -361,6 +380,29 @@ fn supervise(start: Instant) -> Arc<Signals> {
     signals
 }
 
+unsafe fn pump_messages() {
+    let mut msg = mem::zeroed();
+    for _ in 0..64 {
+        if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 { break; }
+        if matches!(msg.message, WM_QUIT | WM_DISPLAYCHANGE) {
+            INVALID.set(true);
+            break;
+        }
+        DispatchMessageW(&msg);
+    }
+}
+
+fn await_release(
+    reason: &str, stop: &AtomicBool, deadline: Instant,
+    notify: impl FnOnce(&str) -> bool, mut pump: impl FnMut(),
+) {
+    notify(reason);
+    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+        pump();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn run(probe: bool) {
     if !usable() { return; }
     let Some(_owner) = Owner::acquire() else { return; };
@@ -380,7 +422,7 @@ pub fn run(probe: bool) {
         let Some(masks) = layout.iter().map(|r| Mask::create(r.rect)).collect::<Option<Vec<_>>>() else { return; };
         let Some(_hooks) = hooks() else { return; };
         if probe {
-            crate::write_line("privacy-capable-v2");
+            crate::write_line("privacy-capable-v3");
             return;
         }
         while signals.ping.load(Ordering::Acquire) == 0 {
@@ -395,41 +437,33 @@ pub fn run(probe: bool) {
             if InvalidateRect(mask.0, null_mut(), 0) == 0 || UpdateWindow(mask.0) == 0 { return; }
         }
         let mut confirmed = 0;
-        let mut exiting = false;
         let mut check = Instant::now();
-        let mut msg = mem::zeroed();
-        loop {
-            for _ in 0..64 {
-                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 { break; }
-                if msg.message == WM_QUIT || msg.message == WM_DISPLAYCHANGE { return; }
-                DispatchMessageW(&msg);
-            }
+        let reason = loop {
+            pump_messages();
             if signals.stop.load(Ordering::Acquire) { return; }
-            if STOP.get() && !exiting {
-                if !crate::write_line("local-exit") { return; }
-                exiting = true;
-            }
-            if !exiting && (Instant::now() >= check || INVALID.get()) {
+            if STOP.get() { break "local-exit"; }
+            if Instant::now() >= check || INVALID.get() {
                 let sequence = signals.ping.load(Ordering::Acquire);
                 if INVALID.get() || !usable() || DwmFlush() != 0 ||
                     !complete_layout(&layout, displays().as_deref(), &masks,
                         |mask, target| mask.valid(target, true)) ||
                     displays().as_ref() != Some(&layout) || !usable() || INVALID.get() {
-                    crate::write_line("mask-lost");
-                    return;
+                    break "mask-lost";
                 }
                 check = Instant::now() + Duration::from_millis(200);
                 if STOP.get() || signals.stop.load(Ordering::Acquire) { continue; }
                 if sequence != confirmed {
                     if sequence != confirmed + 1 || !crate::write_line(&receipt(sequence, layout.len())) {
-                        return;
+                        break "mask-lost";
                     }
                     confirmed = sequence;
                     signals.beat.store(start.elapsed().as_millis() as u64, Ordering::Release);
                 }
             }
             thread::sleep(Duration::from_millis(10));
-        }
+        };
+        await_release(reason, &signals.stop, Instant::now() + Duration::from_secs(5),
+            crate::write_line, || pump_messages());
     }
 }
 
@@ -488,6 +522,44 @@ mod tests {
         ] {
             assert!(!invalid.complete(target));
         }
+    }
+
+    #[test]
+    fn coverage_requires_the_session_attached_to_the_physical_console() {
+        assert!(console_matches(3, 3));
+        assert!(!console_matches(3, 4));
+        assert!(!console_matches(3, u32::MAX));
+        assert!(!console_matches(u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn cover_exit_notifies_once_then_dispatches_until_host_release() {
+        for reason in ["local-exit", "mask-lost"] {
+            let stop = AtomicBool::new(false);
+            let notified = Cell::new(false);
+            let mut pumps = 0;
+            await_release(reason, &stop, Instant::now() + Duration::from_secs(5), |line| {
+                assert_eq!(line, reason);
+                assert!(!notified.replace(true));
+                true
+            }, || {
+                assert!(notified.get());
+                pumps += 1;
+                if pumps == 2 { stop.store(true, Ordering::Release); }
+            });
+            assert_eq!(pumps, 2);
+        }
+    }
+
+    #[test]
+    fn cover_exit_is_bounded_even_if_the_host_stops_reading() {
+        let stop = AtomicBool::new(false);
+        let mut notified = false;
+        await_release("mask-lost", &stop, Instant::now(), |_| {
+            notified = true;
+            false
+        }, || panic!("past the release deadline"));
+        assert!(notified);
     }
 
     #[test]

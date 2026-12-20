@@ -131,7 +131,16 @@ const rotation = object({
   accountTier: { ...choice('free', 'paid', 'not_applicable'), nullable: true },
 });
 
+const quotaTarget = object({ sender: { ...number, integer: true }, receipt: optional({ ...id, maxLength: 36 }) });
+const quotaReply = object({
+  kind: choice('usage', 'native', 'accepted'), value: optional(json), ticket: optional(id), binding: optional(id),
+  plan: optional(choice('qianfan', 'bailian', 'coding')), generation: optional(number),
+});
 export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
+  { ...local, channel: 'maker:provider:account-usage', result: quotaReply,
+    params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag }), quotaTarget] },
+  { ...local, channel: 'maker:provider:bailian-quota-connection', result: quotaReply,
+    params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
   { ...local, channel: 'maker:provider:detect', result: detected, params: [detection] },
   { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
   { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
@@ -147,6 +156,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
     { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },
   ] },
+  { ...local, channel: 'maker:provider:qianfan-quota-connection', result: quotaReply,
+    params: [object({ providerId: id, action: choice('connect', 'disconnect') }), quotaTarget] },
   { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection] },
   { ...local, channel: 'maker:sync-provider-model-memory', ipcKind: 'event', params: [json], result: { type: 'void' } },
   { ...local, channel: 'model-access:rotate', result: rotation, params: [] },

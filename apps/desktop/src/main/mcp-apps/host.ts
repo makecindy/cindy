@@ -31,7 +31,7 @@ import {
   type ProgressNotification,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord, McpAppDocument } from '../../shared/mcpApps.js';
-import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
+import { MCP_APP_FILE_BLOCK_BYTES, type McpAppFileBlock, MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
 import { decideMcpAppRetention, decideMcpAppViewSlot, type McpAppRetentionEntry } from '../../shared/mcpAppRetention.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
@@ -480,8 +480,9 @@ export class McpAppsHost {
     openId?: string,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
+    acceptsFiles = false,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage);
+    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles);
   }
 
   async openResource(
@@ -505,6 +506,7 @@ export class McpAppsHost {
     resourceBinding?: McpAppResourceBinding,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
+    acceptsFiles = false,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = mcpAppViewOpenKey(caller, sessionId, openId ?? randomUUID());
@@ -521,7 +523,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage),
+        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles),
         cancelled,
       ]);
     } finally {
@@ -574,6 +576,7 @@ export class McpAppsHost {
     resourceBinding?: McpAppResourceBinding,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
+    acceptsFiles = false,
   ): Promise<McpAppDocument> {
     const assertOpeningCurrent = () => {
       signal.throwIfAborted();
@@ -603,7 +606,8 @@ export class McpAppsHost {
     const packagePage = remote && acceptsViewPackage && viewPackagesEnabled() ? page : undefined;
     if (remote && (config.plugin?.isLocalOnly?.(resourceUri) || (page && !packagePage)))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
-    if (remote && config.plugin && hasExecutionComputerFile(record))
+    const remoteFiles = remote && acceptsFiles && !!config.plugin && !!record && !!this.deps.pluginFiles;
+    if (remote && config.plugin && !remoteFiles && hasExecutionComputerFile(record))
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
@@ -668,6 +672,7 @@ export class McpAppsHost {
         prefersBorder: resource.meta.prefersBorder !== false,
         ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
           ? { readyWhen: resourceBinding.readyWhen } : {}),
+        ...(remoteFiles ? { files: 1 as const } : {}),
       };
       const sdkRef = remote && document.sdk ? resolveSdkRef?.(document.sdk) : undefined;
       if (sdkRef) { document.sdkRef = sdkRef; delete document.sdk; }
@@ -683,7 +688,7 @@ export class McpAppsHost {
           throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
         createLogger('mcp-apps').warn('Host SDK omitted: page fits the remote budget, but page plus SDK exceeds it; bare SDK imports will fail in this View');
       }
-      const transport = new ViewTransport(remote ? MCP_APPS_MAX_REMOTE_BYTES : MCP_APPS_MAX_BYTES, !remote || !config.plugin);
+      const transport = new ViewTransport(remote ? MCP_APPS_MAX_REMOTE_BYTES : MCP_APPS_MAX_BYTES, !remote || !config.plugin || remoteFiles);
       stopContext = await resourceBinding?.observeContext?.(() => {
         if (liveView && this.views.get(viewId) === liveView)
           this.context(caller, sessionId, viewId, { cindy: liveView.context.cindy });
@@ -809,9 +814,9 @@ export class McpAppsHost {
           if (view.closing || view.suspended || this.views.get(viewId) !== view) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
         });
       }
-      if (config.plugin && !remote && this.deps.pluginFiles) {
+      if (config.plugin && (!remote || remoteFiles) && this.deps.pluginFiles) {
         view.files = new PluginAppFiles(viewId, config.plugin.instance, this.deps.pluginFiles, assertView);
-        document.csp = document.csp.replace(/connect-src [^;]*/, match => match.replace("'none'", "").concat(" 'self'"));
+        document.csp = document.csp.replace(/connect-src [^;]*/, match => match.replace("'none'", "").concat(remote ? " 'self' data:" : " 'self'"));
       }
       if (!view.files) {
         collectComposerAttachmentResources(record?.tool, view.composerAttachmentResources);
@@ -1516,9 +1521,25 @@ export class McpAppsHost {
     return Boolean(view?.caller.startsWith('renderer:') && view.connection.config.plugin);
   }
 
+  async readRemoteFile(caller: string, sessionId: string | null, id: string, token: string, offset: number): Promise<McpAppFileBlock> {
+    const view = this.view(caller, sessionId, id);
+    if (!view.caller.startsWith('device:') || !view.files || view.closing) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
+    const end = offset + MCP_APP_FILE_BLOCK_BYTES - 1;
+    const response = await view.files.read(token, new Request('https://cindy.invalid/', { headers: { range: `bytes=${offset}-${end}` } }));
+    const total = /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1];
+    const size = response.status === 206 && total ? Number(total) : Number(response.headers.get('content-length'));
+    if ((response.status !== 206 && !(response.status === 200 && offset === 0)) || !Number.isSafeInteger(size)) {
+      await response.body?.cancel();
+      throw new Error(response.status === 416 ? 'MCP_APP_INVALID_REQUEST' : 'MCP_APP_FILE_NOT_AUTHORIZED');
+    }
+    const bytes = Buffer.from(await response.arrayBuffer()).subarray(0, MCP_APP_FILE_BLOCK_BYTES);
+    if (this.view(caller, sessionId, id) !== view || view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    return { offset, size, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', data: bytes.toString('base64') };
+  }
+
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {
     const view = this.views.get(viewId);
-    if (!view?.files || view.hiddenSuspended) return new Response(null, { status: 404 });
+    if (!view?.files || view.hiddenSuspended || view.caller.startsWith('device:')) return new Response(null, { status: 404 });
     try { await this.waitUntilActive(viewId, view); return await view.files.read(token, request); }
     catch { return new Response(null, { status: 404 }); }
   }
@@ -1839,22 +1860,27 @@ export class McpAppsHost {
   async poll(caller: string, sessionId: string | null, id: string, after: number) {
     if (!Number.isSafeInteger(after) || after < 0) throw new Error('MCP_APP_INVALID_CURSOR');
     const view = this.ownedView(caller, sessionId, id);
-    const pendingHiddenContext = () => view.hiddenSuspended && after < view.transport.hiddenContextSeq;
-    if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
-    this.view(caller, sessionId, id);
-    if (after > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
-    await this.assertCurrentView(id, view, undefined, true);
-    const events = await view.transport.poll(after);
-    if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
-    await this.assertCurrentView(id, view);
-    const current = view.transport.currentEvents(events);
-    const closing = view.retainedClose;
-    if (closing) return current.filter(({ message }) => message && 'id' in message && (
-      'method' in message ? message.method === 'ui/resource-teardown' && message.id === closing.teardownId : message.id === closing.saveId
-    ));
-    return view.hiddenSuspended
-      ? current.filter(event => event.seq <= view.transport.hiddenContextSeq && !event.openLink)
-      : current;
+    let cursor = after;
+    const pendingHiddenContext = () => view.hiddenSuspended && cursor < view.transport.hiddenContextSeq;
+    for (;;) {
+      if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
+      this.view(caller, sessionId, id);
+      if (cursor > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
+      await this.assertCurrentView(id, view, undefined, true);
+      const events = await view.transport.poll(cursor);
+      if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
+      await this.assertCurrentView(id, view);
+      const current = view.transport.currentEvents(events);
+      const closing = view.retainedClose;
+      if (!closing) return view.hiddenSuspended
+        ? current.filter(event => event.seq <= view.transport.hiddenContextSeq && !event.openLink)
+        : current;
+      const matched = current.filter(({ message }) => message && 'id' in message && (
+        'method' in message ? message.method === 'ui/resource-teardown' && message.id === closing.teardownId : message.id === closing.saveId
+      ));
+      if (matched.length) return matched;
+      cursor = Math.max(cursor, events.at(-1)?.seq ?? cursor);
+    }
   }
 
   context(caller: string, sessionId: string | null, id: string, patch: McpUiHostContext): void {

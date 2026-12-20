@@ -3,8 +3,8 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Stack, useIsFocused, useNavigation } from 'expo-router';
+import { ActivityIndicator, Alert, BackHandler, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { Stack, useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -29,7 +29,7 @@ import { useRemoteDeviceDirectory, useRemoteDeviceIdentity } from './remoteSessi
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
-import { useTaskListBack } from '@/utils/useTaskListBack';
+import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
@@ -78,6 +78,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const styles = useThemedStyles(makeStyles);
   const focused = useIsFocused();
   const backToTaskList = useTaskListBack();
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome();
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { backToTaskList(); return true; });
+    return () => sub?.remove?.();
+  }, [backToTaskList]));
   const { user, accountGeneration } = useAuth();
   const [openMedia, setOpenMedia] = useState<Extract<MessagePayload, { kind: 'media' }> | null>(null);
   const openPayload = useCallback((payload: MessagePayload) => {
@@ -127,6 +133,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const [keepLocalProject, setKeepLocalProject] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
+  const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ messageId: string; id: string; nonce: number } | null>(null);
   const deleteInFlight = useRef(false);
   const deletedPendingNotice = useRef<string | null>(null);
   const clearCompanionWallpaper = useClearCompanionWallpaper();
@@ -344,9 +351,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       </View>
       {messages.length === 0 ? <Text style={styles.centerText} testID="cloudCompanion.empty">{t('devices.cloudCompanion.empty')}</Text> : null}
       {messages.map((message, index) => {
+        const inlineAttachmentIds = message.attachments.length ? new Set(message.attachments.map(item => item.id)) : undefined;
+        const openInlineAttachment = inlineAttachmentIds
+          ? (attachmentId: string) => setAttachmentOpenRequest(prev => ({ messageId: message.id, id: attachmentId, nonce: (prev?.nonce ?? 0) + 1 }))
+          : undefined;
         const attachments = message.attachments.length
           ? <BotGroupMessageAttachments messageId={message.id} attachments={message.attachments} align={message.fromCompanion ? 'left' : 'right'}
-            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false} /> : null;
+            onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false}
+            openRequest={attachmentOpenRequest?.messageId === message.id ? attachmentOpenRequest : null} /> : null;
         if (!message.fromCompanion) return <View key={message.id} style={styles.userRow} testID="cloudCompanion.message.user">
           <View style={styles.userColumn}>
             {message.text ? <View style={[
@@ -365,8 +377,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           <View style={styles.replyColumn}>
             {!message.text ? null : hasRichAnswer(message.text)
               ? <InlinePreviewCovered.Provider value={!!openMedia}><MarkdownBody renderRichAnswers publicMediaOnly
+                  groupExternalLinks="interactive" inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment}
                   markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} /></InlinePreviewCovered.Provider>
-              : <BotGroupMarkdownText content={message.text} />}
+              : <BotGroupMarkdownText content={message.text} richContent inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={openInlineAttachment} />}
             {attachments}
           </View>
         </View>;
@@ -378,7 +391,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   return <SafeAreaView style={[styles.screen, nativeHeader && { paddingTop: nativeHeaderHeight }]}
     edges={nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']} testID="cloudCompanion.screen">
       <WallpaperBackdrop />
-    {nativeHeader ? null : <Stack.Screen options={{ headerShown: false }} />}
+    <Stack.Screen options={nativeHeader ? { gestureEnabled: nativeBackMatchesHome } : { headerShown: false, gestureEnabled: nativeBackMatchesHome }} />
     <ChatIdentityHeader testIDPrefix="cloudCompanion" nativeHeader={nativeHeader}
       mark={avatar(CHAT_HEADER_MARK_SIZE)}
       title={name}

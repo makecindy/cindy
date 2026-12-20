@@ -872,6 +872,28 @@ describe('buildHookSessionTitle', () => {
 });
 
 describe('normalizeTaskSource', () => {
+  it.each([
+    ['forced thread from the main chat', false, true, true],
+    ['native topic with default settings', true, undefined, false],
+    ['explicit in-place reply', false, false, false],
+    ['main chat with default settings', false, undefined, false],
+  ] as const)('passes the right Feishu placement to a dispatched turn (%s)', async (_label, inThread, replyInThread, inherits) => {
+    const { d, fr } = makeDispatcher();
+    const feishuGroup = {
+      chatId: 'oc_group', chatMode: 'group' as const, mentioned: true, repliedToBot: false, inThread,
+      ...(replyInThread === undefined ? {} : { replyInThread }),
+    };
+    d.handleDispatch('conn-1', dispatch({
+      externalKey: `feishu:topic:cli_app:oc_group:${inThread ? 'om_root' : 'oc_group'}:ou_user:g1`,
+      source: { im: 'feishu', triggerMessageId: 'om_trigger', feishuGroup },
+    }), collector().send);
+    await tick();
+
+    expect(fr.calls[0]?.source?.feishuGroup).toEqual(feishuGroup);
+    expect(fr.calls[0]?.feishuPlacementRequestId).toBe(inherits ? 'req-1' : undefined);
+    fr.finish();
+  });
+
   it('excludes the X trigger from references without mutating the wire chain', () => {
     const current = { messageId: 'current', author: '@user', text: '@bot request' };
     const source = {

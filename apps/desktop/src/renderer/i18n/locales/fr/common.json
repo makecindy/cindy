@@ -1489,11 +1489,24 @@
       "checkFailed": "Impossible de vérifier cet ordinateur. Vérifiez sa connexion réseau.",
       "checkInterrupted": "Impossible de confirmer l'état de cet ordinateur pour le moment. Il sera vérifié à nouveau la prochaine fois que vous l'afficherez.",
       "unresponsive": "Cet ordinateur ne répond pas pour le moment. Il sera vérifié à nouveau automatiquement dès qu'il sera rétabli.",
-      "screenRecordingRequired": "Sur le Mac distant, ouvrez Réglages Système → Confidentialité et sécurité et autorisez l'enregistrement de l'écran pour Cindy. Rouvrez Cindy si cela vous est demandé.",
+      "screenRecordingRequired": "Sur le Mac distant, autorisez l’enregistrement de l’écran pour l’app indiquée dans le guide du bureau à distance. Rouvrez cette app si nécessaire.",
       "noDisplay": "Aucun écran disponible sur cet ordinateur."
     },
     "viewer": {
       "displayPanel": "Affichage et son",
+      "fileDropHere": "Déposer ici pour enregistrer dans Téléchargements sur cet ordinateur",
+      "fileTransfer": "Transfert de fichiers…",
+      "fileCopied": "Copie locale effectuée. Collez dans un dossier.",
+      "filePasted": "Envoyé à l’ordinateur distant. Vérifiez la destination du collage.",
+      "fileDownloaded": "Enregistré dans les téléchargements locaux",
+      "fileFailed": "Échec du transfert. Vérifiez la sélection et les autorisations, puis réessayez.",
+      "filePausedDirect": "En pause. Rétablissez la connexion directe et reprenez le transfert dans les 10 minutes.",
+      "filePaused": "Transfert en pause. Reprenez dans les 10 minutes",
+      "fileResume": "Reprendre",
+      "fileDropSaved": "Enregistré dans le dossier distant",
+      "fileTargetFailed": "Déposez les fichiers sur un dossier ou une zone vide du Finder, de l’Explorateur ou du bureau",
+      "fileSpace": "Espace disque insuffisant sur l’ordinateur de destination",
+      "fileTooLarge": "En relais ou avec une ancienne version, chaque lot est limité à 1 GiB et 2 048 éléments. Réduisez les lots ou mettez à jour les deux appareils et connectez-les directement.",
       "clipboardPanel": "Presse-papiers",
       "securityPanel": "Sécurité",
       "controlGroup": "Contrôle à distance",
@@ -1550,6 +1563,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
+    "windowsPrivacyScreenHint": "Masque tous les écrans de l’ordinateur distant avant la connexion. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
+    "windowsPrivacyActive": "L’écran de confidentialité est activé. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
     "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
@@ -1587,7 +1602,7 @@
     "credentialSigningRequired": "La build de développement Mac n'a pas de configuration de signature. Redémarrez Cindy sur le Mac avec la signature configurée, puis réessayez.",
     "credentialPasswordRejected": "Le mot de passe de session du Mac n'a pas été accepté. Saisissez-le à nouveau.",
     "credentialIdentityChanged": "Impossible de vérifier l'identité de l'ordinateur. Aucun mot de passe n'a été envoyé à un appareil non vérifié.",
-    "credentialAccessibilityRequired": "Sur le Mac, vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
+    "credentialAccessibilityRequired": "Sur le Mac distant, vérifiez l’autorisation de contrôle de l’app indiquée dans le guide du bureau à distance, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
     "credentialUnlockUnavailable": "Impossible de déverrouiller ce Mac en toute sécurité. Sélectionnez votre compte sur son écran de verrouillage, puis reconnectez-vous ; si cela échoue encore, déverrouillez le Mac sur place.",
     "disconnecting": "Déconnexion…",
     "loadingDisplayModes": "Chargement des résolutions…",
@@ -1621,8 +1636,16 @@
     },
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
-    "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
+    "standbyIntro": "Le bureau à distance est une app distincte de Cindy, avec ses propres autorisations. Autorisez son accès sur ce Mac.",
+    "standbyScreenPurpose": "Permet de voir l’écran de ce Mac à distance.",
+    "standbyControlPurpose": "Autorisez le clavier et la souris à distance dans Accessibilité.",
+    "standbyFullControl": "Le contrôle de tout le Mac est nécessaire. Si vous ne sélectionnez que certaines apps, macOS bloque la saisie à distance.",
+    "standbyDragHint": "Autorisez {{app}} dans Réglages Système. Si elle n’apparaît pas, faites glisser l’app encadrée de la fenêtre flottante dans la liste, puis autorisez-la.",
+    "standbyAutoCheck": "Cindy vérifie automatiquement les autorisations.",
+    "standbySteps": "Voir les étapes détaillées",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
+    "listedAs": "Dans Réglages Système, cherchez",
+    "revealInFinder": "Afficher dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
@@ -2626,6 +2649,7 @@
         "uninstallFailed": "Échec de la désinstallation",
         "oneShotFailed": "Échec du test rapide",
         "codexSyncDone": "Identifiants Codex envoyés sur la machine distante",
+        "codexSyncDeferred": "Identifiants Codex envoyés sur la machine distante. Ils s’appliqueront à la fin de la tâche en cours",
         "codexSyncDoneDaemonRestartFailed": "Identifiants Codex envoyés, mais l'ancien daemon n'a pas redémarré. Reconnectez-vous à la machine distante ou redémarrez le daemon avant de réessayer",
         "codexSyncFailed": "Échec de la synchronisation des identifiants Codex",
         "codexSyncNoLocal": "Aucun identifiant Codex local trouvé. Connectez-vous d'abord à Codex dans {{appName}}",
@@ -8084,7 +8108,30 @@
           "workingDeviceLabel": "Ordinateur de travail : {{name}}",
           "workingDeviceThisComputer": "Cet ordinateur",
           "workingDeviceUnknown": "Ordinateur de travail pas encore synchronisé",
-          "workingDeviceUnnamed": "Ordinateur sans nom"
+          "workingDeviceUnnamed": "Ordinateur sans nom",
+          "groupSettings": {
+            "title": "Discussions de groupe",
+            "deviceHint": "Les réglages des discussions de groupe sont enregistrés sur cet ordinateur. Si vous changez d’ordinateur de travail, les réglages du nouvel ordinateur s’appliquent.",
+            "requireMention": "Exiger une @mention dans les groupes",
+            "requireMentionHint": "Si cette option est activée, Cindy répond uniquement aux messages de groupe qui la mentionnent avec @, y compris dans les fils et les réponses directes à Cindy. Les discussions privées ne sont pas concernées.",
+            "alwaysUseThread": "Toujours répondre dans un fil",
+            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond là où le message a été envoyé, sans ouvrir de nouveau fil.",
+            "overrides": "Réponses en fil par groupe",
+            "overrideCount_many": "{{count}} groupes configurés",
+            "overrideCount_one": "{{count}} groupe configuré",
+            "overrideCount_other": "{{count}} groupes configurés",
+            "default": "Par défaut",
+            "mentionRequired": "@mention obligatoire",
+            "threadReply": "Réponses en fil",
+            "inherit": "Suivre les réglages généraux",
+            "replyInPlace": "Ne pas imposer de fil",
+            "groupsHint": "Les groupes ordinaires où vous avez mentionné Cindy apparaissent ici.",
+            "empty": "Aucun groupe pour le moment.",
+            "loading": "Chargement des groupes…",
+            "listFailed": "Impossible de charger la liste des groupes.",
+            "retry": "Réessayer",
+            "saveFailed": "Impossible de synchroniser les réglages de groupe. Réessayez."
+          }
         },
         "discord": {
           "description": "Associez votre compte Discord et transmettez des tâches à Cindy via le bot officiel, en message privé ou sur un serveur.",
@@ -8851,6 +8898,7 @@
           "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
           "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
           "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
+          "reasonHostOutdated": "Le service d’arrière-plan de Cindy sur cet hôte cloud est trop ancien pour être mis à jour en ligne. Réinstallez-le une fois depuis la console web pour activer les mises à jour en ligne. La réinstallation efface le disque système.",
           "outcomeUpdated": "Mis à jour vers {{version}}.",
           "outcomeAlreadyCurrent": "Déjà à jour.",
           "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
@@ -12852,11 +12900,13 @@
       "computers": "Ordinateurs actifs",
       "providers": "Fournisseurs de modèles",
       "accounts": "Comptes abonnés identifiés",
-      "connected": "Connectés ici actuellement",
+      "usedProviders": "Fournisseurs utilisés dans l’année",
+      "connected": "Connexions actuelles",
       "rest": "Autres",
       "empty": "Aucun usage",
       "tie": "Ex æquo",
       "changes": "Changements en tête",
+      "tokenUsage": "Consommation de tokens",
       "share": "Part des tokens",
       "lead": "La plus longue série en tête",
       "weeks": "semaines",
@@ -14751,7 +14801,8 @@
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
-        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+        "openOriginalSession": "Voir la conversation d'origine"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -17966,7 +18017,11 @@
         "title": "Un compte doit être préparé",
         "description": "Avant que vous puissiez utiliser {{model}}, nous devons préparer un compte pour vous. Faites-en la demande à l’avance.",
         "descriptionNoLink": "Avant que vous puissiez utiliser {{model}}, nous devons préparer un compte pour vous. Suivez la procédure interne de votre organisation.",
-        "dismiss": "Compris"
+        "dismiss": "Compris",
+        "customTitle": "Avant d’utiliser ce modèle",
+        "customHint": "Une demande est nécessaire avant toute utilisation. Cliquez pour en savoir plus.",
+        "provider": "Fournisseur : {{provider}}",
+        "destination": "Ouvre {{domain}}"
       },
       "hidden": "Masqué",
       "modelListAria": "Liste des modèles",
@@ -19392,6 +19447,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "piRetryContextUnavailable": "Message non envoyé. Pi n’a pas pu confirmer suffisamment d’espace de contexte pour réessayer la réponse incomplète. Compactez la tâche ou continuez dans une nouvelle tâche.",
       "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
@@ -19457,6 +19513,7 @@
       "syncAuthSyncing": "Synchronisation…",
       "syncAuthTitle": "Envoyer les identifiants Codex locaux vers le Cindy Codex home distant",
       "syncAuthSuccess": "Synchronisé : cliquez sur « Réessayer » pour renvoyer",
+      "syncAuthDeferred": "Synchronisé : cela s’appliquera à la fin de la tâche en cours ; cliquez ensuite sur « Réessayer » pour renvoyer",
       "syncAuthFailed": "Échec de la synchronisation : {{msg}}",
       "syncAuthDaemonRestartFailed": "Identifiants envoyés, mais l'ancien daemon n'a pas redémarré : reconnectez-vous à la machine distante avant de réessayer",
       "invalidEncryptedContent": "Le fournisseur actuel ne peut pas lire une partie de l'historique. Revenez au fournisseur d'origine ou continuez dans une nouvelle tâche.",
@@ -20768,6 +20825,10 @@
       "providerGroupMemberPaused": "L’ordinateur affecté à cette tâche est en pause dans son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberRemoved": "L’ordinateur affecté à cette tâche a été retiré de son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberUnavailable": "L’ordinateur affecté à cette tâche est en pause ou n’est plus disponible dans son groupe d’ordinateurs. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
+      "providerGroupModelCoolingUntil": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupModelCooling": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCoolingUntil": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCooling": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause. Changez de modèle ou réessayez à la fin du délai.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
     },
     "forkRecovery": {
@@ -25737,6 +25798,7 @@
       "doneOrca": "{{count}} Workers de collaboration également importés",
       "conflictTitle": "Cette tâche existe déjà",
       "conflictBody": "Une tâche portant le même identifiant existe déjà sur cet appareil (elle a déjà été importée ou elle provient d'ici). Importer à nouveau écrasera la tâche existante avec le contenu de ce fichier de partage.",
+      "conflictBodyReplaceUnavailable": "Une tâche portant le même identifiant existe déjà sur cet appareil. L'écrasement n'est pas encore disponible sur cet appareil, la tâche existante reste donc inchangée.",
       "conflictOverwrite": "Écraser et importer",
       "conflictCancel": "Annuler",
       "failed": "Échec de l'import"
@@ -27994,6 +28056,37 @@
       },
       "start": "Commencer",
       "next": "Ensuite"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Rapatrier Cindy depuis votre autre ordinateur",

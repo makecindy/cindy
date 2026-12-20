@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { MEDIA_MIME, mediaDisplayName, telegramKind } from '../media.js';
+import { telegramMediaFields } from '../telegramMedia.js';
 import { BaseIM } from '../BaseIM.js';
 import { ConnectionBackoff, ConnectionRetry } from '../connectionRetry.js';
 import type { ChannelIM } from '../channelIM.js';
@@ -292,15 +294,20 @@ async function uploadLocalMedia(
   form: FormData,
   absPath: string,
   name: string,
-  kind: TelegramOutboundMediaKind,
+  requestedKind: TelegramOutboundMediaKind | 'auto',
   assertCurrent?: () => void,
 ): Promise<TgMessage> {
   const bytes = await fs.promises.readFile(absPath);
   if (!bytes.length || bytes.length > MAX_OUTBOUND_FILE_BYTES) throw new Error('INVALID_FILE_SIZE');
+  const mime = MEDIA_MIME[path.extname(absPath).toLowerCase()] ?? 'application/octet-stream';
+  const kind = requestedKind === 'auto' ? telegramKind(mime, bytes)
+    : requestedKind === 'photo' && mime === 'image/gif' ? 'animation' : requestedKind;
   const photo = kind === 'photo' && bytes.length <= 10 * 1024 * 1024;
   const spec = TELEGRAM_OUTBOUND_MEDIA[kind === 'photo' && !photo ? 'document' : kind];
   const mp4 = kind === 'video' && path.extname(absPath).toLowerCase() === '.mp4';
-  const file = new Blob([bytes], mp4 ? { type: 'video/mp4' } : undefined);
+  const fields = telegramMediaFields(kind, bytes);
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  const file = new Blob([bytes], { type: mime });
   form.set(spec.field, file, name);
   assertCurrent?.();
   try {
@@ -309,7 +316,10 @@ async function uploadLocalMedia(
     if (!(err instanceof TelegramApiError) || err.errorCode !== 400) throw err;
     const rejectedVideo = mp4 && /VIDEO_CONTENT_TYPE_INVALID|VIDEO_FILE_INVALID|failed to process (?:the )?video/i.test(err.message);
     const rejectedPhoto = photo && /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_EXT_INVALID|PHOTO_TOO_BIG/i.test(err.message);
-    if (!rejectedVideo && !rejectedPhoto) throw err;
+    const rejectedMedia = (kind === 'animation' || kind === 'audio' || kind === 'voice') &&
+      /(?:ANIMATION|AUDIO|VOICE|VIDEO|MEDIA)_(?:CONTENT_TYPE_INVALID|FILE_INVALID|INVALID)|failed to process (?:the )?(?:animation|audio|voice|video)/i.test(err.message);
+    if (!rejectedVideo && !rejectedPhoto && !rejectedMedia) throw err;
+    for (const key of Object.keys(fields)) form.delete(key);
     assertCurrent?.();
     form.delete(spec.field);
     form.set('document', file, name);
@@ -1316,9 +1326,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (target.message_thread_id !== undefined) {
         form.set('message_thread_id', String(target.message_thread_id));
       }
-      const name = displayName ?? path.basename(absPath);
-      const kind = path.extname(absPath).toLowerCase() === '.mp4' ? 'video' : 'document';
-      const sent = await uploadLocalMedia(api, form, absPath, name, kind);
+      const name = mediaDisplayName(absPath, displayName ?? path.basename(absPath));
+      const sent = await uploadLocalMedia(api, form, absPath, name, 'auto');
       this.recordOwnEcho(userId, '', sent, [name]);
       return { ok: true, messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
     } catch (err) {
@@ -2934,8 +2943,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       report();
       return;
     }
-    for (let i = 0; i < pending.length; i += 10) {
-      const group = pending.slice(i, i + 10);
+    for (let i = 0; i < pending.length;) {
+      const start = i++;
+      if (!/\.gif$/i.test(pending[start])) {
+        while (i < pending.length && i - start < 10 && !/\.gif$/i.test(pending[i])) i++;
+      }
+      const group = pending.slice(start, i);
       assertLive?.();
       const outcome =
         group.length > 1 ? await this.sendPhotoAlbum(chatId, group, anchorReply) : 'rejected';

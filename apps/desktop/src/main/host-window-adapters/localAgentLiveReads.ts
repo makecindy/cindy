@@ -3,7 +3,8 @@ import { app, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated, peekCommittedAppSession } from '../appSessionState.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
-import { localAgentConnections, localAgentDeveloperConnection } from '../local-agent/service.js';
+import { matchesLocalAgentService, type LocalAgentServiceStamp } from '../local-agent/settingsCore.js';
+import { localAgentDeveloperConnection, localAgentServiceStamp, captureLocalAgentInstallation } from '../local-agent/service.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -12,14 +13,13 @@ type LiveLease = Pick<AdmissionLease, 'profile' | 'assertCurrent'> & {
   assertDeliveryCurrent?(): void;
 };
 
-export interface LocalAgentReadAuthority {
+export interface LocalAgentReadAuthority extends LocalAgentServiceStamp {
   readonly sender: WebContents;
   readonly document: object;
   readonly owner: string;
   readonly ownerGeneration: number;
   readonly lease: LiveLease;
   readonly developerWindow: boolean;
-  readonly serviceGeneration: number;
 }
 
 export interface LocalAgentReadCaller {
@@ -53,10 +53,11 @@ export function createLocalAgentLiveReads(
   function capture(caller: LocalAgentReadCaller, developer: boolean) {
     const { event, original, signal } = caller;
     const { sender, document, owner, ownerGeneration, lease, serviceGeneration, developerWindow } = original;
+    const instance = { serviceGeneration, serviceInstance: original.serviceInstance };
+    const captured = captureLocalAgentInstallation();
     const frame = event.senderFrame;
     const revision = boundaryRevision;
-    if (!sender || !frame || !document || !lease || !owner || !Number.isSafeInteger(serviceGeneration)
-      || serviceGeneration < 0 || (developer && developerWindow !== true)) deny();
+    if (!sender || !frame || !document || !lease || !owner || !matchesLocalAgentService(localAgentServiceStamp(), instance) || (developer && developerWindow !== true)) deny();
     const senderId = sender.id;
     const profile = lease.profile;
     const packaged = app.isPackaged;
@@ -73,7 +74,8 @@ export function createLocalAgentLiveReads(
         || event.sender !== sender || event.senderFrame !== frame || sender.mainFrame !== frame
         || !next || next.sender !== sender || next.document !== document
         || next.owner !== owner || next.ownerGeneration !== ownerGeneration
-        || next.serviceGeneration !== serviceGeneration || next.lease !== lease
+        || !captured.current() || !matchesLocalAgentService(next, instance)
+        || !matchesLocalAgentService(localAgentServiceStamp(), instance) || next.lease !== lease
         || lease.profile !== profile || !matchesProfile(profile)
         || (developer && (next.developerWindow !== true || app.isPackaged !== packaged
           || isCindyPersonalRuntime() !== personal))) deny();
@@ -88,18 +90,18 @@ export function createLocalAgentLiveReads(
     caller.registerReplyCheck(() => {
       try { delivery(); return true; } catch { return false; }
     });
-    return delivery;
+    return { delivery, captured };
   }
 
   return {
     async 'local-agent:connections'(caller: LocalAgentReadCaller) {
-      const delivery = capture(caller, false);
-      const connections = await localAgentConnections(delivery);
+      const { delivery, captured } = capture(caller, false);
+      const connections = captured.eligible ? await captured.settings.localAgentConnections(delivery) : [];
       delivery();
       return connections;
     },
     async 'local-agent:developer-connection'(caller: LocalAgentReadCaller) {
-      const delivery = capture(caller, true);
+      const { delivery } = capture(caller, true);
       const result = await localAgentDeveloperConnection(delivery);
       delivery();
       if (!result) deny();
