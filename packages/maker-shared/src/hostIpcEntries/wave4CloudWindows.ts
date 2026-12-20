@@ -1,3 +1,4 @@
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS } from '../botGroupChat.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 import { PROFILE_AVATAR_BASE64_LIMIT } from './profile.js';
 
@@ -96,9 +97,27 @@ const manageAction: HostIpcSchema = {
       chatMode: optional({ ...text, enum: ['standard', 'topic'] }),
       topicPostPermission: optional({ ...text, enum: ['all', 'managers'] }),
       slowmodeSeconds: optional(integer), topicPostSlowmodeSeconds: optional(integer),
+      joinScope: optional({ ...text, enum: ['any', 'org_only'] }),
+      joinVerification: optional({ ...text, enum: ['open', 'external_approval', 'approval_required', 'closed'] }),
+      memberInvitePermission: optional({ ...text, enum: ['managers_only', 'org_members', 'all_members'] }),
+      botInvitePermission: optional({ ...text, enum: ['managers_only', 'org_members', 'all_members'] }),
+      disablePublicAddress: optional(flag),
     }),
     object({ type: { ...text, enum: ['deleteMessage'] }, messageId: uuid }),
     object({ type: { ...text, enum: ['lockTopic'] }, messageId: uuid, locked: flag }),
+    object({
+      type: { ...text, enum: ['listJoinRequests'] },
+      status: optional({ ...text, enum: ['pending'] }),
+      before: optional({ ...text, maxLength: 64 }),
+      limit: optional(integer),
+    }),
+    object({ type: { ...text, enum: ['withdrawJoinRequest'] } }),
+    object({
+      type: { ...text, enum: ['decideJoinRequest'] },
+      requestId: uuid,
+      decision: { ...text, enum: ['approve', 'reject', 'reject_and_ban'] },
+      reason: optional({ ...text, maxLength: BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS }),
+    }),
     object({
       type: { ...text, enum: ['avatar'] }, actorId: uuid,
       avatar: { type: 'oneOf', variants: [object({ type: { ...text, enum: ['keep', 'reset'] } }), avatarWireSet] },
@@ -157,6 +176,28 @@ const maskAction: HostIpcSchema = {
     object({ type: { ...text, enum: ['participate', 'resume', 'stop', 'digest'] } }),
   ],
 };
+
+const joinRequestItem = object({
+  id: text,
+  groupId: text,
+  status: { ...text, enum: ['pending', 'approved', 'rejected', 'withdrawn', 'expired'] },
+  actorId: text,
+  displayName: text,
+  avatarUrl: optional({ ...text, nullable: true }),
+  orgName: optional({ ...text, nullable: true }),
+  department: optional({ ...text, nullable: true }),
+  external: optional(flag),
+  sourceKind: { ...text, enum: ['invite_link', 'public_address'] },
+  inviterName: optional({ ...text, nullable: true }),
+  note: optional({ ...text, nullable: true }),
+  createdAt: text,
+  expiresAt: optional({ ...text, nullable: true }),
+});
+const joinRequestPage = object({
+  requests: array(joinRequestItem),
+  hasMore: flag,
+  nextBefore: { ...text, nullable: true },
+});
 
 const maskIdentity = object({ id: text, name: text, avatarUrl: { ...text, nullable: true } });
 const maskState = object({
@@ -219,14 +260,29 @@ export const WAVE4_CLOUD_WINDOWS_IPC: readonly HostIpcEntry[] = [
   { ...write, ...slow, channel: 'cloud-settings-client:save',
     params: [object({ handle: uuid, change: json })], result: json },
   { ...acceptedWrite, channel: 'maker:chat-server:acceptInvite',
-    params: [object({ link: { ...text, nonBlank: true, maxLength: 2048 }, clientId: opId })],
-    result: chatResult({ groupId: uuid }) },
+    params: [object({
+      link: { ...text, nonBlank: true, maxLength: 2048 },
+      clientId: opId,
+      mode: optional({ ...text, enum: ['accept', 'request'] }),
+      note: optional({ ...text, maxLength: BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS }),
+    })],
+    result: chatResult({
+      groupId: uuid,
+      status: optional({ ...text, enum: ['joined', 'pending'] }),
+      requestId: optional(text),
+      expiresAt: optional({ ...text, nullable: true }),
+    }) },
   { ...acceptedWrite, channel: 'maker:chat-server:createInvite',
     params: [object({ groupId: uuid, clientId: opId })],
     result: chatResult({ link: text, expiresAt: { ...text, nullable: true }, reusable: optional(flag), publicAddress: optional(flag) }) },
   { ...acceptedWrite, timeoutMs: 120_000, channel: 'maker:chat-server:manage',
     params: [object({ groupId: uuid, action: manageAction })],
-    result: chatResult({ listState: optional(object({ conversationId: text, hidden: flag, revision: integer })) }) },
+    result: chatResult({
+      listState: optional(object({ conversationId: text, hidden: flag, revision: integer })),
+      joinRequests: optional(joinRequestPage),
+      decidedBy: optional({ ...text, nullable: true }),
+      finalStatus: optional(text),
+    }) },
   { ...mixedWrite, readWhenAbsent: 'action', channel: 'maker:chat-server:mask',
     params: [object({ groupId: uuid, action: optional(maskAction), operationId: optional(opId) })],
     result: chatResult({ state: maskState }) },

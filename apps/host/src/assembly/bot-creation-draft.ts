@@ -3,6 +3,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPa
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { BotCreationDraft } from '../../../desktop/src/shared/botCreation.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import {
@@ -14,12 +15,16 @@ import {
   type HostDraftCreateAuthority,
 } from '../ipc-bindings/companion-profile.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
+import type { createHostBotCreationAvatarGenerator } from '../agent/wave4/botCreationAvatarCore.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
 export interface BotCreationDraftAssemblyPort {
-  capture(): (HostBotCreationDraftPorts & { assertCurrent(): void }) | null;
+  capture(): (HostBotCreationDraftPorts & {
+    assertCurrent(): void;
+    generateAvatar?: ReturnType<typeof createHostBotCreationAvatarGenerator>;
+  }) | null;
 }
 
 declare module './family-ports.js' {
@@ -150,9 +155,12 @@ function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerCo
 export const botCreationDraftFamily = {
   family: 'bot-creation-draft',
   ports: { botCreationDraft: 'lazy' },
-  replyChannels: ['local-db:bots:create:v2', 'local-db:bots:generate-draft'],
+  replyChannels: ['local-db:bots:create:v2', 'local-db:bots:generate-avatar', 'local-db:bots:generate-draft'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: {
+    'local-db:bots:generate-avatar': {
+      result: { avatarImageBase64: 'required' } satisfies ResultFields<{ avatarImageBase64: string }>,
+    },
     'local-db:bots:generate-draft': {
       result: {
         token: 'required',
@@ -170,6 +178,19 @@ export const botCreationDraftFamily = {
         const generate = createHostBotCreationDraftGenerator(
           windowLocale ? { ...captured.runtime, resolveLocale: () => windowLocale } : captured.runtime);
         return generate(raw, captured.scope);
+      },
+      async 'local-db:bots:generate-avatar'([token], request) {
+        const captured = captureDraftRequest(ctx, request);
+        const generate = captured.runtime.generateAvatar;
+        if (!generate) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion portraits are not available in this Host');
+        }
+        try {
+          return await generate(token, captured.scope);
+        } catch (error) {
+          if (isIpcError(error)) throw error;
+          throwIpcError('INTERNAL', '头像生成失败，可以继续使用当前头像');
+        }
       },
       async 'local-db:bots:create:v2'([raw], request) {
         const nativeScope = captureNativeDocumentScope(ctx, request);

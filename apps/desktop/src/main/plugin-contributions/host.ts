@@ -13,7 +13,17 @@ import { putLocalFile } from '../plugin-publisher/putObject.js';
 import { ServerApiError } from '../serverApiClient.desktop.js';
 import { ContributionApi } from './api.js';
 import { createContributionsRuntime } from './contributionsRuntimeCore.js';
+import { createContributionHandoffClient } from './contributionHandoffClientCore.js';
+import { contributionAccountDigest, contributionProfileDigest } from './contributionHandoffProofCore.js';
 import { createContributionWriterHandoff } from './contributionWriterHandoffCore.js';
+import { createContributionHostExit } from './contributionHostExitCore.js';
+import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
+import {
+  isProcessAliveStrict,
+  isProfileLockFreeSync,
+  physicalDirectoryScope,
+  readEndpointFileSafe,
+} from '../hostAttachConsistencyCore.js';
 import {
   assertContributionOwner,
   assertPreparedInstallation,
@@ -30,6 +40,13 @@ const writerHandoff = createContributionWriterHandoff({
   journalFile: () => runtime.journalFile(),
   now: () => Date.now(),
   randomId: () => crypto.randomUUID(),
+  host: createContributionHostExit({
+    profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    scope: physicalDirectoryScope,
+    endpoint: readEndpointFileSafe,
+    pidAlive: isProcessAliveStrict,
+    lockFree: isProfileLockFreeSync,
+  }),
 });
 
 const runtime = createContributionsRuntime({
@@ -78,6 +95,13 @@ export const {
 } = runtime;
 
 export const contributionWriterHandoff = writerHandoff;
+export const contributionHandoffClient = createContributionHandoffClient({
+  writers: writerHandoff,
+  account: () => ({
+    accountDigest: contributionAccountDigest(contributionAccountKey()),
+    profile: contributionProfileDigest(ownerScopedUserDataPath()),
+  }),
+});
 
 export function discardContribution(preparedId: string): Promise<void> {
   return runtime.discardContribution(preparedId);

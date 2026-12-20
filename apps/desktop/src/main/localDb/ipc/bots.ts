@@ -243,11 +243,13 @@ export async function ensureBotDmThreadSession(input: {
 }, onCreated?: (id: string, subject: string, initialTitle: string) => void, guard?: () => void): Promise<EnsureBotDmThreadResult> {
   const owner = captureBotOperationOwner(undefined, guard);
   const permission = guard ? scopedBotPermissionSync(guard) : { syncBotLanePermission, syncBotLinkedLanePermissions };
-  return ensureDmThread({
+  const result = await ensureDmThread({
     ...owner, ...permission, client: getDbClient(), guard, onCreated,
     assertDeliveryCurrent: owner.assertCurrent,
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
   }, input);
+  if (result.ok && result.created) emitSessionCreated(result.sessionId);
+  return result;
 }
 
 export async function listBotDmThreads(botId: string, rootSessionId: string, guard?: () => void): Promise<BotDmThreadSummary[]> {

@@ -502,8 +502,8 @@ async function startCodexHttpBridge(
       const appContext = appServer ? boundContext : undefined;
       if (appServer && (!appContext?.sessionId || (isScopedRemoteToken && !appContext.remoteHostId))) {
         res.statusCode = 401;
-        res.end('MCP App server requires a bound Session');
-        (ports.appBindingLogger ?? log).warn('rejected MCP App request without a bound Session', {
+        res.end('Interactive view server requires a bound Session');
+        (ports.appBindingLogger ?? log).warn('rejected Interactive view request without a bound Session', {
           reason: appContext?.sessionId ? 'missing_remote_host' : 'missing_session',
           hasSessionQuery: sessionQuery !== null,
           hasInstanceQuery: instanceQuery !== null,
@@ -1029,7 +1029,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
         if (!isFrozenMcpServerAllowed(activeContext?.vendorOptions, serverName) ||
           (needsSession && (!activeContext?.sessionId || !activeContext.sessionInstanceId ||
             (remoteAppServer && !activeContext.remoteHostId)))) {
-          res.statusCode = 401;res.end('MCP App server requires a bound Session instance');return;
+          res.statusCode = 401;res.end('Interactive view server requires a bound Session instance');return;
         }
       }
       if (remoteBotHelper && (hasToolCall(parsedBody) ||
