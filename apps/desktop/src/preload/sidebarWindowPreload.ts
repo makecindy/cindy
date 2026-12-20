@@ -489,7 +489,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
       onPayload('maker:sidebar-tab-window:state-changed', cb),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<boolean | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),

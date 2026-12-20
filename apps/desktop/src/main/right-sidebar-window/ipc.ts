@@ -7,6 +7,7 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../app
 import { createLogger } from '../logger.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import type {
+  RsbPluginPreview,
   RsbWindowCommand,
   RsbWindowCommandRouteRequest,
   RsbWindowContext,
@@ -96,6 +97,26 @@ function parsePluginResource(r: Record<string, unknown>) {
     ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
 }
 
+export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
+  const preview = requireObject(raw, 'pluginPreview');
+  if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
+      (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
+      (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
+      (preview.reload !== undefined && preview.reload !== true) ||
+      (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
+  }
+  const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
+  return {
+    instanceId: preview.instanceId,
+    ownerStamp: { dataOwnerId, ownerGeneration },
+    ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+    ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
+    ...(preview.reload === true ? { reload: true } : {}),
+    ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
+  };
+}
+
 function parseCommand(raw: unknown): RsbWindowCommand {
   const r = requireObject(raw, 'command');
   if (r.type === 'open-plugin-view') {
@@ -123,25 +144,9 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     if (r.type === 'open-mail-preview' || r.pluginPreview === undefined) {
       return { type: r.type, sessionId: r.sessionId, url: r.url };
     }
-    const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
-    if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
-        (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
-        (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
-        (preview.reload !== undefined && preview.reload !== true) ||
-        (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
-      throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
-    }
-    const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
     return {
       type: r.type, sessionId: r.sessionId, url: r.url,
-      pluginPreview: {
-        instanceId: preview.instanceId,
-        ownerStamp: { dataOwnerId, ownerGeneration },
-        ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
-        ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
-        ...(preview.reload === true ? { reload: true } : {}),
-        ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
-      },
+      pluginPreview: parseRsbPluginPreview(r.pluginPreview),
     };
   }
   if (r.type === 'open-mail-card') {

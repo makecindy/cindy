@@ -1,17 +1,19 @@
 import { ipcMain, type BrowserWindow } from 'electron';
 import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
 import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireEnum, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { parseGhostPreviewUrl } from '../../shared/ghost.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
   SidebarTabReturnSnapshot,
   SidebarTabWindowContext,
+  SidebarTabWindowFocusOptions,
   SidebarTabWindowOpenRequest,
 } from '../../shared/sidebarTabWindow.js';
 import {
@@ -23,6 +25,7 @@ import {
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../shared/sidebarTabWindow.js';
+import { parseRsbPluginPreview } from '../right-sidebar-window/ipc.js';
 import type { SidebarTabWindowsController } from './controller.js';
 
 const log = createLogger('sidebar-tab-window-ipc');
@@ -126,12 +129,25 @@ function parsePosition(raw: unknown): { x: number; y: number } | undefined {
 
 const ALLOWED_FOCUS_STATE_PATCH_KEYS = new Set(['focusMessageId', 'focusNonce', 'filter']);
 
-function parseOptionalStatePatch(raw: unknown, name: string): Record<string, unknown> | undefined {
+function parseOptionalStatePatch(raw: unknown, name: string): SidebarTabWindowFocusOptions['statePatch'] {
   if (raw === undefined || raw === null) return undefined;
   if (Array.isArray(raw)) {
     throwIpcError('INVALID_PARAMS', `${name} must be a plain object`);
   }
   const obj = requireObject(raw, name);
+  if (Object.hasOwn(obj, 'pluginPreviewNavigation')) {
+    if (Object.keys(obj).length !== 1) {
+      throwIpcError('INVALID_PARAMS', 'Plugin preview focus requires only the navigation target');
+    }
+    const target = requireObject(obj.pluginPreviewNavigation, 'pluginPreviewNavigation');
+    const sessionId = requireId(target.sessionId, 'pluginPreviewNavigation.sessionId');
+    const url = requireString(target.url, 'pluginPreviewNavigation.url');
+    const pluginPreview = parseRsbPluginPreview(target.pluginPreview);
+    if (!parseGhostPreviewUrl(url)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin preview URL');
+    }
+    return { pluginPreviewNavigation: { sessionId, url, pluginPreview } };
+  }
   if (Object.hasOwn(obj, 'selectedRunId') || Object.hasOwn(obj, 'selectedProvider')) {
     if (Object.keys(obj).length !== 2 || !Object.hasOwn(obj, 'selectedRunId') || !Object.hasOwn(obj, 'selectedProvider')) {
       throwIpcError('INVALID_PARAMS', 'Subagent focus requires only a run ID and provider');
@@ -223,10 +239,20 @@ export function registerSidebarTabWindowIpc(opts: {
       if (!isMainWindowSender(event.sender)) throwIpcError('PERMISSION_DENIED', 'Main window required');
       if (isAppSessionBoundaryPending()) return;
     }
+    const navigation = statePatch?.pluginPreviewNavigation;
+    if (navigation) {
+      const { ownerStamp } = navigation.pluginPreview;
+      const current = getActiveDataOwnerPushStamp();
+      const tab = controller.getState()[id];
+      if (isAppSessionBoundaryPending() || ownerStamp.dataOwnerId !== current.dataOwnerId ||
+          ownerStamp.ownerGeneration !== current.ownerGeneration || !tab?.open ||
+          tab.sessionId !== navigation.sessionId) return false;
+    }
     controller.focus(id, {
-      userInitiated: opts.userInitiated !== false,
+      userInitiated: !navigation && opts.userInitiated !== false,
       ...(statePatch ? { statePatch } : {}),
     });
+    if (navigation) return true;
   });
 
   ipcMain.handle(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_RETURN_TAB, (event, tabId: unknown) => {

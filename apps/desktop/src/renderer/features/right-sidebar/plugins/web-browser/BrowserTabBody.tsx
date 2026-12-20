@@ -213,6 +213,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   useEffect(() => {
     const wrapper = browser.wrapper;
     if (isNativePopup || !tabVisible || !wrapper) return;
+    if (peekBrowserTabNavigation(tabId)?.ready === false) return;
     const pending = consumeBrowserTabNavigation(tabId);
     if (pending) {
       lastNavigatedWrapperRef.current = wrapper;

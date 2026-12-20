@@ -4,10 +4,12 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
-import { queueBrowserTabNavigation } from './browserTabNavigation';
+import type { SidebarTabPluginPreviewNavigation } from '../../../../shared/sidebarTabWindow';
+import { clearBrowserTabNavigation, queueBrowserTabNavigation, releaseBrowserTabNavigation } from './browserTabNavigation';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
+import { isTabHostedHere } from './tabHosting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 
@@ -76,6 +78,64 @@ function previewUrlKey(url: string): string | undefined {
   }
 }
 
+type PluginPreviewTabState = {
+  url?: string;
+  pluginPreview?: { instanceId: string; dataOwnerId: string | null; slot?: string };
+};
+
+function matchesPluginPreview(
+  tab: ReturnType<typeof getBucket>['tabs'][number],
+  pluginPreview: RsbPluginPreview,
+): boolean {
+  if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
+  const { pluginPreview: identity } = tab.state as PluginPreviewTabState;
+  return identity?.instanceId === pluginPreview.instanceId &&
+    identity.dataOwnerId === pluginPreview.ownerStamp.dataOwnerId;
+}
+
+export async function updatePluginPreviewBrowserTab(
+  tabId: string,
+  { sessionId, url, pluginPreview }: SidebarTabPluginPreviewNavigation,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (!isCurrent() || !isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) || !isTabHostedHere(tabId)) return;
+  const tab = getBucket(sessionId).tabs.find((item) => item.id === tabId);
+  if (!tab || !matchesPluginPreview(tab, pluginPreview)) return;
+  const state = tab.state as PluginPreviewTabState;
+  const currentSlot = state.pluginPreview?.slot;
+  if (typeof currentSlot === 'string' && currentSlot !== pluginPreview.slot) return;
+  const previousUrl = state.url ?? '';
+  const urlChanged = (previewUrlKey(previousUrl) ?? previousUrl) !== (previewUrlKey(url) ?? url);
+  if (!pluginPreview.slot && urlChanged) return;
+  const needsIdentityUpdate = Boolean(pluginPreview.slot && currentSlot !== pluginPreview.slot);
+  const needsWrite = urlChanged || needsIdentityUpdate;
+  const navigation = urlChanged || pluginPreview.reload
+    ? queueBrowserTabNavigation(tabId, url, { reloadIfSame: pluginPreview.reload, deferred: needsWrite })
+    : undefined;
+  try {
+    if (needsWrite) {
+      await patchTabState(sessionId, tabId, (current) => ({
+        ...(current as PluginPreviewTabState),
+        ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
+        pluginPreview: {
+          instanceId: pluginPreview.instanceId,
+          dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
+          slot: pluginPreview.slot,
+        },
+      }));
+    }
+  } catch (error) {
+    if (navigation) clearBrowserTabNavigation(tabId, navigation);
+    throw error;
+  }
+  if (!navigation || !needsWrite) return;
+  if (isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId)) {
+    releaseBrowserTabNavigation(tabId, navigation);
+  } else {
+    clearBrowserTabNavigation(tabId, navigation);
+  }
+}
+
 export async function openUrlInSidebarBrowser(
   sessionId: string,
   url: string,
@@ -110,14 +170,9 @@ export async function openUrlInSidebarBrowser(
   };
   const slotKey = pluginPreview?.slot;
   const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
-  if (pluginIdentity && (slotKey || urlKey)) {
+  if (pluginPreview && (slotKey || urlKey)) {
     const bucket = getBucket(hostSessionId);
-    const isSamePlugin = (tab: (typeof bucket.tabs)[number]): boolean => {
-      if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
-      const state = tab.state as { pluginPreview?: Partial<typeof pluginIdentity> };
-      return state.pluginPreview?.instanceId === pluginIdentity.instanceId &&
-        state.pluginPreview.dataOwnerId === pluginIdentity.dataOwnerId;
-    };
+    const isSamePlugin = (tab: (typeof bucket.tabs)[number]) => matchesPluginPreview(tab, pluginPreview);
     let match: (typeof bucket.tabs)[number] | undefined;
     if (slotKey) {
       match = bucket.tabs.find((tab) => {
@@ -142,25 +197,16 @@ export async function openUrlInSidebarBrowser(
       });
     }
     if (match) {
-      const prevState = match.state as { url?: unknown; pluginPreview?: { slot?: unknown } };
-      const prevUrl = typeof prevState.url === 'string' ? prevState.url : '';
-      const prevUrlKey = previewUrlKey(prevUrl);
-      const nextUrlKey = previewUrlKey(url);
-      const urlChanged = prevUrlKey !== undefined && nextUrlKey !== undefined
-        ? prevUrlKey !== nextUrlKey
-        : prevUrl !== url;
-      const needsIdentityUpdate = Boolean(slotKey && prevState.pluginPreview?.slot !== slotKey);
-      if (urlChanged || needsIdentityUpdate) {
-        await patchTabState(hostSessionId, match.id, (current) => ({
-          ...(current && typeof current === 'object' ? (current as Record<string, unknown>) : {}),
-          ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
-          pluginPreview: pluginIdentity,
-        }));
+      if (!isTabHostedHere(match.id) && (slotKey || pluginPreview.reload)) {
+        const routed = await window.electronAPI.sidebarTabWindow.focus(match.id, {
+          userInitiated: false,
+          statePatch: { pluginPreviewNavigation: { sessionId: hostSessionId, url, pluginPreview } },
+        });
+        if (routed !== true) return 'stale-context';
+        return isCurrent() ? 'routed' : 'stale-context';
       }
+      await updatePluginPreviewBrowserTab(match.id, { sessionId: hostSessionId, url, pluginPreview }, isCurrent);
       if (!isCurrent()) return 'stale-context';
-      if (urlChanged || pluginPreview?.reload === true) {
-        queueBrowserTabNavigation(match.id, url, { reloadIfSame: pluginPreview?.reload === true });
-      }
       await setActiveTab(hostSessionId, match.id, { userInitiated: false });
       if (!isCurrent()) return 'stale-context';
       requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });

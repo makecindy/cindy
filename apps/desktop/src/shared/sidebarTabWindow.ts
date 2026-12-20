@@ -1,4 +1,4 @@
-import type { RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+import type { RsbPluginPreview, RsbWindowTabSnapshot } from './rightSidebarWindow.js';
 
 export interface SidebarTabWindowContext {
   workdir: string | null;
@@ -19,15 +19,25 @@ export interface SidebarTabWindowAssignment {
   context: SidebarTabWindowContext;
 }
 
+export interface SidebarTabPluginPreviewNavigation {
+  sessionId: string;
+  url: string;
+  pluginPreview: RsbPluginPreview;
+}
+
+type SidebarTabWindowFocusPatch = Record<string, unknown> & {
+  pluginPreviewNavigation?: SidebarTabPluginPreviewNavigation;
+};
+
 export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssignment {
   handoff: RsbWindowTabSnapshot | null;
   revealTabId?: string;
-  revealStatePatch?: Record<string, unknown>;
+  revealStatePatch?: SidebarTabWindowFocusPatch;
 }
 
 export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
-  statePatch?: Record<string, unknown>;
+  statePatch?: SidebarTabWindowFocusPatch;
 }
 
 export interface SidebarTabWindowOpenRequest {

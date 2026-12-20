@@ -22,7 +22,7 @@ vi.mock('../../deepLink.js', () => ({
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
-import { beginAppSessionBoundary } from '../../appSessionState.js';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
@@ -156,6 +156,31 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
+  });
+  it('forwards preview navigation only to an open tab in the requested session and owner generation', async () => {
+    const controller = makeController();
+    controller.getState.mockReturnValue({
+      'tab-a': { windowId: 'popup', sessionId: 's1', open: true },
+    });
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const valid = {
+      sessionId: 's1', url: 'http://localhost:8792/wall',
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, slot: 'studio', reload: true },
+    };
+    const send = (navigation: typeof valid) => call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true, statePatch: { pluginPreviewNavigation: navigation },
+    });
+    await expect(send({ ...valid, sessionId: 's2' })).resolves.toBe(false);
+    await expect(send({ ...valid, pluginPreview: {
+      ...valid.pluginPreview, ownerStamp: { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 },
+    } })).resolves.toBe(false);
+    await expect(send({ ...valid, url: 'file:///tmp/test.html' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(send(valid)).resolves.toBe(true);
+    expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: valid },
+    });
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

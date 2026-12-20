@@ -1,26 +1,30 @@
 export interface PendingBrowserTabNavigation {
   url: string;
   reloadIfSame: boolean;
-  seq: number;
+  ready: boolean;
 }
 
 type Listener = () => void;
 
-let nextNavigationSeq = 1;
 const pendingNavigations = new Map<string, PendingBrowserTabNavigation>();
 const listeners = new Map<string, Set<Listener>>();
 
 export function queueBrowserTabNavigation(
   tabId: string,
   url: string,
-  opts: { reloadIfSame?: boolean } = {},
+  opts: { reloadIfSame?: boolean; deferred?: boolean } = {},
 ): PendingBrowserTabNavigation {
   const entry: PendingBrowserTabNavigation = {
     url,
     reloadIfSame: opts.reloadIfSame === true,
-    seq: nextNavigationSeq++,
+    ready: !opts.deferred,
   };
   pendingNavigations.set(tabId, entry);
+  if (entry.ready) notifyNavigation(tabId);
+  return entry;
+}
+
+function notifyNavigation(tabId: string): void {
   const tabListeners = listeners.get(tabId);
   if (tabListeners) {
     for (const listener of [...tabListeners]) {
@@ -30,7 +34,12 @@ export function queueBrowserTabNavigation(
       }
     }
   }
-  return entry;
+}
+
+export function releaseBrowserTabNavigation(tabId: string, entry: PendingBrowserTabNavigation): void {
+  if (pendingNavigations.get(tabId) !== entry) return;
+  entry.ready = true;
+  notifyNavigation(tabId);
 }
 
 export function peekBrowserTabNavigation(tabId: string): PendingBrowserTabNavigation | undefined {
@@ -39,12 +48,13 @@ export function peekBrowserTabNavigation(tabId: string): PendingBrowserTabNaviga
 
 export function consumeBrowserTabNavigation(tabId: string): PendingBrowserTabNavigation | undefined {
   const entry = pendingNavigations.get(tabId);
-  if (entry) pendingNavigations.delete(tabId);
+  if (!entry?.ready) return undefined;
+  pendingNavigations.delete(tabId);
   return entry;
 }
 
-export function clearBrowserTabNavigation(tabId: string): void {
-  pendingNavigations.delete(tabId);
+export function clearBrowserTabNavigation(tabId: string, entry?: PendingBrowserTabNavigation): void {
+  if (!entry || pendingNavigations.get(tabId) === entry) pendingNavigations.delete(tabId);
 }
 
 export function clearAllBrowserTabNavigations(): void {

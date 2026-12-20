@@ -9,11 +9,13 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import {
   addHostedTabId,
+  getHostedTabIds,
   setHostedTabIds,
   useHostedTabIds,
 } from '@/features/right-sidebar/lib/tabHosting';
 import {
   closeTab,
+  ensureHydrated,
   getBucket,
   getSingleTabSnapshot,
   importTabSnapshot,
@@ -22,6 +24,7 @@ import {
   refreshSessionFromDb,
   subscribe,
 } from '@/features/right-sidebar/store';
+import { updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { topicKeyForTab } from '@/features/bots/botGroupSidebarSession';
 import {
   findGlobalTab,
@@ -110,7 +113,14 @@ export function SidebarTabWindowLayout() {
         const rawPatch = next.revealStatePatch;
         const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
         const filteredPatch: Record<string, unknown> = {};
-        if (!targetTab || targetTab.kind === 'subagents') {
+        const navigation = rawPatch.pluginPreviewNavigation;
+        if (navigation && navigation.sessionId === next.sessionId) {
+          const tabId = next.revealTabId;
+          const isCurrent = () => !tearingDownRef.current && getHostedTabIds().has(tabId);
+          void ensureHydrated(navigation.sessionId)
+            .then(() => updatePluginPreviewBrowserTab(tabId, navigation, isCurrent))
+            .catch((err) => log.warn('apply plugin preview navigation failed', { tabId, err }));
+        } else if (!targetTab || targetTab.kind === 'subagents') {
           if (typeof rawPatch.selectedRunId === 'string' && rawPatch.selectedRunId &&
               SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
             pendingSelection.current = next;

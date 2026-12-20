@@ -27,6 +27,7 @@ vi.mock('../detachedSidebarRouting', () => ({
 }));
 
 import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState } from '../../store';
+import { __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
@@ -90,6 +91,7 @@ describe('openUrlInSidebarBrowser', () => {
   const closeRemotePreview = vi.fn(async (_url: string) => {});
   beforeEach(() => {
     _resetStore();
+    __setSidebarTabWindowsStateForTest({});
     setDataOwnerGeneration('owner-a', 1);
     vi.clearAllMocks();
     vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
@@ -202,6 +204,58 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s1').tabs).toHaveLength(1);
     expect(getBucket('s2').tabs).toHaveLength(1);
     expect(getBucket('s2').tabs[0].id).not.toBe(tab.id);
+  });
+
+  it('protects the optimistic URL during persistence and clears the request if the write fails', async () => {
+    let failWrite!: (error: Error) => void;
+    const blockedWrite = new Promise<void>((_, reject) => { failWrite = reject; });
+    const upsert = vi.fn(async () => {});
+    window.electronAPI.localDb = { rightSidebarTabs: {
+      list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+      upsert,
+      setActive: vi.fn(async () => {}),
+    } } as unknown as Window['electronAPI']['localDb'];
+    const options = previewOptions('_root__taptap-play');
+    const preview = { ...options, pluginPreview: { ...options.pluginPreview, slot: 'studio' } };
+    const first = 'https://example.com/single';
+    const next = 'https://example.com/wall';
+    await openUrlInSidebarBrowser('s1', first, preview);
+    const [tab] = getBucket('s1').tabs;
+
+    upsert.mockReturnValueOnce(blockedWrite);
+    const opening = openUrlInSidebarBrowser('s1', next, preview);
+    const rejected = expect(opening).rejects.toThrow('write failed');
+    await vi.waitFor(() => expect(getBucket('s1').tabs[0].state).toMatchObject({ url: next }));
+    expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: next, ready: false });
+    expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
+    failWrite(new Error('write failed'));
+    await rejected;
+    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(getBucket('s1').tabs[0].state).toMatchObject({ url: first });
+  });
+
+  it('routes changed URLs and repeated reloads to the assigned tab window', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const pluginPreview = { ...options.pluginPreview, slot: 'studio', reload: true as const };
+    const first = 'https://example.com/single';
+    const next = 'https://example.com/wall';
+    await openUrlInSidebarBrowser('s1', first, { pluginPreview });
+    const [tab] = getBucket('s1').tabs;
+    __setSidebarTabWindowsStateForTest({
+      [tab.id]: { windowId: 'popup', sessionId: 's1', open: true },
+    });
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    for (const url of [next, next]) {
+      await expect(openUrlInSidebarBrowser('s1', url, { pluginPreview })).resolves.toBe('routed');
+      expect(focus).toHaveBeenLastCalledWith(tab.id, {
+        userInitiated: false,
+        statePatch: { pluginPreviewNavigation: { sessionId: 's1', url, pluginPreview } },
+      });
+    }
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(getBucket('s1').tabs).toEqual([tab]);
   });
 
   it('keeps one tab for concurrent slot preview requests in the same session', async () => {

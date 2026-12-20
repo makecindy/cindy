@@ -40,6 +40,9 @@ vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSi
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { clearAllBrowserTabNavigations, consumeBrowserTabNavigation } from '@/features/right-sidebar/lib/browserTabNavigation';
+import type { SidebarTabWindowAssignmentPayload } from '../../../../shared/sidebarTabWindow';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
@@ -193,4 +196,46 @@ it('applies the latest popup selection once when the subagent tab arrives late',
   expect(getBucket(sessionId).tabs[0].state).toMatchObject({ selectedRunId: 'second', selectedProvider: 'acp' });
   await act(async () => { await patchTabState(sessionId, tabId, () => ({ selectedRunId: 'manual' })); });
   expect(getBucket(sessionId).tabs[0].state).toMatchObject({ selectedRunId: 'manual' });
+});
+
+it('applies a preview assignment to the hosted browser tab and queues a same-URL reload', async () => {
+  const sessionId = 'preview-session';
+  const tabId = 'preview-tab';
+  const ownerStamp = { dataOwnerId: 'preview-owner', ownerGeneration: 7 };
+  const pluginPreview = { instanceId: '_root__taptap-play', slot: 'studio', reload: true as const, ownerStamp };
+  const url = 'http://localhost:8792/wall';
+  const assignment: SidebarTabWindowAssignmentPayload = {
+    windowId: 'popup', sessionId, tabs: [{ sessionId, tabId }],
+    context: { workdir: null, remoteHostId: null },
+    handoff: { sessionId, activeTabId: tabId, persistable: false, tabs: [{
+      id: tabId, kind: 'web-browser', state: {
+        url: 'http://localhost:8792/single',
+        pluginPreview: { instanceId: pluginPreview.instanceId, dataOwnerId: ownerStamp.dataOwnerId },
+      },
+    }] },
+    revealTabId: tabId, revealStatePatch: { pluginPreviewNavigation: { sessionId, url, pluginPreview } },
+  };
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => assignment,
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    expect(getBucket(sessionId).tabs[0].state).toMatchObject({ url, pluginPreview: { slot: 'studio' } });
+    expect(consumeBrowserTabNavigation(tabId)).toMatchObject({ url, reloadIfSame: true });
+    await act(async () => { assign({ ...assignment, handoff: null }); });
+    expect(consumeBrowserTabNavigation(tabId)).toMatchObject({ url, reloadIfSame: true });
+  } finally {
+    clearAllBrowserTabNavigations();
+    setDataOwnerGeneration(null, 0);
+  }
 });
