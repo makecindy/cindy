@@ -20,6 +20,7 @@ export interface SessionUsageResetDeps {
   scopeKey(): string;
   localFamilyOf(agent: AgentKind, providerId: string | null): NativeSubscriptionAuth | null;
   readRemoteProviders(deviceId: string): Promise<ProviderView[]>;
+  readLocalPlanLimit?(agent: AgentKind, providerId: string, modelId: string | null): Promise<AccountUsageLimit | null | undefined>;
   readLocalLimit(route: SessionUsageRoute, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null | undefined>;
   readRemoteLimit(route: SessionUsageRoute & { providerId: string; agentDeviceId: string }, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null>;
   readPoolReset?(route: SessionUsageRoute & { providerId: string | null }, family: NativeSubscriptionAuth): Promise<number | null>;
@@ -77,6 +78,16 @@ export async function resolveSessionUsageReset(
       }
     }
   } else {
+    if (route.providerId && !route.remoteHostId && deps.readLocalPlanLimit) {
+      try {
+        const plan = await deps.readLocalPlanLimit(route.agentKind, route.providerId, route.modelId);
+        if (!isCurrent()) return null;
+        if (plan !== undefined) return plan?.limited ? plan.resetAtMs : null;
+      } catch (error) {
+        deps.unavailable(error);
+        return null;
+      }
+    }
     family = deps.localFamilyOf(route.agentKind, providerId);
   }
   if (!family || scope !== deps.scopeKey()) return null;

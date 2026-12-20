@@ -6,6 +6,7 @@ import type { Maker } from '@cindy/maker-core';
 import { accountUsageLimitFromExhaustedResets } from '../../shared/accountUsageLimit.js';
 import { isOpenCodeGoProvider, opencodeGoUsageEndpoint } from '../../shared/opencodeGoUsage.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import { readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
 import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
@@ -131,6 +132,10 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
         if (result.status !== 'ready' || result.stale || result.snapshot.kind !== 'opencode-go-quota') return null;
         const exhausted = result.snapshot.windows.filter(w => w.limited);
         return accountUsageLimitFromExhaustedResets(exhausted.map(w => w.resetsAt), Date.now());
+      }
+      if (turnError !== undefined && provider && row && !sessionUsesOtherMachineAccount(row)) {
+        const plan = await readZhipuLimitAfterError(sessionId, agentKind, provider.id, modelId ?? null).catch(() => null);
+        if (plan !== undefined) return plan;
       }
       const family = subscriptionFamilyOf(agentKind, providerId);
       if (family === 'codex' && turnError === undefined) return null;

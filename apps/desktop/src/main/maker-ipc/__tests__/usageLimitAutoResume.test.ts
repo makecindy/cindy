@@ -131,6 +131,57 @@ function harness(overrides: Partial<UsageLimitAutoResumeDeps> = {}) {
   return { guard, deps, timers, current, flush, fireLast };
 }
 
+describe('local Coding Plan recovery', () => {
+  it('arms one buffered continuation for a message-only 1308 using the plan reset', async () => {
+    const { route, deps } = remoteResetHarness();
+    const local = { ...route, providerId: 'plan', modelId: 'glm-5.3-flash', agentDeviceId: null };
+    const readLocalPlanLimit = vi.fn(async () => ({ limited: true, resetAtMs: RESET_AT }));
+    const h = harness({ resolveResetAt: (_, signals) => resolveSessionUsageReset(local, signals, { ...deps, readLocalPlanLimit }) });
+    expect(await h.guard.onTurnError('s', { message: '[1308][已达到 5 小时的使用上限。]' })).toBe(true);
+    expect(readLocalPlanLimit).toHaveBeenCalledWith('claude-code', 'plan', 'glm-5.3-flash');
+    expect(h.timers).toHaveLength(1);
+    expect(h.timers[0]?.delayMs).toBe(RESET_AT - NOW + USAGE_LIMIT_RESUME_BUFFER_MS);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a plan wait superseded by another dispatch before the timer fires', async () => {
+    const { route, deps } = remoteResetHarness();
+    const local = { ...route, providerId: 'plan', agentDeviceId: null };
+    const readers = { ...deps, readLocalPlanLimit: async () => ({ limited: true, resetAtMs: RESET_AT }) };
+    const h = harness({ resolveResetAt: (_, signals) => resolveSessionUsageReset(local, signals, readers) });
+    expect(await h.guard.onTurnError('s', { errorStatus: 429 })).toBe(true);
+    h.current.clear();
+    await h.fireLast();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule from a 429 alone when the quota reader fails', async () => {
+    const { route, deps } = remoteResetHarness();
+    const local = { ...route, providerId: 'plan', agentDeviceId: null };
+    const readers = { ...deps, readLocalPlanLimit: async () => { throw new Error('unavailable'); } };
+    const h = harness({ resolveResetAt: (_, signals) => resolveSessionUsageReset(local, signals, readers) });
+    expect(await h.guard.onTurnError('s', { errorStatus: 429 })).toBe(false);
+    expect(deps.unavailable).toHaveBeenCalledTimes(1);
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('skips remote sessions and drops a reset if the owner changed during lookup', async () => {
+    const { route, deps, changeOwner } = remoteResetHarness();
+    const readLocalPlanLimit = vi.fn(async () => {
+      changeOwner();
+      return { limited: true, resetAtMs: RESET_AT };
+    });
+    const local = { ...route, providerId: 'plan', agentDeviceId: null };
+    const readers = { ...deps, readLocalPlanLimit };
+    await resolveSessionUsageReset({ ...local, remoteHostId: 'ssh' }, LIMIT, readers);
+    await resolveSessionUsageReset({ ...local, agentDeviceId: 'remote' }, LIMIT, readers);
+    expect(readLocalPlanLimit).not.toHaveBeenCalled();
+    expect(await resolveSessionUsageReset(local, LIMIT, readers)).toBeNull();
+    expect(readLocalPlanLimit).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('isAccountUsageLimitError', () => {
   it('accepts account limits and rejects overload or unrelated errors', () => {
     expect(isAccountUsageLimitError(LIMIT)).toBe(true);
@@ -161,11 +212,12 @@ describe('UsageLimitAutoResume', () => {
         return kind === 'account-window' || kind === 'owner-changed' ? { limited: true, resetAtMs: resetAt } : null;
       });
       const readPoolReset = vi.fn(async () => null);
+      const readLocalPlanLimit = vi.fn(async () => undefined);
       const saveWait = vi.fn(async () => true);
       const h = harness({ now: () => now, saveWait, resolveResetAt: (sessionId, signals) =>
         resolveSessionUsageReset({ ...route, sessionId }, signals, {
           now: () => now, scopeKey: () => owner, localFamilyOf: subscriptionFamilyOf,
-          readLocalLimit, readPoolReset, readRemoteLimit: vi.fn(), readRemoteProviders: vi.fn(), unavailable: vi.fn(),
+          readLocalLimit, readLocalPlanLimit, readPoolReset, readRemoteLimit: vi.fn(), readRemoteProviders: vi.fn(), unavailable: vi.fn(),
         }) });
       try {
         if (kind === 'unknown' || kind === 'owner-changed') {
@@ -179,6 +231,7 @@ describe('UsageLimitAutoResume', () => {
         const signals = kind === 'account-window' ? LIMIT : kind === 'zoned-text'
           ? { ...LIMIT, message: "You've hit your limit · resets 7pm (Asia/Shanghai)" } : { ...LIMIT, usageResetAt: resetAt };
         expect(await h.guard.onTurnError(route.sessionId, signals)).toBe(true);
+        expect(readLocalPlanLimit).not.toHaveBeenCalled();
         expect(readPoolReset).toHaveBeenCalledWith({ ...route, providerId: 'anthropic' }, 'claude');
         if (kind === 'account-window') expect(readLocalLimit).toHaveBeenCalledWith({ ...route, providerId: 'anthropic' }, 'claude');
         expect(saveWait).toHaveBeenCalledWith(route.sessionId, 1, resetAt + USAGE_LIMIT_RESUME_BUFFER_MS, 0, false);
