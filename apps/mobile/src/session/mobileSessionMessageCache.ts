@@ -1,4 +1,5 @@
 import { messageCacheStorage } from './messageCacheStorage';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
 import { nextHistoryCacheReceipt, historyCacheReceiptFollows, type HistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import { compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
@@ -9,6 +10,8 @@ export const MAX_CACHED_SESSION_MESSAGES = MESSAGE_PAGE_SIZE;
 export const MAX_CACHED_MESSAGE_CONTENT_CHARS = 200000;
 const HEAVY_BLOB_KEYS = new Set(['base64']);
 const MAX_CONTENT_DEPTH = 12;
+export const SESSION_MESSAGE_FLUSH_DELAY_MS = 300;
+export const SESSION_MESSAGE_FLUSH_MAX_WAIT_MS = 2000;
 
 type StoredSessionMessageCache = {
   version: 1;
@@ -33,12 +36,29 @@ export interface SessionMessageCacheWriteAuthority {
 interface PendingListWrite {
   authority: SessionMessageCacheWriteAuthority;
   messages: RemoteMessage[];
+  timer: ReturnType<typeof setTimeout> | null;
+  deadline: number;
   completion: Promise<void>;
+  settle: () => void;
 }
 const pendingListWrites = new Map<string, PendingListWrite>();
 
+function createPendingListWrite(authority: SessionMessageCacheWriteAuthority): PendingListWrite {
+  let settle: () => void = () => undefined;
+  const completion = new Promise<void>((resolve) => { settle = resolve; });
+  return {
+    authority,
+    messages: [],
+    timer: null,
+    deadline: Date.now() + SESSION_MESSAGE_FLUSH_MAX_WAIT_MS,
+    completion,
+    settle,
+  };
+}
+
 function enqueueCacheOperation(key: string, operation: () => Promise<void>): Promise<void> {
-  pendingListWrites.delete(key);
+  const pendingBatch = pendingListWrites.get(key);
+  if (pendingBatch) flushPendingListWrite(key, pendingBatch);
   const previous = pendingOperations.get(key) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(operation).catch(() => undefined);
   pendingOperations.set(key, next);
@@ -195,37 +215,75 @@ export async function cacheSessionMessages(
   await cacheSessionMessagesIfCurrent(authority, messages);
 }
 
+function schedulePendingListWriteFlush(key: string, batch: PendingListWrite): void {
+  const delay = Math.max(0, Math.min(SESSION_MESSAGE_FLUSH_DELAY_MS, batch.deadline - Date.now()));
+  if (batch.timer) clearTimeout(batch.timer);
+  batch.timer = setTimeout(() => flushPendingListWrite(key, batch), delay);
+}
+
+function dropPendingListWrite(key: string, batch: PendingListWrite): void {
+  if (batch.timer) { clearTimeout(batch.timer); batch.timer = null; }
+  if (pendingListWrites.get(key) === batch) pendingListWrites.delete(key);
+  batch.settle();
+}
+
+function flushPendingListWrite(key: string, batch: PendingListWrite): void {
+  if (pendingListWrites.get(key) !== batch) return;
+  if (batch.timer) { clearTimeout(batch.timer); batch.timer = null; }
+  pendingListWrites.delete(key);
+  void enqueueCacheOperation(key, async () => {
+    if (!isSessionMessageCacheWriteAuthorityCurrent(batch.authority)) return;
+    const raw = await messageCacheStorage.getItem(key);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    const stored = isRecord(parsed) && Array.isArray(parsed.messages)
+      ? parsed.messages : Array.isArray(parsed) ? parsed : [];
+    const messages = mergeBatchedMessages(normalizeCachedMessages(stored), batch.messages);
+    if (!isSessionMessageCacheWriteAuthorityCurrent(batch.authority)) return;
+    await messageCacheStorage.setItem(key, JSON.stringify({ version: 1, updatedAt: Date.now(), messages }));
+  }).finally(() => { batch.settle(); });
+}
+
+function mergeBatchedMessages(previous: readonly RemoteMessage[], incoming: readonly RemoteMessage[]): RemoteMessage[] {
+  if (incoming.length === 0) return normalizeCachedMessages(previous);
+  let messages = normalizeCachedMessages(previous);
+  for (const message of incoming) {
+    messages = normalizeCachedMessages([
+      ...messages.filter(row => row.id !== message.id && (!message.clientId || row.clientId !== message.clientId)),
+      message,
+    ]);
+  }
+  return messages;
+}
+
 export async function cacheSessionListMessage(deviceId: string, sessionId: string, message: RemoteMessage): Promise<void> {
   const authority = captureSessionMessageCacheWriteAuthority(deviceId, sessionId);
   if (!authority) return;
   const pending = pendingListWrites.get(authority.key);
   if (pending && isSessionMessageCacheWriteAuthorityCurrent(pending.authority)) {
     pending.messages.push(message);
+    schedulePendingListWriteFlush(authority.key, pending);
     return pending.completion;
   }
-  const batch: PendingListWrite = { authority, messages: [message], completion: Promise.resolve() };
-  batch.completion = enqueueCacheOperation(authority.key, async () => {
-    if (pendingListWrites.get(authority.key) === batch) pendingListWrites.delete(authority.key);
-    if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
-    const raw = await messageCacheStorage.getItem(authority.key);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    let messages = normalizeCachedMessages(isRecord(parsed) && Array.isArray(parsed.messages)
-      ? parsed.messages : Array.isArray(parsed) ? parsed : []);
-    for (const incoming of batch.messages) {
-      messages = normalizeCachedMessages([...messages.filter(row =>
-        row.id !== incoming.id && (!incoming.clientId || row.clientId !== incoming.clientId)), incoming]);
-    }
-    if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
-    await messageCacheStorage.setItem(authority.key, JSON.stringify({ version: 1, updatedAt: Date.now(), messages }));
-  });
+  if (pending) dropPendingListWrite(authority.key, pending);
+  const batch = createPendingListWrite(authority);
+  batch.messages.push(message);
   pendingListWrites.set(authority.key, batch);
+  schedulePendingListWriteFlush(authority.key, batch);
   return batch.completion;
 }
+
+export async function flushSessionListMessageWrites(): Promise<void> {
+  for (const batch of [...pendingListWrites.values()]) flushPendingListWrite(batch.authority.key, batch);
+  await Promise.all([...pendingOperations.values()].map((operation) => operation.catch(() => undefined)));
+}
+
+registerBackgroundCacheFlusher('session-messages', flushSessionListMessageWrites);
 
 export function clearCachedSessionMessages(): Promise<void> {
   if (activeGlobalClear) return activeGlobalClear;
   globalWriteEpoch += 1;
   globalClearInProgress = true;
+  for (const [key, batch] of [...pendingListWrites.entries()]) dropPendingListWrite(key, batch);
   activeGlobalClear = (async () => {
     await Promise.all([...pendingOperations.values()].map((operation) =>
       operation.catch(() => undefined)));

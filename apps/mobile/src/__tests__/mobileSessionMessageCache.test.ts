@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -142,6 +142,8 @@ describe('mobileSessionMessageCache', () => {
     const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
     setMobileAuthOwner('account-a');
   });
+
+  afterEach(() => { vi.useRealTimers(); });
 
   it('rejects failed global cleanup and permits a later retry', async () => {
     const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
@@ -762,5 +764,138 @@ describe('mobileSessionMessageCache', () => {
       'user',
       'reply',
     ]);
+  });
+
+  it('coalesces ten pushes in separate ticks into one disk write', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const pushes: Array<Promise<void>> = [];
+    for (let index = 0; index < 10; index += 1) {
+      pushes.push(cacheSessionListMessage('host-a', 'burst', makeMessage({ id: `burst-${index}`, createdAt: isoAt(index + 1) })));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all(pushes);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect((await getCachedSessionMessages('host-a', 'burst')).map((row) => row.id))
+      .toEqual(Array.from({ length: 10 }, (_, index) => `burst-${index}`));
+  });
+
+  it('the background flusher persists a pending batch without the trailing wait', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    const { listBackgroundCacheFlushers } = await import('@/session/backgroundCacheFlushRegistry');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const push = cacheSessionListMessage('host-a', 'bg-flush', makeMessage({ id: 'bg-1', createdAt: isoAt(1) }));
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await Promise.all(listBackgroundCacheFlushers().map((flush) => Promise.resolve().then(flush).catch(() => undefined)));
+    await push;
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect((await getCachedSessionMessages('host-a', 'bg-flush')).map((row) => row.id)).toEqual(['bg-1']);
+  });
+
+  it('a replacement drops a pending batch instead of writing it', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, getCachedSessionMessages, replaceCachedSessionMessages } =
+      await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const push = cacheSessionListMessage('host-a', 'drop-batch', makeMessage({ id: 'dropped', createdAt: isoAt(1) }));
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = replaceCachedSessionMessages('host-a', 'drop-batch', []);
+    await Promise.all([push, replacement]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(await getCachedSessionMessages('host-a', 'drop-batch')).toEqual([]);
+    expect(store.size).toBe(0);
+  });
+
+  it('a logout clear drops pending batches and cancels their timers', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, clearCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const push = cacheSessionListMessage('host-a', 'logout-drop', makeMessage({ id: 'late', createdAt: isoAt(1) }));
+    await vi.advanceTimersByTimeAsync(0);
+    const clear = clearCachedSessionMessages();
+    await Promise.all([push, clear]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
+  });
+
+  it('slow pushes still write once per message', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage } = await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const first = cacheSessionListMessage('host-a', 'trickle', makeMessage({ id: 'trickle-1', createdAt: isoAt(1) }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await first;
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    const second = cacheSessionListMessage('host-a', 'trickle', makeMessage({ id: 'trickle-2', createdAt: isoAt(2) }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await second;
+    expect(storage.setItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps the deferral of a continuing burst at the max wait', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    vi.mocked(storage.setItem).mockClear();
+    const pushes: Array<Promise<void>> = [];
+    for (let index = 0; index < 20; index += 1) {
+      pushes.push(cacheSessionListMessage('host-a', 'capped-burst', makeMessage({ id: `capped-${index}`, createdAt: isoAt(index + 1) })));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    await Promise.all(pushes);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect((await getCachedSessionMessages('host-a', 'capped-burst')).map((row) => row.id))
+      .toEqual(Array.from({ length: 20 }, (_, index) => `capped-${index}`));
+  });
+
+  it('keeps only the last push when two messages in one batch share a clientId', async () => {
+    const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    const local = cacheSessionListMessage(
+      'host-a',
+      'echo',
+      makeMessage({ id: 'local-1', clientId: 'client-1', role: 'user', createdAt: isoAt(1), rowid: 1 }),
+    );
+    const echoed = cacheSessionListMessage(
+      'host-a',
+      'echo',
+      makeMessage({ id: 'server-1', clientId: 'client-1', role: 'user', createdAt: isoAt(1), rowid: 2 }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all([local, echoed]);
+    expect((await getCachedSessionMessages('host-a', 'echo')).map((row) => row.id)).toEqual(['server-1']);
+  });
+
+  it('the background flusher waits for a batch write that already left the debounce window', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { cacheSessionListMessage, getCachedSessionMessages, flushSessionListMessageWrites } =
+      await import('@/session/mobileSessionMessageCache');
+    vi.useFakeTimers();
+    let releaseWrite!: () => void;
+    vi.mocked(storage.setItem).mockImplementationOnce(async (key: string, value: string) => {
+      await new Promise<void>((resolve) => { releaseWrite = resolve; });
+      store.set(key, value);
+    });
+    const push = cacheSessionListMessage('host-a', 'in-flight', makeMessage({ id: 'late-1', createdAt: isoAt(1) }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(releaseWrite).toBeTypeOf('function');
+    let flushed = false;
+    const flushing = flushSessionListMessageWrites().then(() => { flushed = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushed).toBe(false);
+    releaseWrite();
+    await Promise.all([push, flushing]);
+    expect(flushed).toBe(true);
+    expect((await getCachedSessionMessages('host-a', 'in-flight')).map((row) => row.id)).toEqual(['late-1']);
   });
 });
