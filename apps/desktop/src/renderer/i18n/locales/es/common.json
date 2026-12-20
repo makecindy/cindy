@@ -15975,7 +15975,9 @@
         "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
         "progressCard": "Tarjeta de progreso",
         "progressCardHint": "Desactívala para ocultar el progreso y recibir el resultado en un mensaje nuevo al terminar la tarea.",
-        "saveFailed": "No se pudo guardar. Inténtalo de nuevo."
+        "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+        "minimalProgressCard": "Tarjeta de progreso mínima",
+        "minimalProgressCardHint": "Muestra solo el estado y el tiempo transcurrido; al terminar, deja únicamente la respuesta final."
       },
       "externalNote": "Tras la vinculación, Telegram y Feishu/Lark solo aceptan mensajes privados del propietario. Los grupos siguen la configuración de participación de cada plataforma y los permisos de herramientas de {{name}}. Las tareas separadas comparten archivos y memoria.",
       "sharedMemoryNote": "{{name}} combina información de aquí y de otras conversaciones. Para mantener los recuerdos separados, usa otro amigo.",
@@ -16717,7 +16719,8 @@
             "partNoteMore": "{{index}}/{{total}} · sigue en el siguiente mensaje",
             "partNoteLast": "{{index}}/{{total}} · fin",
             "continuationFailed": "⚠️ No se pudo enviar el resto. Puedes ver la respuesta completa en Cindy Desktop.",
-            "deliveryFailed": "⚠️ Esta respuesta es demasiado larga o incluye contenido que Feishu aún no admite. Consulta la respuesta completa en Cindy Desktop."
+            "deliveryFailed": "⚠️ Esta respuesta es demasiado larga o incluye contenido que Feishu aún no admite. Consulta la respuesta completa en Cindy Desktop.",
+            "minimalProgress": "En curso · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[No se pudo cargar la imagen: {{target}}]_",

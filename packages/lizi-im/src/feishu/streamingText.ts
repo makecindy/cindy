@@ -41,7 +41,16 @@ import {
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
+const MINIMAL_PROGRESS_TICK_MS = 1000;
 export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+
+function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds ? `${minutes}m${remainingSeconds}s` : `${minutes}m`;
+}
 
 function cardRequestBytes(card: unknown): number {
   return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
@@ -230,6 +239,7 @@ export interface FeishuStreamingDeps {
   footerNote?: string;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
   resultOnly?: boolean;
+  minimalProgress?: boolean;
 }
 
 export interface FeishuTurnCarrier {
@@ -252,6 +262,9 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
   private finalPlan: StreamingPlanSnapshot | undefined;
+  private readonly minimalProgressStartedAt = Date.now();
+  private minimalProgressTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly minimalProgress: boolean;
   private readonly flusher: SingleFlightFlusher;
 
   constructor(
@@ -260,8 +273,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     initial: string,
   ) {
     this.messageIdValue = messageId;
-    this.initialPlaceholder = initial.trim() || transportMessages.streaming.randomThinking();
-    this.buffer = '';
+    this.minimalProgress = deps.minimalProgress === true && !deps.resultOnly;
+    this.initialPlaceholder = this.minimalProgress
+      ? transportMessages.streaming.minimalProgress('0s')
+      : initial.trim() || transportMessages.streaming.randomThinking();
+    this.buffer = this.minimalProgress ? this.initialPlaceholder : '';
     this.flushed = initial;
     if (deps.bind) {
       this.doFinalize = deps.bind(this.doFinalize.bind(this));
@@ -275,16 +291,25 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         this.buffer !== this.flushed || planSnapshotKey(this.plan) !== this.flushedPlanKey,
       run: () => this.flushIntermediate(),
     });
+    if (this.minimalProgress) this.refreshMinimalProgress();
   }
 
   append(delta: string): void {
     if (this.finalized || this.deps.resultOnly) return;
+    if (this.minimalProgress) {
+      this.refreshMinimalProgress();
+      return;
+    }
     this.buffer += delta;
     this.flusher.markDirty();
   }
 
   replace(fullText: string, options?: StreamingReplaceOptions): void {
     if (this.finalized || this.deps.resultOnly) return;
+    if (this.minimalProgress) {
+      this.refreshMinimalProgress();
+      return;
+    }
     this.buffer = fullText;
     this.plan = options?.plan ?? null;
     this.flusher.markDirty();
@@ -297,7 +322,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   async finalizeDelivered(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean> {
     if (this.finalized) return false;
     this.finalized = true;
-    if (!this.deps.resultOnly) {
+    this.stopMinimalProgressTimer();
+    if (!this.deps.resultOnly && !this.minimalProgress) {
       this.process = options?.process;
       this.finalPlan = options?.plan;
     }
@@ -309,7 +335,35 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 
   close(): void {
     this.finalized = true;
+    this.stopMinimalProgressTimer();
     this.flusher.cancel();
+  }
+
+  private refreshMinimalProgress(): void {
+    if (!this.minimalProgress || this.finalized || !this.deps.isCurrent()) return;
+    this.buffer = transportMessages.streaming.minimalProgress(
+      formatElapsed(Date.now() - this.minimalProgressStartedAt),
+    );
+    this.plan = null;
+    this.flusher.markDirty();
+    if (this.minimalProgressTimer !== null) return;
+    this.minimalProgressTimer = setInterval(() => {
+      if (this.finalized || !this.deps.isCurrent()) {
+        this.stopMinimalProgressTimer();
+        return;
+      }
+      this.buffer = transportMessages.streaming.minimalProgress(
+        formatElapsed(Date.now() - this.minimalProgressStartedAt),
+      );
+      this.flusher.markDirty();
+    }, MINIMAL_PROGRESS_TICK_MS);
+    this.minimalProgressTimer.unref?.();
+  }
+
+  private stopMinimalProgressTimer(): void {
+    if (this.minimalProgressTimer === null) return;
+    clearInterval(this.minimalProgressTimer);
+    this.minimalProgressTimer = null;
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -617,7 +671,7 @@ export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
   opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
-  delivery?: { resultOnly?: boolean },
+  delivery?: { resultOnly?: boolean; minimalProgress?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
   const lane = assertCurrent ? decodeLaneUserId(openId) : null;
@@ -631,17 +685,21 @@ export async function start(
   }
   const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;
+  const minimalProgress = delivery?.minimalProgress === true && !resultOnly;
+  const initialProgress = minimalProgress
+    ? transportMessages.streaming.minimalProgress('0s')
+    : initial;
   if (claimed) {
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
-    return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
+    return new FeishuStreamingTextHandle({ ...openerDeps, minimalProgress }, claimed, initialProgress);
   }
   if (resultOnly) {
     const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
-  const deps = personalDeps(openId, target, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
-  return new FeishuStreamingTextHandle(deps, messageId, initial);
+  const deps = { ...personalDeps(openId, target, false), minimalProgress };
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initialProgress), target);
+  return new FeishuStreamingTextHandle(deps, messageId, initialProgress);
 }
 
 export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCarrier {

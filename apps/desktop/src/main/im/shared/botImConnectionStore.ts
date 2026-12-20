@@ -51,6 +51,7 @@ function normalizeFeishuReply(raw: unknown): FeishuReplySettings | undefined {
   const reply: FeishuReplySettings = {};
   if ('reactions' in raw && raw.reactions === false) reply.reactions = false;
   if ('progressCard' in raw && raw.progressCard === false) reply.progressCard = false;
+  if ('minimalProgressCard' in raw && raw.minimalProgressCard === true) reply.minimalProgressCard = true;
   return Object.keys(reply).length ? reply : undefined;
 }
 
@@ -407,14 +408,15 @@ export async function setBotImConnectionFeishuReplySetting(
   { id, setting, enabled }: FeishuReplySettingInput,
   assertWritable?: () => void,
 ): Promise<boolean> {
-  if ((setting !== 'progressCard' && setting !== 'reactions') || typeof enabled !== 'boolean') return false;
+  if ((setting !== 'progressCard' && setting !== 'reactions' && setting !== 'minimalProgressCard') || typeof enabled !== 'boolean') return false;
   const personal = id === PERSONAL_FEISHU_CONNECTION_ID;
   if (!personal && !isBotImConnectionId(id)) return false;
   const result = await file.updateAtomic(({ value }) => {
     const existing = value.connections[id];
     if (!personal && existing?.channel !== 'feishu') return null;
     const current = personal ? value.personalFeishuReply : existing.feishuReply;
-    const next = normalizeFeishuReply({ ...current, [setting]: enabled });
+    const nextValue = setting === 'minimalProgressCard' ? (enabled ? true : undefined) : enabled;
+    const next = normalizeFeishuReply({ ...current, [setting]: nextValue });
     if (personal) return { personalFeishuReply: next };
     return { connections: { ...value.connections, [id]: { ...existing, feishuReply: next } } };
   }, { preserveDefaults: true, assertWritable });

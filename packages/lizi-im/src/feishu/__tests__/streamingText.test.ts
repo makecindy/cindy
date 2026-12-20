@@ -233,6 +233,61 @@ describe('feishu streaming text', () => {
     expect(body).toEqual({ tag: 'markdown', content: '正文' });
   });
 
+  it.each(['ou_owner', 'g/oc_chat', 'claimed-opener'])(
+    'shows only status and elapsed time for minimal progress in %s', async (target) => {
+      vi.useFakeTimers();
+      try {
+        if (target === 'claimed-opener') mocks.claimPatchableOpener.mockReturnValueOnce('om_opener');
+        const lane = target === 'claimed-opener' ? 'ou_owner' : target;
+        const plan = { title: 'Read fixture.txt', items: [{ content: 'Search fixture-token', status: 'in_progress' as const }] };
+        const handle = await start(lane, 'exec_command /fixture/path', undefined, { minimalProgress: true });
+        if (target !== 'claimed-opener') {
+          expect(cardMarkdown(mocks.sendCardRaw.mock.calls[0][1])).toBe(messages.streaming.minimalProgress('0s'));
+        }
+        handle.append('exec_command({ path: /fixture/path })');
+        handle.replace('Reading fixture.txt with query fixture-token', { plan });
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(cardMarkdown(mocks.patchCardRaw.mock.calls[0][1])).toBe(messages.streaming.minimalProgress('1s'));
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(mocks.patchCardRaw.mock.calls.length).toBeGreaterThan(1);
+        expect(cardMarkdown(mocks.patchCardRaw.mock.calls.at(-1)![1])).toBe(messages.streaming.minimalProgress('3s'));
+        for (const [, card] of [...mocks.sendCardRaw.mock.calls, ...mocks.patchCardRaw.mock.calls]) {
+          expect(cardElements(card)).toEqual([{ tag: 'markdown', content: expect.any(String) }]);
+          expect(JSON.stringify(card)).not.toMatch(/fixture|exec_command|query|Reading/);
+        }
+        await handle.finalize('Final answer', {
+          process: { title: 'Process record', lines: ['Read fixture.txt'], plan },
+          plan,
+        });
+        expect(cardElements(mocks.patchCardRaw.mock.calls.at(-1)![1])).toEqual([
+          { tag: 'markdown', content: 'Final answer' },
+        ]);
+        const patches = mocks.patchCardRaw.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(mocks.patchCardRaw).toHaveBeenCalledTimes(patches);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each(['close', 'account-change', 'empty-final'])(
+    'stops minimal progress updates after %s', async (terminal) => {
+      vi.useFakeTimers();
+      try {
+        const handle = await start('ou_owner', undefined, undefined, { minimalProgress: true });
+        if (terminal === 'close') handle.close();
+        else if (terminal === 'account-change') mocks.getAccountEpoch.mockReturnValue(2);
+        else {
+          await handle.finalize('', { plan: { title: 'Read fixture.txt', items: [{ content: 'Search fixture-token', status: 'completed' }] } });
+          expect(mocks.recallMessage).toHaveBeenCalledExactlyOnceWith('om_stream');
+        }
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
   it('renders a distinct expanded Card 2.0 plan panel during streaming and embeds it in the collapsed final process panel', async () => {
     vi.useFakeTimers();
     try {
@@ -562,10 +617,10 @@ describe('feishu streaming text', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('sends a result-only direct-message answer as one new message and no progress card', async () => {
+  it.each([false, true])('sends only the result when progress is off with minimal=%s', async (minimalProgress) => {
     vi.useFakeTimers();
     try {
-      const handle = await start('ou_owner', undefined, undefined, { resultOnly: true });
+      const handle = await start('ou_owner', undefined, undefined, { resultOnly: true, minimalProgress });
       expect(mocks.sendCardRaw).not.toHaveBeenCalled();
       handle.append('draft');
       await vi.advanceTimersByTimeAsync(1500);

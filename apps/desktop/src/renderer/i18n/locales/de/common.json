@@ -15837,7 +15837,9 @@
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
         "progressCard": "Fortschrittskarte",
         "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
-        "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
+        "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
+        "minimalProgressCard": "Minimale Fortschrittskarte",
+        "minimalProgressCardHint": "Während der Arbeit werden nur Status und Dauer angezeigt; danach bleibt nur die endgültige Antwort."
       },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",
       "sharedMemoryNote": "{{name}} nutzt Informationen von hier und aus anderen Unterhaltungen gemeinsam. Verwende einen anderen Freund, um Erinnerungen getrennt zu halten.",
@@ -16569,7 +16571,8 @@
             "partNoteMore": "{{index}}/{{total}} · weiter in der nächsten Nachricht",
             "partNoteLast": "{{index}}/{{total}} · Ende",
             "continuationFailed": "⚠️ Der Rest konnte nicht gesendet werden. Die vollständige Antwort findest du in Cindy Desktop.",
-            "deliveryFailed": "⚠️ Diese Antwort ist zu lang oder enthält Inhalte, die Feishu noch nicht unterstützt. Die vollständige Antwort findest du in Cindy Desktop."
+            "deliveryFailed": "⚠️ Diese Antwort ist zu lang oder enthält Inhalte, die Feishu noch nicht unterstützt. Die vollständige Antwort findest du in Cindy Desktop.",
+            "minimalProgress": "Wird bearbeitet · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[Bild konnte nicht geladen werden: {{target}}]_",

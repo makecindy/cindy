@@ -15755,7 +15755,9 @@
         "reactionsHint": "收到消息时，自动用表情回应。",
         "progressCard": "工作进度卡",
         "progressCardHint": "关闭后，不显示工作进度，任务完成时用新消息发送结果。",
-        "saveFailed": "没有保存成功，请重试。"
+        "saveFailed": "没有保存成功，请重试。",
+        "minimalProgressCard": "极简进度卡片",
+        "minimalProgressCardHint": "运行时只显示处理中状态和耗时；完成后只保留最终答复。"
       },
       "externalNote": "Telegram 和飞书/Lark 绑定后只接收绑定用户的私聊。群聊按各平台的参与设置接收消息，工具沿用 {{name}} 的权限。独立任务共享资料与记忆。",
       "sharedMemoryNote": "{{name}} 会把这里和其他对话里的信息放在一起用。想隔开记忆，请换一位伙伴。",
@@ -16486,7 +16488,8 @@
             "partNoteMore": "{{index}}/{{total}} · 未完，接下一条",
             "partNoteLast": "{{index}}/{{total}} · 完",
             "continuationFailed": "⚠️ 后面的内容没能发出，完整回复可在 Cindy 桌面端查看。",
-            "deliveryFailed": "⚠️ 这条回复过长或包含飞书暂不支持的内容，请在 Cindy 桌面端查看完整回复。"
+            "deliveryFailed": "⚠️ 这条回复过长或包含飞书暂不支持的内容，请在 Cindy 桌面端查看完整回复。",
+            "minimalProgress": "处理中 · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[图片加载失败：{{target}}]_",

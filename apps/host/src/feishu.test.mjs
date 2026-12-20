@@ -36,13 +36,15 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
   let failReconnect = false;
   let current = true;
   let writable = true;
+  const transportOptions = [];
   const buildRuntime = () => createHostFeishu({
     profileDir: profile, ownerRoot, ownerId, credentials,
     isCurrent: () => current,
     assertWritable() { if (!writable) throw new Error('synthetic hold'); },
     media: {}, files: {},
     attach: () => ({ async drain() {}, unregister() { unregistered++; } }),
-    createIm(host) {
+    createIm(host, options) {
+      transportOptions.push(options);
       let status = { kind: 'idle' };
       const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
       return {
@@ -82,6 +84,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
     },
   });
   runtime = buildRuntime();
+  assert.equal(typeof transportOptions[0].minimalProgressReplies, 'function');
   const server = createHostServer({
     token: 'synthetic-local-bearer', instanceId: 'feishu-fixture',
     isOwnerReady: () => true,

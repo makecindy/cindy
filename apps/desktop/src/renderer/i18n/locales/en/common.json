@@ -15827,7 +15827,9 @@
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
         "progressCard": "Progress card",
         "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
-        "saveFailed": "Couldn’t save. Try again."
+        "saveFailed": "Couldn’t save. Try again.",
+        "minimalProgressCard": "Minimal progress card",
+        "minimalProgressCardHint": "Show only a working status and elapsed time, then keep only the final answer."
       },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
       "sharedMemoryNote": "{{name}} uses information from here and from other conversations together. To keep memories separate, use another buddy.",
@@ -16568,7 +16570,8 @@
             "partNoteMore": "{{index}}/{{total}} · continued in next message",
             "partNoteLast": "{{index}}/{{total}} · end",
             "continuationFailed": "⚠️ The rest couldn't be sent. See the full reply in Cindy Desktop.",
-            "deliveryFailed": "⚠️ This reply is too long or contains content Feishu doesn't support yet. See the full reply in Cindy Desktop."
+            "deliveryFailed": "⚠️ This reply is too long or contains content Feishu doesn't support yet. See the full reply in Cindy Desktop.",
+            "minimalProgress": "Working · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[Image failed to load: {{target}}]_",

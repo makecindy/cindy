@@ -15764,7 +15764,9 @@
         "reactionsHint": "收讯即以表情应之。",
         "progressCard": "工作进度卡",
         "progressCardHint": "关之则不示进度，事毕另发新讯以告其果。",
-        "saveFailed": "未能存之，请再试。"
+        "saveFailed": "未能存之，请再试。",
+        "minimalProgressCard": "极简进度卡",
+        "minimalProgressCardHint": "作时但显处理中状态与耗时；毕后唯留终答。"
       },
       "externalNote": "Telegram 与飞书/Lark 既绑定，私讯惟受已系用户。群讯依各平台参与之设，工具循 {{name}} 之权柄。差事虽分，资料与记忆共用。",
       "sharedMemoryNote": "{{name}} 将合用此处与他处言谈之信息。欲隔记忆，请换一同伴。",
@@ -16486,7 +16488,8 @@
             "partNoteMore": "{{index}}/{{total}} · 未完，续见次讯",
             "partNoteLast": "{{index}}/{{total}} · 毕",
             "continuationFailed": "⚠️ 后文未能遣出，全文可于 Cindy 桌面端览之。",
-            "deliveryFailed": "⚠️ 此复过长，或含飞书未支持之物，请于 Cindy 桌面端览其全文。"
+            "deliveryFailed": "⚠️ 此复过长，或含飞书未支持之物，请于 Cindy 桌面端览其全文。",
+            "minimalProgress": "处理中 · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[图未能载入：{{target}}]_",

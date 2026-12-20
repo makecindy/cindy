@@ -410,6 +410,8 @@ test('teammate connection list and mutation payloads preserve personal Feishu re
   assert.deepEqual(added.personalFeishuReply, { progressCard: false });
   const removed = await f.call('botImConnection:remove', { id: added.connection.id });
   assert.deepEqual(removed.personalFeishuReply, { progressCard: false });
+  await setBotImConnectionFeishuReplySetting({ id: 'personal', setting: 'minimalProgressCard', enabled: true });
+  assert.deepEqual(f.call('botImConnection:list').personalFeishuReply, { progressCard: false, minimalProgressCard: true });
 });
 
 const accessCommand = 'botImConnection:set-discord-channel-access';

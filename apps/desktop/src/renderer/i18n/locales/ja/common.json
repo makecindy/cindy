@@ -15764,7 +15764,9 @@
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
         "progressCard": "進捗カード",
         "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
-        "saveFailed": "保存できませんでした。もう一度お試しください。"
+        "saveFailed": "保存できませんでした。もう一度お試しください。",
+        "minimalProgressCard": "簡潔な進捗カード",
+        "minimalProgressCardHint": "作業中は状態と経過時間だけを表示し、完了後は最終回答だけを残します。"
       },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
       "sharedMemoryNote": "{{name}} はここでの情報と他の会話の情報をまとめて使います。記憶を分けたい場合は別の仲間を使ってください。",
@@ -16486,7 +16488,8 @@
             "partNoteMore": "{{index}}/{{total}} · 続きは次のメッセージへ",
             "partNoteLast": "{{index}}/{{total}} · 終わり",
             "continuationFailed": "⚠️ 続きの内容を送信できませんでした。完全な返信は Cindy デスクトップ版で確認できます。",
-            "deliveryFailed": "⚠️ この返信は長すぎるか、Feishu が未対応の内容を含んでいます。完全な返信は Cindy デスクトップ版で確認してください。"
+            "deliveryFailed": "⚠️ この返信は長すぎるか、Feishu が未対応の内容を含んでいます。完全な返信は Cindy デスクトップ版で確認してください。",
+            "minimalProgress": "処理中 · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[画像を読み込めませんでした: {{target}}]_",

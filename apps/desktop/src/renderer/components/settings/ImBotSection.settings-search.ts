@@ -209,6 +209,7 @@ export const imBotSettings = defineSettings({
       'settings.feishuBot.cardSetup.callbackHint',
       'bots.channels.feishuReply.reactions',
       'bots.channels.feishuReply.progressCard',
+      'bots.channels.feishuReply.minimalProgressCard',
     ],
     aliases: ['Feishu', '飞书', '飞书机器人'],
   },
@@ -218,6 +219,7 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-feishu',
     titleKey: 'settings.feishuBot.services.lark',
     sectionKey: 'settings.imBot.groups.personal',
+    keywordKeys: ['bots.channels.feishuReply.minimalProgressCard'],
     aliases: ['Lark bot'],
   },
   feishuGroups: {

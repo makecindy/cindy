@@ -15808,7 +15808,9 @@
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
         "progressCard": "Kartu progres",
         "progressCardHint": "Nonaktifkan untuk menyembunyikan progres dan menerima hasil dalam pesan baru setelah tugas selesai.",
-        "saveFailed": "Gagal menyimpan. Coba lagi."
+        "saveFailed": "Gagal menyimpan. Coba lagi.",
+        "minimalProgressCard": "Kartu progres minimal",
+        "minimalProgressCardHint": "Tampilkan hanya status kerja dan waktu berjalan; setelah selesai, tampilkan hanya jawaban akhir."
       },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
       "sharedMemoryNote": "{{name}} memakai informasi dari sini dan dari percakapan lain secara bersamaan. Untuk memisahkan memori, gunakan Rekan lain.",
@@ -16549,7 +16551,8 @@
             "partNoteMore": "{{index}}/{{total}} · belum selesai, lanjut di pesan berikutnya",
             "partNoteLast": "{{index}}/{{total}} · selesai",
             "continuationFailed": "⚠️ Bagian selanjutnya gagal terkirim. Balasan lengkap bisa dilihat di Cindy Desktop.",
-            "deliveryFailed": "⚠️ Balasan ini terlalu panjang atau berisi konten yang belum didukung Feishu. Lihat balasan lengkapnya di Cindy Desktop."
+            "deliveryFailed": "⚠️ Balasan ini terlalu panjang atau berisi konten yang belum didukung Feishu. Lihat balasan lengkapnya di Cindy Desktop.",
+            "minimalProgress": "Sedang dikerjakan · {{elapsed}}"
           },
           "card": {
             "imageLoadFailed": "_[Gambar gagal dimuat: {{target}}]_",
