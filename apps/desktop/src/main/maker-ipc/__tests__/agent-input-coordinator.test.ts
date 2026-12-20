@@ -6690,6 +6690,107 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
   });
 
+  it('continues a Codex encrypted-content hydration failure without replaying the failed history', async () => {
+    const h = createHarness();
+    const sid = 'retry-codex-invalid-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-first', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content',
+      { errorStatus: 400 },
+    );
+    await flush();
+
+    const failedProjection = latestProjection(h.projections);
+    expect(failedProjection.error).toContain('invalid_encrypted_content');
+    expect(failedProjection.recovery?.kind).toBe('active-turn');
+    expect(failedProjection.recovery?.kind === 'active-turn' && failedProjection.recovery.item.clientId).toBe('q-first');
+    expect(failedProjection.pendingQueue).toEqual([]);
+    expect(failedProjection.turnInProgress).toBe(false);
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
+      type: 'user',
+      content: CONTINUE_AFTER_ERROR_PROMPT,
+    });
+    expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(original.chatMessage.content).toBe('original long task');
+    expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
+  });
+
+  it('supersedes automatic encrypted-content recovery without replaying the failed history', async () => {
+    const h = createHarness();
+    const sid = 'auto-retry-codex-invalid-encrypted-content';
+    const encryptedContentError = 'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content';
+    h.setAgentKind('codex');
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover({
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      reason: 'codex_reconnect_stalled',
+      error: encryptedContentError,
+    });
+    const original = makeItem('q-auto', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', encryptedContentError, {
+      errorStatus: 400,
+      reason: 'codex_reconnect_stalled',
+    });
+    await flush();
+
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: { kind: 'active-turn' },
+      autoResumePending: { reason: 'codex_reconnect_stalled', error: encryptedContentError },
+      turnInProgress: false,
+    });
+
+    await expect(h.coordinator.autoRetryLastError(sid, 1)).resolves.toBe('superseded');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'active-turn' });
+  });
+
+  it('keeps remote compact encrypted-content recovery on its existing replay path', async () => {
+    const h = createHarness();
+    const sid = 'retry-codex-remote-compact-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-compact', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }',
+      { errorStatus: 400 },
+    );
+    await flush();
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'original long task' });
+  });
+
   it('active-turn retry with snapshot builds a checkpoint continuation', async () => {
     const h = createHarness({
       getRecoveryContextSnapshot: async () => ({
