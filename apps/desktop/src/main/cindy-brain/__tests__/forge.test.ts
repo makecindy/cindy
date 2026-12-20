@@ -1917,9 +1917,11 @@ describe('FORGE_GUIDE', () => {
       forgePageManual: async () => FORGE_PAGE_MANUAL,
     } as unknown as CindyGhostsMcpDeps;
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
-    expect((await read('4.23')).split('\n', 1)[0]).toBe('## 4.23 插件交互视图（交互页面，兼容 MCP Apps 标准，`mcpApps.ui`）');
+    expect((await read('4.23')).split('\n', 1)[0]).toBe('## 4.23 插件交互视图（交互页面，`mcpApps.ui`）');
     expect(await read('4.24')).toMatch(/^## 4\.24 随包浏览器扩展/);
     expect(await read('pages')).toBe(FORGE_PAGE_MANUAL);
+    const pageManualTitle = FORGE_PAGE_MANUAL.split('\n', 1)[0].replace(/^# /, '');
+    expect(await read('')).toContain(`《${pageManualTitle}》`);
   });
 
   it('still resolves chapter 4.23 by its previous search terms', async () => {
@@ -1927,7 +1929,9 @@ describe('FORGE_GUIDE', () => {
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
     const chapter = await read('4.23');
 
-    expect(await read('mcp app')).toBe(chapter);
+    expect(await read('mcp-app'.replace('-', ' '))).toBe(chapter);
+    expect(await read('MCP-Apps'.replace('-', ' '))).toBe(chapter);
+    expect(await read('MCP-Apps 标准'.replace('-', ' '))).toBe(chapter);
     expect(await read('交互页面')).toBe(chapter);
   });
 

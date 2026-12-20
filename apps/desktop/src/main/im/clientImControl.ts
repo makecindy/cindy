@@ -35,7 +35,10 @@ type HookControlChannel = (typeof HOOK_CONTROL_INVOKE)[keyof typeof HOOK_CONTROL
 export function registerUnsupportedClientHookControl(
   register: (channel: HookControlChannel, handler: () => never) => void,
 ): void {
-  for (const channel of Object.values(HOOK_CONTROL_INVOKE)) register(channel, rejectDesktopImChange);
+  for (const channel of Object.values(HOOK_CONTROL_INVOKE)) {
+    if (channel === HOOK_CONTROL_INVOKE.FEISHU_GROUPS_LIST || channel === HOOK_CONTROL_INVOKE.FEISHU_GROUP_SETTINGS_SET) continue;
+    register(channel, rejectDesktopImChange);
+  }
 }
 
 export function assertDesktopImWritable(provider: unknown): void {

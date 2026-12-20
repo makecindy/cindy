@@ -220,6 +220,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 vi.mock('expo-router', () => ({
   router: { push: state.push },
+  useFocusEffect: () => {},
+  useNavigation: () => ({ getState: () => undefined }),
   Stack: {
     Screen: () => null,
     Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
