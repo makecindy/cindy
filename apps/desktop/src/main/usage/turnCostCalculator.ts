@@ -826,6 +826,7 @@ export function resolveClaudeTurnCostSinks(
             initialCost: number,
             isMainRequest: boolean,
             pricingModel?: string,
+            unpricedResidual = true,
           ) => {
             const priceableTotals = sumTurnUsageSegments(priceableSegments);
             let remainingCost = initialCost;
@@ -868,7 +869,7 @@ export function resolveClaudeTurnCostSinks(
                 ...residual,
                 segments: [],
                 isMainRequest,
-                unpriced: true,
+                ...(unpricedResidual ? { unpriced: true } : {}),
                 ...(pricingModel ? { pricingModel } : {}),
               });
             }
@@ -956,6 +957,11 @@ export function resolveClaudeTurnCostSinks(
                       : hasSelectedModelInTurn
                         ? model === selectedModel
                         : models.size <= 1;
+            const sdkCoversTarget = Boolean(
+              cumulative &&
+              cumulative.costUsdDelta > 0 &&
+              usageTokenDeltasAtLeast(usageDeltaTokens(cumulative), target),
+            );
             pushBucket(
               model,
               target,
@@ -963,6 +969,7 @@ export function resolveClaudeTurnCostSinks(
               cumulative?.costUsdDelta ?? 0,
               isMainRequest,
               autoModelAlias?.to === model ? autoModelAlias.from : undefined,
+              !sdkCoversTarget,
             );
           }
           return values;
