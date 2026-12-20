@@ -5,7 +5,7 @@ import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/
 import { createDomesticProviderCommands, type DomesticImChannel, type DomesticImPorts } from '../../../desktop/src/main/im/domesticImOperationsCore.js';
 import { captureDomesticImOwnership, type DomesticImAuthority, type DomesticImScope, type DomesticRuntimeLease } from '../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
-import type { RequestDocumentScope } from '../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../assembly/request-document.js';
 import type { ImRegionalPush, RegistrationOperation } from './wave4/imRegionalPush.js';
 import { imChatMembersAllowed } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
@@ -34,6 +34,7 @@ export interface DomesticImSources extends HostTaskWriteAdmissionDeps {
   personalChannelChanged(platform: Platform | 'wechat'): void;
   regional?: {
     captureDocument(caller: HostIpcHandlerContext): RequestDocumentScope | null;
+    canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
     push: ImRegionalPush;
     isPackaged: boolean;
   };
@@ -221,8 +222,23 @@ export function createDomesticImSources(ports: DomesticImSources) {
         if (!regional.push.cancel('personal', request.document, runId)) throwIpcError('PERMISSION_DENIED', 'Wrong IM registration');
         return { ok: true };
       }
+      if (channel === 'wecomBot:set-config' || channel === 'wecomBot:reconnect'
+        || channel === 'wecomBot:disconnect' || channel === 'wecomBot:set-lifecycle-announcement') {
+        if (regional.canSendToDocument && !regional.canSendToDocument(request.document.registration, 'wecomBot:status-changed')) {
+          throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+        }
+        if (!regional.push.subscribe('wecomBot', request.document, controllers.wecom)) {
+          throwIpcError('PRECONDITION_FAILED', 'IM subscription unavailable');
+        }
+      }
       if (channel === 'wecomBot:disconnect') registration?.abandon();
       if (channel !== 'wecomBot:registration-begin') return wecom(channel, args, scope);
+      if (regional.canSendToDocument && (
+        !regional.canSendToDocument(request.document.registration, 'wecomBot:registration-status')
+        || !regional.canSendToDocument(request.document.registration, 'wecomBot:status-changed')
+      )) {
+        throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+      }
       registration?.abandon();
       const op = regional.push.begin('personal', request.document, {
         instance: controllers.wecom,

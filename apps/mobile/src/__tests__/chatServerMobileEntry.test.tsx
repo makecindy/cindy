@@ -922,6 +922,27 @@ it('lists and opens an existing joined server group with all computers and the r
   await act(async () => { await send({ text: 'hello', clientId: 'fixture-operation', mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'fixture-operation', content: [{ type: 'text', text: 'hello' }], mentions: [] } }));
 });
+it('skips chat re-renders when outbox rows change for other rooms or accounts', async () => {
+  showChat = true;
+  let renders = 0;
+  function OutboxProbe() { renders += 1; chat = useBotGroupChat(host, id, threadRootId); return null; }
+  await render(OutboxProbe);
+  expect(chat.state).toMatchObject({ kind: 'ready', group: { id } });
+  const account = getMobileAuthOwner().accountKey;
+  const rendersBefore = renders;
+  const pendingBefore = chat.pending;
+  await act(async () => {
+    await mobileDurableOutbox.activate('stranger-account');
+    await enqueueChatMessage(mobileDurableOutbox, 'stranger-account', 'unrelated-room',
+      { clientId: 'stranger-send', text: 'queued elsewhere', mentions: { all: false, botIds: [] } }, 0);
+    await mobileDurableOutbox.activate(account);
+    await enqueueChatMessage(mobileDurableOutbox, account, 'unrelated-room',
+      { clientId: 'other-room-send', text: 'queued in another room', mentions: { all: false, botIds: [] } }, 0);
+  });
+  expect(renders).toBe(rendersBefore);
+  expect(chat.pending).toBe(pendingBefore);
+  expect(chat.pending).toHaveLength(0);
+});
 it('delivers a group message whose saved row lands after the app already left', async () => {
   const account = getMobileAuthOwner().accountKey;
   function Bridge() { useChatOutboxDelivery(account); return null; }

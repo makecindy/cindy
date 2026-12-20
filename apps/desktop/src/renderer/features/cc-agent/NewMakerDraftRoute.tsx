@@ -62,6 +62,7 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { readLegacyTeamMember } from './workerTeamDraft';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
 import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
@@ -1058,7 +1059,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitialObjective, setNewGoalInitialObjective] = useState('');
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'team'>(false);
   const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtSupportsOnDemand, setWtSupportsOnDemand] = useState(false);
   const [remoteWtEnabled, setWtEnabled] = useState(false);
@@ -1991,6 +1992,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const effectiveWritableDirs = draft.writableDirs;
   const teamDraftAvailable = isOrcaTeamModeEnabled() && !effectiveRemoteHostId
     && !window.electronAPI?.hostClientMode && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '');
+  useOrcaTeamSettingsRestore(
+    target => target.kind === 'new-task' && target.draftKey === NEW_MAKER_DRAFT_KEY,
+    () => {
+      if (!teamDraftAvailable || effectiveDeviceLinkDeviceId) return;
+      setCreateWorkerOpen('team');
+    },
+  );
   const teamHostDeviceId = effectiveDeviceLinkDeviceId ?? null;
   const teamDraftOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const teamDraftScope = teamDraftAvailable && collab.team
@@ -10460,7 +10468,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         />
 
         <CreateWorkerPopover
-          open={createWorkerOpen}
+          open={Boolean(createWorkerOpen)}
+          forceInitialTeamMode={createWorkerOpen === 'team'}
           onClose={() => setCreateWorkerOpen(false)}
           onCreate={(form: CreateWorkerForm) => {
             patchCollab({

@@ -10,9 +10,50 @@ import {
 } from '../modelMetadataLayers.js';
 import type { ProviderRuntimeModelConfig } from '../types.js';
 import { buildUserProvider } from '../user-provider.js';
+import { isAgentSelectableModel } from '../classification.js';
+import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('projects OpenRouter text and image outputs into both pickers and respects explicit model settings', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'pure', architecture: { input_modalities: ['text'], output_modalities: ['image'] } },
+      { id: 'mixed', architecture: { input_modalities: ['text'], output_modalities: ['text', 'image'] } },
+      { id: 'reader', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+    ] }, baseUrl + '/models')!;
+    const models = mergeDiscoveredRuntimeModels([{ id: 'mixed', name: 'Mixed', defaultEnabled: false }], discovered);
+    const project = (url: string, rows: ProviderRuntimeModelConfig[]) => buildUserProvider({
+      id: 'connection', name: 'Connection', runtimes: { pi: { baseUrl: url, wireProtocol: 'openai-chat', models: rows } },
+    });
+    const provider = project(baseUrl, models);
+    const chatIds = (rows: NonNullable<typeof provider.models.pi>) =>
+      rows.filter(model => isAgentSelectableModel(model, { userProvider: true })).map(model => model.id).sort();
+    expect(chatIds(provider.models.pi!)).toEqual(['mixed', 'reader']);
+    expect(chatIds(project('https://OpenRouter.AI:443/api/v1/', models).models.pi!)).toEqual(['mixed', 'reader']);
+    expect(projectProviderMediaModels(provider, BUNDLED_CATALOG.modelRegistry).imageModels?.map(model => model.id).sort())
+      .toEqual(['mixed', 'pure']);
+    expect(provider.models.pi?.find(model => model.id === 'mixed')).toMatchObject({ defaultEnabled: false });
+    const override = models.map(model => model.id === 'mixed' ? { ...model, mode: 'image_generation' as const } : model);
+    expect(chatIds(project(baseUrl, override).models.pi!)).toEqual(['reader']);
+    expect(chatIds(project('https://proxy.example/v1', models).models.pi!)).toEqual(['reader']);
+  });
+
+  it('drops a stale discovered image mode when OpenRouter reports text output only', () => {
+    const endpoint = 'https://openrouter.ai/api/v1/models';
+    const previous = [{ id: 'reader', name: 'Reader', defaultEnabled: false,
+      discoveredMetadata: { mode: 'image_generation', modalities: { input: ['image'], output: ['image'] } } }];
+    const page = { data: [{ id: 'reader', architecture: { input_modalities: ['image'], output_modalities: ['text'] } }] };
+    const refreshed = parseModelsListResponse(page, endpoint)!;
+    const [reader] = mergeDiscoveredRuntimeModels(previous, refreshed);
+    expect(reader?.discoveredMetadata?.mode).toBeUndefined();
+    expect(reader?.defaultEnabled).toBe(false);
+    expect(mergeDiscoveredRuntimeModels([{ ...previous[0], mode: 'image_generation' }], refreshed)[0].mode)
+      .toBe('image_generation');
+    expect(mergeDiscoveredRuntimeModels(previous, parseModelsListResponse(page, 'https://mirror.example/v1/models')!)[0]
+      .discoveredMetadata?.mode).toBe('image_generation');
+  });
+
   it('excludes OpenRouter batch-only models from interactive discovery', () => {
     const discovered = parseModelsListResponse({ data: [
       { id: 'deepseek/deepseek-v4.1-flash-1214', endpoints: ['/api/v1/chat/completions', '/api/v1/responses'] },

@@ -886,6 +886,7 @@ interface RemoteOptimisticSendRecord {
   absentFromHostQueue?: symbol;
   phase: 'preflight' | 'dispatching' | 'waiting-for-connection' | 'accepted';
   dispatching: boolean;
+  nextRetryDelayMs?: number;
   localDelivery?: RemoteQueueDelivery;
   retrySafe?: boolean;
   autoRecheckUntil?: number;
@@ -1006,6 +1007,7 @@ const remoteOptimisticSettlingTimers = new Map<
 const remoteOptimisticSettlingChecks = new Set<string>();
 const REMOTE_OPTIMISTIC_SETTLING_TIMEOUT_MS = 10_000;
 const REMOTE_OUTBOX_RETRY_DELAY_MS = 1_500;
+const REMOTE_OUTBOX_MAX_RETRY_DELAY_MS = 30_000;
 const REMOTE_OUTBOX_RECHECK_WINDOW_MS = 5 * 60_000;
 const remoteOptimisticPumps = new Map<string, Promise<void>>();
 const remoteOptimisticRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1657,7 +1659,7 @@ function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): v
   if (!record || record.accepted) return;
   record.phase = 'waiting-for-connection';
   record.dispatching = false;
-  scheduleRemoteOptimisticRetry(sessionId);
+  scheduleRemoteOptimisticRetry(sessionId, record);
 }
 
 function isDeferredRemoteSendError(error: unknown): boolean {
@@ -1713,12 +1715,14 @@ function clearRemoteOptimisticRetryTimer(sessionId: string): void {
   remoteOptimisticRetryTimers.delete(sessionId);
 }
 
-function scheduleRemoteOptimisticRetry(sessionId: string): void {
+function scheduleRemoteOptimisticRetry(sessionId: string, record?: RemoteOptimisticSendRecord): void {
   if (remoteOptimisticRetryTimers.has(sessionId)) return;
+  const delay = record?.nextRetryDelayMs ?? REMOTE_OUTBOX_RETRY_DELAY_MS;
+  if (record) record.nextRetryDelayMs = Math.min(delay * 2, REMOTE_OUTBOX_MAX_RETRY_DELAY_MS);
   const timer = setTimeout(() => {
     remoteOptimisticRetryTimers.delete(sessionId);
     void pumpRemoteOptimisticSends(sessionId);
-  }, REMOTE_OUTBOX_RETRY_DELAY_MS);
+  }, delay);
   remoteOptimisticRetryTimers.set(sessionId, timer);
 }
 
@@ -9724,7 +9728,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       for (const sessionId of remoteOutboxSessionIds) {
         clearRemoteInputProjectionProbeFailure(sessionId);
         void retryRemoteClearFence(sessionId);
-        void pumpRemoteOptimisticSends(sessionId);
+        if (!remoteOptimisticRetryTimers.has(sessionId)) void pumpRemoteOptimisticSends(sessionId);
       }
     });
     ipcUnsubscribers.push(typeof unsub === 'function' ? unsub : () => {});

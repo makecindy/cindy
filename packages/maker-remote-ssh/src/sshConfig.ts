@@ -465,6 +465,7 @@ async function walkFile(
       || name === 'identitiesonly'
       || name === 'identityagent'
       || name === 'hostkeyalias'
+      || name === 'userknownhostsfile'
       || name === 'stricthostkeychecking'
       || name === 'proxyjump'
       || name === 'proxycommand'
@@ -545,6 +546,7 @@ async function buildHosts(
       && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
     const ownManagedBlock = (scope: Scope): boolean =>
       managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
+    const userKnownHostsFile = firstMatchingDirective(state.directives, alias, 'userknownhostsfile', ownManagedBlock);
     const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
     const strictHostKeyChecking = firstMatchingDirective(
       state.directives,
@@ -680,6 +682,7 @@ async function buildHosts(
       source: 'ssh-config' as const,
       managedByCindy: managedOwnership,
       ...(managedAliasConflict ? { managedAliasConflict: true } : {}),
+      ...(userKnownHostsFile ? { userKnownHostsFile } : {}),
       ...(pinnedHostKeyAlias ? { hostKeyAlias: pinnedHostKeyAlias } : {}),
       ...(strictHostKeyChecking ? { strictHostKeyChecking: true } : {}),
     });
@@ -1156,6 +1159,7 @@ export async function renameManagedHost(
   host: HostConfig,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   assertManagedAlias(host.id);
@@ -1176,7 +1180,7 @@ export async function renameManagedHost(
   if (!findSingleHostSection(reparsed, host.id) || findAnyHostSection(reparsed, fromAlias)) {
     throw new Error(`managed SSH host rename did not round-trip: ${fromAlias}`);
   }
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
 export async function removeManagedHost(

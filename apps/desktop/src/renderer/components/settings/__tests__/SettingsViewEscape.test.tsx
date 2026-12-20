@@ -4,10 +4,11 @@
  * @vitest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsView } from '../SettingsView';
 import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
@@ -146,10 +147,12 @@ vi.mock('../ImBotSection', () => ({
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,
 }));
-const memoryPanel = vi.hoisted(() => ({ inDetail: false }));
-vi.mock('../MemoryEntriesPanel', () => ({
-  MemoryEntriesPanel: ({ backRef, initialTask }: {
+const memoryPanel = vi.hoisted(() => ({ inDetail: false, allowLeave: true }));
+vi.mock('../MemoryEntriesPanel', async () => {
+  const { useEffect } = await import('react');
+  return { MemoryEntriesPanel: ({ backRef, leaveRef, initialTask }: {
     backRef: { current: (() => Promise<boolean>) | null };
+    leaveRef: { current: (() => Promise<boolean>) | null };
     initialTask?: { workingDir: string } | null;
   }) => {
     backRef.current = async () => {
@@ -157,9 +160,13 @@ vi.mock('../MemoryEntriesPanel', () => ({
       memoryPanel.inDetail = false;
       return true;
     };
+    useEffect(() => {
+      leaveRef.current = async () => memoryPanel.allowLeave;
+      return () => { leaveRef.current = null; };
+    }, [leaveRef]);
     return <p>Saved memories: {initialTask?.workingDir}</p>;
-  },
-}));
+  } };
+});
 vi.mock('../HelpSection', () => ({
   HelpSection: ({ onAskHelp }: { onAskHelp: () => void }) => (
     <button type="button" onClick={onAskHelp}>
@@ -177,14 +184,19 @@ vi.mock('../HelpAssistantPanel', () => ({
 
 function LocationProbe() {
   const location = useLocation();
-  return <output data-testid="location">{location.pathname + location.search}</output>;
+  const navigate = useNavigate();
+  return <>
+    <output data-testid="location">{location.pathname + location.search}</output>
+    <output data-testid="location-state">{JSON.stringify(location.state)}</output>
+    <button onClick={() => navigate('/settings?tab=providers', { replace: true })}>Open ordinary settings</button>
+  </>;
 }
 
-function renderSettings(entry: string) {
+function renderSettings(entry: string | Partial<Location>) {
   return render(settingsTree(entry));
 }
 
-function settingsTree(entry: string) {
+function settingsTree(entry: string | Partial<Location>) {
   return (
     <LocaleProvider>
       <WallpaperSettingsProvider>
@@ -192,6 +204,7 @@ function settingsTree(entry: string) {
           <Routes>
             <Route path="/settings" element={<SettingsView />} />
             <Route path="/" element={<p>Home</p>} />
+            <Route path="/task/:id" element={<p>Task</p>} />
           </Routes>
           <LocationProbe />
           <LocaleControls />
@@ -223,6 +236,7 @@ const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
   voicePage.real = false;
+  memoryPanel.allowLeave = true;
   providersStub.cachedSmartRoutes = false;
   auth.mode = 'local';
   auth.dataOwnerId = null;
@@ -244,6 +258,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setDataOwnerGeneration(null);
   localStorage.clear();
   vi.unstubAllGlobals();
   auth.mode = 'local';
@@ -251,6 +266,52 @@ afterEach(() => {
 });
 
 describe('SettingsView Escape', () => {
+  it.each([undefined, '//evil', '/settings?tab=x', '/task/../settings', '/\\evil'])(
+    'returns home without a safe return path (%s)', async returnTo => {
+      renderSettings({ pathname: '/settings', state: returnTo === undefined ? null : { returnTo } });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+      await waitFor(() => expect(location()).toBe('/'));
+    },
+  );
+
+  it.each(['escape', 'back'] as const)('preserves return state through an internal tab change (%s)', async action => {
+    const returnState = { restoreOrcaTeam: { kind: 'new-task' }, retained: true };
+    renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
+    await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    if (action === 'escape') pressEscape();
+    else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
+    expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+  });
+
+  it.each(['external replacement', 'owner changed'] as const)('drops the previous return target when %s', async scenario => {
+    renderSettings({ pathname: '/settings', state: { returnTo: '/task/previous' } });
+    if (scenario === 'external replacement') {
+      fireEvent.click(screen.getByRole('button', { name: 'Open ordinary settings' }));
+      await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    } else act(() => setDataOwnerGeneration('different-owner'));
+
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/'));
+  });
+
+  it.each(['pi-extensions', 'memory'] as const)('closes %s before returning to the original page', async panel => {
+    const search = panel === 'memory' ? '?tab=personalization&openPanel=memory' : '?openPanel=pi-extensions';
+    renderSettings({ pathname: '/settings', search, state: { returnTo: '/task/team' } });
+    if (panel === 'memory') {
+      await screen.findByText(/Saved memories/);
+      memoryPanel.allowLeave = false;
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.back' })));
+      expect(location()).toBe('/settings' + search);
+      memoryPanel.allowLeave = true;
+    } else await screen.findByText('PI packages');
+    pressEscape();
+    await waitFor(() => expect(location()).toBe(panel === 'memory' ? '/settings?tab=personalization' : '/settings'));
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/task/team'));
+  });
+
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {
