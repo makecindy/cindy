@@ -1,11 +1,11 @@
-import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
-import type { HostAssemblySources } from '../context.js';
+import type { hostRuntimeLayout } from '../runtime-layout.mjs';
+import type { HostAssemblySources } from './context.js';
 import {
   createHostImRegionalProductionLifecycle,
   type HostImRegionalProductionLifecyclePorts,
-} from '../im-regional-production.js';
-import type { ImServices } from './im.js';
-import type { SharedWiringServices } from './services.js';
+} from './im-regional-production.js';
+import type { ImServices } from './wiring/im.js';
+import type { SharedWiringServices } from './wiring/services.js';
 
 export type Wave4ImRegionalProductionServices = Pick<
   SharedWiringServices,

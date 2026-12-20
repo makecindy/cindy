@@ -7,7 +7,7 @@ import { imRegionalProductionFor } from './im-regional-production.js';
 import {
   wireWave4ImRegionalProduction,
   type Wave4ImRegionalProductionServices,
-} from './wiring/wave4-im-regional-production.js';
+} from './im-regional-production-source.js';
 
 function fakeServices() {
   const holds: Array<() => void> = [];
