@@ -41,7 +41,10 @@ import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { clearAllBrowserTabNavigations, consumeBrowserTabNavigation } from '@/features/right-sidebar/lib/browserTabNavigation';
+import {
+  clearAllBrowserTabNavigations, consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation,
+} from '@/features/right-sidebar/lib/browserTabNavigation';
+import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import type { SidebarTabWindowAssignmentPayload } from '../../../../shared/sidebarTabWindow';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
@@ -237,5 +240,60 @@ it('applies a preview assignment to the hosted browser tab and queues a same-URL
   } finally {
     clearAllBrowserTabNavigations();
     setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('drops work from the old host when a preview leaves and rejoins a multi-tab popout', async () => {
+  const sessionId = 'preview-transfer-session';
+  const tabId = 'preview-transfer-tab';
+  const otherId = 'preview-transfer-sibling';
+  const original = 'http://localhost:8792/original';
+  const latest = 'http://localhost:8792/latest';
+  const tabs = [{ sessionId, tabId }, { sessionId, tabId: otherId }];
+  const assignment: SidebarTabWindowAssignmentPayload = {
+    windowId: 'popup', sessionId, tabs,
+    context: { workdir: null, remoteHostId: null },
+    handoff: { sessionId, activeTabId: otherId, persistable: false, tabs: [
+      { id: tabId, kind: 'web-browser', state: { url: original } },
+      { id: otherId, kind: 'web-browser', state: { url: original } },
+    ] },
+  };
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => assignment,
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  const release = vi.spyOn(browserWebviewPool, 'release');
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    release.mockClear();
+    const departed = queueBrowserTabNavigation(tabId, original, { deferred: true });
+    queueBrowserTabNavigation(otherId, original, { reloadIfSame: true });
+    await act(async () => { assign({ ...assignment, tabs: [tabs[1]], handoff: null }); });
+    expect(release).toHaveBeenCalledExactlyOnceWith(tabId);
+
+    await act(async () => {
+      settleBrowserTabNavigation(tabId, departed, true);
+      assign({
+        ...assignment,
+        handoff: {
+          sessionId, activeTabId: tabId, persistable: false,
+          tabs: [{ id: tabId, kind: 'web-browser', state: { url: latest } }],
+        },
+      });
+    });
+    expect(consumeBrowserTabNavigation(tabId)).toBeUndefined();
+    expect(consumeBrowserTabNavigation(otherId)).toMatchObject({ url: original, reloadIfSame: true });
+    expect(getBucket(sessionId).tabs.find((tab) => tab.id === tabId)?.state).toEqual({ url: latest });
+  } finally {
+    release.mockRestore();
+    clearAllBrowserTabNavigations();
   }
 });

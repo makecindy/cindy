@@ -10,12 +10,10 @@ const mocks = vi.hoisted(() => ({
   getSingleTabSnapshot: vi.fn(),
   getTabSnapshot: vi.fn(),
   settleTabStateWrites: vi.fn(),
-  release: vi.fn(),
 }));
 
 vi.mock('@/lib/sidebarTabWindow', () => ({ isSidebarTabWindow: mocks.isSidebarTabWindow }));
 vi.mock('../tabHosting', () => ({ isTabHostedHere: () => true }));
-vi.mock('../browserWebviewPool', () => ({ browserWebviewPool: { release: mocks.release } }));
 vi.mock('../../store', () => ({
   getBucket: mocks.getBucket,
   getSingleTabSnapshot: mocks.getSingleTabSnapshot,
@@ -84,12 +82,10 @@ describe('mergeSidebarWindowBack', () => {
 
     const merged = mergeSidebarWindowBack(sessionId, tabId);
     expect(mocks.settleTabStateWrites).toHaveBeenCalledWith(sessionId, tabId);
-    expect(mocks.release).not.toHaveBeenCalled();
     expect(mergeBack).not.toHaveBeenCalled();
 
     finishWrite();
     await merged;
-    expect(mocks.release).toHaveBeenCalledWith(tabId);
     expect(mergeBack).toHaveBeenCalledWith({ tabId, snapshot: null });
   });
 });

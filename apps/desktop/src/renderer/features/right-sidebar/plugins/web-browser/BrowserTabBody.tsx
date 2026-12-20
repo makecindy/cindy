@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import {
+  cancelBrowserTabNavigation,
   clearBrowserTabNavigation,
   consumeBrowserTabNavigation,
   peekBrowserTabNavigation,
@@ -144,7 +145,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     }
     if (browser.isAudible !== savedAudible) patch.isAudible = browser.isAudible;
     if (Object.keys(patch).length > 0) ctx.patchState(patch);
-  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, savedUrl, savedTitle, savedFavicon, savedAudible, tabId]);
+  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, navSignal, savedUrl, savedTitle, savedFavicon, savedAudible, tabId]);
 
   useEffect(() => {
     if (!isNativePopup || !nativeBrowser.closed) return;
@@ -155,15 +156,15 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
 
   const { goBack, goForward, stop } = browser;
   const handleGoBack = useCallback(() => {
-    clearBrowserTabNavigation(tabId);
+    cancelBrowserTabNavigation(tabId);
     goBack();
   }, [goBack, tabId]);
   const handleGoForward = useCallback(() => {
-    clearBrowserTabNavigation(tabId);
+    cancelBrowserTabNavigation(tabId);
     goForward();
   }, [goForward, tabId]);
   const handleStop = useCallback(() => {
-    clearBrowserTabNavigation(tabId);
+    cancelBrowserTabNavigation(tabId);
     stop();
   }, [stop, tabId]);
   const reloadRef = useRef(browser.reload);

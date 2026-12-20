@@ -83,6 +83,10 @@ export function clearBrowserTabNavigation(tabId: string): void {
   pendingNavigations.delete(tabId);
 }
 
+export function cancelBrowserTabNavigation(tabId: string): void {
+  if (pendingNavigations.delete(tabId)) notifyNavigation(tabId);
+}
+
 export function clearAllBrowserTabNavigations(): void {
   pendingNavigations.clear();
 }

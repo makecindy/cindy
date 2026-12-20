@@ -111,8 +111,7 @@ import {
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
-import { clearBrowserTabNavigation } from '@/features/right-sidebar/lib/browserTabNavigation';
-import { trackTabPopout } from '@/features/right-sidebar/lib/tabHosting';
+import { releaseBrowserTabHost, trackTabPopout } from '@/features/right-sidebar/lib/tabHosting';
 import {
   findGlobalTab,
   rememberPluginWindowPlacement,
@@ -1499,10 +1498,7 @@ function MainLayoutContent() {
         ...(topicKey ? { topicKey } : {}),
         ...target,
       });
-      if (tab.kind === 'web-browser') {
-        clearBrowserTabNavigation(tabId);
-        browserWebviewPool.release(tabId);
-      }
+      if (tab.kind === 'web-browser') releaseBrowserTabHost(tabId);
       if (tab.kind === 'terminal') markPtyDetached(tabId);
     };
     const opened = tab.kind === 'web-browser' ? trackTabPopout(tabId, popout) : popout();

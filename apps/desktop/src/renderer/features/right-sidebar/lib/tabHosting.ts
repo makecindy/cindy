@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
+import { clearBrowserTabNavigation } from './browserTabNavigation';
+import { browserWebviewPool } from './browserWebviewPool';
 
 let hosted: ReadonlySet<string> = new Set();
 const subscribers = new Set<() => void>();
@@ -23,10 +25,19 @@ function notify(): void {
   for (const cb of [...subscribers]) cb();
 }
 
+export function releaseBrowserTabHost(tabId: string): void {
+  clearBrowserTabNavigation(tabId);
+  browserWebviewPool.release(tabId);
+}
+
 export function setHostedTabIds(tabIds: readonly string[]): void {
+  const previous = hosted;
   const next = new Set(tabIds);
-  if (next.size === hosted.size && [...next].every((id) => hosted.has(id))) return;
+  if (next.size === previous.size && [...next].every((id) => previous.has(id))) return;
   hosted = next;
+  for (const id of previous) {
+    if (!next.has(id)) releaseBrowserTabHost(id);
+  }
   notify();
 }
 

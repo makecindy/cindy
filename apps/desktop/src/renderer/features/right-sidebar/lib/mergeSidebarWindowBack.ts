@@ -1,6 +1,5 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
-import { browserWebviewPool } from './browserWebviewPool';
 import { isTabHostedHere } from './tabHosting';
 import { getBucket, getSingleTabSnapshot, getTabSnapshot, settleTabStateWrites } from '../store';
 
@@ -21,7 +20,6 @@ export async function mergeSidebarWindowBack(
         !isTabHostedHere(tabId) ||
         !getBucket(sessionId).tabs.some((tab) => tab.id === tabId)
       ) return;
-      browserWebviewPool.release(tabId);
     }
     const snapshot = getSingleTabSnapshot(sessionId, tabId);
     await window.electronAPI.sidebarTabWindow?.mergeBack?.({ tabId, snapshot });

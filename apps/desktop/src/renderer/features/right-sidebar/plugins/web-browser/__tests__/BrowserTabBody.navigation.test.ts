@@ -1342,6 +1342,30 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
     expect(patchState).toHaveBeenLastCalledWith(expect.objectContaining({ url: manual }));
   });
 
+  it.each(['stop', 'goBack', 'goForward'] as const)(
+    'restores the committed address when %s cancels a deferred preview',
+    (command) => {
+      const committed = 'http://localhost:8792/single';
+      const deferred = 'http://localhost:8792/wall';
+      browserState = makeBrowserState({
+        url: committed, isLoading: true, canGoBack: true, canGoForward: true,
+      });
+      const patchState = vi.fn();
+      const view = render(renderBrowserTab(committed, patchState));
+      const pending = queueBrowserTabNavigation('tab-browser', deferred, { deferred: true });
+      view.rerender(renderBrowserTab(deferred, patchState));
+      expect(patchState).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: `rightSidebar.browser.${command}` }));
+      expect(browserState[command]).toHaveBeenCalledOnce();
+      expect(patchState).toHaveBeenCalledExactlyOnceWith({ url: committed });
+
+      view.rerender(renderBrowserTab(committed, patchState));
+      act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+      expect(browserNavigate).not.toHaveBeenCalled();
+    },
+  );
+
   it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
     const patchState = vi.fn();
     browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
