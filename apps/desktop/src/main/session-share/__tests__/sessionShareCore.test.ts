@@ -50,6 +50,13 @@ function fixture() {
       content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER
     );
     CREATE TABLE indexed_sessions (id TEXT PRIMARY KEY REFERENCES sessions(id));
+    CREATE TABLE session_imports (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      source TEXT NOT NULL, source_session_id TEXT NOT NULL, source_fingerprint TEXT, source_version TEXT,
+      mode TEXT NOT NULL, status TEXT NOT NULL, issue TEXT, original_cwd TEXT, request_id TEXT,
+      imported_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX uniq_session_imports_source ON session_imports (source, source_session_id);
     INSERT INTO sessions (id, title, working_dir, workspace_kind, model, effort, permission_mode, status,
       agent_kind, source, created_at, updated_at)
       VALUES ('source', '分享', '/source', 'project', 'example', 'high', 'ask', 'active', 'cc', 'desktop', 1, 2);

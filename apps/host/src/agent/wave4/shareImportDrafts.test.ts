@@ -103,7 +103,7 @@ async function fixture(t: TestContext, encrypted = false) {
   const owner = getActiveDataOwnerPushStamp;
   const controllers = createHostConfirmations({ current: () => owner().dataOwnerId === ownerId });
   cleanup.after(() => controllers.close());
-  for (const table of [schema.sessions, schema.messages] as SQLiteTable[]) {
+  for (const table of [schema.sessions, schema.messages, schema.sessionImports] as SQLiteTable[]) {
     const { name, columns } = getTableConfig(table);
     db.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
       (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
