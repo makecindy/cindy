@@ -95,7 +95,11 @@ interface PersonalProbe {
   activeWork: boolean;
 }
 
-async function createHandoffFixture(context: TestContext, driver: ProbeDriver = {}, options: { bootGate?: boolean } = {}) {
+async function createHandoffFixture(
+  context: TestContext,
+  driver: ProbeDriver = {},
+  options: { bootGate?: boolean; acquireHandoff?: typeof acquireRegionalImHandoff } = {},
+) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-im-handoff-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -297,6 +301,7 @@ async function createHandoffFixture(context: TestContext, driver: ProbeDriver = 
       sendToDocument: confirmations.sendToDocument,
       instance: () => instanceId,
       realm: () => 'global',
+      ...(options.acquireHandoff ? { acquireHandoff: options.acquireHandoff } : {}),
       register(_stamp, _lease, extra) {
         boundRegional = extra.regional;
         extra.regional?.bindStartup?.(async (term: RegionalTerm, _input: RegionalTeamInputs) => {
@@ -1058,4 +1063,36 @@ test('regional control window disconnect drains in background and personal IM aw
   assert.equal(f.state.personalLive, 1);
   assert.equal(f.state.regionalControllerLive, 0);
   assert.equal(f.state.maxPersonalPlusTeam, 1);
+});
+
+test('a drain that finishes while the regional claim is being granted still releases it for personal IM', async t => {
+  let grant: (() => Promise<void>) | undefined;
+  const f = await createHandoffFixture(t, {}, {
+    async acquireHandoff(input) {
+      const claim = await acquireRegionalImHandoff(input);
+      await grant?.();
+      return claim;
+    },
+  });
+  await f.winPersonal.retire();
+  let paused: Promise<void> | undefined;
+  grant = async () => {
+    grant = undefined;
+    paused = f.center.pause();
+    await Promise.race([paused, setImmediate()]);
+  };
+
+  await assert.rejects(f.winControl.handover('take', 'move', 2));
+  assert.ok(paused, 'the hold landed during the claim grant');
+  await paused;
+
+  assert.equal(f.state.regionalControllerLive, 0);
+  assert.equal(isRegionalImHandoffActive(f.profile, f.readOwnerStamp()), false);
+  await prepareLocalImActivation(f.profile, f.readOwnerStamp());
+  const winAfter = await f.openWindow();
+  const added = await winAfter.ok<{ connection: { id: string } }>('botImConnection:add', [{
+    botId: BOT_ID, channel: 'feishu', appId: 'cli_after_grant_drain', appSecret: 'sec_after_grant_drain', service: 'feishu',
+  }]);
+  assert.ok(added.connection.id);
+  assert.equal(f.state.personalLive, 1);
 });

@@ -57,6 +57,7 @@ export type ImRegionalRuntimePorts = Pick<Owner, 'admission' | 'holdGeneration' 
     realm(): string | null;
     current(): boolean;
     register(owner: HostIpcOwnerStamp, lease: OwnerLease, extra: { regional?: RegionalInputs }): unknown;
+    acquireHandoff?: typeof acquireRegionalImHandoff;
   };
 export type ImRegionalRuntime = ReturnType<typeof createImRegionalRuntime>;
 
@@ -68,6 +69,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   if (!offer || !admission || !db || !owner.dataOwnerId || owner.dataOwnerId !== db.userId ||
       (realm !== 'cn' && realm !== 'global') || !ports.current()) return;
   const { peerInstance, pair, wechat, team, teammatesDrained } = offer;
+  const acquireHandoff = ports.acquireHandoff ?? acquireRegionalImHandoff;
   const { profile } = admission;
   const identity = Object.freeze({ ...owner, dataOwnerId: db.userId, profile, instance, realm });
   const complete = () => !(offer.version !== 1 || !peerInstance?.trim() || peerInstance === instance || !wechat?.version?.trim() ||
@@ -158,13 +160,13 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
     };
     const start = async () => {
       check();
-      handoff = await acquireRegionalImHandoff({
-        profileDir: profile,
-        owner,
-        signal,
-        drain,
-      });
       const boot = (async () => {
+        handoff = await acquireHandoff({
+          profileDir: profile,
+          owner,
+          signal,
+          drain,
+        });
         check();
         controllers = createImRegionalControllers({ ...pair, identity, lease, profileDir: profile, credentials,
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -228,6 +230,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         try {
           end.abort();
           await starting?.catch(() => {});
+          handoff?.markDraining(tracked);
           const results = await Promise.allSettled([retireTeam?.(), wx?.retire(), controllers?.dispose()]);
           for (const r of results) if (r.status === 'rejected') throw r.reason;
           wx?.assertDrained();
