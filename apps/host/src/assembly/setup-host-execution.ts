@@ -7,6 +7,7 @@ import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/s
 import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../../../desktop/src/main/skillhub/scanner.js';
+import { joinSharedSkillPreparation } from '../../../desktop/src/main/skillhub/sharedSkillPreparation.js';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import {
@@ -15,23 +16,28 @@ import {
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
+import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
+import { hostSetupSkillNetwork } from './setup-skill-network.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
-type HostSkillSources = Pick<SharedWiringServices, 'account' | 'accountUser' | 'eventHub'> & {
+type HostSkillSources = Pick<SharedWiringServices, 'account' | 'accountUser' | 'eventHub' | 'skillhubMarketFetch'> & {
   readonly taskWriteAdmission: { readOwnerStamp(): HostIpcOwnerStamp };
 };
 
 export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   maker(): Parameters<typeof scanAllSkills>[1] | null | undefined;
   managedRoots(): readonly string[];
-}): SetupHostExecutionSources {
+  prepare?(): Promise<void> | undefined;
+}, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
   return {
     platform: process.platform,
+    network,
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     async scanSkills() {
       const maker = skills.maker() ?? unsupported();
+      await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
       const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [] }, maker, skills.managedRoots(),
         builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
       return scanned.skills;
@@ -51,6 +57,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
+  network?: SetupSkillNetwork;
   setSkillEnabled: typeof setCindySkillEnabled;
   identity(): { userId: string | null; dataOwnerId: string | null };
   changed(): void;
@@ -123,7 +130,11 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         }),
         apply: {
           marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,
-          findGhost: () => null, setPluginEnabled: unsupported, installSkill: unsupported, setSkillEnabled,
+          findGhost: () => null, setPluginEnabled: unsupported, setSkillEnabled,
+          installSkill: sources.network ? createSetupMarketSkillInstall({
+            network: sources.network, userDataDir: sources.userDataDir, identity: sources.identity,
+            admission: ports.admission, changed: sources.changed,
+          }) : unsupported,
           pluginSetupMissing: unsupported, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
         },
       });

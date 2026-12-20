@@ -248,7 +248,7 @@ it('reflows the same formula when reading size changes and restores its measured
   }
 });
 
-it('ignores stale snapshots and invalidates content, theme and width independently', () => {
+it('ignores stale snapshots, invalidates content and theme, and keeps the preview across width changes', () => {
   render('mermaid', 'graph TD; A-->B'); tick(); const old = state.props;
   render('mermaid', 'graph TD; A-->C'); tick();
   message(old, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
@@ -257,8 +257,12 @@ it('ignores stale snapshots and invalidates content, theme and width independent
   expect(state.live).toBe(0);
   state.dark = true; render('mermaid', 'graph TD; A-->C'); tick(); expect(state.live).toBe(1);
   message(state.props, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
+  const darkUri = state.image.source.uri;
   act(() => state.layout({ nativeEvent: { layout: { width: 480 } } }));
-  tick(); expect(state.live).toBe(1);
+  tick();
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  expect(state.image.source.uri).toBe(darkUri);
 });
 
 it('keeps the live view when snapshots fail or exceed the cache budget, and falls back on image decode failure', () => {

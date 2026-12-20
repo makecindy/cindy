@@ -1747,6 +1747,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     admission: taskWriteAdmission,
     lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
     readOwnerStamp: readSessionOwnerStamp,
+    platform: () => platformClient,
     log: hostLog,
   });
   const { confirmations } = wiredConfirmations;
