@@ -9,7 +9,7 @@ import { peekBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNa
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
-import { isTabHostedHere } from './tabHosting';
+import { getPendingTabPopout, isTabHostedHere } from './tabHosting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 
@@ -186,6 +186,12 @@ export async function openUrlInSidebarBrowser(
         });
       if (!match) break;
 
+      const popout = getPendingTabPopout(match.id);
+      if (popout) {
+        await Promise.allSettled([popout]);
+        if (!isCurrent()) return 'stale-context';
+        continue;
+      }
       if (!isTabHostedHere(match.id) && (slotKey || pluginPreview.reload)) {
         const routed = await window.electronAPI.sidebarTabWindow.focus(match.id, {
           userInitiated: false,

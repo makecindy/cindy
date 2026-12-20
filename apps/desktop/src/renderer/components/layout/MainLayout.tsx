@@ -107,10 +107,12 @@ import {
   refreshSessionFromDb,
   resetCachesForHostTransition,
   setActiveTab,
+  settleTabStateWrites,
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { clearBrowserTabNavigation } from '@/features/right-sidebar/lib/browserTabNavigation';
+import { trackTabPopout } from '@/features/right-sidebar/lib/tabHosting';
 import {
   findGlobalTab,
   rememberPluginWindowPlacement,
@@ -1452,8 +1454,8 @@ function MainLayoutContent() {
     position?: { x: number; y: number },
   ) => {
     if (isSecondaryWindow()) return;
-    const api = window.electronAPI.sidebarTabWindow;
-    if (!api?.open) return;
+    const openWindow = window.electronAPI.sidebarTabWindow?.open;
+    if (!openWindow) return;
     const target = {
       ...(targetWindowId ? { targetWindowId } : {}),
       ...(position ? { position } : {}),
@@ -1469,8 +1471,7 @@ function MainLayoutContent() {
     if (globalTab) {
       if (!isTabKindDetachable(globalTab.kind)) return;
       const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
-      void api
-        .open({ tabId, sessionId: null, context, handoff: null, ...target })
+      void openWindow({ tabId, sessionId: null, context, handoff: null, ...target })
         .then(() => {
           if (instanceId) rememberPluginWindowPlacement(instanceId, true);
         })
@@ -1483,26 +1484,31 @@ function MainLayoutContent() {
     if (!sessionId) return;
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
     if (!tab || !isTabKindDetachable(tab.kind)) return;
-    const topicKey = topicKeyForTab(tab, sessionId);
-    void api
-      .open({
+    const owner = getDataOwnerGeneration();
+    const popout = async () => {
+      if (tab.kind === 'web-browser') {
+        await settleTabStateWrites(sessionId, tabId);
+        if (!isDataOwnerGenerationCurrent(owner) || !getBucket(sessionId).tabs.some((item) => item.id === tabId)) return;
+      }
+      const topicKey = topicKeyForTab(tab, sessionId);
+      await openWindow({
         tabId,
         sessionId,
         context,
         handoff: getTabSnapshot(sessionId),
         ...(topicKey ? { topicKey } : {}),
         ...target,
-      })
-      .then(() => {
-        if (tab.kind === 'web-browser') {
-          clearBrowserTabNavigation(tabId);
-          browserWebviewPool.release(tabId);
-        }
-        if (tab.kind === 'terminal') markPtyDetached(tabId);
-      })
-      .catch((err) => {
-        applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
       });
+      if (tab.kind === 'web-browser') {
+        clearBrowserTabNavigation(tabId);
+        browserWebviewPool.release(tabId);
+      }
+      if (tab.kind === 'terminal') markPtyDetached(tabId);
+    };
+    const opened = tab.kind === 'web-browser' ? trackTabPopout(tabId, popout) : popout();
+    void opened.catch((err) => {
+      applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
+    });
   });
 
   const tabGroupHost = useMemo<TabGroupHostValue>(

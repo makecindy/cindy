@@ -5,6 +5,19 @@ import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 
 let hosted: ReadonlySet<string> = new Set();
 const subscribers = new Set<() => void>();
+const pendingTabPopouts = new Map<string, Promise<void>>();
+
+export function trackTabPopout(tabId: string, popout: () => Promise<void>): Promise<void> {
+  const pending = pendingTabPopouts.get(tabId);
+  if (pending) return pending;
+  const transfer = popout().finally(() => pendingTabPopouts.delete(tabId));
+  pendingTabPopouts.set(tabId, transfer);
+  return transfer;
+}
+
+export function getPendingTabPopout(tabId: string): Promise<void> | undefined {
+  return pendingTabPopouts.get(tabId);
+}
 
 function notify(): void {
   for (const cb of [...subscribers]) cb();

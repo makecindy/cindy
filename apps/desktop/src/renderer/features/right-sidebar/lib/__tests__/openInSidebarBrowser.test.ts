@@ -32,6 +32,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
+import { trackTabPopout } from '../tabHosting';
 import {
   openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
@@ -303,6 +304,45 @@ describe('openUrlInSidebarBrowser', () => {
     expect(focus).toHaveBeenCalledTimes(2);
     expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
     expect(getBucket('s1').tabs).toEqual([tab]);
+  });
+
+  it.each(['opened', 'failed'] as const)('routes a preview arriving during a popout after the window has %s', async (result) => {
+    const { pluginPreview: preview } = previewOptions('_root__taptap-play');
+    const pluginPreview = { ...preview, slot: 'studio', reload: true as const };
+    const initial = 'https://example.com/initial';
+    const next = 'https://example.com/updated';
+    await openUrlInSidebarBrowser('s1', initial, { pluginPreview });
+    const [tab] = getBucket('s1').tabs;
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    let finishPopout!: () => void;
+    const barrier = new Promise<void>((resolve) => { finishPopout = resolve; });
+    const popout = trackTabPopout(tab.id, async () => {
+      await barrier;
+      if (result === 'failed') throw new Error('window failed to open');
+      __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'popup', sessionId: 's1', open: true } });
+    });
+    const settled = Promise.allSettled([popout]);
+    vi.mocked(ensureHydrated).mockClear();
+    const updating = openUrlInSidebarBrowser('s1', next, { pluginPreview });
+
+    await vi.waitFor(() => expect(ensureHydrated).toHaveBeenCalledWith('s1'));
+    expect(focus).not.toHaveBeenCalled();
+    expect(getBucket('s1').tabs).toEqual([tab]);
+    finishPopout();
+    await settled;
+
+    if (result === 'opened') {
+      await expect(updating).resolves.toBe('routed');
+      expect(focus).toHaveBeenCalledWith(tab.id, {
+        userInitiated: false,
+        statePatch: { pluginPreviewNavigation: { sessionId: 's1', url: next, pluginPreview } },
+      });
+    } else {
+      await expect(updating).resolves.toBe('opened');
+      expect(focus).not.toHaveBeenCalled();
+      expect(getBucket('s1').tabs[0]).toMatchObject({ id: tab.id, state: { url: next } });
+    }
   });
 
   it('reuses the claimed popped-out tab and opens only one tab for a concurrent competing slot', async () => {
