@@ -537,7 +537,11 @@ async function runCodexAccountRpcOnce(
           void dispatch();
         } else {
           results.push(message.result);
-          requests[results.length - 1]!.onResult?.(message.result);
+          try {
+            requests[results.length - 1]!.onResult?.(message.result);
+          } catch {
+            return finish(new Error('Codex account response could not be read'));
+          }
           if (results.length === requests.length) finish();
           else {
             clearTimeout(timer);

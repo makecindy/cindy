@@ -281,6 +281,27 @@ describe('official Codex profiles', () => {
     expect(children[0].kill).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['a null result', { result: null }],
+    ['a missing result', {}],
+  ])('rejects the merged account read on %s instead of throwing from the stream listener', async (_label, response) => {
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      const write = child.stdin.write.getMockImplementation()!;
+      child.stdin.write.mockImplementation((line: string) => {
+        const request = JSON.parse(line);
+        if (request.method !== 'account/read') return write(line);
+        queueMicrotask(() => child.stdout.emit('data', Buffer.from(JSON.stringify({ id: request.id, ...response }) + '\n')));
+      });
+      return child;
+    });
+    const merged = readNativeCodexAccountAndUsage('/fixture/second');
+    await expect(merged.auth).rejects.toThrow('Codex account response could not be read');
+    await expect(merged.usage).resolves.toBeUndefined();
+    expect(children[0].kill).toHaveBeenCalledOnce();
+  });
+
   it('skips plugin catalogs for an identity-only probe of the selected Codex profile', async () => {
     await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({
       authenticated: true, identity: '/fixture/second@example.test', plan: 'plus', planType: 'plus',
