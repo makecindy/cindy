@@ -75,6 +75,32 @@ interface MacImportantCapacityNative {
 
 let macImportantCapacityNative: MacImportantCapacityNative | null | undefined;
 
+function macNativeErrorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+function macNativeFailureReason(error: unknown, modulePath?: string): string {
+  const code = macNativeErrorCode(error);
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+  const firstLine = message.split('\n', 1)[0] ?? '';
+  if (
+    (code === 'ENOENT' || code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') &&
+    modulePath &&
+    firstLine.includes(modulePath.toLowerCase())
+  ) {
+    return 'optional-module-missing';
+  }
+  if (code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') return 'native-dependency-missing';
+  if (code === 'ERR_DLOPEN_FAILED') {
+    if (/(?:wrong|invalid|unsupported).*(?:arch|architecture)|mach-o/.test(message)) return 'architecture-mismatch';
+    if (/sign|library validation/.test(message)) return 'code-signature-validation';
+    return 'native-loader-rejected-module';
+  }
+  if (code === 'EACCES' || code === 'EPERM') return 'native-module-access-denied';
+  return 'native-module-unavailable';
+}
+
 function readMacImportantCapacity(pathname: string): number | null {
   if (process.platform !== 'darwin') return null;
   if (macImportantCapacityNative === undefined) {
@@ -82,21 +108,37 @@ function readMacImportantCapacity(pathname: string): number | null {
     if (!resourcesPath) {
       macImportantCapacityNative = null;
     } else {
+      const modulePath = path.join(resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node');
       try {
-        const native = createRequire(__filename)(
-          path.join(resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node'),
-        ) as Partial<MacImportantCapacityNative>;
-        macImportantCapacityNative = typeof native.volumeAvailableCapacityForImportantUsage === 'function'
-          ? native as MacImportantCapacityNative
-          : null;
-      } catch {
+        const native = createRequire(__filename)(modulePath) as Partial<MacImportantCapacityNative>;
+        if (typeof native.volumeAvailableCapacityForImportantUsage !== 'function') {
+          macImportantCapacityNative = null;
+          log.warn('macOS disk-space native module fallback', {
+            stage: 'validate',
+            reason: 'missing-capacity-export',
+          });
+        } else {
+          macImportantCapacityNative = native as MacImportantCapacityNative;
+        }
+      } catch (error) {
         macImportantCapacityNative = null;
+        if (macNativeFailureReason(error, modulePath) !== 'optional-module-missing') {
+          log.warn('macOS disk-space native module fallback', {
+            stage: 'load',
+            reason: macNativeFailureReason(error, modulePath),
+          });
+        }
       }
     }
   }
   try {
     return macImportantCapacityNative?.volumeAvailableCapacityForImportantUsage(pathname) ?? null;
-  } catch {
+  } catch (error) {
+    macImportantCapacityNative = null;
+    log.warn('macOS disk-space native module fallback', {
+      stage: 'invoke',
+      reason: macNativeFailureReason(error),
+    });
     return null;
   }
 }
