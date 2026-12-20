@@ -13,7 +13,7 @@ import type {
   ImOutboundTargetEntry,
   ImOutboundTargetKind,
   ParsedImTargetId,
-  SlackFileStream,
+  OutboundFileStream,
 } from './imOutboundMcpServer.js';
 import { encodeImTargetId } from './imOutboundMcpServer.js';
 
@@ -316,7 +316,7 @@ export interface SlackImOutboundHelper {
     target: ParsedImTargetId,
     params: {
       bytes: Buffer;
-      slackStream?: SlackFileStream;
+      fileStream?: OutboundFileStream;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -609,7 +609,7 @@ export function createSlackImOutboundHelper(deps: {
         fields.reserve.name,
         {
           [fields.filename]: params.fileName,
-          [fields.length]: params.slackStream?.length ?? params.bytes.byteLength,
+          [fields.length]: params.fileStream?.length ?? params.bytes.byteLength,
         },
         assertCurrent,
       );
@@ -623,9 +623,9 @@ export function createSlackImOutboundHelper(deps: {
       const postRes = await deps.outboundFetch(uploadUrl, {
         method: 'POST',
         headers: { 'Content-Type': params.mimeType || 'application/octet-stream',
-          'Content-Length': String(params.slackStream?.length ?? params.bytes.length) },
-        body: params.slackStream?.open() ?? new Uint8Array(params.bytes),
-        ...(params.slackStream ? { duplex: 'half' } : {}),
+          'Content-Length': String(params.fileStream?.length ?? params.bytes.length) },
+        body: params.fileStream?.open() ?? new Uint8Array(params.bytes),
+        ...(params.fileStream ? { duplex: 'half' } : {}),
         redirect: 'error',
         credentials: 'omit',
         signal: AbortSignal.timeout(15 * 60_000),
@@ -634,7 +634,7 @@ export function createSlackImOutboundHelper(deps: {
       if (!postRes.ok) {
         return { ok: false, errorCode: 'SEND_FAILED', error: `Slack file binary upload failed with HTTP ${postRes.status}.` };
       }
-      params.slackStream?.verify();
+      params.fileStream?.verify();
       const completeArgs: Record<string, unknown> = {
         [fields.file]: fields.file === 'file_id' ? fileId : [{ id: fileId, title: params.fileName }],
         [fields.channel]: target.chatId,

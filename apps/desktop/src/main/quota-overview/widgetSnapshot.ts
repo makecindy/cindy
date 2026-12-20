@@ -167,6 +167,8 @@ export function buildUsageWidgetSnapshot(
         return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
+      ...(target === 'mobile' && seriesDaily && series?.otherModelTokens?.length
+        ? { otherModelTokens: series.otherModelTokens } : {}),
     },
     strings,
   };

@@ -1,3 +1,4 @@
+import { parseDesktopFileRequest, type DesktopFileRequest } from "./desktopFiles";
 import {
   parseClipboardContentRequest,
   type ClipboardContentRequest,
@@ -260,6 +261,9 @@ export interface RemoteDesktopCapabilities {
   windowDisplay?: boolean;
   clipboardSync?: boolean;
   clipboardInline?: boolean;
+  desktopFiles?: true;
+  desktopFileStream?: true;
+  desktopFileDirect?: true;
   privacyScreen?: boolean;
   privacyScreenOnStart?: boolean;
   hostMute?: boolean;
@@ -412,6 +416,7 @@ export type RemoteDesktopRequest =
   | { op: "switchDisplay"; lease: string; displayId: string; serial?: number }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
+  | DesktopFileRequest
   | { op: "capabilities" }
   | { op: "screens" }
   | { op: "permissions"; action: "check" | "guide" }
@@ -639,6 +644,7 @@ export function parseRemoteDesktopRequest(
       ...(v.retire === true ? { retire: true } : {}),
     };
   }
+  if (v.op === "desktopFiles") return parseDesktopFileRequest(v, lease);
   if (v.op === "clipboardContent")
     return parseClipboardContentRequest(v, lease);
   if (v.op === "clipboard") {

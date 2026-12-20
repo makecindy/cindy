@@ -132,7 +132,7 @@ export function startDesktopStandby(options: {
       if (attached && !changed && Date.now() - lastRefresh < 60000) return;
       const client = getActiveRemoteDaemonBridge();
       if (process.platform === 'darwin' && client?.isDesktopStandby && client.matchesDesktopVersion &&
-          client !== checkedMacClient && authorized()) {
+          !client.currentRemoteDesktop && client !== checkedMacClient && authorized()) {
         const result = await migrateMacStandby({
           daemonRoot: rootDir, homeDir: os.homedir(), uid: process.getuid!(), brandSlug: options.serviceName,
           authorized, runCommand: runServiceCommand,

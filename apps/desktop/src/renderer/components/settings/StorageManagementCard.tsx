@@ -1452,8 +1452,8 @@ function DatabaseCleanupDialog({
                     <ReportLine
                       visible
                       text={t('settings.about.storage.dbSlimmingReportMessages', {
-                        count: scanned.messageCount,
-                        size: formatBytes(scanned.estimatedMessageBytes),
+                        count: scanned.messageCount + (scanned.auxReclaimableCount ?? 0),
+                        size: formatBytes(scanned.estimatedMessageBytes + (scanned.auxReclaimableBytes ?? 0)),
                       })}
                     />
                     <ReportLine
@@ -1490,7 +1490,7 @@ function DatabaseCleanupDialog({
                       tone="danger-solid"
                       ref={confirmButtonRef}
                       type="button"
-                      disabled={insufficientSpace || scanned.messageCount === 0}
+                      disabled={insufficientSpace || scanned.messageCount + (scanned.auxReclaimableCount ?? 0) === 0}
                       onClick={onConfirm}
                       className="min-w-[96px]"
                     >

@@ -502,10 +502,13 @@ describe('community submission', () => {
     await vi.waitFor(() => expect(harness.operation).toHaveBeenCalledTimes(1));
     const keys = crypto.generateKeyPairSync('ed25519');
     const accountDigest = 'b'.repeat(64);
+    const instance = crypto.randomUUID();
+    fs.writeFileSync(path.join(harness.root, 'host-endpoint.json'),
+      JSON.stringify({ pid: process.pid, baseUrl: 'http://127.0.0.1:4321', instanceId: instance }));
     let sealed = false;
     const sealing = host.contributionWriterHandoff.seal({
       assertCurrent() {},
-      binding: () => ({ instance: 'host-1', streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
+      binding: () => ({ instance, streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
         windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
       signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
     }, { accountDigest, profile: 'profile-1' }, 'C'.repeat(43)).then(receipt => { sealed = true; return receipt; });
@@ -519,7 +522,8 @@ describe('community submission', () => {
     expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
     expect(pendingRows()).toEqual([]);
     expect(harness.commit).toHaveBeenCalledTimes(1);
-    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance: 'host-1', drained: true })).toBe(true);
+    expect(host.contributionWriterHandoff.hostExited(instance)).toBe(false);
+    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance, drained: true })).toBe(true);
     await prepareAgain();
   });
   it('keeps duplicate clicks on the same active submission instead of starting another upload', async () => {

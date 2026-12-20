@@ -84,6 +84,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   let closed = false, paused = false, ready = false, active = false, hostReleased = false;
   let startTeam: Parameters<NonNullable<RegionalInputs['bindStartup']>>[0] | undefined;
   let previous: RegionalReceipt | undefined, receipt: RegionalReceipt | undefined;
+  let failedStartup: unknown;
   let session: ReturnType<typeof launch> | undefined;
   let stopping: Promise<void> | undefined;
   function current() {
@@ -165,10 +166,14 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
     return {
       activate(row: RegionalReceipt) {
         if (startup) return;
-        startup = Promise.resolve().then(() => activateTeam(row));
-        void startup.catch(async () => {
-          if (session?.term === term && !stopping) await drain();
-        }).catch(() => {});
+        startup = Promise.resolve().then(() => activateTeam(row)).catch(async error => {
+          if (session?.term === term && !stopping) {
+            failedStartup = error;
+            await drain().catch(() => {});
+          }
+          throw error;
+        });
+        void startup.catch(() => {});
       },
       requireTeam() { term.assertCurrent(); if (!teamReady) deny(); return term; },
       async whenReady() { await startup; this.requireTeam(); },
@@ -263,6 +268,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         preflight();
         lease.assertCurrent();
         receipt = row;
+        failedStartup = undefined;
         session = launch(lease, connection);
         await session.start();
         if (!session || receipt !== row || stopping) deny();
@@ -295,7 +301,11 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   }
   ports.register(owner, admission, { regional });
   return {
-    endpoint, whenTeammatesReady: async () => (session ?? deny()).whenReady(),
+    endpoint, async whenTeammatesReady() {
+      current();
+      if (failedStartup && !paused) throw failedStartup;
+      return (session ?? deny()).whenReady();
+    },
     capture: () => session?.handles() ?? deny(),
     pause, resume,
     async close() { closed = true; await pause(); },

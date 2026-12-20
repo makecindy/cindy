@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +16,21 @@ export function macSupervisorExecutable(paths: RemoteDaemonPaths) {
   return path.join(paths.stateDir, BUNDLE, ENTRY);
 }
 
-export async function installMacSupervisor(paths: RemoteDaemonPaths, authorized: () => boolean, run: ServiceCommandRunner) {
+const PERMISSION_ICON = 'Contents/Resources/RemoteDesktop.icns';
+
+async function hasPermissionIcon(bundle: string) {
+  try {
+    return (await fs.lstat(path.join(bundle, PERMISSION_ICON))).isFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function installMacSupervisor(
+  paths: RemoteDaemonPaths, authorized: () => boolean, run: ServiceCommandRunner,
+  refresh?: (copy: string, installed: string, versionDir: string) => Promise<void>,
+) {
   if (!authorized()) return;
   const current = await fs.realpath(paths.currentLink);
   if (path.dirname(current) !== await fs.realpath(paths.versionsDir)) throw new Error('REMOTE_DAEMON_SUPERVISOR_INVALID');
@@ -37,7 +51,7 @@ export async function installMacSupervisor(paths: RemoteDaemonPaths, authorized:
     if (!installed.isDirectory()) throw new Error('REMOTE_DAEMON_SUPERVISOR_INVALID');
     await fs.access(macSupervisorExecutable(paths), constants.X_OK);
     await verify(app);
-    return;
+    if (!refresh || await hasPermissionIcon(app) || !await hasPermissionIcon(source)) return;
   }
   const staging = await fs.mkdtemp(path.join(paths.stateDir, '.supervisor-'));
   const copy = path.join(staging, BUNDLE);
@@ -47,7 +61,9 @@ export async function installMacSupervisor(paths: RemoteDaemonPaths, authorized:
     await fs.access(path.join(copy, ENTRY), constants.X_OK);
     if (expected !== await computeDirectorySha256(copy)) throw new Error('REMOTE_DAEMON_SUPERVISOR_DIGEST_MISMATCH');
     await verify(copy);
-    if (authorized()) await fs.rename(copy, app);
+    if (current !== await fs.realpath(paths.currentLink) || !authorized()) return;
+    if (installed && refresh) await refresh(copy, app, current);
+    else await fs.rename(copy, app);
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }
@@ -134,6 +150,20 @@ export class MacStandbyRecovery {
   }
 }
 
+async function readyInstance(paths: RemoteDaemonPaths, versionDir: string) {
+  try {
+    const endpoint = JSON.parse(await fs.readFile(paths.endpointFile, 'utf8'));
+    if (endpoint.activeVersionDir !== versionDir || typeof endpoint.instanceId !== 'string' ||
+        !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(endpoint.url)) return;
+    const response = await fetch(endpoint.url + '/health', { redirect: 'error', signal: AbortSignal.timeout(500) });
+    if (!response.ok) return;
+    const health = await response.json() as { ok?: boolean; daemonVersion?: string };
+    if (health.ok && health.daemonVersion === path.basename(versionDir)) return endpoint.instanceId as string;
+  } catch {
+    return;
+  }
+}
+
 export async function migrateMacStandby(options: {
   daemonRoot: string;
   homeDir: string;
@@ -157,7 +187,72 @@ export async function migrateMacStandby(options: {
   if (!authorized()) return 'retry';
   const status = await inspectJob(job);
   if (status.state !== 'running') return 'retry';
-  if (!status.nodeJob) return 'current';
+  const bootstrap = async () => {
+    for (const backoff of [0, 100, 300, 600, 1000]) {
+      if (backoff) await delay(backoff);
+      if (!authorized()) return false;
+      try {
+        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
+        return true;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
+      }
+    }
+    return false;
+  };
+  if (!status.nodeJob) {
+    if (await hasPermissionIcon(path.join(paths.stateDir, BUNDLE)) ||
+        !await hasPermissionIcon(path.join(paths.currentLink, BUNDLE))) return 'current';
+    if (await fs.readFile(spec.unitPath, 'utf8') !== spec.content || !authorized()) return 'retry';
+    let restarted = false;
+    await installMacSupervisor(paths, authorized, runCommand, async (copy, app, versionDir) => {
+      const previous = await readyInstance(paths, versionDir);
+      if (!previous || !authorized()) return;
+      const start = performance.now();
+      if (!await options.reserve(status.pid) || !authorized()) return;
+      const check = await inspectJob(job);
+      if (check.state !== 'running' || check.nodeJob || check.pid !== status.pid ||
+          await fs.readFile(spec.unitPath, 'utf8') !== spec.content ||
+          await fs.realpath(paths.currentLink) !== versionDir || !authorized() || performance.now() - start > 5000) return;
+      const backup = path.join(paths.stateDir, '.previous-supervisor-' + randomUUID());
+      const restart = () => runCommand('launchctl', ['kickstart', '-k', domain + '/' + spec.serviceName]);
+      renameSync(app, backup);
+      let replaced = false;
+      try {
+        renameSync(copy, app);
+        replaced = true;
+        await restart();
+        let candidate: { pid: number; instance: string } | undefined;
+        for (const wait of [100, 300, 500, 800, 1000, 1500, 2000]) {
+          await delay(wait);
+          if (!authorized()) return;
+          const running = await inspectJob(job);
+          if (running.state === 'failed') break;
+          if (running.state !== 'running' || running.nodeJob || running.pid === status.pid) continue;
+          const instance = await readyInstance(paths, versionDir);
+          if (!instance || instance === previous) continue;
+          if (candidate?.pid === running.pid && candidate.instance === instance) {
+            restarted = true;
+            break;
+          }
+          candidate = { pid: running.pid, instance };
+        }
+        if (!restarted) throw new Error('REMOTE_DAEMON_SUPERVISOR_NOT_READY');
+      } finally {
+        if (!restarted) {
+          if (replaced) renameSync(app, copy);
+          renameSync(backup, app);
+          if (replaced && authorized()) {
+            const running = await inspectJob(job);
+            if (running.state === 'failed' || (running.state === 'running' && !running.nodeJob && running.pid !== status.pid))
+              await restart();
+          }
+        }
+      }
+      if (restarted) await fs.rm(backup, { recursive: true, force: true });
+    });
+    return restarted ? 'restarted' : 'retry';
+  }
   const original = await fs.readFile(spec.unitPath, 'utf8');
   const legacyArgs = /<key>ProgramArguments<\/key>.*?<\/array>/s.exec(buildPlatformServiceSpec(config).content)?.[0];
   if (!legacyArgs || !original.includes(legacyArgs) || !authorized()) return 'retry';
@@ -179,19 +274,6 @@ export async function migrateMacStandby(options: {
   const check = await inspectJob(job);
   if (check.state !== 'running' || !check.nodeJob || check.pid !== status.pid || !authorized()) return 'retry';
   if (!await write(spec.content, original)) return 'retry';
-  const bootstrap = async () => {
-    for (const backoff of [0, 100, 300, 600, 1000]) {
-      if (backoff) await delay(backoff);
-      if (!authorized()) return false;
-      try {
-        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
-        return true;
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
-      }
-    }
-    return false;
-  };
   try {
     if (!authorized() || performance.now() - start > 5000) {
       if (authorized()) await write(original, spec.content);

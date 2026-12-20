@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core';
 import {
   beginAppSessionBoundary,
   commitVolatileAppSession,
+  getActiveDataOwnerPushStamp,
   LOCAL_DATA_OWNER_ID,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
@@ -22,11 +23,14 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
@@ -125,6 +129,7 @@ async function createRuntimeFixture(
     maintenance?: { closed: boolean; assertAccepting(): void };
     assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
+    windowOpens?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -182,6 +187,7 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, { namespace: 'local', uiCapabilityApproved: true });
@@ -190,6 +196,20 @@ async function createRuntimeFixture(
 
   let desktopHeld = false;
   const pushes: Array<{ channel: string; payload: unknown }> = [];
+  const clock = { now: 100_000 };
+  const broker = opts.windowOpens ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
+  if (broker) cleanup.after(() => broker.close());
+  const admission = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: () => false,
+    assertWritable() { if (desktopHeld) throw new Error(HOLD_MESSAGE); },
+    profileHoldGeneration: () => 0,
+  };
+  const pluginWindowPrompts = broker
+    ? withPluginWindowOpens(createHostPluginWindowPrompts({
+      confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
+    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now })
+    : undefined;
   const runtime = await createHostPluginRuntime({
     profileDir: profile,
     ownerId,
@@ -209,8 +229,25 @@ async function createRuntimeFixture(
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
+    ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
   });
   cleanup.after(() => runtime.close());
+  const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
+  const connection = broker?.connect('local', () => false);
+  function openWindow(document: string, windowRole: 'main' | 'secondary', owner = getActiveDataOwnerPushStamp()) {
+    assert.ok(connection);
+    const sender = Object.assign((event: { channel: string; payload: Record<string, unknown> }) => {
+      windowPushes.push({ document, channel: event.channel, payload: event.payload });
+      return true;
+    }, { bindWindow: () => ({ windowRole, connectionGeneration: 1 }) });
+    const registration = connection.registerDocument(document, owner, sender as never);
+    assert.ok(registration);
+    assert.ok(registration.bindAuthenticatedRequest({
+      caller: 'local', callerDocument: document, nativeHostInstance: 'instance', owner,
+      signal: t.signal, assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
+    } as never));
+    return registration;
+  }
 
   return {
     profile,
@@ -222,6 +259,9 @@ async function createRuntimeFixture(
     id,
     ghost: installed.ghost,
     pushes,
+    windowPushes,
+    openWindow,
+    clock,
     setHeld(next: boolean) { desktopHeld = next; },
   };
 }
@@ -404,6 +444,34 @@ test('Host pauseForDesktop drains in-flight pipe requests, blocks stale pages, a
   assertSlowFsObserved(t);
 });
 
+test('without an original-window subscription the Host runtime pipe never sends control state or reports it as observed', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const pageLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await pageLoaded;
+  const sent: unknown[] = [];
+  const bridge = createGhostPageBridge({
+    ping: () => page.send('ping') as never,
+    send: payload => { sent.push(payload); return page.send('send', payload); },
+  });
+
+  assert.deepEqual(await bridge.api.ping(), { ok: true, id: f.id }, 'the Host ping reports no native UI consumers');
+  const capabilities = await page.send('send', { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, true, 'the Host runtime offers native UI controls to original windows');
+  assert.equal(bridge.api.ui.hasConsumers('status'), false);
+  assert.equal(bridge.api.ui.hasConsumers('status', { sessionId: 'sess-active' }), false);
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' })), { ok: true, observed: false });
+  assert.deepEqual(await bridge.api.ui.updateContribution('status', () => ({ title: 'Ready' }), { sessionId: 'sess-active', clientId: 'client-a' }),
+    { ok: true, observed: false });
+  assert.deepEqual(sent, [], 'without a subscriber the SDK sends nothing to the Host');
+  assert.equal(browser.delivered.some(item => item.type === 'ui-consumers'), false, 'no window subscription reaches the Host page');
+
+  assert.deepEqual(await page.send('send', { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    { ok: true, observed: [false] }, 'a raw update without a subscriber is reported unobserved');
+  assert.equal(f.pushes.some(push => /plugin-ui/.test(push.channel)), false, 'nothing is broadcast to windows');
+});
+
 test('Host runtime serves context usage for a pending tool call', async t => {
   const browser = installSandboxSubstitute(t);
   const maintenance = { closed: false, assertAccepting() {} };
@@ -551,6 +619,10 @@ test('createHostPluginPipeCore enforces epoch, context usage, drain timeout, and
   });
 
   assert.deepEqual(await core.ping(ghost), { ok: true, id: 'pipe-unit' });
+  const capabilities = await core.send(ghost, { type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, false, 'a pipe without the native UI port declares controls unavailable');
+  await assert.rejects(core.send(ghost, { type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'Ready' } }] }),
+    /UNSUPPORTED_CAPABILITY/, 'a pipe without the native UI port refuses control state');
   assert.deepEqual(await core.send(ghost, { type: 'context-usage-request', callId: 'bound-call' }), {
     ok: true,
     status: 'available',
@@ -1061,6 +1133,163 @@ test('mounted delivery distinguishes old-request card-action-ack settlement from
   assertSlowFsObserved(t);
 });
 
+test('pluginPipe records autonomous activity only for admitted work and never for pure ping probes or refused writes', async t => {
+  const browser = installSandboxSubstitute(t);
+  let writable = true;
+  const f = await createRuntimeFixture(t, {
+    assertWritable() {
+      if (!writable) throw new Error('HOST_WRITES_DISABLED');
+    },
+  });
+  let clock = 1_760_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  let page = await loaded;
+
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  clock += 5_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  await page.send('send', { type: 'host-request', kind: 'app-context' });
+  await page.send('send', { type: 'host-request', kind: 'capabilities' });
+  await page.send('send', { type: 'session-state-request', sessionIds: ['sess-active'] });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  assert.equal(f.runtime.readPluginLastActivityAt(f.id), null);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+
+  f.runtime.cards.registerCall('auto-act-call', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'unknown-call', html: '<p>ignored</p>', v: 2 }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+
+  writable = false;
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unwritable</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'blocked' } }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  writable = true;
+
+  f.setHeld(true);
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>held</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'held' } }),
+    { ok: false },
+  );
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(
+    page.send('send', { type: 'event-verdict', eventId: 'evt-held', verdict: 'allow' }),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  f.setHeld(false);
+  const resumedPage = browser.waitForPage(2);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  page = await resumedPage;
+
+  clock += 1_000;
+  const unmountedCardAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unmounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  let ackAccept = false;
+  let cardUpdateCalls = 0;
+  const origHandleCardUpdate = f.runtime.cards.handleCardUpdate.bind(f.runtime.cards);
+  t.mock.method(f.runtime.cards, 'handleCardUpdate', (sender: string, payload: unknown, hostMail?: boolean) => {
+    cardUpdateCalls += 1;
+    return origHandleCardUpdate(sender, payload, hostMail);
+  });
+  const mounted = f.runtime.mountCardDelivery(() => ({
+    acknowledge() { return ackAccept; },
+    updated() {},
+    retire() {},
+    close() {},
+  }));
+  t.after(() => mounted.close());
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-reject', callId: 'auto-act-call', status: 'done' }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  clock += 1_000;
+  const mountedAckAt = clock;
+  ackAccept = true;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-ok', callId: 'auto-act-call', status: 'done' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedAckAt);
+
+  clock += 1_000;
+  const mountedCardAt = clock;
+  cardUpdateCalls = 0;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>mounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(cardUpdateCalls, 1);
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedCardAt);
+
+  clock += 1_000;
+  const corePipeAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'tool-progress', callId: 'auto-act-call', progress: 'working' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), corePipeAt);
+
+  clock += 1_000;
+  const browserExtAt = clock;
+  await page.send('send', { type: 'browser-extension-request', reqId: 'ext-1', op: 'status' });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), browserExtAt);
+
+  clock += 1_000;
+  const eventVerdictAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'event-verdict', eventId: 'evt-1', verdict: 'allow' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), eventVerdictAt);
+
+  clock += 1_000;
+  const mailAt = clock;
+  await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'ok' } });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+
+  clock += 60_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+  assertSlowFsObserved(t);
+});
+
 test('pending origin belongs to one endorsed call and is retired with the dispatcher or document', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t);
@@ -1148,4 +1377,95 @@ test('pending origin belongs to one endorsed call and is retired with the dispat
     if (path !== 'finished') await finish();
     if (first) assert.throws(first.check);
   }
+});
+
+test('plugin schedule, task view and preview requests open once in the original main window with its focused task', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  f.openWindow('doc-side', 'secondary');
+  f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-side', 'sess-archived');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+
+  assert.deepEqual(await bridge.api.taskView({ peek: true }), { ok: true, sessionId: 'sess-active' });
+  assert.equal(f.windowPushes.length, 0, 'peeking reads the original window focus without opening anything');
+  assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
+  assert.deepEqual(await bridge.api.taskView({ sessionId: 'sess-worker' }), { ok: true, sessionId: 'sess-worker' });
+  assert.deepEqual(await bridge.api.taskView({ focus: true }), {
+    ok: false, errorCode: 'HOST_NOT_READY', message: '任务导航尚未就绪',
+  }, 'switching tasks needs window navigation the Host does not have yet');
+  assert.deepEqual(await bridge.api.preview({ url: 'https://example.test/a', reuseExisting: true }), { ok: true });
+  assert.equal((await bridge.api.preview({ url: 'https://example.test/b' }) as { errorCode?: string }).errorCode, 'RATE_LIMITED');
+  f.clock.now += 10_000;
+  assert.equal((await bridge.api.preview({ url: 'https://elsewhere.test/' }) as { errorCode?: string }).errorCode, 'URL_NOT_ALLOWED');
+  assert.equal((await bridge.api.preview({ url: 'https://example.test/c', mobilePageId: 'phone-page' }) as { errorCode?: string }).errorCode,
+    'HOST_NOT_READY', 'a phone page has no original desktop window on the Host');
+  assert.deepEqual(await bridge.api.agent.requestSchedule({ name: 'Daily digest', prompt: 'Summarize', intervalMs: 1 }), { ok: true });
+  assert.equal((await bridge.api.agent.requestSchedule({ name: 'Again', prompt: 'Again' }) as { errorCode?: string }).errorCode, 'RATE_LIMITED');
+
+  assert.ok(f.windowPushes.every(push => push.document === 'doc-main'), 'nothing reaches the secondary window');
+  assert.deepEqual(f.windowPushes.map(push => push.channel),
+    ['ghosts:task-view-open', 'ghosts:task-view-open', 'ghosts:preview-open', 'ghosts:schedule-draft']);
+  const [view, explicit, preview, draft] = f.windowPushes.map(push => push.payload);
+  assert.equal(view!.instanceId, f.id);
+  assert.equal(view!.sessionId, 'sess-active');
+  assert.deepEqual((view!.usageActivation as Record<string, unknown>).owner, getActiveDataOwnerPushStamp());
+  assert.equal((view!.usageActivation as Record<string, unknown>).kind, 'task-view');
+  assert.equal(explicit!.sessionId, 'sess-worker');
+  assert.deepEqual(preview, { ghostId: f.id, name: 'Pipe Plugin', sessionId: 'sess-active', url: 'https://example.test/a', reuseExisting: true });
+  assert.equal(draft!.ghostId, 'pipe-plugin');
+  assert.equal(draft!.name, 'Daily digest');
+  assert.ok(String(draft!.prompt).startsWith('Summarize'));
+  assert.ok(typeof draft!.requestId === 'string' && draft!.requestId.length > 0);
+  assert.ok(Number(draft!.intervalMs) >= 60_000, 'the Host keeps the Desktop minimum interval suggestion');
+});
+
+test('plugin window opens fail closed without the original main window, under a hold, across accounts or after retirement', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  const unavailable = (result: unknown) => (result as { ok?: boolean; errorCode?: string }).ok === false
+    && (result as { errorCode?: string }).errorCode === 'HOST_NOT_READY';
+
+  f.openWindow('doc-side', 'secondary');
+  f.runtime.noteDocumentFocus('doc-side', 'sess-active');
+  assert.ok(unavailable(await bridge.api.taskView()), 'a secondary window never stands in for the main window');
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })));
+  assert.ok(unavailable(await bridge.api.agent.requestSchedule({ name: 'n', prompt: 'p' })));
+  f.clock.now += 20_000;
+  const stamp = getActiveDataOwnerPushStamp();
+  f.openWindow('doc-other-account', 'main', { dataOwnerId: 'someone-else', ownerGeneration: stamp.ownerGeneration });
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })), 'another account main window is never used');
+  f.clock.now += 20_000;
+
+  const main = f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+  f.setHeld(true);
+  const held = await bridge.api.agent.requestSchedule({ name: 'n', prompt: 'p' }).then(value => value, error => error);
+  assert.notDeepEqual(held, { ok: true }, 'a held profile never opens an automation draft');
+  f.setHeld(false);
+  f.clock.now += 20_000;
+
+  main.retire();
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })), 'a retired original window is never replaced');
+  f.clock.now += 20_000;
+  const reopened = f.openWindow('doc-main-2', 'main');
+  f.runtime.noteDocumentFocus('doc-main-2', 'sess-active');
+  assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
+
+  beginAppSessionBoundary();
+  const switching = await bridge.api.taskView().then(value => value, error => error);
+  assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  reopened.retire();
+
+  assert.deepEqual(f.windowPushes.map(push => `${push.document}:${push.channel}`), ['doc-main-2:ghosts:task-view-open'],
+    'only the request with a live original main window reached a window, exactly once');
+  assertSlowFsObserved(t);
 });

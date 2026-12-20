@@ -703,6 +703,35 @@ describe('Orca team enable progress', () => {
     },
   );
 
+  it.each(['leave', 'reopen', 'switch view', 'switch owner', 'stay'] as const)(
+    'only completes the original progress view after the team check (%s)', async (action) => {
+      hostCreation();
+      const leadSessionId = 'completion-check';
+      const run = orcaTeamEnableRuns.start({
+        translate: key => key, leadSessionId, members: members.slice(0, 1),
+        enableFirst: async () => ({ status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost reply') } }),
+        append: requestCreateOrcaMember, readActiveTeamState: async () => noTeam,
+      }, draft, undefined, { viewId })!;
+      await run.queue.start();
+      expect(isTeamEnableRunBlocking(run)).toBe(true);
+      const receipt = Promise.withResolvers<boolean>();
+      const confirm = vi.spyOn(run.queue, 'confirmTeamEnded').mockReturnValue(receipt.promise);
+      const closing = orcaTeamEnableRuns.complete(run, viewId);
+      expect(confirm).toHaveBeenCalledOnce();
+
+      if (action === 'switch owner') setDataOwnerGeneration('other-completion-owner');
+      if (action === 'leave' || action === 'reopen') orcaTeamEnableRuns.background(viewId);
+      if (action === 'reopen') orcaTeamEnableRuns.view(run, viewId);
+      if (action === 'switch view') orcaTeamEnableRuns.view(run, 'another-view');
+      const viewing = orcaTeamEnableRuns.getSnapshot().viewing;
+      receipt.resolve(true);
+
+      expect(await closing).toBe(action === 'stay');
+      expect(orcaTeamEnableRuns.getSnapshot().viewing).toBe(action === 'stay' ? null : viewing);
+      if (action === 'reopen' || action === 'switch view') expect(isTeamEnableRunBlocking(run)).toBe(true);
+    },
+  );
+
   it.each([
     { scope: 'actual Lead', lead: 'actual', endedLead: 'actual', device: undefined, released: true },
     { scope: 'another device', lead: 'actual', endedLead: 'actual', device: 'other-device', released: false },

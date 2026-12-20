@@ -1,3 +1,4 @@
+import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -47,7 +48,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -85,6 +86,7 @@ interface Options {
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   listActiveSessionIds?: () => Iterable<string>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
@@ -126,7 +128,7 @@ export function createHostToolService(options: Options) {
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
     const writesProfile = call.server === 'cindy_scheduler' ||
-      (call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool));
+      (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
     let held = profileHold();
     if (held) {
@@ -355,6 +357,10 @@ export function createHostToolService(options: Options) {
         },
       }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
+      botDmThreads: options.botDmThreads && {
+        ...options.botDmThreads,
+        sessionUrl: (id: string) => buildSessionDeepLink(id, { deviceId: options.deviceId?.() }),
+      },
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
         const db = current() ? tryGetDbClient() : null;

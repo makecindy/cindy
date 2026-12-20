@@ -176,6 +176,7 @@ import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRef
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
+import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
@@ -3028,16 +3029,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (!entry) return null;
       open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
     } else {
-      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
-      if (!entry) return null;
-      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      const direct = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      const owner = direct ? undefined : taskGroups.memberOf.get(remoteProviderEntryKey(source.agentDeviceId, source.providerId));
+      if (owner?.deviceId === null) {
+        if (!byId.has(owner.providerId)) return null;
+        open = () => { selectProvider(owner.providerId); return `${owner.providerId}\n\n\n`; };
+      } else {
+        const entry = direct ?? (owner && ownRemoteProviders.find((item) => item.deviceId === owner.deviceId && item.provider.id === owner.providerId));
+        if (!entry) return null;
+        open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      }
     }
     return () => {
       setFocusedModel(null);
       beginRoutingReturn(open());
       onRoutingChange(false);
     };
-  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId, taskGroups.memberOf]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);

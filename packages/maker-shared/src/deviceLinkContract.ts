@@ -102,6 +102,7 @@ export interface MobileUsageWidgetSnapshot {
     days: string[];
     daily: MobileUsageWidgetDay[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+    otherModelTokens?: { name: string; tokens: number }[];
   };
   strings: Record<string, string>;
 }

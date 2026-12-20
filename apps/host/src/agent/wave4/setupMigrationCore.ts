@@ -12,7 +12,7 @@ import type { Wave4Scope } from './runtimeOwners.js';
 
 export type SetupLink = Pick<ReturnType<typeof createHostDeviceLink>,
   'invokeRemoteWorker' | 'captureRemoteAgentAccess' | 'listCompanionDevices'>;
-type Plan = { planId: string; peer: string; expires: number; check(): void };
+type Plan = { proof: string; planId: string; peer: string; expires: number; check(delivering?: boolean): void };
 type Request = { ticket?: string; deviceId?: string; consume?: string; recheck?: boolean; pendingOnly?: boolean };
 
 function expired(): never {
@@ -51,6 +51,7 @@ export function createSetupMigrationHost(input: {
   link?(): SetupLink | null;
   holdGeneration(): number;
 }) {
+  const running = new WeakMap<object, Plan>();
   const pending = new WeakMap<object, Plan[]>();
   return async (channel: string, args: unknown[], req: HostIpcHandlerContext, grant: Wave4Scope, senderId: number) => {
     grant.assertBeforeCommit();
@@ -84,6 +85,7 @@ export function createSetupMigrationHost(input: {
       list.splice(list.indexOf(selected), 1);
       checkSource = () => { original(); selected.check(); if (Date.now() >= selected.expires) expired(); };
       write();
+      running.set(registration, selected);
       return { planId: selected.planId };
     }
     if (!body.ticket) expired();
@@ -94,7 +96,28 @@ export function createSetupMigrationHost(input: {
       write();
       return reply as Record<string, unknown>;
     };
-    const { legacyMigrated } = await windowCall('open');
+    const { legacyMigrated, verifyPlan, proof, finish } = await windowCall('open');
+    if (verifyPlan !== undefined) {
+      const selected = running.get(registration) ?? expired();
+      if (guide || selected.peer !== peer || selected.planId !== verifyPlan || selected.proof !== proof) expired();
+      checkSource = () => {
+        original();
+        selected.check(committed);
+        if (Date.now() >= selected.expires || running.get(registration) !== selected) expired();
+      };
+      write();
+      if (finish === true || finish === 'item') {
+        const reply = await bridge.call({ channel, ticket: body.ticket, document: registration.document,
+          deviceId: peer, action: 'settle', planId: selected.planId, proof }, grant.signal);
+        if ((reply as { planId?: unknown } | null)?.planId !== selected.planId) expired();
+        committed = true;
+        delivery();
+        if (finish === true) req.onReplyFinished?.(() => {
+          if (running.get(registration) === selected) running.delete(registration);
+        });
+      }
+      return { planId: selected.planId };
+    }
     if (typeof legacyMigrated !== 'boolean') expired();
     const state = setupMigrationStateStore(ownerScopedPath(input.profile, owner));
     const link = input.link?.() ?? expired();
@@ -159,13 +182,14 @@ export function createSetupMigrationHost(input: {
     }
     const { device, snapshot } = await reader.readPreview(peer ?? expired(), { forceRefresh: true }, scope);
     requirePortable(snapshot);
-    const { planId } = await windowCall('plan', { name: device.name, snapshot });
+    const { planId, proof: binding } = await windowCall('plan', { name: device.name, snapshot });
+    if (typeof binding !== 'string' || binding.length !== 36) expired();
     if (typeof planId !== 'string' || !planId || planId.length > 64) expired();
     const list = (pending.get(registration) ?? []).filter(item => item.expires > Date.now()).slice(-3);
-    list.push({ planId, peer: device.deviceId, expires: Date.now() + 30 * 60_000,
-      check() {
+    list.push({ proof: binding, planId, peer: device.deviceId, expires: Date.now() + 30 * 60_000,
+      check(delivering) {
         source();
-        if (generation !== input.holdGeneration()) expired();
+        if (!delivering && generation !== input.holdGeneration()) expired();
       },
     });
     pending.set(registration, list);

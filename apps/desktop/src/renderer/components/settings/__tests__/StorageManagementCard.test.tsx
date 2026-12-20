@@ -1075,4 +1075,37 @@ describe('StorageManagementCard database cleanup', () => {
       });
     });
   });
+
+  it('enables database slimming confirmation and sums auxiliary reclaimable counts when archived messageCount is zero', async () => {
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockResolvedValueOnce({
+      scanId: 'scan-aux-only',
+      archiveAgeMonths: '7-days',
+      includeActiveTasks: false,
+      scannedAt: 1_000,
+      archivedBeforeMs: 500,
+      activeTaskCount: 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: 0,
+      messageCount: 0,
+      estimatedMessageBytes: 0,
+      auxReclaimableCount: 15,
+      auxReclaimableBytes: 32_768,
+      databaseBytes: 1_000,
+      temporaryBytesRequired: 2_000,
+      databaseVolumeFreeBytes: 10_000,
+    });
+    render(<StorageManagementCard />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+    const confirmButton = await screen.findByRole('button', {
+      name: 'settings.about.storage.dbSlimmingConfirmButton',
+    });
+    expect((confirmButton as HTMLButtonElement).disabled).toBe(false);
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportMessages', {
+      count: 15,
+      size: '32.0 KB',
+    });
+  });
 });

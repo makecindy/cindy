@@ -2591,6 +2591,7 @@ function InstalledBannerPluginIcon({ item }: { item: PresentedGhostPluginItem })
       iconName={item.name}
       iconDataUrl={icon.iconDataUrl}
       placeholderIconDataUrl={icon.placeholderIconDataUrl}
+      iconAbsent={icon.iconAbsent}
       onIconLoad={icon.onIconLoad}
       onIconLoadError={icon.onIconLoadError ? () => icon.onIconLoadError?.() : undefined}
     />
@@ -3146,6 +3147,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
       <GhostPluginIcon
         iconDataUrl={cardIcon.iconDataUrl}
         placeholderIconDataUrl={cardIcon.placeholderIconDataUrl}
+        iconAbsent={cardIcon.iconAbsent}
         iconId={item.id}
         iconName={item.name}
         onIconLoad={cardIcon.onIconLoad}

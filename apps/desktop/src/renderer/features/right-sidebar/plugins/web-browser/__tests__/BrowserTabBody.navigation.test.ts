@@ -1082,6 +1082,56 @@ describe('BrowserTabBody hidden audio', () => {
     expect(browserNavigate).not.toHaveBeenCalled();
   });
 
+  it('keeps a parked page muted across a settings round trip until it is visible again', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const visible = () => renderBrowserTab(browserState.url);
+    const hidden = () => renderBrowserTab(browserState.url, vi.fn(), false);
+    const view = render(visible());
+    view.rerender(hidden());
+    expect(webview.muted).toBe(true);
+    view.unmount();
+    expect(webview.muted).toBe(true);
+
+    const restored = render(hidden());
+    expect(webview.muted).toBe(true);
+    restored.rerender(visible());
+    expect(webview.muted).toBe(false);
+    expect(browserState.reload).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('restores the original mute state (%s) after the visible host unmounts', (muted) => {
+    const webview = makeFakeWebview({ muted });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(muted);
+  });
+
+  it('keeps a late-attaching guest muted after its hidden host unmounts', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url, vi.fn(), false)).unmount();
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('leaves the page audible when a replacement host is already visible', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const first = render(renderBrowserTab(browserState.url));
+    const second = render(renderBrowserTab(browserState.url));
+    first.unmount();
+    expect(webview.muted).toBe(false);
+    second.unmount();
+    expect(webview.muted).toBe(true);
+  });
+
   it('mutes the visible page while the window is minimized', () => {
     const webview = makeFakeWebview();
     browserState = makeBrowserState({ webview });
@@ -1115,5 +1165,43 @@ describe('BrowserTabBody hidden audio', () => {
       webview.dispatchEvent(new Event('dom-ready'));
     });
     expect(webview.muted).toBe(true);
+  });
+
+  it('mutes a parked guest that attaches after unmount and retries restoring on readiness', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+
+    webview.attached = false;
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(true);
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('only mutes when the last visible host leaves and respects a minimized remount', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const previous = render(renderBrowserTab(browserState.url));
+    const current = render(renderBrowserTab(browserState.url));
+    previous.unmount();
+    expect(webview.muted).toBe(false);
+    current.unmount();
+    expect(webview.muted).toBe(true);
+
+    vi.stubGlobal('__cindyWindowHidden', true);
+    try {
+      render(renderBrowserTab(browserState.url));
+      expect(webview.muted).toBe(true);
+      act(() => emitWindowHidden(false));
+      expect(webview.muted).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

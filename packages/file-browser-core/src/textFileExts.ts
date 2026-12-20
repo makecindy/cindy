@@ -12,7 +12,7 @@ export const SUPPORTED_TEXT_EXTS = new Set<string>([
   '.yaml', '.yml', '.xml', '.toml', '.ini', '.conf', '.cfg', '.properties',
   '.plist', '.tf', '.tfvars', '.hcl', '.gradle', '.cmake', '.mk', '.mak',
   '.lock', '.csv', '.tsv',
-  '.md', '.markdown', '.mdx', '.rst', '.tex', '.bib', '.cls', '.sty',
+  '.md', '.markdown', '.mdx', '.mmd', '.mermaid', '.rst', '.tex', '.bib', '.cls', '.sty',
   '.adoc', '.asciidoc', '.org', '.txt', '.text',
   '.log', '.diff', '.patch',
   '.srt', '.vtt',

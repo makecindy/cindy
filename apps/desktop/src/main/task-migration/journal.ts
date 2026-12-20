@@ -1,3 +1,4 @@
+import type { ProjectPlacement } from './existingProjectCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -22,6 +23,7 @@ export interface IncomingMigration {
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
   retainedWorkingDirs?: string[];
+  selectedProject?: ProjectPlacement;
   newProject?: true;
   move?: IncomingMove;
 }

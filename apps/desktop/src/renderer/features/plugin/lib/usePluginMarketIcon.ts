@@ -658,10 +658,12 @@ export function useProjectedInstalledPluginIcon({
     : iconDataUrl;
   const placeholderIconDataUrl =
     cachedMarketIcon.placeholderIconDataUrl ?? (resolvedIconDataUrl ? localIconDataUrl : undefined);
+  const iconAbsent = !projectedMarketIcon && !resolvedIconDataUrl;
   return {
     projectedMarketIcon,
     iconDataUrl: resolvedIconDataUrl,
     placeholderIconDataUrl,
+    iconAbsent,
     onIconLoad: projectedMarketIcon ? cachedMarketIcon.onIconLoad : undefined,
     onIconLoadError: projectedMarketIcon ? cachedMarketIcon.onIconLoadError : undefined,
   };

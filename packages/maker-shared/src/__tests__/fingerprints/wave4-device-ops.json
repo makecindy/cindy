@@ -8,5 +8,6 @@
   "setup-migration:first-run-guide": "0a93cfe4abcb5557",
   "setup-migration:preview": "8d70096302b92dba",
   "setup-migration:sources": "383ebe0f4a6d0217",
-  "task-export-directory:reset": "ec841319e828920f"
+  "task-export-directory:reset": "ec841319e828920f",
+  "task-management:request": "ae778aeea92d9204"
 }

@@ -349,7 +349,8 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
       if (cached) {
         const { size, mime } = cached;
         const updatedName = `${filename}-refresh`;
-        const update = materializeResource(deps, root, relative, dir, updatedName, signal, undefined, cache)
+        const refreshDeps = relative === entry || deps.skipCache ? deps : { ...deps, skipCache: false };
+        const update = materializeResource(refreshDeps, root, relative, dir, updatedName, signal, undefined, cache)
           .then((fresh) => {
             if (relative !== entry || signal.aborted || fresh.html === undefined || fresh.html === cached.html) return null;
             return prepareOnDemand(absPath, deps, signal, undefined, cache, false,

@@ -515,6 +515,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} atingiu o limite de uso; continuou em {{to}}",
         "auth": "{{from}} não está autenticado; continuou em {{to}}",
+        "source-unavailable": "{{from}} está indisponível; continuou em {{to}}",
         "unavailable": "Não foi possível acessar {{from}}; continuou em {{to}}",
         "overload": "{{from}} estava sobrecarregado; continuou em {{to}}",
         "failed": "{{from}} teve um problema; continuou em {{to}}"
@@ -658,6 +659,7 @@
     "sendTextUnavailable": "Não foi possível preparar a mensagem para envio.",
     "sendFailed": "A mensagem não foi enviada. O que você digitou continua aqui.",
     "playVideo": "Reproduzir vídeo",
+    "switchToOriginalVideo": "Prévia · Reproduzir original",
     "downloadVideo": "Baixar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",

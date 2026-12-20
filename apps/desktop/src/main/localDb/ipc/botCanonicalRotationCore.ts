@@ -770,7 +770,7 @@ export function startBotCanonicalRotationMaintenance(
     promise: Promise<BotCanonicalRestoreOutcome[]>;
   } | null = null;
   let watermarkClient: DbClient | null = null;
-  const compactedPrefixWatermarks = new Map<string, number>();
+  const compactedPrefixWatermarks = new Map<string, import('./botSessionSlimmingCore.js').BotActivePrefixCompactionWatermark>();
 
   const guardedPorts = () => {
     const ports = read();

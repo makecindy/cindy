@@ -16,10 +16,12 @@ export function workerIdentityFields(identity: Identity) {
 export function validateWorkerIdentityEdit(
   fields: ReturnType<typeof workerIdentityFields>,
   baseline: Identity,
+  options?: { keepLabelWhenBlank?: boolean },
 ) {
   const role = normalizeOrcaWorkerRole(fields.customRole || fields.role);
   const reservedRole = !!fields.customRole.trim() && role.ok && BUILTIN_WORKER_ROLES.includes(role.value);
-  const label = fields.label.trim() || baseline.label ? normalizeOrcaWorkerLabel(fields.label) : null;
+  const labelRequired = !!baseline.label && !options?.keepLabelWhenBlank;
+  const label = fields.label.trim() || labelRequired ? normalizeOrcaWorkerLabel(fields.label) : null;
   const patch: EditWorkerForm = {};
   if (role.ok && !reservedRole && role.value !== baseline.role.trim()) patch.role = role.value;
   if (label?.ok && label.value !== baseline.label?.trim()) patch.label = label.value;

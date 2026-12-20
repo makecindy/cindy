@@ -1,3 +1,4 @@
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
@@ -87,6 +88,7 @@ export async function readBotDirectoryChatPreview(
   clearedAt: number | null,
   running: boolean,
   repliesOnly = false,
+  assertCurrent?: () => void,
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
   let offset = 0;
@@ -115,6 +117,7 @@ export async function readBotDirectoryChatPreview(
       )
       .orderBy(desc(messages.createdAt))
       .limit(limit).offset(offset);
+    assertCurrent?.();
     for (const row of rows) {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
       const preview = extractMessagePreview(row.content, row.role);
@@ -249,6 +252,8 @@ export async function readBotProfileProjection(
     profile.attentionAt !== null &&
     failureReason !== null &&
     isBotFailureAttentionWorthy(failureReason);
+  const activeTopics = new Set(links.some(link => link.role === 'thread' && byId.get(link.sessionId)?.status === 'active')
+    ? (await owner.client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   return {
     id: profile.id,
@@ -324,7 +329,7 @@ export async function readBotProfileProjection(
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);
-      if (!row) return [];
+      if (!row || (link.role === 'thread' && row.status === 'active' && !activeTopics.has(row.id))) return [];
       const groupId = link.role === 'group' ? parseBotGroupIdFromRouteKey(link.routeKey) : null;
       const threadRoot = link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey) : null;
       return [

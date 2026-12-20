@@ -163,6 +163,7 @@ function MyPluginRowIcon({
     <GhostPluginIcon
       iconDataUrl={entry.iconUrl ?? undefined}
       placeholderIconDataUrl={localIconDataUrl}
+      iconAbsent={!entry.iconUrl && !localIconDataUrl}
       iconId={entry.pluginId}
       iconName={entry.name}
     />
