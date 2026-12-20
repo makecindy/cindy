@@ -7957,7 +7957,28 @@
           "workingDeviceLabel": "工作电脑：{{name}}",
           "workingDeviceThisComputer": "此机",
           "workingDeviceUnknown": "工作电脑尚未同步",
-          "workingDeviceUnnamed": "未命名电脑"
+          "workingDeviceUnnamed": "未命名电脑",
+          "groupSettings": {
+            "title": "群谈",
+            "deviceHint": "群聊之设存于此机。易工作之机，则从彼机之设。",
+            "requireMention": "群中须 @ 始答",
+            "requireMentionHint": "启之，群中须 @ Cindy 始答，题中之言、径答 Cindy 者亦然。私语如故。",
+            "alwaysUseThread": "皆以话题答",
+            "alwaysUseThreadHint": "启之，答必入话题。闭之，随发处而答，不另启话题。",
+            "overrides": "分群定话题应答",
+            "overrideCount_other": "已设 {{count}} 群",
+            "default": "默认",
+            "mentionRequired": "须 @",
+            "threadReply": "话题答复",
+            "inherit": "从通设",
+            "replyInPlace": "不强入话题",
+            "groupsHint": "此列尝 @ Cindy 之常群。",
+            "empty": "尚无群。",
+            "loading": "正载群目…",
+            "listFailed": "未能载入群录。",
+            "retry": "重试",
+            "saveFailed": "群谈设置未能同步，可再试。"
+          }
         },
         "discord": {
           "description": "关联 Discord 名籍，于私信或服务器中藉官方 bot 为 Cindy 派差事。",

@@ -7957,7 +7957,28 @@
           "workingDeviceLabel": "작업 컴퓨터: {{name}}",
           "workingDeviceThisComputer": "이 컴퓨터",
           "workingDeviceUnknown": "작업 컴퓨터가 아직 동기화되지 않았습니다",
-          "workingDeviceUnnamed": "이름 없는 컴퓨터"
+          "workingDeviceUnnamed": "이름 없는 컴퓨터",
+          "groupSettings": {
+            "title": "그룹 채팅",
+            "deviceHint": "그룹 채팅 설정은 이 컴퓨터에 저장됩니다. 작업 컴퓨터를 바꾸면 새 컴퓨터의 설정이 적용됩니다.",
+            "requireMention": "그룹 채팅에서 @ 멘션이 있어야 응답",
+            "requireMentionHint": "켜면 그룹 채팅에서 Cindy를 @ 멘션한 메시지에만 응답합니다. 스레드 메시지와 Cindy에게 직접 답장한 메시지에도 적용됩니다. 개인 채팅에는 영향을 주지 않습니다.",
+            "alwaysUseThread": "항상 스레드에서 답장",
+            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 새 스레드를 만들지 않고 메시지가 온 위치에서 답장합니다.",
+            "overrides": "그룹별 스레드 답장 설정",
+            "overrideCount_other": "그룹 {{count}}개 설정됨",
+            "default": "기본값",
+            "mentionRequired": "@ 멘션 필요",
+            "threadReply": "스레드 답장",
+            "inherit": "일반 설정 따르기",
+            "replyInPlace": "스레드 답장 강제 안 함",
+            "groupsHint": "Cindy를 멘션한 일반 그룹이 여기에 표시됩니다.",
+            "empty": "아직 그룹이 없습니다.",
+            "loading": "그룹을 불러오는 중…",
+            "listFailed": "그룹 목록을 불러오지 못했습니다.",
+            "retry": "다시 시도",
+            "saveFailed": "그룹 설정을 동기화하지 못했습니다. 다시 시도해 주세요."
+          }
         },
         "discord": {
           "description": "Discord 계정을 연결하고 DM이나 서버에서 공식 bot을 통해 Cindy에게 작업을 맡기세요.",
