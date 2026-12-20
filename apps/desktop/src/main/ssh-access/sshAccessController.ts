@@ -69,6 +69,7 @@ export interface SshAccessControllerPorts {
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
   generateKeyPair(comment: string): Promise<OpenSshKeyPair>;
   tunnels: SshTunnelForwarders;
+  enqueueRetry?(retry: () => void): void;
   runForPeer?(id: string, task: () => Promise<void>): Promise<void>;
   afterHostPublished?(): Promise<void>;
   onChanged?(): void;
@@ -292,7 +293,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     entry.attempts += 1;
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      schedule(deviceId, { kind: 'refresh' });
+      const retry = () => {
+        if (retries.get(deviceId) === entry && !entry.timer) schedule(deviceId, { kind: 'refresh' });
+      };
+      if (ports.enqueueRetry) ports.enqueueRetry(retry);
+      else retry();
     }, delay);
     (entry.timer as { unref?: () => void }).unref?.();
     retries.set(deviceId, entry);

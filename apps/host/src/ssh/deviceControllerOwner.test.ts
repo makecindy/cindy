@@ -25,6 +25,7 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
+import { withSshDirectoryWriteLease } from './directory-write-lease.js';
 import { createDeviceControllerLifecycleCore } from './deviceControllerLifecycleCore.js';
 import { createDeviceControllerOwner, type DeviceControllerBinding, type DeviceControllerPorts } from './deviceControllerOwner.js';
 
@@ -555,4 +556,44 @@ test('saved tunnel drains notifications without writing during hold or after ret
   assert.equal(f.subscribed(), 0);
   assert.equal(fs.existsSync(join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
   assert.deepEqual(f.effects.writes, []);
+});
+
+test('saved tunnel queues peer presence while the directory writer is busy', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.peer = true;
+  await withSshDirectoryWriteLease(f.ports.directory, async () => {
+    await Promise.all([f.notify(), f.notify()]);
+    assert.deepEqual(f.effects.requests, []);
+  });
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+test('saved tunnel delayed retry acquires a new writer after the original lease expires', async t => {
+  const f = await savedTunnel(t);
+  const invoke = f.instance.invoke;
+  let failed = false;
+  f.instance.invoke = async (...args) => {
+    if (!failed) {
+      failed = true;
+      throw new Error('temporary transport failure');
+    }
+    return invoke(...args);
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  assert.equal(failed, true);
+  assert.equal(f.effects.writes.length, 0);
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
 });

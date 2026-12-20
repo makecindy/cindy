@@ -11,7 +11,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DomainAdmissionLease } from '../assembly/domain-admission.js';
 import type { createHostConfirmations } from '../host-confirmations.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
-import { withSshDirectoryWriteLease } from './directory-write-lease.js';
+import { SshDirectoryWriteUnavailableError, withSshDirectoryWriteLease } from './directory-write-lease.js';
 
 type Check = () => void;
 type Directory = Parameters<typeof withSshDirectoryWriteLease>[0];
@@ -127,6 +127,11 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     keyDir() { if (!writers.getStore()) return null; write(); return keys; },
     homeDir() { write(); return home.real; },
     peer: id => instance.peer(id),
+    enqueueRetry(retry) {
+      if (closing) return;
+      retries.add(retry);
+      void flush();
+    },
     async runForPeer(id, task) {
       const parent = write();
       if (!instance.peer(id)?.desktop || id === self || instance.controlDisabled(id)) return;
@@ -233,25 +238,44 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
 
   let detach: (() => void) | undefined;
   let refresh: Promise<void> | undefined;
+  const retries = new Set<() => void>();
   let dirty = false;
+  let wake: NodeJS.Timeout | undefined;
   function peerChanged(): Promise<void> {
-    if (closing) return Promise.resolve();
     dirty = true;
-    if (starting) return Promise.resolve();
+    return flush();
+  }
+
+  function flush(): Promise<void> {
+    if (closing || starting || wake) return Promise.resolve();
     if (refresh) return refresh;
     const work = Promise.resolve().then(async () => {
-      while (dirty && !closing) {
-        dirty = false;
+      while ((dirty || retries.size) && !closing) {
         await exclusive(identity, async () => {
-          controller.settingsChanged();
-          await controller.idle();
+          const pending = [...retries];
+          retries.clear();
+          const changed = dirty;
+          dirty = false;
+          for (const retry of pending) retry();
+          if (changed) controller.settingsChanged();
         });
       }
-    }).catch(() => {
-      if (!closing) instance.log.warn('Device SSH refresh refused');
+    }).catch(error => {
+      if (closing) return;
+      if (error instanceof SshDirectoryWriteUnavailableError && error.reason === 'busy') {
+        wake = setTimeout(() => {
+          wake = undefined;
+          void flush();
+        }, 100).unref();
+        return;
+      }
+      dirty = false;
+      retries.clear();
+      instance.log.warn('Device SSH refresh refused');
     }).finally(() => {
       inflight.delete(work);
       refresh = undefined;
+      if (dirty || retries.size) void flush();
     });
     refresh = work;
     inflight.add(work);
@@ -261,6 +285,8 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
   function close() {
     return closing ??= Promise.resolve().then(async () => {
       detach?.();
+      clearTimeout(wake);
+      retries.clear();
       controller.deactivate();
       await Promise.allSettled([...inflight]);
       await controller.idle();
@@ -280,7 +306,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     else await activate();
     identity();
     starting = false;
-    if (dirty) await peerChanged();
+    if (dirty || retries.size) await flush();
     identity();
     return Object.freeze({ request, close });
   } catch (error) {
