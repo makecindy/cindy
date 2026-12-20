@@ -438,7 +438,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
-  reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
+  reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -2372,6 +2372,9 @@ export function applyPendingAgentSwitchIfIdle(
         access?.();
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
+          if (reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
+            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again');
+          }
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
             : 'Select an available model before sending');
@@ -2484,8 +2487,10 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent)
-        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+      const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+        || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
+        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
+      if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
       }
@@ -2497,9 +2502,7 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection
-        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
-          || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+      if (intent.sameAgentSelection && requiresReselection) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
           deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);

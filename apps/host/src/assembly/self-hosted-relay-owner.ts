@@ -2,6 +2,7 @@ import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shar
 import type { RelayServerHandle } from '../../../../packages/device-link-relay/src/index.ts';
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostRelayCommandOwner } from '../device-link/selfHostedRelayCommandCore.js';
 import { createHostRelayOwner, type HostRelayOwnerPorts } from '../device-link/selfHostedRelayHostOwnerCore.js';
 import type { RequestDocumentScope } from './request-document.js';
 import { assembleHostRelayHost } from './self-hosted-relay-host.js';
@@ -62,7 +63,7 @@ export function assembleHostRelayOwner(ports: HostRelayOwnerAssemblyPorts) {
   });
   const releaseHold = ports.onHold(() => owner.revalidate());
   const releaseSession = ports.onSessionInvalidated(() => { void owner.retire('owner-changed'); });
-  let bound: { stop(): void } | null = null;
+  let bound: { view: ReturnType<typeof state>; stop(): void } | null = null;
 
   function state(statePorts: HostRelayStateAssemblyPorts) {
     return assembleHostSelfHostedRelayState({
@@ -99,6 +100,7 @@ export function assembleHostRelayOwner(ports: HostRelayOwnerAssemblyPorts) {
     const feed = view.startChangeFeed();
     const offChange = owner.onChange(() => feed.notify());
     const binding = {
+      view,
       stop() {
         offChange();
         feed.dispose();
@@ -112,9 +114,20 @@ export function assembleHostRelayOwner(ports: HostRelayOwnerAssemblyPorts) {
     };
   }
 
+  const commands: HostRelayCommandOwner = {
+    command(ctx, raw) {
+      const view = bound?.view;
+      if (!view) throwIpcError('PRECONDITION_FAILED', 'Self-hosted relay runtime is not owned by this Host');
+      return view.invoke(ctx, raw);
+    },
+    takeOver: (ctx, proof, options) => owner.takeOver(ctx, proof, options),
+    handBack: (ctx, handoverId) => owner.handBack(ctx, handoverId),
+  };
+
   return {
     owner,
     state,
+    commands,
     bindOwnerRuntime,
     retire: () => owner.retire('owner-changed'),
     releaseOwnerRuntime() {

@@ -1,4 +1,4 @@
-import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
@@ -551,7 +551,8 @@ interface RowModel {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
   icon?: string;
   availability?: 'available' | 'requires_payment';
-  upstreamAccess?: { applyUrl?: string };
+  upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
 }
 
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
@@ -2793,9 +2794,11 @@ function ModelSelectorContentView({
           }));
     const disabled = interactionDisabled || modelDisabledOf(provider, model.id);
     const paymentRequired = model.availability === 'requires_payment';
-    const upstreamAccess = paymentRequired ? model.upstreamAccess : undefined;
+    const upstreamAccess = provider ? upstreamApplicationForModel(provider.id, model) : undefined;
     const lockedUnlockLabel = t('newChat.modelSelector.paymentRequired.unlock');
-    const openLocked = () => upstreamAccess ? showUpstreamApplicationRequired(displayName, upstreamAccess) : showPaymentRequired();
+    const openLocked = () => provider && upstreamAccess
+      ? showUpstreamApplicationRequired(displayName, providerDisplayName(provider, t), upstreamAccess)
+      : showPaymentRequired();
     const disabledReason = subscriptionDirectDisabledReason(model.id);
     const rowEffort = configurationEnabled === true ? rowEffortOf(providerId, model) : null;
     const rowFastOn = configurationEnabled === true ? fastOnOf(providerId, model) : false;
@@ -3906,7 +3909,7 @@ function ModelSelectorContentView({
           sections
             .filter((sec) => sec.models.length > 0)
             .map((sec, index) => {
-              const access = getGroupedUpstreamAccess(sec.models, model => model.availability === 'requires_payment' ? model.upstreamAccess : undefined);
+              const access = getGroupedUpstreamAccess(sec.models, model => upstreamApplicationForModel(sec.provider.id, model));
               return <div
                 key={sec.provider.id}
                 role="group"

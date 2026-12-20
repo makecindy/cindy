@@ -190,6 +190,7 @@ export interface CatalogModel {
   id: string;
   availability?: "available" | "requires_payment";
   upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
+  upstreamGuide?: import("./byok.js").ByokUpstreamGuide;
   api?: PiModelApi;
   piApi?: PiModelApi;
   route?: ProviderModelRouteConfig;

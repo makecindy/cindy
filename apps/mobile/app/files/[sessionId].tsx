@@ -52,6 +52,7 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -964,7 +965,7 @@ function RemoteFileBrowserContent() {
             contentContainerStyle={styles.gridContent}
             data={items}
             directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
-            ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
             numColumns={gridColumns}
             refreshControl={
               <RefreshControl
@@ -983,7 +984,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}

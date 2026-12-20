@@ -3,8 +3,9 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { SSH_DIRECTORY_LEASE_CHANNELS, type SshDirectoryLeaseChannel } from '../agent/wave4/sshDirectoryLeaseCore.js';
 import { SSH_KEY_ACTION_CHANNELS, type SshKeyActionChannel } from '../agent/wave4/sshKeyActionGrantCore.js';
-import { sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
+import { sshCodexSync, sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import { sshHostSnapshotFields } from './models-ssh-mount.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { Wave4SshServices, wireWave4Ssh } from './wiring/wave4-ssh.js';
 
@@ -22,6 +23,8 @@ const [stat, list, mkdir] = SSH_DIRECTORY_LEASE_CHANNELS;
 const draftGit = 'git-context:get-for-ssh-draft';
 const dismiss = 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade';
 const generate = 'worktree:generate-name';
+const [addHost, removeHost, updateHost] = ['maker:remote-ssh:add', 'maker:remote-ssh:remove', 'maker:remote-ssh:update'] as const;
+const savedHostFields = { 'result|0': { host: 'required' }, ...sshHostSnapshotFields('result|0.host'), 'result|1': { ok: 'required' } } as const;
 const [generateKey, loadKey] = SSH_KEY_ACTION_CHANNELS;
 const keyActionResult = {
   'result|0': { requestId: 'required' },
@@ -55,14 +58,21 @@ export const wave4SshAssembly = {
     [sshReads.read]: { result: { content: 'required' } },
     [sshReads.display]: { result: { command: 'required', platform: 'required' } },
     [sshReads.status]: { result: { localExists: 'required', remoteExists: 'required', remoteMtime: 'required' } },
+    [sshCodexSync]: {
+      result: { ok: 'required', daemonRestart: 'required' },
+      'result.daemonRestart|0': { ok: 'required', deferred: 'optional' },
+      'result.daemonRestart|1': { ok: 'required', reason: 'required' },
+    },
     [draftGit]: { result: { kind: 'required', branch: 'required', shortSha: 'required' } },
     [dismiss]: { result: { ok: 'required' } },
     [generate]: { result: { name: 'required' } },
+    [addHost]: savedHostFields, [updateHost]: savedHostFields,
+    [removeHost]: { result: { ok: 'required' } },
     [generateKey]: keyActionResult,
     [loadKey]: keyActionResult,
   },
   bind(ctx) {
-    const bind = (name: typeof access | typeof draftGit | typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
+    const bind = (name: typeof access | typeof draftGit | typeof dismiss | typeof generate | typeof addHost | typeof removeHost | typeof updateHost): HostIpcBinding => async ([input], req) => {
       const owner = ctx.wave4SshOwner(req);
       const db = getCurrentDbClientSnapshot();
       if (!owner || !db || db.userId !== req.owner.dataOwnerId || !req.registerReplyCheck)
@@ -98,11 +108,13 @@ export const wave4SshAssembly = {
       [access]: bind(access),
       [stat]: directory(stat), [list]: directory(list), [mkdir]: directory(mkdir),
       [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate),
+      [addHost]: bind(addHost), [removeHost]: bind(removeHost), [updateHost]: bind(updateHost),
       [generateKey]: keyAction(generateKey), [loadKey]: keyAction(loadKey),
       [sshReads.list]: read(sshReads.list),
       [sshReads.read]: read(sshReads.read),
       [sshReads.display]: read(sshReads.display),
       [sshReads.status]: read(sshReads.status),
+      [sshCodexSync]: read(sshCodexSync),
     };
   },
 } satisfies HostFamilyAssembly;

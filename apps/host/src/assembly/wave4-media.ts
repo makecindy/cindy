@@ -1,3 +1,4 @@
+import { attachmentFields, attachmentReplies, bindAttachmentIngress } from './attachment-ingress.js';
 import { realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import * as legacyDeadDirs from '../../../desktop/src/main/cindy-media/legacyDeadDirs.js';
@@ -8,6 +9,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { includeStoredMediaReferences } from '../agent/wave4/mediaStoredReferencesCore.js';
 import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import { captureSenderOutbox, createMediaDraftProtector, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
@@ -78,6 +80,8 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     return runtime().capture(request) ?? denied();
   }
 
+  const attachments = bindAttachmentIngress({ profile: ctx.profileDir, authority, admission, capture: req => capture(req).scope });
+
   const captureMedia: MediaDraftPorts['captureMedia'] = (doc, request) => {
     const snapshot = getCurrentDbClientSnapshot();
     const ownerId = doc.owner.dataOwnerId;
@@ -103,6 +107,8 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
           current();
           const drafts = getHostProtectedDraftMediaUrlsSync(ownerId);
           const live = new Set(hostChatAttachments.collectCindyMediaHashes([...urls, ...queued, ...drafts]));
+          includeStoredMediaReferences(snapshot.client, live);
+          current();
           loaded = true;
           return { live, complete: false, assertCurrent: current };
         },
@@ -141,6 +147,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
       shared.enrollDocument(scope.document);
       const run = async () => {
         verify();
+        if (channel === report) attachments.report(scope, request, args[0]);
         const result = await shared.bindings[channel]!(args, request);
         if (channel === scan && !(result as StorageScanResult).success) denied();
         return result;
@@ -150,6 +157,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
   }
 
   const bindings: Record<string, HostIpcBinding> = {
+    ...attachments.bindings,
     [clearChatAttachments]: bind(clearChatAttachments),
     [report]: bind(report),
     [scan]: bind(scan),
@@ -182,15 +190,16 @@ export const wave4MediaFamily = {
   ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
   nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [clearChatAttachments, report, scan, ...wallpapers],
+  replyChannels: [clearChatAttachments, report, scan, ...attachmentReplies, ...wallpapers],
   replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    const media = channel === clearChatAttachments || channel === report || channel === scan;
+    const media = attachmentReplies.some(name => name === channel) || channel === clearChatAttachments || channel === report || channel === scan;
     return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
   resultFields: {
+    ...attachmentFields,
     [clearChatAttachments]: { result: { cleared: 'required' } },
     'companion-wallpapers:import-wallpaper': companionFields,
     'companion-wallpapers:reset': companionFields,

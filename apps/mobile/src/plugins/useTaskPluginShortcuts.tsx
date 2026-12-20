@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AppState, Keyboard } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import type { RemoteResourceBlock } from '@cindy/device-link';
-import { normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
+import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
+import { createTaskShortcutCooldown, normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -50,6 +50,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
   const focused = useIsFocused();
   const owner = useId();
   const binding = JSON.stringify([accountGeneration, deviceId, sessionId]);
+  const cooldown = useMemo(() => createTaskShortcutCooldown(REMOTE_RESOURCE_GET_CHANNEL), [binding, connectionEpoch]);
   const active = enabled && focused && !!deviceId && !!sessionId;
   const [snapshot, setSnapshot] = useState<{ binding: string; items: Entry[] }>();
   const [opened, setOpened] = useState<{ binding: string; entry: Entry }>();
@@ -63,12 +64,12 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
     let disposed = false, reading = false, dirty = false, failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
-      if (disposed || AppState.currentState !== 'active') return;
+      if (disposed || AppState.currentState !== 'active' || cooldown.active()) return;
       if (reading) { dirty = true; return; }
       if (!timer) timer = setTimeout(() => { timer = undefined; void read(); }, 200);
     };
     const read = async () => {
-      if (disposed || AppState.currentState !== 'active') return;
+      if (disposed || AppState.currentState !== 'active' || cooldown.active()) return;
       reading = true;
       try {
         const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
@@ -76,9 +77,14 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
           undefined, ['plugin-card-actions'], 'task-shortcuts');
         failures = 0;
         if (!disposed) setSnapshot({ binding, items: entries(result.blocks ?? []) });
-      } catch {
+      } catch (error) {
+        if (disposed) return;
+        if (cooldown.recordMiss(error)) {
+          setSnapshot(undefined);
+          return;
+        }
         failures += 1;
-        if (!disposed && failures <= 3 && !timer) {
+        if (failures <= 3 && !timer) {
           timer = setTimeout(() => { timer = undefined; void read(); }, 2000 * failures);
         }
       } finally {
@@ -102,7 +108,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
     const listener = AppState.addEventListener('change', state => { if (state === 'active') schedule(); });
     void read();
     return () => { disposed = true; off(); stop(); listener.remove(); if (timer) clearTimeout(timer); };
-  }, [active, binding, deviceId, sessionId, status, connectionEpoch, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
+  }, [active, binding, deviceId, sessionId, status, cooldown, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
 
   const available = active && status === 'online' && snapshot?.binding === binding ? snapshot.items : [];
   const entry = active && opened?.binding === binding ? opened.entry : undefined;

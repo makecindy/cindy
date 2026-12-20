@@ -25,12 +25,12 @@ import {
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
 } from './providerShareMemberTokenLimitCore.js';
+import { executeProviderShareRunLimitsCommand, parseProviderShareRunLimitsCommand } from './providerShareRunLimitsCore.js';
 import {
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
   supportsMemberBudget,
 } from './providerShareBudgetRuntime.js';
-import { isRemoteAgentLimitsPatch } from '../../shared/remoteAgentLimits.js';
 import { supportsSubscriptionFastPolicy, unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
@@ -72,7 +72,10 @@ import {
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
 import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
@@ -93,6 +96,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
+import { catalogModelReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import {
   getReferenceModelPricing,
   readModelPriceOverridesSnapshot,
@@ -736,11 +740,10 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
     case 'get-run-limits':
     case 'reset-run-limits':
+    case 'set-run-limits':
+      return parseProviderShareRunLimitsCommand(value);
     case 'shared-provider-ids':
       return { action: value.action };
-    case 'set-run-limits':
-      if (!isRemoteAgentLimitsPatch(value.limits)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
-      return { action: value.action, limits: { ...value.limits } };
     case 'owned':
       if (value.includeUsage !== undefined && typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid owned usage scope');
       return { action: 'owned', range: usageRange(value.range),
@@ -828,6 +831,7 @@ function createUsageEstimator() {
   let overrides: ModelPriceOverridesSnapshot | undefined;
   const referencePricing = new Map<string, ReturnType<typeof getReferenceModelPricing>>();
   let catalogProviders: ReturnType<typeof getActiveCatalog>['providers'] | undefined;
+  let modelRegistry: ReturnType<typeof getActiveCatalog>['modelRegistry'] | undefined;
   const getCatalogProvider = (providerId: string | null) => {
     if (!providerId) return undefined;
     catalogProviders ??= getActiveCatalog().providers;
@@ -885,11 +889,19 @@ function createUsageEstimator() {
       if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
       return sdkMoney;
     }
+    const isNativePluginEngineRow =
+      row.kind === 'acp'
+      && pluginEngineKeyFromProviderId(row.providerId) !== null
+      && pluginEngineHostProviderIdFromProviderId(row.providerId) === null;
     try {
       const pricing = row.providerId === 'xd'
         ? await (gatewayPricing ??= getGatewayModelPricing())
         : referenceCatalog(row.day);
-      const price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      let price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      if (!price && isNativePluginEngineRow && row.providerId) {
+        modelRegistry ??= getActiveCatalog().modelRegistry;
+        price = catalogModelReferencePriceQuote(row.providerId, model, modelRegistry, { at: row.day });
+      }
       if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {
         const money = perTurnAverageMoney(row, price);
         if (money) return money;
@@ -1432,13 +1444,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'get-run-limits':
     case 'set-run-limits':
-    case 'reset-run-limits': {
-      if (command.action !== 'get-run-limits') {
-        await saveRemoteAgentLimits(command.action === 'reset-run-limits' ? null : command.limits);
-        assertCurrent();
-      }
-      return { ...readRemoteAgentLimitsState(), usage: remoteAgentLimitUsage() };
-    }
+    case 'reset-run-limits':
+      return executeProviderShareRunLimitsCommand(command, {
+        read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
+      }, assertCurrent);
     case 'shared-provider-ids':
       return {
         ready: running,

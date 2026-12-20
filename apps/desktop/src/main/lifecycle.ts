@@ -327,6 +327,7 @@ export function armShutdownHardKillWatchdog(
 
 let _installed = false;
 let _isDisposing = false;
+let _quitTimeoutMs = 2000;
 let _disposeStarted: Promise<void> | null = null;
 
 type FatalShutdownListener = (reason: string) => void;
@@ -353,6 +354,13 @@ function notifyFatalShutdown(reason: string): void {
 
 const mainRenderers = new WeakSet<Electron.WebContents>();
 const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
+interface MainRendererRecoveryState {
+  attempts: number;
+  timeout?: NodeJS.Timeout;
+}
+const mainRendererRecoveryStates = new WeakMap<Electron.WebContents, MainRendererRecoveryState>();
+const MAIN_RENDERER_RELOAD_LIMIT = 2;
+const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
 
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
@@ -363,9 +371,64 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   const contents = window.webContents;
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
+  contents.on?.('did-finish-load', () => {
+    const recovery = mainRendererRecoveryStates.get(contents);
+    if (recovery?.timeout) clearTimeout(recovery.timeout);
+    mainRendererRecoveryStates.delete(contents);
+  });
+  contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
+    if (isMainFrame !== true || errorCode === -3) return;
+    if (mainRendererRecoveryStates.has(contents) && !reloadMainRendererAfterExternalKill(contents, isQuitting)) {
+      shutDownAfterMainRendererRecoveryFailure();
+    }
+  });
   window.on('close', () => {
     if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
   });
+}
+
+function shutDownAfterMainRendererRecoveryFailure(): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error('main renderer did not recover after external kill — shutting down');
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:killed').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function reloadMainRendererAfterExternalKill(
+  contents: Electron.WebContents,
+  isQuitting?: () => boolean,
+): boolean {
+  if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
+  const recovery = mainRendererRecoveryStates.get(contents);
+  const attempts = recovery?.attempts ?? 0;
+  if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) {
+    if (recovery?.timeout) clearTimeout(recovery.timeout);
+    mainRendererRecoveryStates.delete(contents);
+    return false;
+  }
+  try {
+    const nextAttempt = attempts + 1;
+    if (recovery) clearTimeout(recovery.timeout);
+    const nextRecovery: MainRendererRecoveryState = { attempts: nextAttempt };
+    mainRendererRecoveryStates.set(contents, nextRecovery);
+    contents.reload();
+    nextRecovery.timeout = setTimeout(() => {
+      if (mainRendererRecoveryStates.get(contents) !== nextRecovery) return;
+      delete nextRecovery.timeout;
+      if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) shutDownAfterMainRendererRecoveryFailure();
+    }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    log.warn(`main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})`);
+    return true;
+  } catch (err) {
+    const current = mainRendererRecoveryStates.get(contents);
+    if (current?.timeout) clearTimeout(current.timeout);
+    mainRendererRecoveryStates.delete(contents);
+    log.error('failed to reload main renderer after external kill', err);
+    return false;
+  }
 }
 
 function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
@@ -441,6 +504,7 @@ export function isPreRunHookProtocolSkip(
 export function installQuitHandler(timeoutMs = 2000): void {
   if (_installed) return;
   _installed = true;
+  _quitTimeoutMs = timeoutMs;
 
   if (process.platform === 'win32') {
     try {
@@ -557,6 +621,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
       log.warn(`${isolated}: reason=${details.reason} exitCode=${details.exitCode}`);
       return;
     }
+    if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     armShutdownHardKillWatchdog();
     log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
     if (_isDisposing) {

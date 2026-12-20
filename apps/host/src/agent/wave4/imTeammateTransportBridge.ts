@@ -33,6 +33,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembl
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import { createHostWebSocketAgent, hostOutbound } from '../../outbound.mjs';
 import '../../../../desktop/src/main/im/transportText.js';
+import { adoptInbound, createImInboundDrain } from './imInboundDrainCore.js';
 
 export interface ImTeammateTransportPorts {
   profileDir: string;
@@ -43,7 +44,7 @@ export interface ImTeammateTransportPorts {
   media(check: () => void): IMHost['media'];
   files(check: () => void): IMHost['files'];
   reportDeliveryFailure(id: string, text: string, check: () => void): Promise<void>;
-  personalFeishuIm(): FeishuIM | null;
+  personalFeishuIm(): Pick<FeishuIM, 'getStatus' | 'getOwnerOpenId' | 'getBotAppId'> | null;
   wechat(): { im: Parameters<typeof removeWechatCompanionBinding>[0]; scope: DomesticImScope };
   ambientReplyJudge?: WireTelegramOrchestratorOptions['ambientReplyJudge'];
   fetch?: typeof hostOutbound.outboundFetch;
@@ -171,7 +172,8 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
         return { status: response.status, body };
       },
     };
-    const bots = createBotImTransports(host, {
+    const inbound = createImInboundDrain(check);
+    const bots = adoptInbound(inbound, createBotImTransports(host, {
       check, translate, receiver, resolveImageUrl: url => { check(); return runtime.resolveImageUrl(url); },
       telegramExpired: () => imText('imBot.text.telegram.expiredCardNotice'),
       discordExpired: () => imText('imBot.text.discord.expiredCardNotice'),
@@ -216,7 +218,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
           .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
         return bot?.name;
       },
-    });
+    }));
     const directory = (dir: string) => { check(); fs.mkdirSync(dir, { recursive: true }); return dir; };
     const instance = createBotImTransport(original, bots, {
       check,
@@ -245,6 +247,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
         historyMediaToolsAvailable: false,
       },
     });
+    inbound.adoptOrchestrator(instance.orchestrator);
     const sessions = instance.orchestrator.adapter.sessions;
     const ensure = sessions.ensureWorkingDir.bind(sessions);
     sessions.ensureWorkingDir = (...args) => { check(); return ensure(...args); };
@@ -254,8 +257,10 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
     catch (error) { instance.orchestrator.unregister(); throw error; }
   }
 
-  capture();
+  const assertCurrent = capture();
   return {
+    regionalTerm: { signal, assertCurrent, assertDeliveryCurrent: delivery,
+      secrets(check: () => void) { return storage(() => { assertCurrent(); check(); }).secrets; } },
     create,
     settingsIdentity() {
       const check = capture();
@@ -279,7 +284,15 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
       verifyRecord(original);
       return groups;
     },
-    personalFeishuIm() { capture(); return ports.personalFeishuIm(); },
+    personalFeishuIm() {
+      assertCurrent();
+      const im = ports.personalFeishuIm();
+      return im && {
+        getStatus() { assertCurrent(); return im.getStatus(); },
+        getOwnerOpenId() { assertCurrent(); return im.getOwnerOpenId(); },
+        getBotAppId() { assertCurrent(); return im.getBotAppId(); },
+      };
+    },
     async removeWechatCompanionBinding(update: () => void, isCurrent: () => boolean) {
       const write = capture();
       const { im, scope } = ports.wechat();

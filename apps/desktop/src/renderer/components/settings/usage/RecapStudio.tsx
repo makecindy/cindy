@@ -199,15 +199,17 @@ export default function RecapStudio({
     ? [
         ...(visits
           ? [selectedPeriod.to, selectedPeriod.tokens.toLocaleString(i18n.language) + ' tokens']
-          : [selectedPeriod.from, selectedPeriod.to]),
+          : selectedPeriod.from === selectedPeriod.to
+            ? [selectedPeriod.to]
+            : [selectedPeriod.from, selectedPeriod.to]),
         ...selectedPeriod.top.map(
-          ({ model, rank }) =>
+          ({ model, rank, tokens }) =>
             rank +
             ' · ' +
             data.story!.models[model].name +
             ' ' +
-            (selectedPeriod.shares[model] * 100).toFixed(1) +
-            '%',
+            tokens.toLocaleString(i18n.language) +
+            ' tokens',
         ),
       ].join(' · ')
     : (visibleModels
