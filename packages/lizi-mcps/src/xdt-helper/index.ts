@@ -49,6 +49,20 @@ export {
   type SendToSessionCreateDeduplicatorOptions,
 } from './sendToSessionCreateIdempotency.js';
 export {
+  computeSendToSessionMaxConcurrentRunning,
+  createSendToSessionCreateBreaker,
+  DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
+  formatSendToSessionCreateBreakerMessage,
+  type DynamicConcurrencyEstimateInput,
+  type SendToSessionCreateBreaker,
+  type SendToSessionCreateBreakerLimits,
+  type SendToSessionCreateBreakerOptions,
+  type SendToSessionCreateBreakerReason,
+  type SendToSessionCreateBreakerRejection,
+  type SendToSessionCreateBreakerRunInput,
+  type SendToSessionCreateBreakerTrippedEvent,
+} from './sendToSessionCreateBreaker.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,
@@ -263,6 +277,25 @@ export {
   registerCreateTeammateTool,
   type CreateTeammateCallbacks,
 } from './create_teammate.js';
+export {
+  registerTeammateManagementTools,
+  isTeammateManagementWriteAction,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  teammateControlOperationSchema,
+  teammateProfileOperationSchema,
+  teammateCapabilityOperationSchema,
+  teammateMemoryOperationSchema,
+  teammateVoiceOperationSchema,
+  teammateChannelOperationSchema,
+  type TeammateManagementCallbacks,
+  type TeammateManagementCaller,
+  type TeammateControlOperation,
+  type TeammateProfileOperation,
+  type TeammateCapabilityOperation,
+  type TeammateMemoryOperation,
+  type TeammateVoiceOperation,
+  type TeammateChannelOperation,
+} from './teammate_management.js';
 export {
   registerTeammateHomeTools,
   type TeammateHomeCallbacks,

@@ -1,16 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { showActionMenu } from "@/platform/chrome/showActionMenu";
+import { showActionMenu, showConfirm } from "@/platform/chrome/showActionMenu";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 const native = vi.hoisted(() => ({
   os: "ios",
   show: vi.fn(),
   fallback: vi.fn(),
+  alert: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
   Platform: { get OS() { return native.os; } },
   ActionSheetIOS: { showActionSheetWithOptions: native.fallback },
-  Alert: { alert: vi.fn() },
+  Alert: { alert: native.alert },
 }));
 vi.mock("xdt-ios-action-sheet", () => ({
   iosBottomActionSheetAvailable: true,
@@ -34,6 +36,7 @@ beforeEach(() => {
   native.os = "ios";
   native.show.mockReset();
   native.fallback.mockReset();
+  native.alert.mockReset();
 });
 
 describe("iOS action menu presentation", () => {
@@ -123,5 +126,54 @@ describe("iOS action menu presentation", () => {
     native.os = "ios";
     native.show.mockResolvedValue(0);
     expect(await showActionMenu(request)).toEqual({ kind: "action", key: "open" });
+  });
+
+  it("tracks active native modal state across showActionMenu presentation and failure", async () => {
+    const dismissal = deferred<number>();
+    native.show.mockReturnValueOnce(dismissal.promise);
+    expect(hasActiveNativeModal()).toBe(false);
+    const pending = showActionMenu(request);
+    expect(hasActiveNativeModal()).toBe(true);
+    dismissal.resolve(0);
+    await pending;
+    expect(hasActiveNativeModal()).toBe(false);
+
+    const failed = deferred<number>();
+    native.show.mockReturnValueOnce(failed.promise);
+    const rejected = showActionMenu(request);
+    expect(hasActiveNativeModal()).toBe(true);
+    failed.reject(new Error("Presenter busy"));
+    await expect(rejected).rejects.toThrow("Presenter busy");
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
+  it("tracks active native modal state during iOS showConfirm and releases on choice or dismiss", async () => {
+    expect(hasActiveNativeModal()).toBe(false);
+    const onConfirm = vi.fn();
+    const pending = showConfirm({
+      title: "Delete?",
+      cancelLabel: "Cancel",
+      confirmLabel: "Delete",
+      destructive: true,
+      onConfirm,
+    });
+    expect(hasActiveNativeModal()).toBe(true);
+    const [, , buttons, options] = native.alert.mock.calls[0]!;
+    buttons[1].onPress();
+    options.onDismiss();
+    expect(await pending).toBe(true);
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(false);
+
+    const dismissed = showConfirm({
+      title: "Discard?",
+      cancelLabel: "Cancel",
+      confirmLabel: "Discard",
+      cancelable: true,
+    });
+    expect(hasActiveNativeModal()).toBe(true);
+    native.alert.mock.calls[1]![3].onDismiss();
+    expect(await dismissed).toBe(false);
+    expect(hasActiveNativeModal()).toBe(false);
   });
 });

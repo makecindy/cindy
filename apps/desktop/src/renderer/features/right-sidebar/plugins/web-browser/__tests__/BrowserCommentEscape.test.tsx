@@ -16,6 +16,7 @@ import {
   BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
   BROWSER_COMMENT_ENTER_MODE_CHANNEL,
   BROWSER_COMMENT_EXIT_MODE_CHANNEL,
+  BROWSER_COMMENT_MODE_EXITED_CHANNEL,
   type BrowserCommentCommandEnvelope,
   type BrowserCommentTargetInfo,
 } from '../../../../../../shared/browserComment';
@@ -199,29 +200,14 @@ const TARGET: BrowserCommentTargetInfo = {
 };
 
 function makeWebview(): MockWebviewController {
-  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const node = document.createElement('webview');
+  node.tabIndex = 0;
   const send = vi.fn();
-  const focus = vi.fn();
-  const value = {
-    send,
-    focus,
-    addEventListener: (event: string, listener: (e: unknown) => void) => {
-      let set = listeners.get(event);
-      if (!set) {
-        set = new Set();
-        listeners.set(event, set);
-      }
-      set.add(listener);
-    },
-    removeEventListener: (event: string, listener: (e: unknown) => void) => {
-      listeners.get(event)?.delete(listener);
-    },
-  } as unknown as WebviewTag;
+  const focus = vi.fn(node.focus.bind(node));
+  const value = Object.assign(node, { send, focus }) as WebviewTag;
 
   const dispatchIpc = (channel: string, ...args: unknown[]) => {
-    for (const listener of listeners.get('ipc-message') ?? []) {
-      listener({ channel, args });
-    }
+    value.dispatchEvent(Object.assign(new Event('ipc-message'), { channel, args }));
   };
 
   const lastCommand = () => {
@@ -297,6 +283,7 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
       dismissResourceAlert: vi.fn(),
       navigate: vi.fn(),
       reload: vi.fn(),
+      reuseNavigation: () => false,
       stop: vi.fn(),
       goBack: vi.fn(),
       goForward: vi.fn(),
@@ -498,22 +485,22 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
     expect(screen.getByRole('button', { name: 'rightSidebar.browser.comment' })).toBeTruthy();
   });
 
-  it('uses layered Esc for pending popover (style input, button, or host body) and right-sidebar maximize', async () => {
-    function MaximizedHarness() {
-      const [maximized, setMaximized] = useState(true);
-      useRightSidebarMaximizeEscape(maximized, () => setMaximized(false));
-      return createElement(
-        'div',
-        { 'data-maximized': String(maximized) },
-        createElement(BrowserTabBody, {
-          state: { url: 'file:///tmp/page.html', title: 'Page', favicon: null, isAudible: false },
-          ctx: makeCtx(),
-          active: true,
-          shellVisible: true,
-        }),
-      );
-    }
+  function MaximizedHarness() {
+    const [maximized, setMaximized] = useState(true);
+    useRightSidebarMaximizeEscape(maximized, () => setMaximized(false));
+    return createElement(
+      'div',
+      { 'data-maximized': String(maximized) },
+      createElement(BrowserTabBody, {
+        state: { url: 'file:///tmp/page.html', title: 'Page', favicon: null, isAudible: false },
+        ctx: makeCtx(),
+        active: true,
+        shellVisible: true,
+      }),
+    );
+  }
 
+  it('uses layered Esc for pending popover (style input, button, or host body) and right-sidebar maximize', async () => {
     const { container } = render(createElement(MaximizedHarness));
     const harness = container.firstElementChild as HTMLElement;
 
@@ -552,6 +539,36 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
     const thirdEsc = dispatchEscape(document.body);
     expect(thirdEsc.defaultPrevented).toBe(true);
     expect(harness.dataset.maximized).toBe('false');
+  });
+
+  it('returns focus from the guest so the next Escape exits maximize', async () => {
+    wrapper.appendChild(webview.value);
+    const { container } = render(createElement(MaximizedHarness));
+    const harness = container.firstElementChild as HTMLElement;
+    await enterSelectingMode();
+    expect(document.activeElement).toBe(webview.value);
+
+    act(() => webview.dispatchIpc(BROWSER_COMMENT_MODE_EXITED_CHANNEL));
+
+    expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
+    expect(document.activeElement).not.toBe(webview.value);
+    expect(harness.dataset.maximized).toBe('true');
+    const nextEscape = dispatchEscape(document.activeElement!);
+    expect(nextEscape.defaultPrevented).toBe(true);
+    expect(harness.dataset.maximized).toBe('false');
+  });
+
+  it('preserves host focus when the guest exit arrives after focus has moved', async () => {
+    wrapper.appendChild(webview.value);
+    render(createElement(MaximizedHarness));
+    await enterSelectingMode();
+    expect(document.activeElement).toBe(webview.value);
+    const address = screen.getByRole('button', { name: 'file:///tmp/page.html' });
+    address.focus();
+
+    act(() => webview.dispatchIpc(BROWSER_COMMENT_MODE_EXITED_CHANNEL));
+
+    expect(document.activeElement).toBe(address);
   });
 
   it('cancels pending popover when Esc fires on host body outside the popover, unless voice is busy', async () => {

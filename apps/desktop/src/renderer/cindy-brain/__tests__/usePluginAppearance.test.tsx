@@ -22,6 +22,20 @@ function options() {
     current: () => true, applyFonts: applyFontSettings };
 }
 describe('plugin appearance renderer', () => {
+  it.each([
+    ['Missing Font, Reading Face', '"Missing Font", "Reading Face"'],
+    ['"Last, First", serif', '"Last, First", serif'],
+    ["'Quoted Face'", '"Quoted Face"'],
+    ['3D Reading.Face', '"3D Reading.Face"'],
+    ['CindyTheme_' + 'a'.repeat(64), '"CindyTheme_' + 'a'.repeat(64) + '"'],
+  ])('applies the body font %s with the app fallback intact', async (family, expected) => {
+    const h = options();
+    await applyPluginAppearance(normalizeAppearanceSettings({ bodyFont: { family } }), h);
+    const rule = h.style.sheet!.cssRules[0] as CSSStyleRule;
+    expect(rule.selectorText).toBe('[data-plugin-appearance-region]');
+    expect(rule.style.getPropertyValue('font-family')).toBe(`${expected}, var(--app-font-ui-default)`);
+  });
+
   it('discards a late package failure after returning to a builtin theme', async () => {
     let reject!: (error: Error) => void;
     const selectTheme = vi.fn().mockResolvedValue(normalizeAppearanceSettings({}));

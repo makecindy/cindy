@@ -20,7 +20,7 @@ import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/s
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
-import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { bindTaskActionInput, type TaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -61,7 +61,7 @@ export function createHostSessionControl(ports: {
   const getLive = (id: string) => ports.getMaker()?.getSession(id) ?? null;
   const queueReorder = createQueueReorderAdapter({
     getLiveSession: getLive,
-    hasSendToSessionLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
     getCoordinator: coordinator,
   });
   function captureScope(write: boolean) {
@@ -92,7 +92,8 @@ export function createHostSessionControl(ports: {
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
-    releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
+    releaseQueueHold: (sessionId, gate, clientId) =>
+      ports.input.setHold(sessionId, null, clientId === undefined ? gate : { ...gate, releaseClientId: clientId }),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,

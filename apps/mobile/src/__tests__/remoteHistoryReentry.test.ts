@@ -118,6 +118,26 @@ describe('history reentry', () => {
     expect(next.readHistoryView).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['blur', 'offline'])('withdraws a waiting read on %s without delaying the next visit', async transition => {
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    mount(entry, source);
+    let signal: AbortSignal | undefined;
+    source.readHistoryView.mockImplementationOnce((...args: [string?, string?, AbortSignal?]) => {
+      signal = args[2];
+      return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal?.reason)));
+    });
+    const waiting = entry.view.refresh();
+    if (transition === 'blur') entry.view.setActive(false);
+    else entry.view.setNetworkAvailable(false);
+    expect(signal?.aborted).toBe(true);
+    entry.view.setActive(true);
+    entry.view.setNetworkAvailable(true);
+    await Promise.all([waiting, entry.view.refresh()]);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(2);
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+  });
+
   it('does not let a pre-blur response overwrite cached content or the reactivated generation', async () => {
     const source = reader();
     const entry = getRemoteHistoryView('d', 's', source);

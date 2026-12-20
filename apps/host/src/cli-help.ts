@@ -31,6 +31,26 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     notes: ['Running cindy-host with no command does the same as serve.'],
   },
   {
+    name: 'unattended',
+    group: 'run',
+    summary: 'Start Host at boot and connect Cindy Desktop on Linux or macOS',
+    usage: [
+      ['unattended status', 'Check service registration, runtime and remote connectivity'],
+      ['unattended open', 'Open the local web client for this service'],
+      ['unattended remote enable | disable | status | rejoin', 'Control access through the signed-in account'],
+      ['unattended providers list', 'Check providers for this device'],
+    ],
+    notes: [
+      'Quit Cindy Desktop. Use a trusted, administrator-installed Host package matching Desktop. Run these commands from its root directory.',
+      'After enable, Desktop opens the service tasks. Previous desktop history is preserved separately. Disable and reopen to see it.',
+      'Linux (systemd 250+, Python 3): sudo ./bin/cindy-boot login [--method=<id> | --org=<org>]',
+      'macOS: sudo ./bin/cindy-boot prepare, then ./cindy-host unattended login --no-open',
+      'Start at boot: sudo ./bin/cindy-boot enable. Stop and unregister: sudo ./bin/cindy-boot disable.',
+      'Run ./cindy-host unattended remote enable separately to allow remote access before desktop login.',
+      'The service runs as your OS user after disk unlock. It has its own account storage and no login-screen control.',
+    ],
+  },
+  {
     name: 'open',
     group: 'run',
     summary: 'Open the Host web client in your browser',
@@ -65,17 +85,21 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
   {
     name: 'providers',
     group: 'models',
-    summary: 'List model providers and their models',
+    summary: 'List model providers and turn remote calls on or off',
     usage: [
       ['providers list [--all] [--json]', 'List the providers you can use'],
       ['providers show <provider-id> [--json]', 'Show one provider and its models'],
+      ['providers remote <provider-id> on|off [--json]', 'Let your other computers run tasks with this provider, or stop them'],
     ],
     options: [
       ['--all', 'Also list providers that are not connected'],
       ['--json', 'Print the result as JSON'],
     ],
-    notes: ['Needs a running, signed-in Host that uses the same data directory.'],
-    examples: ['cindy-host providers list', 'cindy-host providers show anthropic --json'],
+    notes: [
+      'Needs a running, signed-in Host that uses the same data directory.',
+      "Remote calls are off by default. Other computers also need remote access to this one ('cindy-host remote status').",
+    ],
+    examples: ['cindy-host providers list', 'cindy-host providers show anthropic --json', 'cindy-host providers remote anthropic on'],
   },
   {
     name: 'pi',

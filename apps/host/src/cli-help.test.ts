@@ -44,11 +44,13 @@ test('command help shows full syntax, options and examples with a zero exit code
   const { text, exitCode } = formatHostHelp('providers');
   assert.equal(exitCode, 0);
   const lines = text.split('\n');
-  assert.equal(lines[0], 'cindy-host providers: List model providers and their models');
+  assert.equal(lines[0], 'cindy-host providers: List model providers and turn remote calls on or off');
   assert.ok(lines.some(line => /^ {2}cindy-host providers list \[--all\] \[--json\] +List the providers you can use$/.test(line)));
   assert.ok(lines.some(line => /^ {2}cindy-host providers show <provider-id> \[--json\] +Show one provider and its models$/.test(line)));
+  assert.ok(lines.some(line => /^ {2}cindy-host providers remote <provider-id> on\|off \[--json\] +Let your other computers run tasks with this provider, or stop them$/.test(line)));
   assert.ok(lines.includes('Options:'));
   assert.ok(lines.includes('  cindy-host providers show anthropic --json'));
+  assert.ok(lines.includes('  cindy-host providers remote anthropic on'));
 });
 
 test('every registered command renders help with at least one usage line', () => {

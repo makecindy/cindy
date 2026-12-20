@@ -13,11 +13,12 @@ import {
   browserPath,
   chunkOverviewRows,
   createPreviewCapture,
+  overviewCaptureScale,
   overviewHtml,
   runPlan,
   sweepScratch,
 } from './run.mjs';
-import { adhocPage } from './registry.mjs';
+import { adhocPage, loadPages } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
 import { prShots } from './pr.mjs';
@@ -69,6 +70,25 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+test('loads the real endpoint adapter without manifest bootstrap configuration', async () => {
+  const endpoints = fileURLToPath(new URL('../../src/shared/endpoints.ts', import.meta.url));
+  const file = await entry('manifest-env', `
+import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from ${JSON.stringify(endpoints)};
+if (ENDPOINT_MANIFEST_BASE_URL !== '' || ENDPOINT_MANIFEST_PEER_BASE_URL !== '') throw new Error('Fixture endpoints must remain unset');
+mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
+test('runs a secure UI page with native crypto.randomUUID', async () => {
+  const file = await entry('web-crypto', `
+const id = crypto.randomUUID();
+if (!window.isSecureContext || !id) throw new Error('Missing secure UI page context');
+mountPage({ render: () => <div>Web Crypto ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
 async function checkWorker(declaration) {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');
@@ -110,6 +130,14 @@ const worker = new SampleWorker();`));
 
 test('bundles a real worker from a static module URL and tracks its transitive sources', () =>
   checkWorker(`const worker = new Worker(new URL('./sample.worker.ts', import.meta.url), { type: 'module' });`));
+
+test('Chromium settings search script fits the 100 MiB DevTools pipe after base64 encoding', async () => {
+  const pages = await loadPages();
+  const bundle = await buildPage(pages['settings-search'], undefined, 'chromium');
+  const bytes = bundle.files.get('/page.js').body.byteLength;
+  const encodedBytes = 4 * Math.ceil(bytes / 3);
+  assert.ok(encodedBytes < 100 * 1024 * 1024, `page.js needs ${encodedBytes} bytes before protocol headers`);
+});
 
 test('ignores worker-like text and non-module or unrelated URLs', async () => {
   const ignored = path.join(dir, 'ignored.worker.ts');
@@ -1009,6 +1037,17 @@ test('overview pages split a single long variant without losing its title, order
       assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
     }
   }
+});
+
+test('overview capture doubles 1x macOS output and caps the target height at 15000 pixels', () => {
+  assert.deepEqual(overviewCaptureScale(7500, 1, 'darwin'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'darwin'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'darwin'), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2, 'darwin'), { scale: 'css' });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'win32'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'win32'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2), { scale: 'css' });
 });
 
 test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {

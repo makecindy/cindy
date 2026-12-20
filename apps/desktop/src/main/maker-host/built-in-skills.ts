@@ -269,6 +269,27 @@ export async function builtInSkillDescriptorsAsync(
   }
 }
 
+export interface BuiltInSkillProjectionLink {
+  path: string;
+  target: string;
+}
+
+export async function builtInSkillProjectionLinks(
+  userDataDir: string,
+  appDataDir: string,
+): Promise<BuiltInSkillProjectionLink[]> {
+  const snapshot = readBuiltInSkillSnapshot(userDataDir, appDataDir);
+  if (!snapshot) return [];
+  const descriptors = await builtInSkillDescriptorsAsync(userDataDir, appDataDir);
+  if (descriptors.length === 0) return [];
+  const current = readBuiltInSkillSnapshot(userDataDir, appDataDir);
+  if (!current || current.raw !== snapshot.raw || !samePath(current.target, snapshot.target)) return [];
+  return [
+    { path: path.join(sharedBuiltInSkillsRoot(appDataDir), ACTIVE_BUNDLE_LINK), target: snapshot.target },
+    ...descriptors.map(descriptor => ({ path: descriptor.nativeClaudePath, target: descriptor.absolutePath })),
+  ];
+}
+
 function readBuiltInSkillSnapshot(userDataDir: string, appDataDir?: string) {
   const root = appDataDir
     ? sharedBuiltInSkillsRoot(appDataDir)

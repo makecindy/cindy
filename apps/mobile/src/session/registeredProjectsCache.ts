@@ -23,7 +23,7 @@ const MAX_DEVICES = 32;
 const MAX_ROWS_PER_DEVICE = 128;
 const MAX_BYTES = 256 * 1024;
 const WRITE_DELAY_MS = 400;
-const TTL_MS = 7 * 24 * 60 * 60_000;
+const FRESH_MS = 7 * 24 * 60 * 60_000;
 
 export interface RegisteredProjectsStoragePort {
   getItem(key: string): Promise<string | null>;
@@ -33,6 +33,7 @@ export interface RegisteredProjectsStoragePort {
 }
 
 export interface CachedRegisteredProjectsSnapshot {
+  stale: boolean;
   rows: RegisteredProjectRow[];
   allRows: RemoteRecentWorkdirRow[];
 }
@@ -89,13 +90,13 @@ function sanitizeRows(raw: unknown): RemoteRecentWorkdirRow[] {
   return out;
 }
 
-function toSnapshot(allRows: RemoteRecentWorkdirRow[]): CachedRegisteredProjectsSnapshot {
+function toSnapshot(allRows: RemoteRecentWorkdirRow[], stale: boolean): CachedRegisteredProjectsSnapshot {
   const rows: RegisteredProjectRow[] = [];
   for (const row of allRows) {
     if (row.exists === false) continue;
     rows.push({ path: row.path, lastUsedAt: row.lastUsedAt });
   }
-  return { rows, allRows: [...allRows] };
+  return { stale, rows, allRows: stale ? allRows.map(({ path, lastUsedAt }) => ({ path, lastUsedAt })) : [...allRows] };
 }
 
 let storage: RegisteredProjectsStoragePort | null = null;
@@ -178,9 +179,7 @@ function trimDevices(byDevice: Map<string, StoredDeviceEntry>): void {
 }
 
 function serializeScope(scope: ActiveScope): string | null {
-  const now = Date.now();
   const entries = [...scope.byDevice.entries()]
-    .filter(([, entry]) => now - entry.updatedAt <= TTL_MS)
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
     .slice(0, MAX_DEVICES);
   while (entries.length > 0) {
@@ -284,7 +283,7 @@ export async function activateRegisteredProjectsScope(
           const updatedAt = typeof entryRaw.updatedAt === 'number' && Number.isFinite(entryRaw.updatedAt)
             ? entryRaw.updatedAt
             : 0;
-          if (!updatedAt || now - updatedAt > TTL_MS) continue;
+          if (updatedAt <= 0 || updatedAt > now) continue;
           if (scope.byDevice.has(deviceId)) continue;
           scope.byDevice.set(deviceId, {
             allRows: sanitizeRows(entryRaw.allRows),
@@ -381,11 +380,7 @@ export function getCachedRegisteredProjects(
   if (!scope) return null;
   const entry = scope.byDevice.get(normalizedDevice);
   if (!entry) return null;
-  if (now - entry.updatedAt > TTL_MS) {
-    scope.byDevice.delete(normalizedDevice);
-    return null;
-  }
-  return toSnapshot(entry.allRows);
+  return toSnapshot(entry.allRows, now - entry.updatedAt > FRESH_MS);
 }
 
 export function putCachedRegisteredProjects(
@@ -423,7 +418,7 @@ export function removeCachedRegisteredProjectRow(
   if (filtered.length === existing.allRows.length) return;
   scope.byDevice.set(normalizedDevice, {
     allRows: filtered,
-    updatedAt: Date.now(),
+    updatedAt: existing.updatedAt,
   });
   scheduleWrite(scope);
   emit();

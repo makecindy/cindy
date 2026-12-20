@@ -1,3 +1,6 @@
+import { ByokGroupQuota } from './ByokGroupQuota';
+import type { ComponentProps } from 'react';
+import { UpstreamApplicationGuide, type UpstreamApplication } from './UpstreamApplicationGuide';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { Lock, SlidersHorizontal, Star } from 'lucide-react';
@@ -70,8 +73,10 @@ export function UnifiedModelRow({
   onStar,
   onRevealForKeyboard,
   priceDisplay,
+  groupQuota,
   configurationEnabled = true,
   customizable = true,
+  upstreamApplication,
   paymentRequired = false,
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
@@ -115,8 +120,10 @@ export function UnifiedModelRow({
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
+  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
+  upstreamApplication?: { access: UpstreamApplication; grouped: boolean };
   paymentRequired?: boolean;
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
@@ -172,6 +179,7 @@ export function UnifiedModelRow({
         .join(' · ')
     : undefined;
 
+  const lockedFavorite = !!upstreamApplication && isFavoriteRow;
   const rowRootProps = measurementOnly ? {} : {
     role: 'option' as const,
     'aria-selected': selected,
@@ -191,9 +199,12 @@ export function UnifiedModelRow({
       openConfig(event.currentTarget);
     },
     onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (interactionDisabled || selectionUnavailable) return;
-      if (paymentRequired) onPaymentRequired?.();
-      else onSelect(event.currentTarget);
+      if (interactionDisabled) return;
+      if (paymentRequired) {
+        if (!selectionUnavailable || lockedFavorite) onPaymentRequired?.();
+      } else if (!selectionUnavailable) {
+        onSelect(event.currentTarget);
+      }
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
@@ -221,7 +232,7 @@ export function UnifiedModelRow({
     <button
       type="button"
       tabIndex={tabIndex}
-      disabled={interactionDisabled || paymentRequired}
+      disabled={interactionDisabled || (paymentRequired && !lockedFavorite)}
       onClick={(event) => {
         event.stopPropagation();
         onStar();
@@ -390,6 +401,30 @@ export function UnifiedModelRow({
     </span>
   );
 
+  if (upstreamApplication) {
+    return (
+      <div
+        {...rowRootProps}
+        data-upstream-application-row
+        className={cn(COMPOSER_MENU_ROW, '[&+[data-unified-anchor]]:mt-1 group/row flex min-w-0 flex-col gap-1 px-3 py-2 text-[var(--text-disabled-tertiary)]',
+          interactionDisabled ? 'cursor-not-allowed' : 'cursor-pointer')}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+            {!measurementOnly && <ModelIconMark icon={entry.icon} providerId={entry.providerId} name={provider?.name}
+              routing={provider?.routing} logoKind={provider?.logoKind === 'openai-spectrum' ? 'openai' : provider?.logoKind}
+              colorClass="text-[var(--text-disabled-tertiary)]" withMargin={false} />}
+          </span>
+          <span title={displayName} className="min-w-0 flex-1 truncate font-medium leading-5 text-[var(--text-secondary)]">{displayName}</span>
+          <Lock size={12} className="shrink-0" aria-hidden />
+          {lockedFavorite && starButton}
+        </div>
+        {!upstreamApplication.grouped && <UpstreamApplicationGuide access={upstreamApplication.access}
+          className="pl-[26px]" disabled={interactionDisabled || measurementOnly} />}
+      </div>
+    );
+  }
+
   return (
     <div
       {...rowRootProps}
@@ -427,6 +462,8 @@ export function UnifiedModelRow({
         >
           {displayName}
         </span>
+        {groupQuota && !paymentRequired && !entry.upstreamAccess && !selectionUnavailable
+          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota {...groupQuota} providers={providers} measurementOnly={measurementOnly} />}
         {!narrowLayout && price}
         {narrowLayout ? (
           <>

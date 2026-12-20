@@ -390,7 +390,7 @@ export function isPreDispatchAccountSwitchError(
   if (!isPreDispatchFallbackCandidateError(errorData, errorReason)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
   const message = signals.message ?? '';
-  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)) {
+  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(message)) {
     return false;
   }
   const code = parseAgentErrorCode(message)?.code;
@@ -581,7 +581,7 @@ export function decideChannelFallbackRecovery(input: {
 
   const groupExhausted =
     Boolean(signals.providerGroupUsageLimit) ||
-    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+    /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(signals.message ?? '');
   if (
     !input.fromStartupFailure &&
     input.canSwitchAccount === true &&

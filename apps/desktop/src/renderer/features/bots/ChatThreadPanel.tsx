@@ -916,6 +916,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         external={isOtherHuman && member?.external === true ? true : undefined}
         members={members}
         mentionLabels={mentionLabels}
+        selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
         sharing={sharing}

@@ -1,15 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
+import type { DispatchReceiptStatus } from './dispatchReceipt.js';
 
 type Call = Parameters<ToolCallAuthorizer>[0];
 type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
 
 export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  'create_teammate',
+  'delete_teammate',
+  'move_teammate_home',
   'set_teammate_project',
   'configure_teammate_imessage_group',
   'remove_teammate_personal_skill',
@@ -94,11 +99,19 @@ export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'set_worker_runtime',
 ]);
 
+export interface TaskActionDispatchReceipt {
+  targetSessionId: string;
+  status?: DispatchReceiptStatus;
+  receiptRoute?: true;
+}
+
 export interface TaskActionScope {
   getUiLocale?(): SupportedLocale;
   key: string;
   ownerInput: boolean;
   delegated: boolean;
+  deniedReason?: string;
+  dispatchReceipt?: TaskActionDispatchReceipt;
   assertCurrent(): Promise<void>;
   assertCurrentSync?(): void;
   assertDeliveryCurrent?(): Promise<void>;
@@ -118,6 +131,7 @@ interface ActionContext {
   assertDeliveryCurrent(): Promise<void>;
   rewindBoundary?: TaskActionScope['rewindBoundary'];
   rewindTarget?: TaskActionScope['rewindTarget'];
+  dispatchReceipt?: TaskActionDispatchReceipt;
 }
 const actionContext = new AsyncLocalStorage<ActionContext>();
 export function taskActionCallerKey(): string | undefined {
@@ -240,6 +254,7 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       origin.groupThread ?? null,
       origin.groupRequest ?? null,
       origin.pluginReply ?? null,
+      ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
     ];
   }
   if (origin.kind === 'orca') {
@@ -389,11 +404,12 @@ export function readPersistedLocalTaskActionAuth(
   return bound.auth;
 }
 
-const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED'): Decision => ({
+const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED', reason?: string): Decision => ({
   ok: false,
   errorCode,
   message:
-    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.',
+    'The host could not admit this action for the current turn. Prepare the target, action and content for the owner instead of retrying.'
+    + (reason ? ` Reason: ${reason}` : ''),
 });
 
 
@@ -427,6 +443,7 @@ export function createTaskActionAuthorizer(deps: {
       call.server === 'cindy_helper'
         ? TASK_ACTION_TOOLS.has(call.tool) ||
           isProjectAccessAction(call.tool, call.args) ||
+          isTeammateManagementWriteAction(call.tool, call.args) ||
           HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool) ||
           (call.tool === 'teammate_workspace_migration' &&
             !['preview', 'status'].includes(String((call.args as Record<string, unknown>)?.action)))
@@ -454,7 +471,7 @@ export function createTaskActionAuthorizer(deps: {
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
     if (!scope.delegated) {
-      if (!scope.ownerInput) return denied();
+      if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
@@ -523,6 +540,7 @@ export async function admitTaskAction(
             assertDeliveryCurrent: scope.assertDeliveryCurrent ?? scope.assertCurrent,
             rewindBoundary: scope.rewindBoundary,
             rewindTarget: scope.rewindTarget,
+            ...(scope.dispatchReceipt ? { dispatchReceipt: { ...scope.dispatchReceipt } } : {}),
           },
           operation,
         );
@@ -631,6 +649,21 @@ export function captureTaskActionSyncGuard(): (() => void) | undefined {
 export function hasTaskActionAuthorization(callerSessionId?: string): boolean {
   const current = actionContext.getStore();
   return !!current && (!callerSessionId || current.sessionId === callerSessionId);
+}
+
+export function readTaskActionDispatchReceipt(
+  targetSessionId: string | undefined,
+  senderSessionId: string | undefined,
+): { status?: DispatchReceiptStatus } | undefined {
+  const current = actionContext.getStore();
+  const receipt = current?.dispatchReceipt;
+  if (!receipt || !targetSessionId || !senderSessionId || current.sessionId !== senderSessionId) return undefined;
+  if (receipt.targetSessionId !== targetSessionId) return undefined;
+  return receipt.status ? { status: receipt.status } : {};
+}
+
+export function isTaskActionAdmittedByReceiptRoute(): boolean {
+  return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
 }
 
 export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {

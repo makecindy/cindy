@@ -1,0 +1,158 @@
+import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../shared/modelAccess.js';
+import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
+
+const PATH = '/api/model-access/personal/usage/group-limits';
+const FRESH_MS = 60_000;
+const MAX_AGE_MS = 5 * 60_000;
+const RETRY_DELAYS = [30_000, 60_000, MAX_AGE_MS] as const;
+
+export interface ByokGroupQuotaOwner {
+  realm: string;
+  organizationId: string;
+  memberId: string;
+  baseUrl: string;
+}
+
+type QuotaData = Omit<ByokGroupQuotaSnapshot, 'consoleUsageUrl'>;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function money(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function parseGroup(value: unknown): ByokQuotaGroup | null {
+  if (!record(value)) return null;
+  const { accessGroupId, name, models, modelIds, limit, spend, resetAt } = value;
+  if (!text(accessGroupId) || !text(name) || !Array.isArray(models) || !models.every(text)
+    || !Array.isArray(modelIds) || !modelIds.every(text) || models.length !== modelIds.length
+    || !money(limit) || !money(spend)
+    || (resetAt !== null && (!text(resetAt) || !Number.isFinite(Date.parse(resetAt))))) return null;
+  return { accessGroupId, name, models, modelIds, limit, spend, resetAt };
+}
+
+export function parseByokGroupQuota(value: unknown, organizationId: string): QuotaData | null {
+  if (!record(value) || value.organizationId !== organizationId
+    || (value.currency !== 'CNY' && value.currency !== 'USD') || !Array.isArray(value.groups)) return null;
+  const parsed = value.groups.map(parseGroup);
+  if (parsed.some(group => group === null)) return null;
+  const claimed = new Set<string>();
+  const groups = parsed.filter((group): group is ByokQuotaGroup => !!group && group.modelIds.length > 0)
+    .sort((a, b) => a.limit - b.limit || (a.accessGroupId < b.accessGroupId ? -1 : Number(a.accessGroupId > b.accessGroupId)))
+    .flatMap(group => {
+      const modelIds: string[] = [];
+      const models: string[] = [];
+      group.modelIds.forEach((id, index) => {
+        if (claimed.has(id)) return;
+        claimed.add(id);
+        modelIds.push(id);
+        models.push(group.models[index]!);
+      });
+      return modelIds.length ? [{ ...group, modelIds, models }] : [];
+    });
+  return { organizationId, currency: value.currency, groups };
+}
+
+interface CacheEntry {
+  key: string;
+  snapshot: ByokGroupQuotaSnapshot | null;
+  fetchedAt: number;
+  retryAt: number;
+  failures: number;
+  pending?: Promise<ByokGroupQuotaSnapshot | null>;
+  controller?: AbortController;
+}
+
+export function createByokGroupQuotaReader(ports: {
+  owner(): ByokGroupQuotaOwner | null;
+  fetch(path: string, options: ApiFetchOptions): Promise<unknown>;
+  consoleUsageUrl(owner: ByokGroupQuotaOwner): Promise<string | null>;
+  onInvalidResponse(): void;
+  now?(): number;
+}) {
+  const now = ports.now ?? Date.now;
+  let entry: CacheEntry | undefined;
+  const keyOf = (owner: ByokGroupQuotaOwner | null) => owner && JSON.stringify([
+    owner.realm, owner.organizationId, owner.memberId, owner.baseUrl,
+  ]);
+  const reset = () => {
+    entry?.controller?.abort();
+    entry = undefined;
+  };
+  const resetIfOwnerChanged = () => {
+    if (entry && entry.key !== keyOf(ports.owner())) reset();
+  };
+  const stillCurrent = (current: CacheEntry) => entry === current && current.key === keyOf(ports.owner());
+  const stale = (current: CacheEntry) => now() - current.fetchedAt < MAX_AGE_MS ? current.snapshot : null;
+
+  async function refresh(current: CacheEntry, owner: ByokGroupQuotaOwner, controller: AbortController) {
+    try {
+      const raw = await ports.fetch(PATH, {
+        baseUrl: owner.baseUrl, method: 'GET', cache: 'no-store', timeoutMs: 8_000, signal: controller.signal,
+        skipAutoRefresh: true, skipSessionInvalidation: true, transientGatewayRetries: 0, redactErrorDetails: true,
+        logLabel: PATH, expectedErrors: [{ status: 401 }, { status: 403 }, { status: 404 }, { status: 429 }],
+        beforeHop: () => {
+          if (!stillCurrent(current)) throw new ServerApiError('PRECONDITION_FAILED', 409, 'Quota account changed');
+        },
+      });
+      if (!stillCurrent(current)) return null;
+      const parsed = parseByokGroupQuota(raw, owner.organizationId);
+      if (!parsed) {
+        ports.onInvalidResponse();
+        current.snapshot = null;
+        current.retryAt = now() + FRESH_MS;
+        return null;
+      }
+      const consoleUsageUrl = parsed.groups.length ? await ports.consoleUsageUrl(owner).catch(() => null) : null;
+      if (!stillCurrent(current)) return null;
+      current.snapshot = { ...parsed, consoleUsageUrl };
+      current.fetchedAt = now();
+      current.retryAt = 0;
+      current.failures = 0;
+      return current.snapshot;
+    } catch (error) {
+      if (!stillCurrent(current)) return null;
+      const status = error instanceof ServerApiError ? error.statusCode : 0;
+      if (status === 429 && error instanceof ServerApiError) {
+        const delay = typeof error.retryAt === 'number' && Number.isFinite(error.retryAt) ? error.retryAt - now() : FRESH_MS;
+        current.retryAt = now() + Math.min(MAX_AGE_MS, Math.max(5_000, delay));
+        return stale(current);
+      }
+      if (status === 0 || status >= 500) {
+        current.retryAt = now() + RETRY_DELAYS[current.failures]!;
+        current.failures = Math.min(current.failures + 1, RETRY_DELAYS.length - 1);
+        return stale(current);
+      }
+      current.snapshot = null;
+      current.retryAt = now() + ([401, 403, 404].includes(status) ? MAX_AGE_MS : FRESH_MS);
+      return null;
+    }
+  }
+
+  return {
+    resetIfOwnerChanged,
+    read(): Promise<ByokGroupQuotaSnapshot | null> {
+      const owner = ports.owner();
+      const key = keyOf(owner);
+      if (entry?.key !== key) reset();
+      if (!owner || !key) return Promise.resolve(null);
+      const current = entry ??= { key, snapshot: null, fetchedAt: 0, retryAt: 0, failures: 0 };
+      if (current.pending) return current.pending;
+      if (current.snapshot && now() - current.fetchedAt < FRESH_MS) return Promise.resolve(current.snapshot);
+      if (now() < current.retryAt) return Promise.resolve(stale(current));
+      const controller = new AbortController();
+      current.controller = controller;
+      current.pending = refresh(current, owner, controller).finally(() => {
+        delete current.pending;
+        delete current.controller;
+      });
+      return current.pending;
+    },
+  };
+}

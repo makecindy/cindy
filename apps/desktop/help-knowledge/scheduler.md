@@ -21,7 +21,7 @@ summary: Automations run a prompt (or a script) for you on a schedule, once, or 
 
 - The list groups automations by project and filters by status (All / Active / Paused).
 - **Run now**, **Edit**, **Rename**, **Pause** / **Resume**, and **Delete Automation**. Deleting asks what to do with the sessions it created: keep, archive, or delete them. Pausing or deleting stops any run in progress.
-- **Promote to project automation** saves it into the project's repository so collaborators share it; project automations are edited through their config file.
+- **Promote to project automation** saves an automation into the project's repository so collaborators can share it. Edit project automations through their config file. **Script only** automations stay personal, even when they run in a project directory.
 
 **Run history:**
 
