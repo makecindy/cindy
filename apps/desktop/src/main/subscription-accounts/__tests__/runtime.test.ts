@@ -2694,6 +2694,14 @@ describe('duplicate subscription account profiles', () => {
       ? { data: [{ id: directory.endsWith('/other') ? 'model-b' : 'gpt-6' }], nextCursor: null } : undefined);
     expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, totalRunning: 0 });
     expect(await readSubscriptionPoolScheduling('openai', 'model-b')).toMatchObject({ accounts: 1, totalRunning: 0 });
+    // Local subscription images come from the built-in pool, so only accounts with image credentials count.
+    expect(await readSubscriptionPoolScheduling('openai', 'openai/gpt-image-2', { capability: 'image.generate' }))
+      .toMatchObject({ accounts: 0, totalRunning: 0 });
+    h.owner += ':image';
+    h.tokens.mockImplementation(async (directory: string) => ({
+      accessToken: 'fixture-token', chatgptAccountId: directory.endsWith('/other') ? 'workspace-b' : 'workspace-a',
+      canDispatch: () => true,
+    }));
     expect(await readSubscriptionPoolScheduling('openai', 'openai/gpt-image-2', { capability: 'image.generate' }))
       .toMatchObject({ accounts: 2, totalRunning: 0 });
   });
@@ -2821,6 +2829,43 @@ describe('duplicate subscription account profiles', () => {
     } finally {
       lease?.release();
     }
+  });
+
+  it('lets the built-in OpenAI pool serve local images without Cindy’s own codex-home login', async () => {
+    const model = 'openai/gpt-image-2';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.tokens.mockImplementation(async (directory: string) => ({
+      accessToken: `fixture-token:${directory}`, chatgptAccountId: `fixture-workspace:${directory}`, canDispatch: () => true,
+    }));
+    const acquire = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
+      async getChatgptBridgeAuthForDispatch(family, selected) {
+        if (family !== 'openai' || !selected?.readCodexTokens) {
+          throw new Error('Image dispatch did not bind a native OpenAI account');
+        }
+        const tokens = await selected.readCodexTokens();
+        return { accessToken: tokens.accessToken, accountId: tokens.chatgptAccountId, canDispatch: tokens.canDispatch! };
+      },
+      invalidateChatgptBridgeAuth: async () => false,
+    });
+    await refreshSubscriptionPool('openai', true);
+    expect(hasCreatedOpenAiImageAuth('openai')).toBe(true);
+
+    const auth = await acquire('openai', model, false);
+    try {
+      await expect(auth.getAuth()).resolves.toMatchObject({
+        accessToken: expect.stringMatching(/^fixture-token:openai\//),
+        accountId: expect.stringMatching(/^fixture-workspace:openai\//),
+      });
+      expect(() => auth.assertDispatchable()).not.toThrow();
+    } finally {
+      auth.release();
+    }
+    await expect(acquire('openai', 'openai/not-an-image-model', false))
+      .rejects.toThrow('OpenAI image account is unavailable');
+
+    h.pools.openai = { ...h.pools.openai, disconnected: true };
+    expect(hasCreatedOpenAiImageAuth('openai')).toBe(false);
   });
 
   it('merges into two accounts, empties the source and retains the old task directory', async () => {

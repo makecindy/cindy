@@ -1117,13 +1117,25 @@ import {
 } from '../mcp-integrations/cindyProxyMedia.js';
 import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.js';
 import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
-import { ImageChannelRegistry, decodeImageResponse } from './imageChannelRegistry.js';
+import {
+  ImageChannelRegistry,
+  decodeImageResponse,
+  type ImageChannel,
+  type ImageChannelResult,
+} from './imageChannelRegistry.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';
 import { isProviderRouteMutationInProgress, getProviderRouteCredentialRevision } from '../maker-host/provider-route.js';
 import { geminiImageAgent, geminiImageConnectionId, resolveGeminiImageKey, savedGeminiRouteMatches } from '../maker-host/gemini-image-connection.js';
 import { createGeminiImageChannel } from './geminiImageClient.js';
 import { createCodexImageChannel } from './codexImageClient.js';
-import { codexImageAccountKind, createAccountCodexImageChannel, getCodexImageAuthBinding } from './codexImageAuthBinding.js';
+import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import {
+  codexImageAccountKind,
+  createAccountCodexImageChannel,
+  getCodexImageAuthBinding,
+  hasPoolCodexImageAuth,
+  runPoolCodexImage,
+} from './codexImageAuthBinding.js';
 import { createGatewayImageClient } from '../cindy-proxy-media/api/gatewayImageClient.js';
 import {
   createByokImageChannel,
@@ -6351,9 +6363,28 @@ function getImageChannelRegistry(): ImageChannelRegistry {
       fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
       beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, 'openai'),
     });
+    // When Cindy's own codex-home has no ChatGPT login (e.g. the default account lives in the
+    // shared system ~/.codex), fall back to the built-in provider's subscription account pool.
+    const usesBuiltinImagePool = () => !codexImagesClient.ready() && hasPoolCodexImageAuth('openai');
+    const runCodexImage = (
+      model: string,
+      invoke: (channel: ImageChannel) => Promise<ImageChannelResult>,
+    ): Promise<ImageChannelResult> => usesBuiltinImagePool()
+      ? runPoolCodexImage('openai', model, {
+          fetchImplementation: outboundFetch,
+          beforeDispatch: (current) => assertMediaModelStillEnabled('image', current, 'openai'),
+        }, () => {
+          if (hasOpenaiPlatformKey() || !usesBuiltinImagePool()) {
+            throw new Error('OpenAI image source changed before dispatch');
+          }
+        }, invoke)
+      : invoke(codexImagesClient);
     registry.register('openai', {
       imageProtocol: 'openai',
-      ready: () => hasOpenaiPlatformKey() || codexImagesClient.ready(),
+      ready: () => hasOpenaiPlatformKey() || codexImagesClient.ready() || hasPoolCodexImageAuth('openai'),
+      // The account pool only serves the subscription image model.
+      isModelReady: (model) => !usesBuiltinImagePool() || hasOpenaiPlatformKey()
+        || model === subscriptionImageModelId('openai'),
       generateImage: (params) =>
         hasOpenaiPlatformKey()
           ? openaiImagesClient.generateImage(
@@ -6364,7 +6395,7 @@ function getImageChannelRegistry(): ImageChannelRegistry {
               },
               params.signal,
             )
-          : codexImagesClient.generateImage(params),
+          : runCodexImage(params.model, (channel) => channel.generateImage(params)),
       editImage: (params) =>
         hasOpenaiPlatformKey()
           ? openaiImagesClient.editImage(
@@ -6376,7 +6407,7 @@ function getImageChannelRegistry(): ImageChannelRegistry {
               },
               params.signal,
             )
-          : codexImagesClient.editImage(params),
+          : runCodexImage(params.model, (channel) => channel.editImage(params)),
     });
     imageChannelRegistrySingleton = registry;
   }
