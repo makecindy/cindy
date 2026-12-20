@@ -27922,6 +27922,8 @@
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
     "pluginLoginInvalidSecret": "플러그인이 이 키를 사용할 수 없습니다. 키를 확인하고 다시 시도하세요.",
+    "pluginLoginFailed": "플러그인에서 로그인을 완료하지 못했습니다. 다시 시도하세요.",
+    "pluginLoginUnconfirmed": "플러그인에서 로그인에 성공했다고 알렸지만 계정 상태를 확인할 수 없습니다. 다시 시도하세요.",
     "existing": {
       "menu": "계정 추가 방법",
       "connect": "기존 로그인 연결…",

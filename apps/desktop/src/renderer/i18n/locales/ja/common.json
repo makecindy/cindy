@@ -27922,6 +27922,8 @@
     "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
     "pluginLoginUnsupported": "プラグインはこのログイン方法に対応していません。",
     "pluginLoginInvalidSecret": "プラグインでこのキーを使用できません。キーを確認して再試行してください。",
+    "pluginLoginFailed": "プラグインでログインを完了できませんでした。もう一度お試しください。",
+    "pluginLoginUnconfirmed": "プラグインからログイン成功の通知がありましたが、アカウントの状態を確認できませんでした。もう一度お試しください。",
     "existing": {
       "menu": "アカウントの追加方法",
       "connect": "既存のログインを接続…",

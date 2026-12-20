@@ -28411,6 +28411,8 @@
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",
     "pluginLoginUnsupported": "Le plugin ne prend pas en charge ce mode de connexion.",
     "pluginLoginInvalidSecret": "Le plugin ne peut pas utiliser cette clé. Vérifiez-la et réessayez.",
+    "pluginLoginFailed": "Le plugin n’a pas pu terminer la connexion. Réessayez.",
+    "pluginLoginUnconfirmed": "Le plugin indique que la connexion a réussi, mais l’état du compte n’a pas pu être confirmé. Réessayez.",
     "existing": {
       "menu": "Autres options d’ajout",
       "connect": "Connecter une session existante…",
