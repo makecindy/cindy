@@ -716,7 +716,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId),
+  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),
@@ -767,7 +767,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
   waitRemote: false,
   ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
-}), () => desktopModelGroupRuntime.invalidateRemoteCatalogs());
+}), desktopModelGroupRuntime);
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

@@ -684,7 +684,7 @@ describe('model groups store', () => {
       isShared: () => false,
       hasGoal: async () => false,
     });
-    registerMenubarRouteCatalogRefresh(runtime.refreshAutoModelGroupRoutes, runtime.invalidateRemoteCatalogs);
+    registerMenubarRouteCatalogRefresh(runtime.refreshAutoModelGroupRoutes, runtime);
     const read = () => readMenubarRouteConfig({ remoteMaxAgeMs: 10 * 60_000 });
     const changed = vi.fn(() => readModelGroupsConfig().sourceRoutes?.find(route => route.id === 'auto:openai')?.sources);
     const unsubscribe = onMenubarRouteConfigChanged(changed);
@@ -692,6 +692,7 @@ describe('model groups store', () => {
       expect((await read()).sourceRoutes ?? []).toEqual([]);
       await vi.advanceTimersByTimeAsync(3_000);
       expect(changed).toHaveBeenCalledTimes(1);
+      expect(runtime.needsRemoteCatalogRecovery('peer-mac')).toBe(true);
       await runtime.refreshAutoModelGroupRoutes();
       expect(remoteViews).toHaveBeenCalledTimes(1);
       await read();
@@ -708,6 +709,8 @@ describe('model groups store', () => {
       ]);
       await read();
       expect(remoteViews).toHaveBeenCalledTimes(3);
+      expect(runtime.needsRemoteCatalogRecovery('peer-mac')).toBe(false);
+      expect(runtime.needsRemoteCatalogRecovery('another-mac')).toBe(true);
       invalidateMenubarRemoteCatalog();
       await read();
       await vi.advanceTimersByTimeAsync(0);

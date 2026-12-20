@@ -1362,8 +1362,10 @@ const QUOTA_PEER: DeviceLinkDeviceView = {
   remoteControlEnabled: true, controlEnabled: true, isSelf: false,
 };
 const peerCatalogReads = () => mocks.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:provider:list').length;
-function readRemoteAndRoutes(routeAges: (number | undefined)[], invalidate?: () => void) {
-  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); }, invalidate);
+function readRemoteAndRoutes(routeAges: (number | undefined)[], invalidate = vi.fn(), needsRemoteCatalogRecovery = () => false) {
+  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); }, {
+    invalidateRemoteCatalogs: invalidate, needsRemoteCatalogRecovery,
+  });
   mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
     await deps.readRemoteSubscriptions?.();
     await deps.readRoutes?.();
@@ -1383,7 +1385,7 @@ function signalConnectivity(signal: DeviceLinkConnectivitySignal) {
 
 it('recovers the first failed provider read and route catalog together on connection, without polling healthy peers again', async () => {
   mocks.deviceLink = true;
-  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'phone', platform: 'ios' }] });
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: 'Metadata scope changed' } });
   mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
     channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
@@ -1393,7 +1395,7 @@ it('recovers the first failed provider read and route catalog together on connec
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(peerCatalogReads()).toBe(1);
-    signalConnectivity({ kind: 'peer-online', deviceId: 'unrelated' });
+    signalConnectivity({ kind: 'peer-online', deviceId: 'phone' });
     await vi.advanceTimersByTimeAsync(500);
     expect(peerCatalogReads()).toBe(1);
     signalConnectivity({ kind: 'relay-online' });
@@ -1411,11 +1413,11 @@ it('recovers the first failed provider read and route catalog together on connec
   expect(mocks.connectivity.size).toBe(0);
 });
 
-it('rechecks a missing directory on connection and includes a second computer that comes online later', async () => {
+it.each([true, false])('recovers a second computer after directory failure (previously listed: %s)', async (listed) => {
   mocks.deviceLink = true;
   const other = { ...QUOTA_PEER, deviceId: 'second' };
   mocks.listDevices.mockRejectedValueOnce(new Error('not ready'))
-    .mockResolvedValueOnce({ devices: [QUOTA_PEER, { ...other, online: false }] })
+    .mockResolvedValueOnce({ devices: listed ? [QUOTA_PEER, { ...other, online: false }] : [QUOTA_PEER] })
     .mockResolvedValue({ devices: [QUOTA_PEER, other] });
   mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
     channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
@@ -1432,6 +1434,28 @@ it('rechecks a missing directory on connection and includes a second computer th
     expect(mocks.remoteInvoke).toHaveBeenCalledWith(other.deviceId, 'maker:provider:list', expect.any(Array));
     expect(mocks.listDevices).toHaveBeenCalledTimes(3);
   } finally { release(); }
+});
+
+it('defers route-only reconnects until the session stabilizes and reuses healthy quota readings', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  const invalidate = vi.fn();
+  readRemoteAndRoutes([], invalidate, () => true);
+  const release = overview.acquire();
+  let stable: (() => void) | undefined;
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    stable = beginAppSessionBoundary();
+    signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).not.toHaveBeenCalled();
+    stable();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(peerCatalogReads()).toBe(1);
+  } finally { stable?.(); release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
 });
 
 it('remembers a peer coming online during the first read but limits repeated recovery on sustained failures', async () => {

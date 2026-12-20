@@ -162,6 +162,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     ports.onCatalogInvalidated?.();
   }
 
+  function needsRemoteCatalogRecovery(peer: string | null): boolean {
+    if (!remoteCatalogs || remoteCatalogs.scope !== ports.scope()) return true;
+    return remoteCatalogs.incomplete || remoteCatalogs.provisional
+      || (peer !== null && !remoteCatalogs.value.has(peer) && !remoteCatalogs.pluginEngines.has(peer));
+  }
+
   function invalidateRemoteCatalogs(): void {
     if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: -Infinity, provisional: true };
     if (remoteReading?.scope === ports.scope()) remoteReading.invalidated = true;
@@ -504,6 +510,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     refreshLocalAccounts,
     invalidateLocalCatalog,
     invalidateRemoteCatalogs,
+    needsRemoteCatalogRecovery,
     refreshAutoModelGroupRoutes,
     readModelGroupRecoveryOffer,
     evaluateTurnRouting,

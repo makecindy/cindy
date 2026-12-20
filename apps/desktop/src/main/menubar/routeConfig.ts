@@ -6,18 +6,27 @@ export interface MenubarRouteCatalogRefreshOptions {
 }
 
 let refreshCatalog: ((options: MenubarRouteCatalogRefreshOptions) => Promise<void>) | null = null;
-let invalidateRemote: (() => void) | undefined;
+interface RemoteCatalogRecovery {
+  needsRemoteCatalogRecovery(peer: string | null): boolean;
+  invalidateRemoteCatalogs(): void;
+}
+
+let recovery: RemoteCatalogRecovery | undefined;
 
 export function registerMenubarRouteCatalogRefresh(
   refresh: (options: MenubarRouteCatalogRefreshOptions) => Promise<void>,
-  invalidate?: () => void,
+  remote?: RemoteCatalogRecovery,
 ): void {
   refreshCatalog = refresh;
-  invalidateRemote = invalidate;
+  recovery = remote;
+}
+
+export function needsMenubarRemoteCatalogRecovery(peer: string | null): boolean {
+  return recovery?.needsRemoteCatalogRecovery(peer) ?? false;
 }
 
 export function invalidateMenubarRemoteCatalog(): void {
-  invalidateRemote?.();
+  recovery?.invalidateRemoteCatalogs();
 }
 
 export async function readMenubarRouteConfig(options: MenubarRouteCatalogRefreshOptions = {}): Promise<ModelGroupsConfig> {
