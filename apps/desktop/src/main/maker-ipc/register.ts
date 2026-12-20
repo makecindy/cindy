@@ -3288,7 +3288,7 @@ async function isStartupContinuableOrcaWorker(
   existingRemoteWait = false,
 ): Promise<boolean> {
   if (!startupOrcaWorkerContinuationHolder
-    || (!existingRemoteWait && agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) !== false)) {
+    || (!existingRemoteWait && !agentInputCoordinatorHolder?.canResumeStartupInterruptedWorker(sessionId))) {
     return false;
   }
   const link = await getWorkerLink({ workerSessionId: sessionId });
@@ -3447,7 +3447,9 @@ async function resumeStartupInterruptedSessionNow(
   const generation = coordinator.getGeneration(sessionId);
   const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
     && coordinator.getGeneration(sessionId) === generation;
-  const isCurrent = () => isOwnerCurrent() && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const isCurrent = () => isOwnerCurrent() && (row.orcaRole === 'worker'
+    ? coordinator.canResumeStartupInterruptedWorker(sessionId)
+    : coordinator.canResumeStartupInterruptedTurn(sessionId));
   const noteDispatchStarting = () => {
     const startedAt = readHostAutoContinueInterruption(row.source, {
       ...row,
