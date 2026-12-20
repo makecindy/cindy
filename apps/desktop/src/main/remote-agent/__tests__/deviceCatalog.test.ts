@@ -157,6 +157,26 @@ it('rejects an explicitly selected stopped remote route instead of falling back'
   await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
 
+it('treats refused remote plugins as absent only for catalog discovery and keeps transient failures retryable', async () => {
+  for (const [code, message] of [
+    ['CHANNEL_NOT_ALLOWED', 'unsupported'], ['PERMISSION_DENIED', 'denied'], ['IPC_ERROR', '[PERMISSION_DENIED] denied'],
+  ]) {
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code, message } });
+    await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
+  }
+  expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
+    'device-b', expect.any(String), [], { emptyPluginListOnShareRefusal: true },
+  );
+  deviceLink.remoteBackgroundInvoke.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }));
+  await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
+  deviceLink.remoteBackgroundInvoke.mockRejectedValueOnce(new Error('timeout'));
+  await expect(readRemotePluginEngines('device-b', { catalog: true })).rejects.toThrow('timeout');
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } });
+  await expect(readRemotePluginEngines('device-b', { catalog: true })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
+  await expect(readRemotePluginEngines('device-b')).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});
+
 it.each(['builtin', 'acp'] as const)(
   'forwards preSend to remoteBackgroundInvoke and aborts %s catalog read before sending when revoked mid-wait',
   async (kind) => {

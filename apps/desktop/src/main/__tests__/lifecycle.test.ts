@@ -631,7 +631,7 @@ describe('installQuitHandler render-process-gone', () => {
 
   type RenderGoneHandler = (
     event: unknown,
-    webContents: { id: number; isDestroyed(): boolean; getType(): string },
+    webContents: { id: number; isDestroyed(): boolean; getType(): string; reload?: () => void },
     details: { reason: string; exitCode: number },
   ) => void;
 
@@ -876,6 +876,82 @@ describe('installQuitHandler render-process-gone', () => {
         expect(app.exit).toHaveBeenCalledWith(1);
       });
       expect(mocks.spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('reloads the main renderer after an external kill without shutting down', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries from main-frame load failures and shuts down after the recovery budget', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries from a recovery timeout and shuts down when the retry budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.exit).toHaveBeenCalledWith(1);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to app shutdown after repeated main renderer kills', async () => {
+    const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
     } finally {
       restore();
     }

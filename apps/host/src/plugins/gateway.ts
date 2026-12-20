@@ -34,6 +34,9 @@ import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
+import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
+import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -50,6 +53,7 @@ interface GatewayOptions {
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
+  contribution?(): ContributionSessionPublication | null;
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
@@ -196,6 +200,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
     pluginFiles: runtime.files,
   });
   apps.setMcpAppsHost(host);
+  const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
+    createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
@@ -222,6 +229,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
+    contributionSource, contributionOwnerKey, assertContributionOwner,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
@@ -231,7 +239,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
       return { ...snapshot, permissionMode: permissionModeOrAsk(snapshot.permissionMode), isCurrent: () => runtime.current() && !snapshot.planModeEnabled
-        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true };
+        && snapshot.permissionMode !== 'plan' && snapshot.isCurrent?.() === true,
+      contributionAccountAllowed: contributionAccountAllowed(id, instanceId) };
     },
   };
   registry.setPluginPageToolRunner(async (grant, args, signal) => {

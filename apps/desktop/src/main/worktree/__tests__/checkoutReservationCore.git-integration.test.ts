@@ -129,6 +129,115 @@ it('preserves a blocked reservation and permits a later release', async () => {
   await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('preserves a replacement marker written after unlink without reporting an extra file', async () => {
+  await reserveCheckout(meta, guard);
+  const file = path.join(meta.path, '.git');
+  const unlink = fs.unlink.bind(fs);
+  const replace = vi.spyOn(fs, 'unlink').mockImplementationOnce(async target => {
+    await unlink(target);
+    await fs.writeFile(file, 'replacement');
+  });
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('reservation changed');
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement');
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    replace.mockRestore();
+  }
+});
+
+it('preserves a directory named like Finder metadata and a link to unrelated data', async () => {
+  await reserveCheckout(meta, guard);
+  const target = path.join(repo, 'outside');
+  const added = path.join(meta.path, '.DS_Store');
+  await fs.mkdir(target);
+  await fs.writeFile(path.join(target, 'keep.txt'), 'keep');
+  await fs.mkdir(added);
+  await fs.symlink(target, path.join(added, 'link'), 'junction');
+  await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+  await checkReservation(meta);
+  expect((await fs.lstat(path.join(added, 'link'), { bigint: true })).isSymbolicLink()).toBe(true);
+  expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('keep');
+});
+
+function appleDoubleFixture() {
+  const data = Buffer.alloc(4096);
+  data.writeUInt32BE(0x00051607, 0);
+  data.writeUInt32BE(0x00020000, 4);
+  data.write('Mac OS X        ', 8);
+  data.writeUInt16BE(2, 24);
+  data.writeUInt32BE(9, 26);
+  data.writeUInt32BE(50, 30);
+  data.writeUInt32BE(3760, 34);
+  data.writeUInt32BE(2, 38);
+  data.writeUInt32BE(3810, 42);
+  data.writeUInt32BE(286, 46);
+  return data;
+}
+
+it.skipIf(process.platform !== 'darwin')('lets macOS remove the AppleDouble sidecar with the reservation marker', async () => {
+  await reserveCheckout(meta, guard);
+  const file = path.join(meta.path, '.git');
+  const sidecar = path.join(meta.path, '._.git');
+  const unlink = fs.unlink.bind(fs);
+  const remove = vi.spyOn(fs, 'unlink');
+  try {
+    if (!(await fs.readdir(meta.path)).includes('._.git')) {
+      await fs.writeFile(sidecar, appleDoubleFixture(), { flag: 'wx' });
+      remove.mockImplementationOnce(async target => {
+        await unlink(target);
+        await unlink(sidecar);
+      });
+    }
+    await releaseCheckout(meta, guard);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(file);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    git('worktree', 'add', '-q', '-b', meta.branch, meta.path, ref);
+    expect(git('-C', meta.path, 'rev-parse', 'HEAD')).toBe(meta.pendingCommit);
+  } finally {
+    remove.mockRestore();
+  }
+});
+
+it.each(['unrelated', 'truncated AppleDouble'])('does not unlink the marker for a %s file named ._.git', async kind => {
+  await reserveCheckout(meta, guard);
+  const sidecar = path.join(meta.path, '._.git');
+  const data = kind === 'unrelated' ? Buffer.alloc(4096, 1) : appleDoubleFixture().subarray(0, 100);
+  await fs.writeFile(sidecar, data);
+  const remove = vi.spyOn(fs, 'unlink');
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+    expect(remove).not.toHaveBeenCalled();
+    await checkReservation(meta);
+    expect(await fs.readFile(sidecar)).toEqual(data);
+  } finally {
+    remove.mockRestore();
+  }
+});
+
+it('preserves a file named ._.git that appears during release, even when restoring the marker would overwrite it', async () => {
+  await reserveCheckout(meta, guard);
+  const sidecar = path.join(meta.path, '._.git');
+  const unlink = fs.unlink.bind(fs);
+  const remove = vi.spyOn(fs, 'unlink').mockImplementationOnce(async target => {
+    await unlink(target);
+    await fs.writeFile(sidecar, 'keep', { flag: 'wx' });
+  });
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+    expect(remove).toHaveBeenCalledExactlyOnceWith(path.join(meta.path, '.git'));
+    expect(await fs.readFile(sidecar, 'utf8')).toBe('keep');
+    if (process.platform === 'darwin') {
+      await expect(fs.lstat(path.join(meta.path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      await checkReservation(meta);
+    }
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    remove.mockRestore();
+  }
+});
+
 it('refuses release when the reservation contains another file', async () => {
   await reserveCheckout(meta, guard);
   const added = path.join(meta.path, 'keep.txt');

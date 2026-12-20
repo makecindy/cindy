@@ -4818,6 +4818,8 @@ interface ElectronAPI {
   getFullscreenState: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
 
+  onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
+
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
   onWindowHiddenChange: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
@@ -5236,7 +5238,7 @@ interface ElectronAPI {
     }>;
     syncCodexAuth: (id: string) => Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }>;
     // SSH key setup wizard
     listLocalKeys: () => Promise<{ keys: LocalSshKeyInfo[] }>;

@@ -25,13 +25,14 @@ import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
 type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded' };
 
-export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false }: {
+export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false, onBack }: {
   sessionId: string;
   deviceId?: string;
   children: ReactNode;
   renderPage?(session: RemoteSession, deviceId: string): ReactNode;
   ownsSessionSubscription?: boolean;
   preserveMountedCompanion?: boolean;
+  onBack?: () => void;
 }) {
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
@@ -147,7 +148,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   if (blockedScope === scope || ((!CINDY_MAKE_ENABLED || renderPage) && source === undefined)) {
     const status = blockedScope === scope ? 'missing' : lookup?.key === key ? lookup.status : 'loading';
     return <SessionEntryStatus title={t('session.entry.title')}
-      copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader>
+      copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader onBack={onBack}>
       {status !== 'loading' ? <MainWindowActionButton action={{
         label: t('session.entry.retry'), testID: 'session.entryRetry',
         onPress: () => setAttempt(value => value + 1),
@@ -162,11 +163,13 @@ export function CompanionHomeEntryResolver({
   deviceName,
   botId,
   onResolved,
+  onBack,
 }: {
   deviceId: string;
   deviceName: string;
   botId: string;
   onResolved: (sessionId: string) => void;
+  onBack?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { accountGeneration } = useAuth();
@@ -269,6 +272,7 @@ export function CompanionHomeEntryResolver({
       copy={t(`session.entry.${status}`)}
       loading={status === 'loading'}
       resetHeader
+      onBack={onBack}
     >
       {status !== 'loading' ? (
         <MainWindowActionButton
