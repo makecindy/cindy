@@ -966,6 +966,7 @@ export function resolveClaudeTurnCostSinks(
                   pricingModel,
                   pricing,
                   context: isMainRequest ? context : subagentContext,
+                  ...(priceableSegments.length > 0 ? { segments: priceableSegments } : {}),
                 })
               : undefined;
             const sdkCoversTarget = Boolean(

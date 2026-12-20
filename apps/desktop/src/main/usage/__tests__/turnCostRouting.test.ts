@@ -404,6 +404,39 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
 
     expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
   });
+  it('uses actual provider segments when a bounded reference quote cannot cover the target', () => {
+    const providerQuote: ModelPriceQuote = {
+      ...quote('gpt-5.5', 2, 0),
+      providerId: 'custom-provider',
+      source: 'provider-reference',
+      inputTokenPriceBands: [{ minInputTokens: 0, maxInputTokens: 1_000_001 }],
+    };
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+        delta({ model: 'gpt-5.5', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+      ],
+      { 'custom-provider': { 'gpt-5.5': providerQuote } },
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'gpt-5.5',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+  });
   it('marks a positive residual as unpriced after duplicate Auto snapshots are merged', () => {
     const result = resolveClaudeTurnCostSinks(
       [
