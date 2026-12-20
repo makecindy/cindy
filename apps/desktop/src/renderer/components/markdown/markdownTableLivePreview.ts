@@ -1,6 +1,6 @@
 import { Facet, RangeSetBuilder, StateField, type ChangeSpec } from '@codemirror/state';
 import { redo, undo } from '@codemirror/commands';
-import { Decoration, EditorView, WidgetType } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 
 import {
   docSearchRangesField,
@@ -25,6 +25,17 @@ export const tableMenuLabelsFacet = Facet.define<TableMenuLabels, TableMenuLabel
 });
 
 const tableMenuCleanup = new WeakMap<HTMLElement, () => void>();
+const tableFocusOutCleanup = new WeakMap<HTMLElement, () => void>();
+const closingTableViews = new WeakSet<EditorView>();
+
+const tableViewLifecycle = ViewPlugin.define((view) => {
+  closingTableViews.delete(view);
+  return {
+    destroy() {
+      closingTableViews.add(view);
+    },
+  };
+});
 
 export interface MarkdownTableCell {
   text: string;
@@ -69,7 +80,7 @@ export const markdownTableDecorationField = StateField.define({
     if (!transaction.docChanged && nextRanges === prevRanges) return value;
     return buildMarkdownTableDecorations(transaction.state.doc, nextRanges);
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => [EditorView.decorations.from(field), tableViewLifecycle],
 });
 
 function readDocSearchRanges(state: EditorView['state']): DocSearchRange[] {
@@ -566,11 +577,25 @@ class MarkdownTableWidget extends WidgetType {
       renderTableCells(rootOrSelf(cell), cell);
       openTableContextMenu(wrapper, cell, event.clientX, event.clientY);
     });
-    wrapper.addEventListener('focusout', (event) => {
+    const onFocusOut = (event: FocusEvent) => {
       const nextTarget = event.relatedTarget;
       if (nextTarget instanceof Node && wrapper.contains(nextTarget)) return;
       this.commitTable(view, wrapper);
       renderTableCells(wrapper, null);
+    };
+    wrapper.addEventListener('focusout', onFocusOut);
+    tableFocusOutCleanup.set(wrapper, () => {
+      wrapper.removeEventListener('focusout', onFocusOut);
+      if (
+        closingTableViews.has(view) &&
+        view.state.field(markdownTableDecorationField, false) &&
+        wrapper.contains(view.root.activeElement)
+      ) {
+        const doc = view.state.doc;
+        wrapper.addEventListener('focusout', () => {
+          if (wrapper.isConnected && view.state.doc === doc) this.commitTable(view, wrapper);
+        }, { once: true });
+      }
     });
 
     const table = document.createElement('table');
@@ -612,6 +637,8 @@ class MarkdownTableWidget extends WidgetType {
   }
 
   destroy(dom: HTMLElement): void {
+    tableFocusOutCleanup.get(dom)?.();
+    tableFocusOutCleanup.delete(dom);
     closeTableMenus(dom);
   }
 

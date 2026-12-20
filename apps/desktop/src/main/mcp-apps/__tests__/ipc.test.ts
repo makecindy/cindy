@@ -700,7 +700,7 @@ describe('MCP App persistence and IPC wiring', () => {
       'task',
       expect.objectContaining({
         kind: 'permission',
-        toolName: 'MCP App: form',
+        toolName: 'Interactive view: form',
         input: { title: 'edited' },
       }),
       expect.any(AbortSignal),

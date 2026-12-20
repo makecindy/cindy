@@ -1,0 +1,929 @@
+import '../boot-settings.ts';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_FAMILIES, hostIpcFingerprint, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  dataOwnerStorageKey,
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
+  ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.ts';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { addBotImConnectionRecord, readBotImConnection, updateBotImConnectionRecord } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
+import { companionLaneRouteKey } from '../../../desktop/src/main/im/shared/imBotBindingRoute.ts';
+import { readTelegramBehavior, readTelegramPersona } from '../../../desktop/src/main/im/telegram/behaviorStore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { botProfiles, botSessionLinks, hookGroupMessages, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.ts';
+import { serializeTeammateChange } from '../agent/im-teammate-sources.ts';
+import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostFeishu } from '../feishu.ts';
+import { createHostConfirmations } from '../host-confirmations.ts';
+import { mergeHostIpcBindings } from '../ipc-bindings/index.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { createHostTelegram } from '../telegram.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAssemblyContext } from './context.ts';
+import {
+  assembleHostFamilies,
+  createHostNativeOwnerEvents,
+  createHostReplyScopes,
+  HOST_FAMILY_ASSEMBLY,
+} from './manifest.ts';
+import { wireImConnections } from './wiring/im-connections.ts';
+import { createSessionControlAdmission } from './wiring/services.ts';
+
+const family = 'im-cold-settings';
+const entries = HOST_IPC_FAMILIES[family]!;
+const TELEGRAM_TOKEN = '123456:fixture_cold_settings_token';
+const TELEGRAM_OWNER = '42001';
+
+async function createFixture(context: TestContext, options: {
+  telegramConnected?: boolean;
+  onSetMyName?: (name: string) => Promise<void> | void;
+  feishuWriteFails?: () => boolean;
+} = {}) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'im-cold-settings-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const prevAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(() => {
+    if (prevAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = prevAppData;
+  });
+
+  const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const retired = path.join(root, 'retired');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(retired, { recursive: true });
+
+  let held = false;
+  let holdGeneration = 0;
+  let boundaryPending = false;
+  const layout = hostRuntimeLayout();
+  let activeGate = await admitHostProfile(profile, layout.drizzleDir, {
+    target: profile,
+    importSource: retired,
+    assertCurrent() {},
+    async verifyRetirement(dir) {
+      return { profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+    },
+  }, () => held);
+  assert.ok(activeGate.admission);
+  t.after(() => activeGate.release());
+
+  configureAppDataDir(root);
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+
+  const openOwner = async (ownerId: string) => {
+    configureHostOwner({ userDataDir: profile, ownerId });
+    const opened = await openOwnerDatabase({
+      userDataDir: profile,
+      ownerId,
+      isPackaged: false,
+      drizzleDir: layout.drizzleDir,
+      sqliteVecExtPath: layout.sqliteVecPath,
+      admission: activeGate.admission!,
+    });
+    const client = createDbClientForHandle(opened);
+    setCurrentDbClient(client, ownerId);
+    return {
+      ownerId,
+      opened,
+      client,
+      ownerRoot: path.join(profile, 'owners', dataOwnerStorageKey(ownerId)),
+      close() {
+        clearCurrentDbClient(client);
+        opened.db.close();
+      },
+    };
+  };
+
+  let currentOwner = await openOwner('owner-alpha');
+  t.after(() => currentOwner.close());
+
+  const credentials = await createPreparedLinuxCredentialStore({
+    userDataDir: profile,
+    keyPromise: Promise.resolve(randomBytes(16)),
+  });
+
+  let sessionAdmission = createSessionControlAdmission(
+    activeGate.admission,
+    getActiveDataOwnerPushStamp,
+    onAppSessionInvalidated,
+  )!;
+  t.after(() => sessionAdmission.dispose());
+
+  const setMyNameCalls: string[] = [];
+  const telegramFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {};
+    if (url.endsWith('/getWebhookInfo')) {
+      return new Response(JSON.stringify({ ok: true, result: { url: '' } }), { status: 200 });
+    }
+    if (url.endsWith('/getMe')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        result: { id: 987654, is_bot: true, username: 'cold_fixture_bot', first_name: 'OldName' },
+      }), { status: 200 });
+    }
+    if (url.endsWith('/setMyName')) {
+      const name = String(body.name ?? '');
+      setMyNameCalls.push(name);
+      await options.onSetMyName?.(name);
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }
+    if (url.endsWith('/getUpdates')) {
+      const signal = init?.signal;
+      await new Promise<void>(resolve => {
+        if (signal?.aborted) return resolve();
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  };
+
+  const feishuLifecycleApplied: boolean[] = [];
+  const assertWritable = () => {
+    if (held) throw new Error('Profile held');
+    activeGate.admission!.assertCurrent();
+  };
+
+  const createFeishuForOwner = (ownerId: string, ownerRoot: string) => {
+    const initialStamp = getActiveDataOwnerPushStamp();
+    return createHostFeishu({
+      profileDir: profile,
+      ownerRoot,
+      ownerId,
+      credentials,
+      isCurrent: () => getActiveDataOwnerPushStamp().ownerGeneration === initialStamp.ownerGeneration
+        && getActiveDataOwnerPushStamp().dataOwnerId === ownerId,
+      assertWritable,
+      media: {} as never,
+      files: {} as never,
+      attach: () => ({ async drain() {}, unregister() {} }),
+      createIm(host) {
+        let status = { kind: 'connected' as const };
+        return {
+          async init() {},
+          async reconnect() { return { verdict: 'connected' as const }; },
+          async saveCredentials() { return { verdict: 'connected' as const }; },
+          async clearCredentials() { status = { kind: 'connected' }; },
+          async pause() {},
+          async dispose() {},
+          setLifecycleAnnouncement(enabled: boolean) {
+            if (options.feishuWriteFails?.()) return false;
+            const ok = host.secrets.write('feishu_bot_lifecycle_announcement', enabled ? 'true' : 'false');
+            if (!ok) return false;
+            feishuLifecycleApplied.push(enabled);
+            return true;
+          },
+          getStatus: () => status,
+          getBotAppId: () => 'cli_cold_fixture',
+          getOwnerOpenId: () => 'ou_cold_owner',
+          onSettingsStateChange: () => () => {},
+          registerIpc() {},
+        } as never;
+      },
+    });
+  };
+
+  const createTelegramForOwner = (ownerId: string) => {
+    const initialStamp = getActiveDataOwnerPushStamp();
+    return createHostTelegram({
+      profileDir: profile,
+      ownerId,
+      credentials,
+      isCurrent: () => getActiveDataOwnerPushStamp().ownerGeneration === initialStamp.ownerGeneration
+        && getActiveDataOwnerPushStamp().dataOwnerId === ownerId,
+      assertWritable,
+      attach: () => ({ async drain() {}, unregister() {} }),
+      behavior: readTelegramBehavior,
+      resolveImageUrl: () => '',
+      media: {} as never,
+      files: {} as never,
+      fetch: telegramFetch,
+    });
+  };
+
+  let hostTelegram = createTelegramForOwner(currentOwner.ownerId);
+  let hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+  await hostTelegram.start();
+  await hostFeishu.start();
+  if (options.telegramConnected) {
+    await hostTelegram.control({ action: 'connect', token: TELEGRAM_TOKEN, ownerUserId: TELEGRAM_OWNER });
+  }
+  t.after(async () => {
+    await hostTelegram.close();
+    await hostFeishu.close();
+  });
+
+  const runningSessions = new Set<string>();
+  const restartEvents: Array<{ step: string; sessionId: string }> = [];
+  let onPrepareRecovery: ((sessionId: string, assertCurrent: () => void, signal: AbortSignal) => Promise<void>) | undefined;
+  const rollover = {
+    cancelRecovery(sessionId: string) {
+      restartEvents.push({ step: 'cancelRecovery', sessionId });
+    },
+    async prepareNativeSessionRecovery(sessionId: string, _mode: null, assertCurrent: () => void, signal: AbortSignal) {
+      restartEvents.push({ step: 'prepareNativeSessionRecovery', sessionId });
+      assertCurrent();
+      signal.throwIfAborted();
+      if (onPrepareRecovery) await onPrepareRecovery(sessionId, assertCurrent, signal);
+      assertCurrent();
+      signal.throwIfAborted();
+    },
+  };
+  const inputQueue = {
+    profileHoldGeneration: () => holdGeneration,
+    isTurnRunning: (sessionId: string) => runningSessions.has(sessionId),
+    resetAutoResumeForExplicitStop(sessionId: string) {
+      restartEvents.push({ step: 'resetAutoResume', sessionId });
+    },
+    async pauseGoalForExplicitStop(sessionId: string) {
+      restartEvents.push({ step: 'pauseGoal', sessionId });
+    },
+    async stop(sessionId: string, _opts: unknown, _lifecycle: unknown, assertAuthority: () => void) {
+      restartEvents.push({ step: 'stop', sessionId });
+      assertAuthority();
+      runningSessions.delete(sessionId);
+    },
+    contextRecoveryRollover: () => rollover,
+    orcaCoordinator: () => ({
+      onSessionClosed(sessionId: string) {
+        restartEvents.push({ step: 'onSessionClosed', sessionId });
+      },
+    }),
+  };
+  const interactionBroker = {
+    detach(sessionId: string, reason: string) {
+      restartEvents.push({ step: `detach:${reason}`, sessionId });
+    },
+  };
+
+  const eventHub = createEventHub();
+  const controllers = createHostConfirmations({
+    current: () => !boundaryPending && Boolean(getActiveDataOwnerPushStamp().dataOwnerId),
+  });
+  t.after(() => controllers.close());
+
+  const runtimeFacade = {
+    control: (input: Record<string, unknown>, scope?: Parameters<typeof hostTelegram.control>[1]) =>
+      hostTelegram.control(input, scope),
+    feishuControl: (input: Record<string, unknown>, scope?: Parameters<typeof hostFeishu.control>[1]) =>
+      hostFeishu.control(input, scope),
+  };
+
+  const wired = wireImConnections({
+    get admission() { return activeGate.admission; },
+    agentGraph: null,
+    captureDocument: caller => controllers.captureDocument(
+      caller,
+      getActiveDataOwnerPushStamp,
+      sessionAdmission.current() ?? activeGate.admission ?? null,
+    ),
+    hostLog: { warn() {} } as never,
+    hostWriteRefusal: () => (held ? 'fixture hold' : null),
+    inputQueue: inputQueue as never,
+    interactionBroker: interactionBroker as never,
+    profileDir: profile,
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    get sessionControlAdmission() { return sessionAdmission; },
+    taskWriteAdmission: {
+      assertWritable,
+      profileHoldGeneration: () => holdGeneration,
+      readOwnerStamp: getActiveDataOwnerPushStamp,
+      isOwnerBoundaryPending: () => boundaryPending || isAppSessionBoundaryPending(),
+    },
+    get telegram() { return runtimeFacade as never; },
+  });
+
+  let onCaptureRequest: (() => void) | undefined;
+  const wrappedWired = {
+    captureImColdSettings(caller: Parameters<typeof wired.captureImColdSettings>[0]) {
+      const scope = wired.captureImColdSettings(caller);
+      onCaptureRequest?.();
+      return scope;
+    },
+  };
+
+  const assemblyContext = createHostAssemblyContext({
+    profileDir: profile,
+    runtime: { owner: currentOwner.ownerId } as never,
+    eventHub,
+    assertWritable,
+    localDbAdmission: {
+      assertWritable,
+      profileHoldGeneration: () => holdGeneration,
+      readOwnerStamp: getActiveDataOwnerPushStamp,
+      isOwnerBoundaryPending: () => boundaryPending || isAppSessionBoundaryPending(),
+    },
+    profileHoldGeneration: () => holdGeneration,
+    ...wrappedWired,
+  } as never);
+
+  assert.equal(typeof createHostNativeOwnerEvents(HOST_FAMILY_ASSEMBLY), 'function');
+  const replyScopes = createHostReplyScopes(assemblyContext, HOST_FAMILY_ASSEMBLY);
+  assert.equal(typeof replyScopes, 'function');
+
+  const imColdAssembly = HOST_FAMILY_ASSEMBLY.find(item => item.family === family)!;
+  assert.ok(imColdAssembly);
+  const bindings = mergeHostIpcBindings(assembleHostFamilies([imColdAssembly], assemblyContext));
+
+  const token = 'fixture-cold-im-token';
+  const instanceId = 'fixture-cold-im-host';
+  const mismatches: unknown[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
+
+  const ipcRoute = createHostIpcRoute({
+    instanceId,
+    entries,
+    bindings,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: () => boundaryPending || isAppSessionBoundaryPending(),
+    assertWritable,
+    captureReplyScope: replyScopes,
+    log: (record: { channel: string; outcome: string }) => {
+      if (record.outcome === 'result_mismatch') mismatches.push(record);
+    },
+  });
+
+  const server = createHostServer({
+    instanceId,
+    token,
+    ipcRoute,
+    events: eventHub,
+    service: {},
+    probe: () => ({}),
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerReady: () => !boundaryPending && Boolean(getActiveDataOwnerPushStamp().dataOwnerId),
+    connectController(...args: Parameters<typeof controllers.connect>) {
+      const stamp = getActiveDataOwnerPushStamp();
+      const disconnect = controllers.connect(...args);
+      return Object.assign(() => disconnect(), {
+        registerDocument: (document: string, deliver: Parameters<typeof disconnect.registerDocument>[2]) =>
+          disconnect.registerDocument(document, stamp, deliver),
+      });
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const connectClient = async (ownerStamp = getActiveDataOwnerPushStamp()) => {
+    const connectionId = randomUUID();
+    const headers = {
+      authorization: `Bearer ${token}`,
+      'x-cindy-host-instance': instanceId,
+      'x-cindy-model-connection': connectionId,
+      'x-cindy-host-owner': ownerStamp.dataOwnerId!,
+      'x-cindy-host-owner-generation': String(ownerStamp.ownerGeneration),
+    };
+    const ready = Promise.withResolvers<void>();
+    const stream = startHostEventStream({
+      confirmations: true,
+      open: (query, signal) => fetch(`${baseUrl}/events${query}`, { headers, signal }),
+      onState(state) { if (state.status === 'connected') ready.resolve(); },
+      onError: ready.reject,
+      onEvent() {},
+    });
+    t.after(() => stream.stop());
+    await ready.promise;
+
+    const post = async (
+      document: string | null,
+      channel: string,
+      body: Record<string, unknown>,
+      opts: { offline?: boolean; owner?: HostIpcOwnerStamp; signal?: AbortSignal } = {},
+    ) => {
+      const entry = entries.find(item => item.channel === channel);
+      const reqHeaders: Record<string, string> = {
+        ...headers,
+        ...(opts.offline ? { 'x-cindy-model-connection': randomUUID() } : {}),
+        'content-type': 'application/json',
+        ...(document !== null ? { 'x-cindy-ipc-document': document } : {}),
+        ...(entry ? { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) } : {}),
+      };
+      const res = await fetch(`${baseUrl}/api/ipc/${encodeURIComponent(channel)}`, {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify({ owner: opts.owner ?? ownerStamp, ...body }),
+        signal: opts.signal,
+      });
+      const json = await res.json() as { ok: boolean; result?: unknown; error?: { code: string; message: string } };
+      return { status: res.status, body: json };
+    };
+
+    const openDocument = async (documentId: string) => {
+      const openRes = await post(documentId, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+      assert.equal(openRes.status, 200);
+      const ticket = openRes.body.result;
+      return {
+        documentId,
+        call: (channel: string, args: unknown[], opts?: { offline?: boolean; owner?: HostIpcOwnerStamp; signal?: AbortSignal }) =>
+          post(documentId, channel, { args, documentTicket: ticket }, opts),
+        retire: () => post(documentId, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
+      };
+    };
+
+    return { post, openDocument, stop: () => stream.stop() };
+  };
+
+  const client = await connectClient();
+  const primaryDoc = await client.openDocument('doc-primary');
+
+  return {
+    root,
+    profile,
+    baseUrl,
+    token,
+    instanceId,
+    client,
+    connectClient,
+    primaryDoc,
+    bindings,
+    wired,
+    runningSessions,
+    restartEvents,
+    setMyNameCalls,
+    feishuLifecycleApplied,
+    get currentOwner() { return currentOwner; },
+    waitNextCapture() {
+      return new Promise<void>(resolve => {
+        onCaptureRequest = () => {
+          onCaptureRequest = undefined;
+          resolve();
+        };
+      });
+    },
+    setOnPrepareRecovery(fn: typeof onPrepareRecovery) { onPrepareRecovery = fn; },
+    setHold(next: boolean) {
+      if (held !== next) {
+        held = next;
+        holdGeneration += 1;
+      }
+    },
+    setBoundaryPending(next: boolean) { boundaryPending = next; },
+    async switchOwner(nextOwnerId: string) {
+      const previous = currentOwner;
+      await hostTelegram.close();
+      await hostFeishu.close();
+      previous.close();
+      currentOwner = await openOwner(nextOwnerId);
+      hostTelegram = createTelegramForOwner(currentOwner.ownerId);
+      hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+      await hostTelegram.start();
+      await hostFeishu.start();
+      return currentOwner;
+    },
+    async handoverWriter() {
+      const ownerId = currentOwner.ownerId;
+      await hostTelegram.close();
+      await hostFeishu.close();
+      currentOwner.close();
+      const previousGate = activeGate;
+      const previousAdmission = sessionAdmission;
+      previousGate.release();
+      previousAdmission.dispose();
+      activeGate = await admitHostProfile(profile, layout.drizzleDir, {
+        target: profile,
+        importSource: retired,
+        assertCurrent() {},
+        async verifyRetirement(dir) {
+          return { profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+        },
+      }, () => held);
+      assert.ok(activeGate.admission);
+      sessionAdmission = createSessionControlAdmission(
+        activeGate.admission,
+        getActiveDataOwnerPushStamp,
+        onAppSessionInvalidated,
+      )!;
+      currentOwner = await openOwner(ownerId);
+      hostTelegram = createTelegramForOwner(currentOwner.ownerId);
+      hostFeishu = createFeishuForOwner(currentOwner.ownerId, currentOwner.ownerRoot);
+      await hostTelegram.start();
+      await hostFeishu.start();
+    },
+  };
+}
+
+async function seedTeammateConnectionWithLanes(db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>['client']['drizzle']) {
+  const botId = 'bot-cold-1';
+  const now = Date.now();
+  await db.insert(botProfiles).values({
+    id: botId,
+    displayName: 'ColdBot',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  });
+  const added = await addBotImConnectionRecord({
+    botId,
+    channel: 'telegram',
+  });
+  const connection = (await updateBotImConnectionRecord(added.id, { botContextId: '987654' }))!;
+  const dmId = 'sess-owner-dm';
+  const groupId = 'sess-group-1';
+  const guestId = 'sess-guest-1';
+  for (const [id, title, clearedAt] of [
+    [dmId, 'Owner DM', null],
+    [groupId, 'Group Session', null],
+    [guestId, 'Guest DM', now - 10_000],
+  ] as const) {
+    await db.insert(sessions).values({
+      id,
+      title,
+      workingDir: '/tmp/cold-bot',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      status: 'active',
+      source: 'bot',
+      clearedAt,
+      createdAt: now - 20_000,
+      updatedAt: now,
+    });
+  }
+  await db.insert(botSessionLinks).values([
+    { id: 'link-dm', botId, sessionId: dmId, role: 'canonical', routeKey: null, createdAt: now - 20_000 },
+    { id: 'link-grp', botId, sessionId: groupId, role: 'channel', routeKey: companionLaneRouteKey('telegram', '987654', { kind: 'group', chatId: '-100555', threadId: '' }), createdAt: now - 15_000 },
+    { id: 'link-guest', botId, sessionId: guestId, role: 'channel', routeKey: companionLaneRouteKey('telegram', '987654', { kind: 'guest-dm', userId: '778899' }), createdAt: now - 12_000 },
+  ]);
+  await db.insert(messages).values([
+    { id: 'm-dm-1', clientId: 'c-dm-1', sessionId: dmId, role: 'user', content: 'hi', createdAt: now - 5_000 },
+    { id: 'm-grp-1', clientId: 'c-grp-1', sessionId: groupId, role: 'user', content: 'hello group', createdAt: now - 3_000, agentMeta: JSON.stringify({ imSource: { origin: { chat: { name: 'Fallback Group' } } } }) },
+    { id: 'm-grp-2', clientId: 'c-grp-2', sessionId: groupId, role: 'error', content: 'failed turn', createdAt: now - 2_000 },
+    { id: 'm-guest-old', clientId: 'c-guest-old', sessionId: guestId, role: 'user', content: 'before clear', createdAt: now - 15_000 },
+    { id: 'm-guest-new', clientId: 'c-guest-new', sessionId: guestId, role: 'user', content: 'after clear', createdAt: now - 1_000, agentMeta: JSON.stringify({ imSource: { origin: { sender: { name: 'Alice Guest' } } } }) },
+  ]);
+  await db.insert(hookGroupMessages).values({
+    provider: 'telegram-personal:987654',
+    chatId: '-100555',
+    chatName: 'Engineering Squad',
+    messageId: 'tg-1',
+    author: 'bob',
+    text: 'ping',
+    sentAt: now - 1_500,
+    createdAt: now - 1_500,
+  });
+  return { botId, connection, dmId, groupId, guestId };
+}
+
+test('im-cold-settings manifest and all 7 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
+  const f = await createFixture(context, { telegramConnected: true });
+
+  const manifestRes = await fetch(`${f.baseUrl}/control/ipc-manifest`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${f.token}`,
+      'x-cindy-host-instance': f.instanceId,
+    },
+  });
+  assert.equal(manifestRes.status, 200);
+  const manifest = await manifestRes.json() as { entries: Array<{ channel: string; fingerprint: string }> };
+  for (const entry of entries) {
+    assert.deepEqual(
+      manifest.entries.find(item => item.channel === entry.channel),
+      { channel: entry.channel, fingerprint: hostIpcFingerprint(entry) },
+      entry.channel,
+    );
+  }
+
+  const behavior = await f.primaryDoc.call('telegramBot:set-behavior', [{
+    emojiReactions: 'expressive',
+    replyQuoteGroup: 'all',
+    replyQuoteDm: 'first',
+  }]);
+  assert.equal(behavior.status, 200);
+  assert.deepEqual(behavior.body, {
+    ok: true,
+    result: { emojiReactions: 'expressive', replyQuoteGroup: 'all', replyQuoteDm: 'first' },
+  });
+  assert.equal(readTelegramBehavior().emojiReactions, 'expressive');
+
+  const actOn = await f.primaryDoc.call('telegramBot:set-group-activation', [{ chatId: '-100999', mode: 'always' }]);
+  assert.equal(actOn.status, 200);
+  assert.deepEqual((actOn.body.result as { groupActivation?: Record<string, string> }).groupActivation, { '-100999': 'always' });
+
+  const actOff = await f.primaryDoc.call('telegramBot:set-group-activation', [{ chatId: '-100999', mode: 'mention' }]);
+  assert.equal(actOff.status, 200);
+  assert.deepEqual((actOff.body.result as { groupActivation?: Record<string, string> }).groupActivation, {});
+
+  const personaLocal = await f.primaryDoc.call('telegramBot:set-persona', [{ botName: '  Cindy Cold  ', soul: 'Be direct.' }]);
+  assert.equal(personaLocal.status, 200);
+  assert.deepEqual(personaLocal.body, {
+    ok: true,
+    result: { persona: { botName: 'Cindy Cold', soul: 'Be direct.' } },
+  });
+  assert.deepEqual(readTelegramPersona(), { botName: 'Cindy Cold', soul: 'Be direct.' });
+  assert.equal(f.setMyNameCalls.length, 0);
+
+  const personaSynced = await f.primaryDoc.call('telegramBot:set-persona', [{
+    botName: 'Cindy Live',
+    soul: 'Keep concise.',
+    syncProfile: true,
+  }]);
+  assert.equal(personaSynced.status, 200);
+  assert.deepEqual(personaSynced.body, {
+    ok: true,
+    result: { persona: { botName: 'Cindy Live', soul: 'Keep concise.' }, profileSynced: true },
+  });
+  assert.deepEqual(f.setMyNameCalls, ['Cindy Live']);
+
+  const feishuOff = await f.primaryDoc.call('feishuBot:set-lifecycle-announcement', [{ enabled: false }]);
+  assert.equal(feishuOff.status, 200);
+  assert.deepEqual(feishuOff.body, { ok: true, result: { ok: true } });
+  const feishuOn = await f.primaryDoc.call('feishuBot:set-lifecycle-announcement', [{ enabled: true }]);
+  assert.equal(feishuOn.status, 200);
+  assert.deepEqual(f.feishuLifecycleApplied, [false, true]);
+
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+  f.runningSessions.add(seeded.dmId);
+
+  const listed = await f.primaryDoc.call('botImConnection:list-lanes', [{ id: seeded.connection.id }]);
+  assert.equal(listed.status, 200);
+  const lanesResult = listed.body.result as { connectionId: string; lanes: Array<Record<string, unknown>> };
+  assert.equal(lanesResult.connectionId, seeded.connection.id);
+  assert.equal(lanesResult.lanes.length, 3);
+  assert.equal(lanesResult.lanes[0].kind, 'owner-dm');
+  assert.equal(lanesResult.lanes[0].state, 'running');
+  const guestLane = lanesResult.lanes.find(lane => lane.sessionId === seeded.guestId)!;
+  assert.equal(guestLane.name, 'Alice Guest');
+  assert.equal(guestLane.contextMessageCount, 1);
+  const groupLane = lanesResult.lanes.find(lane => lane.sessionId === seeded.groupId)!;
+  assert.equal(groupLane.name, 'Engineering Squad');
+  assert.equal(groupLane.state, 'failed');
+
+  const archived = await f.primaryDoc.call('botImConnection:archive-lane', [{ id: seeded.connection.id, sessionId: seeded.groupId }]);
+  assert.equal(archived.status, 200);
+  const afterArchive = (archived.body.result as { lanes: Array<{ sessionId: string }> }).lanes.map(lane => lane.sessionId);
+  assert.deepEqual(afterArchive, [seeded.dmId, seeded.guestId]);
+  assert.ok(readBotImConnection(seeded.connection.id)?.archivedTaskRows?.[seeded.groupId]);
+
+  await f.currentOwner.client.drizzle.insert(messages).values({
+    id: 'm-grp-resurface',
+    clientId: 'c-grp-resurface',
+    sessionId: seeded.groupId,
+    role: 'user',
+    content: 'new ping',
+    createdAt: Date.now() + 1_000,
+  });
+  const resurfaced = await f.primaryDoc.call('botImConnection:list-lanes', [{ id: seeded.connection.id }]);
+  assert.equal((resurfaced.body.result as { lanes: unknown[] }).lanes.length, 3);
+
+  const reset = await f.primaryDoc.call('botImConnection:reset-lane', [{ id: seeded.connection.id, sessionId: seeded.dmId }]);
+  assert.equal(reset.status, 200);
+  assert.deepEqual(
+    f.restartEvents.map(event => event.step),
+    ['resetAutoResume', 'cancelRecovery', 'stop', 'pauseGoal', 'detach:session_closed', 'prepareNativeSessionRecovery', 'onSessionClosed'],
+  );
+  const dmAfterReset = (reset.body.result as { lanes: Array<{ sessionId: string; state: string }> }).lanes
+    .find(lane => lane.sessionId === seeded.dmId)!;
+  assert.equal(dmAfterReset.state, 'idle');
+});
+
+test('feishu lifecycle failure does not mutate wsClient, and invalid params / remote / disconnected document calls are rejected', async context => {
+  let failWrite = true;
+  const f = await createFixture(context, { feishuWriteFails: () => failWrite });
+
+  const failed = await f.primaryDoc.call('feishuBot:set-lifecycle-announcement', [{ enabled: false }]);
+  assert.equal(failed.body.ok, false);
+  assert.equal(failed.body.error?.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(f.feishuLifecycleApplied, []);
+
+  failWrite = false;
+  const ok = await f.primaryDoc.call('feishuBot:set-lifecycle-announcement', [{ enabled: false }]);
+  assert.equal(ok.body.ok, true);
+  assert.deepEqual(f.feishuLifecycleApplied, [false]);
+
+  const offlineDoc = await f.primaryDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'off' }], { offline: true });
+  assert.equal(offlineDoc.body.ok, false);
+  assert.equal(offlineDoc.status, 403);
+
+  const noDoc = await f.client.post(null, 'telegramBot:set-behavior', { args: [{ emojiReactions: 'off' }] });
+  assert.equal(noDoc.body.ok, false);
+  assert.equal(noDoc.status, 403);
+
+  const badChat = await f.primaryDoc.call('telegramBot:set-group-activation', [{ chatId: 'not-numeric', mode: 'always' }]);
+  assert.equal(badChat.body.ok, false);
+  assert.equal(badChat.body.error?.code, 'INVALID_PARAMS');
+
+  const badConn = await f.primaryDoc.call('botImConnection:list-lanes', [{ id: 'not-hex-12' }]);
+  assert.equal(badConn.body.ok, false);
+  assert.equal(badConn.body.error?.code, 'INVALID_PARAMS');
+
+  const idlePersonaSync = await f.primaryDoc.call('telegramBot:set-persona', [{
+    botName: 'IdleBot',
+    soul: 'hello',
+    syncProfile: true,
+  }]);
+  assert.equal(idlePersonaSync.status, 200);
+  assert.deepEqual(idlePersonaSync.body, {
+    ok: true,
+    result: { persona: { botName: 'IdleBot', soul: 'hello' }, profileSynced: false },
+  });
+
+  const fakeCaller = {
+    caller: 'local' as const,
+    callerDocument: 'doc-primary',
+    owner: getActiveDataOwnerPushStamp(),
+    signal: new AbortController().signal,
+    assertCallerAuthorized() {},
+    registerReplyCheck() {},
+    onReplyFinished() {},
+  };
+  await assert.rejects(
+    async () => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'remote-dev',
+      channel: 'telegramBot:set-behavior',
+    }, () => f.wired.captureImColdSettings(fakeCaller)),
+    { code: 'PERMISSION_DENIED' },
+  );
+});
+
+test('queued writes crossing hold fail before touching disk, and writer handover & owner switch preserve isolation', async context => {
+  let releaseSync!: () => void;
+  let syncEntered!: () => void;
+  const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+  const syncStarted = new Promise<void>(resolve => { syncEntered = resolve; });
+
+  const f = await createFixture(context, {
+    telegramConnected: true,
+    onSetMyName: async () => {
+      syncEntered();
+      await syncGate;
+    },
+  });
+
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+
+  const first = f.primaryDoc.call('telegramBot:set-persona', [{ botName: 'InFlight', soul: 's', syncProfile: true }]);
+  await syncStarted;
+
+  const behaviorCaptured = f.waitNextCapture();
+  const queuedBehavior = f.primaryDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'off' }]);
+  await behaviorCaptured;
+
+  f.setHold(true);
+  f.setHold(false);
+  releaseSync();
+
+  const [firstRes, queuedRes] = await Promise.all([first, queuedBehavior]);
+  assert.equal(firstRes.body.ok, false);
+  assert.equal(queuedRes.body.ok, false);
+  assert.equal(queuedRes.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('telegram-bot-behavior.json')), false);
+
+  let releaseTeammate!: () => void;
+  let teammateEntered!: () => void;
+  const teammateGate = new Promise<void>(resolve => { releaseTeammate = resolve; });
+  const teammateStarted = new Promise<void>(resolve => { teammateEntered = resolve; });
+  const blocker = serializeTeammateChange(async () => {
+    teammateEntered();
+    await teammateGate;
+  });
+  await teammateStarted;
+
+  const archiveCaptured = f.waitNextCapture();
+  const queuedArchive = f.primaryDoc.call('botImConnection:archive-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.groupId,
+  }]);
+  await archiveCaptured;
+
+  f.setHold(true);
+  f.setHold(false);
+  releaseTeammate();
+  await blocker;
+
+  const archiveRes = await queuedArchive;
+  assert.equal(archiveRes.body.ok, false);
+  assert.equal(archiveRes.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(readBotImConnection(seeded.connection.id)?.archivedTaskRows?.[seeded.groupId], undefined);
+
+  await f.handoverWriter();
+  const handedOverClient = await f.connectClient();
+  const handedOverDoc = await handedOverClient.openDocument('doc-after-handover');
+  const staleAfterHandover = await f.primaryDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'expressive' }]);
+  assert.equal(staleAfterHandover.body.ok, false);
+  const afterHandover = await handedOverDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'off' }]);
+  assert.equal(afterHandover.status, 200);
+  assert.equal(readTelegramBehavior().emojiReactions, 'off');
+
+  const oldStamp = getActiveDataOwnerPushStamp();
+  await f.switchOwner('owner-beta');
+  const betaClient = await f.connectClient();
+  const betaDoc = await betaClient.openDocument('doc-beta');
+
+  const staleOwnerCall = await handedOverDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'expressive' }], {
+    owner: oldStamp,
+  });
+  assert.equal(staleOwnerCall.body.ok, false);
+
+  const betaBehavior = await betaDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'expressive' }]);
+  assert.equal(betaBehavior.status, 200);
+  assert.equal(readTelegramBehavior().emojiReactions, 'expressive');
+  const alphaBehavior = JSON.parse(
+    fs.readFileSync(path.join(f.profile, 'owners', dataOwnerStorageKey('owner-alpha'), 'telegram-bot-behavior.json'), 'utf8'),
+  ) as { emojiReactions?: string };
+  assert.equal(alphaBehavior.emojiReactions, 'off');
+
+  await betaDoc.retire();
+  const retiredDocCall = await betaDoc.call('telegramBot:set-behavior', [{ emojiReactions: 'minimal' }]);
+  assert.equal(retiredDocCall.body.ok, false);
+});
+
+test('botImConnection:reset-lane enforces real session lock concurrent routing and aborts cleanly across hold and retire', async context => {
+  const f = await createFixture(context);
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+
+  let releaseSendLock!: () => void;
+  let sendLockEntered!: () => void;
+  const sendLockGate = new Promise<void>(resolve => { releaseSendLock = resolve; });
+  const sendLockStarted = new Promise<void>(resolve => { sendLockEntered = resolve; });
+
+  const activeSend = withSendToSessionLock(seeded.dmId, async () => {
+    sendLockEntered();
+    await sendLockGate;
+  });
+  await sendLockStarted;
+
+  const resetCaptured = f.waitNextCapture();
+  const firstReset = f.primaryDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  await resetCaptured;
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+
+  const concurrentReset = await f.primaryDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  assert.equal(concurrentReset.body.ok, false);
+  assert.equal(concurrentReset.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(f.restartEvents.filter(event => event.step === 'stop').length, 1);
+
+  f.setHold(true);
+  f.setHold(false);
+  releaseSendLock();
+  await activeSend;
+
+  const firstResetRes = await firstReset;
+  assert.equal(firstResetRes.body.ok, false);
+  assert.equal(firstResetRes.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(f.restartEvents.filter(event => event.step === 'prepareNativeSessionRecovery').length, 0);
+  assert.equal(f.restartEvents.filter(event => event.step === 'onSessionClosed').length, 0);
+
+  let recoveryEntered!: () => void;
+  let releaseRecovery!: () => void;
+  const recoveryStarted = new Promise<void>(resolve => { recoveryEntered = resolve; });
+  const recoveryGate = new Promise<void>(resolve => { releaseRecovery = resolve; });
+  f.setOnPrepareRecovery(async (_sessionId, _assertCurrent, signal) => {
+    recoveryEntered();
+    await Promise.race([
+      recoveryGate,
+      new Promise<void>(resolve => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      }),
+    ]);
+  });
+
+  const liveDoc = await f.client.openDocument('doc-reset-retire');
+  const resetting = liveDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  await recoveryStarted;
+  await liveDoc.retire();
+  releaseRecovery();
+
+  const retiredRes = await resetting;
+  assert.equal(retiredRes.body.ok, false);
+  assert.equal(f.restartEvents.filter(event => event.step === 'onSessionClosed').length, 0);
+});

@@ -123,7 +123,7 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
 
 - **文档与媒体：** 生成 Word、PPT、Excel，生成图片和视频，支持语音输入与实时语音对话。
 - **回答：** 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。
-- **扩展：** Skill 与 SkillHub、沙箱运行的 `.cindy` 插件、自定义 MCP 服务器和 MCP Apps。
+- **扩展：** Skill 与 SkillHub、沙箱运行的 `.cindy` 插件、自定义 MCP 服务器和 交互视图。
 - **从其他工具迁移：** 可以从 Hermes、OpenClaw 导入伙伴。
 
 ## 该怎么选？

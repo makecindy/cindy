@@ -1,3 +1,4 @@
+import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
@@ -210,6 +211,7 @@ export function localizeAgentError(
       ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
       : i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
   }
+  if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
   if (reason === 'codex_reconnect_stalled') {
