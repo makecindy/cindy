@@ -50,7 +50,7 @@ export type WakeWordTiming = {
 export interface WakeWordApi {
   getStatus(): Promise<WakeWordStatus>;
   sendAudio(pcm: ArrayBuffer, epoch: number): void;
-  reportCaptureError(message: string): void;
+  reportCaptureError(message: string, epoch: number): void;
   reportTiming(timing: WakeWordTiming): void;
   onStatus(callback: (status: WakeWordStatus) => void): () => void;
   onCapture(callback: (command: WakeWordCaptureCommand) => void): () => void;

@@ -2024,7 +2024,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStatus: () => ipcRenderer.invoke(WAKE_WORD_CHANNELS.getStatus),
     sendAudio: (pcm: ArrayBuffer, epoch: number) =>
       ipcRenderer.send(WAKE_WORD_CHANNELS.audio, { pcm, epoch }),
-    reportCaptureError: (message: string) => ipcRenderer.send(WAKE_WORD_CHANNELS.captureError, message),
+    reportCaptureError: (message: string, epoch: number) =>
+      ipcRenderer.send(WAKE_WORD_CHANNELS.captureError, { message, epoch }),
     reportTiming: (timing) => ipcRenderer.send(WAKE_WORD_CHANNELS.timing, timing),
     onStatus: (callback) => {
       const listener = (_event: unknown, status: Parameters<typeof callback>[0]) => callback(status);

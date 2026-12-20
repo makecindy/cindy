@@ -10,7 +10,11 @@ import {
 import { onCurrentDbClientInstalled } from '../../localDb/client/current.js';
 import type { VoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { WAKE_WORD_CHANNELS, type WakeWordTiming } from '../../../shared/wakeWordIpc.js';
-import { getWakeWordService, isWakeWordMainWindowSender } from './service.js';
+import {
+  getWakeWordService,
+  isWakeWordMainWindowSender,
+  parseCaptureErrorPayload,
+} from './service.js';
 
 let registered = false;
 
@@ -44,9 +48,11 @@ export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings })
     service.recordTiming(timing);
   });
 
-  ipcMain.on(WAKE_WORD_CHANNELS.captureError, (event, message: unknown) => {
+  ipcMain.on(WAKE_WORD_CHANNELS.captureError, (event, payload: unknown) => {
     if (!isWakeWordMainWindowSender(event.sender)) return;
-    service.captureFailed(typeof message === 'string' ? message.slice(0, 200) : 'microphone');
+    const failure = parseCaptureErrorPayload(payload);
+    if (!failure) return;
+    service.captureFailed(failure.message, failure.epoch);
   });
 
   app.once('before-quit', () => service.shutdown());

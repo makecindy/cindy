@@ -118,7 +118,7 @@ vi.mock('../keywords.js', () => ({
 import { setHostClientMode } from '../../../host-client-mode.js';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { WAKE_WORD_CHANNELS } from '../../../../shared/wakeWordIpc';
-import { WakeWordService } from '../service.js';
+import { parseCaptureErrorPayload, WakeWordService } from '../service.js';
 import { BrowserWindow, powerMonitor } from 'electron';
 
 const botRows = [
@@ -634,6 +634,64 @@ describe('WakeWordService', () => {
     expect(logged).toContain('canonical lookup failed <- socket closed');
     expect(logged).toContain('(ECONNRESET) (-54)');
     expect(logged).not.toContain('secret-value');
+  });
+
+  it('stops capture immediately when wake word settings are disabled', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const staleCapture = m.sent
+      .filter((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)
+      .at(-1)?.payload as { enabled: boolean; epoch: number };
+    m.sent.length = 0;
+
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: false });
+
+    expect(service.getStatus()).toMatchObject({ enabled: false, listening: false, error: null });
+    expect(m.engineStops).toContain('disabled');
+    expect(m.sent).toContainEqual({
+      channel: WAKE_WORD_CHANNELS.capture,
+      payload: { enabled: false, epoch: expect.any(Number) },
+    });
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.focus).not.toHaveBeenCalled();
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+    service.feed({ pcm: new ArrayBuffer(4), epoch: staleCapture.epoch });
+    expect(m.fedPcm).toHaveLength(0);
+  });
+
+  it('ignores capture errors from an earlier capture epoch', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const initialEpoch = service.getStatus().epoch;
+
+    service.setPaused('screen-lock', true);
+    service.setPaused('screen-lock', false);
+    const currentEpoch = service.getStatus().epoch;
+    expect(currentEpoch).toBeGreaterThan(initialEpoch);
+
+    service.captureFailed('interrupted', initialEpoch);
+    expect(service.getStatus()).toMatchObject({ listening: true, error: null });
+
+    service.captureFailed('interrupted', currentEpoch);
+    expect(service.getStatus()).toMatchObject({ listening: false, error: 'microphone' });
+  });
+
+  it('parses versioned capture error payloads and rejects unversioned ones', () => {
+    expect(parseCaptureErrorPayload({ message: 'interrupted', epoch: 3 })).toEqual({
+      message: 'interrupted',
+      epoch: 3,
+    });
+    expect(parseCaptureErrorPayload({ message: 'x'.repeat(300), epoch: 1 })).toEqual({
+      message: 'x'.repeat(200),
+      epoch: 1,
+    });
+    expect(parseCaptureErrorPayload({ message: 'interrupted' })).toBeNull();
+    expect(parseCaptureErrorPayload('interrupted')).toBeNull();
   });
 
   it('clears pending account resumes when account invalidates again', async () => {

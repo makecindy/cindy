@@ -120,8 +120,16 @@ export class WakeWordService {
 
   applySettings(settings: VoiceInputSettings, options?: { resumeAccount?: boolean }): void {
     if (this.stopped) return;
+    const disabling = this.settings.wakeWordEnabled === true && settings.wakeWordEnabled !== true;
     this.settings = settings;
     if (options?.resumeAccount) this.resumeAccountAfterRefresh = true;
+    if (disabling) {
+      this.generation += 1;
+      this.clearRefreshTimer();
+      this.invalidateDetections();
+      this.stopDisabled();
+      return;
+    }
     this.scheduleRefresh();
   }
 
@@ -142,7 +150,8 @@ export class WakeWordService {
     this.engine.feed(pcm);
   }
 
-  captureFailed(message: string): void {
+  captureFailed(message: string, epoch: number): void {
+    if (epoch !== this.captureEpoch) return;
     if (this.paused.size > 0) {
       log.info('wake word capture interrupted while paused', { message, paused: [...this.paused] });
       return;
@@ -200,18 +209,7 @@ export class WakeWordService {
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
-      this.engine.stop('disabled');
-      this.targets.clear();
-      this.updateStatus({
-        enabled: false,
-        listening: false,
-        phraseCount: 0,
-        unresolved: [],
-        error: null,
-        detail: undefined,
-      });
-      this.sendCapture(false);
-      this.finishAccountResume();
+      this.stopDisabled();
       return;
     }
     if (!supported) {
@@ -286,6 +284,21 @@ export class WakeWordService {
     });
     this.finishAccountResume();
     this.syncCapture();
+  }
+
+  private stopDisabled(): void {
+    this.engine.stop('disabled');
+    this.targets.clear();
+    this.updateStatus({
+      enabled: false,
+      listening: false,
+      phraseCount: 0,
+      unresolved: [],
+      error: null,
+      detail: undefined,
+    });
+    this.sendCapture(false);
+    this.finishAccountResume();
   }
 
   private finishAccountResume(): void {
@@ -500,6 +513,17 @@ function toArrayBuffer(value: unknown): ArrayBuffer | null {
     return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
   }
   return null;
+}
+
+export function parseCaptureErrorPayload(value: unknown): { message: string; epoch: number } | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as { message?: unknown; epoch?: unknown };
+  if (typeof record.epoch !== 'number') return null;
+  return {
+    message:
+      typeof record.message === 'string' ? record.message.slice(0, 200) : 'microphone',
+    epoch: record.epoch,
+  };
 }
 
 function parseAudioPayload(value: unknown): { pcm: unknown; epoch: number | null } {

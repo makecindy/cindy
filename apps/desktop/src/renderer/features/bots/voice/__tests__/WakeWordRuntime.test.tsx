@@ -16,6 +16,7 @@ const wake = vi.hoisted(() => ({
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped: boolean;
     resolveStart: (() => void) | null;
+    rejectStart: ((error: Error) => void) | null;
     emitPcm: (pcm: ArrayBuffer) => void;
   }>,
   deferStart: false,
@@ -58,6 +59,7 @@ vi.mock('@/voice-input/WebMicAudioEngine', () => ({
     options: { deviceId?: string; onInterrupted?: () => void };
     stopped = false;
     resolveStart: (() => void) | null = null;
+    rejectStart: ((error: Error) => void) | null = null;
     private pcmListener: ((chunk: { pcm16k: ArrayBuffer }) => void) | null = null;
     constructor(options: { deviceId?: string; onInterrupted?: () => void }) {
       this.options = options;
@@ -71,10 +73,16 @@ vi.mock('@/voice-input/WebMicAudioEngine', () => ({
     }
     start() {
       if (!wake.deferStart) return Promise.resolve();
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         this.resolveStart = () => {
           this.resolveStart = null;
+          this.rejectStart = null;
           resolve();
+        };
+        this.rejectStart = (error: Error) => {
+          this.resolveStart = null;
+          this.rejectStart = null;
+          reject(error);
         };
       });
     }
@@ -245,12 +253,27 @@ describe('WakeWordRuntime', () => {
       wake.engines[0].options.onInterrupted?.();
     });
     expect(wake.engines[0].stopped).toBe(true);
-    expect(wake.reportCaptureError).toHaveBeenCalledWith('interrupted');
+    expect(wake.reportCaptureError).toHaveBeenCalledWith('interrupted', 1);
 
     await act(async () => {
       wake.capture?.({ enabled: true, epoch: 1 });
     });
     expect(wake.engines).toHaveLength(2);
+  });
+
+  it('tags a microphone start failure with the active capture epoch', async () => {
+    wake.deferStart = true;
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 5 });
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    await act(async () => {
+      wake.engines[0].rejectStart?.(new Error('denied'));
+      await Promise.resolve();
+    });
+    expect(wake.reportCaptureError).toHaveBeenCalledWith('denied', 5);
   });
 
   it('restarts capture on the newly selected microphone', async () => {
@@ -373,6 +396,24 @@ describe('WakeWordRuntime', () => {
     expect(wake.engines).toHaveLength(2);
   });
 
+  it('restarts capture when an enabled command advances the capture epoch', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 1 });
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 2 });
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    expect(wake.engines).toHaveLength(2);
+
+    const chunk = new ArrayBuffer(4);
+    wake.engines[1].emitPcm(chunk);
+    expect(wake.sendAudio).toHaveBeenLastCalledWith(chunk, 2);
+  });
+
   it('stops an in-flight microphone start when the selected microphone changes', async () => {
     wake.deferStart = true;
     renderRuntime();
@@ -395,6 +436,25 @@ describe('WakeWordRuntime', () => {
     });
     expect(wake.engines[0].stopped).toBe(true);
     expect(wake.engines[1].stopped).toBe(false);
+  });
+
+  it('stops capture on a disabled capture command and tags audio with its epoch', async () => {
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 12 });
+    });
+    expect(wake.engines).toHaveLength(1);
+    const first = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(first);
+    expect(wake.sendAudio).toHaveBeenCalledWith(first, 12);
+
+    await act(async () => {
+      wake.capture?.({ enabled: false, epoch: 13 });
+    });
+    expect(wake.engines[0].stopped).toBe(true);
+    const second = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(second);
+    expect(wake.sendAudio).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a timed-out wake attempt before it starts a call', async () => {

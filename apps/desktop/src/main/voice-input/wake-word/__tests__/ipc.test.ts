@@ -8,6 +8,18 @@ const m = vi.hoisted(() => ({
   stableListeners: [] as Array<() => void>,
   applySettings: vi.fn(),
   setPaused: vi.fn(),
+  captureFailed: vi.fn(),
+  ipcListeners: new Map<string, (event: unknown, ...args: unknown[]) => void>(),
+}));
+
+vi.mock('electron', () => ({
+  app: { once: vi.fn() },
+  ipcMain: {
+    handle: vi.fn(),
+    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+      m.ipcListeners.set(channel, listener);
+    },
+  },
 }));
 
 vi.mock('../service.js', () => ({
@@ -17,10 +29,19 @@ vi.mock('../service.js', () => ({
     getStatus: vi.fn(),
     feed: vi.fn(),
     recordTiming: vi.fn(),
-    captureFailed: vi.fn(),
+    captureFailed: m.captureFailed,
     shutdown: vi.fn(),
   }),
-  isWakeWordMainWindowSender: () => false,
+  isWakeWordMainWindowSender: () => true,
+  parseCaptureErrorPayload: (value: unknown) => {
+    if (!value || typeof value !== 'object') return null;
+    const record = value as { message?: unknown; epoch?: unknown };
+    if (typeof record.epoch !== 'number') return null;
+    return {
+      message: typeof record.message === 'string' ? record.message.slice(0, 200) : 'microphone',
+      epoch: record.epoch,
+    };
+  },
 }));
 vi.mock('../../../localDb/client/current.js', () => ({
   onCurrentDbClientInstalled: (listener: () => void) => {
@@ -91,5 +112,16 @@ describe('registerWakeWordIpc', () => {
     m.stableListeners[0]();
     expect(m.setPaused).not.toHaveBeenCalled();
     expect(m.applySettings).toHaveBeenCalledWith(m.settings, { resumeAccount: true });
+  });
+
+  it('forwards capture errors with their capture epoch', () => {
+    const listener = m.ipcListeners.get('wake-word:capture-error');
+    expect(listener).toEqual(expect.any(Function));
+    m.captureFailed.mockClear();
+
+    listener?.({ sender: {} }, { message: 'interrupted', epoch: 4 });
+    expect(m.captureFailed).toHaveBeenCalledWith('interrupted', 4);
+    listener?.({ sender: {} }, { message: 'missing epoch' });
+    expect(m.captureFailed).toHaveBeenCalledTimes(1);
   });
 });

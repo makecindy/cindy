@@ -52,8 +52,10 @@ export function WakeWordRuntime() {
     let captureEpoch = 0;
     let starting = false;
     let startingDevice: string | undefined;
+    let startingEpoch = -1;
     let pendingEngine: WebMicAudioEngine | null = null;
     let engineDevice: string | undefined;
+    let runningEpoch = -1;
     let settingsDevice = getVoiceInputSettings().microphoneDeviceId ?? undefined;
     const api = window.electronAPI?.wakeWord;
     if (!api) return;
@@ -61,6 +63,8 @@ export function WakeWordRuntime() {
       token += 1;
       starting = false;
       startingDevice = undefined;
+      startingEpoch = -1;
+      runningEpoch = -1;
       const pending = pendingEngine;
       pendingEngine = null;
       if (pending) void pending.stop().catch(() => undefined);
@@ -72,8 +76,10 @@ export function WakeWordRuntime() {
     const start = async (deviceId: string | undefined) => {
       token += 1;
       const myToken = token;
+      const engineEpoch = captureEpoch;
       starting = true;
       startingDevice = deviceId;
+      startingEpoch = engineEpoch;
       const previousPending = pendingEngine;
       pendingEngine = null;
       if (previousPending) void previousPending.stop().catch(() => undefined);
@@ -92,13 +98,13 @@ export function WakeWordRuntime() {
             engineDevice = undefined;
           }
           void engine.stop().catch(() => undefined);
-          api.reportCaptureError('interrupted');
+          api.reportCaptureError('interrupted', engineEpoch);
         },
         onStateChange: () => undefined,
       });
       pendingEngine = engine;
       engine.onPcm16k((chunk) => {
-        if (desiredRef.current) api.sendAudio(chunk.pcm16k, captureEpoch);
+        if (desiredRef.current) api.sendAudio(chunk.pcm16k, engineEpoch);
       });
       try {
         await engine.start();
@@ -108,15 +114,20 @@ export function WakeWordRuntime() {
         }
         engineRef.current = engine;
         engineDevice = deviceId;
+        runningEpoch = engineEpoch;
       } catch (error) {
         if (!disposed && myToken === token) {
-          api.reportCaptureError(error instanceof Error ? error.message : String(error));
+          api.reportCaptureError(
+            error instanceof Error ? error.message : String(error),
+            engineEpoch,
+          );
         }
       } finally {
         if (pendingEngine === engine) pendingEngine = null;
         if (myToken === token) {
           starting = false;
           startingDevice = undefined;
+          startingEpoch = -1;
         }
       }
     };
@@ -126,11 +137,12 @@ export function WakeWordRuntime() {
         stop();
         return;
       }
-      if (engineRef.current && engineDevice === settingsDevice) return;
-      if (starting && startingDevice === settingsDevice) return;
+      if (engineRef.current && engineDevice === settingsDevice && runningEpoch === captureEpoch) return;
+      if (starting && startingDevice === settingsDevice && startingEpoch === captureEpoch) return;
       const previous = engineRef.current;
       engineRef.current = null;
       engineDevice = undefined;
+      runningEpoch = -1;
       if (previous) void previous.stop().catch(() => undefined);
       void start(settingsDevice);
     };
