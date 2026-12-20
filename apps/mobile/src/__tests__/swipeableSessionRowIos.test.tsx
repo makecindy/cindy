@@ -597,3 +597,48 @@ it('uses close exit instead of hold for archived rows so in-place restore under 
   ));
   expect(runtime.props?.fullSwipeLeftExit).toBe('hold');
 });
+
+it('skips identical re-renders with fresh children elements but still renders content changes', () => {
+  const Probe = vi.fn((props: { marker: number }) => <div>{props.marker}</div>);
+  const draw = (session: RemoteSession, marker: number) =>
+    act(() =>
+      root.render(
+        <SwipeableSessionRow {...controls} session={session} testID="swipe">
+          <Probe marker={marker} />
+        </SwipeableSessionRow>,
+      ),
+    );
+  const session = { id: "memo", status: "active" } as RemoteSession;
+  draw(session, 1);
+  const mounted = Probe.mock.calls.length;
+  expect(mounted).toBeGreaterThan(0);
+  draw(session, 1);
+  expect(Probe).toHaveBeenCalledTimes(mounted);
+  draw(session, 2);
+  expect(Probe).toHaveBeenCalledTimes(mounted + 1);
+  draw({ ...session, title: "renamed" } as RemoteSession, 2);
+  expect(Probe).toHaveBeenCalledTimes(mounted + 2);
+});
+
+it('forwards a changed callback inside nested children elements', () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const latestOpen = { current: null as (() => void) | null };
+  const Probe = (props: { onOpen: () => void }) => {
+    latestOpen.current = props.onOpen;
+    return <button type="button">open</button>;
+  };
+  const session = { id: "nested", status: "active" } as RemoteSession;
+  const draw = (onOpen: () => void) =>
+    act(() =>
+      root.render(
+        <SwipeableSessionRow {...controls} session={session} testID="swipe">
+          <div><div><Probe onOpen={onOpen} /></div></div>
+        </SwipeableSessionRow>,
+      ),
+    );
+  draw(first);
+  expect(latestOpen.current).toBe(first);
+  draw(second);
+  expect(latestOpen.current).toBe(second);
+});
