@@ -154,6 +154,24 @@ test('the per-plugin concurrency limit turns away a second image while the first
   assert.equal(f.gw.posts, 1);
 });
 
+test('two images sent at the same moment still respect a concurrency limit of one', async t => {
+  const f = await imageFixture(t);
+  f.limitInflight(1);
+  const gate = f.holdGateway();
+  const both = [
+    f.send({ kind: 'gen_image', prompt: 'p', callId: 'c1' }),
+    f.send({ kind: 'gen_image', prompt: 'p', callId: 'c2' }),
+  ];
+  const refused = await Promise.race(both);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.message, '同时进行的代办已达上限(1 单),请稍后再试');
+  gate.open();
+  const results = await Promise.all(both);
+  assert.deepEqual(results.map(result => result.ok).sort(), [false, true]);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.gallery(), 1);
+});
+
 test('switching accounts mid-generation discards the image and writes nothing into either account', async t => {
   const f = await imageFixture(t);
   const gate = f.holdGateway();
