@@ -22292,8 +22292,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const runDesktopModelGroupBeforeSend = (
     sessionId: string,
     options: Parameters<typeof runModelGroupBeforeSend>[2] = {},
-  ) =>
-    runModelGroupBeforeSend(
+  ) => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const assertRouteCurrent = () => {
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+      }
+    };
+    return runModelGroupBeforeSend(
       {
         readSession: async (sid) => {
           const [row] = await getDbClient()
@@ -22412,10 +22418,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...modelGroupSwitchNotes,
         commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
+        bootstrapSwitchedSession: (sid) => agentSwitchDeps.bootstrapSwitchedSession(sid, { assertCurrent: assertRouteCurrent }),
+        assertRouteCurrent,
       },
       sessionId,
       options,
     );
+  };
 
   recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
     withSendToSessionLock(sessionId, async () => {

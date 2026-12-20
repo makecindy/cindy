@@ -22,7 +22,7 @@ import {
 import { createLogger } from '../logger.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, markModelGroupRecoveryTarget, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -159,6 +159,7 @@ export interface RunModelGroupBeforeSendPorts {
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
   commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
+  bootstrapSwitchedSession?(sessionId: string): Promise<void>;
   assertRouteCurrent?(): void;
 }
 
@@ -410,15 +411,20 @@ export async function runModelGroupBeforeSend(
               row.agentDeviceId,
             )
           : baselineKey;
+        const markedKey = !savedScheduledBaseline ? binding.recoveryTargetKey : undefined;
+        const markedMatchesLive = !!markedKey && (markedKey === liveKey
+          || (modelGroupCandidateAccountId(markedKey) === undefined
+            && modelGroupCandidateBaseKey(liveKey) === markedKey));
         const recoveredKey = savedScheduledBaseline
           ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : baselineAccountKey) : null)
-          : (alignedMatchesLive ? aligned!.targetKey : null);
+          : (alignedMatchesLive ? aligned!.targetKey : markedMatchesLive ? markedKey! : null);
         const canonicalAccountless = modelGroupCandidateBaseKey(binding.pickedKey)
             === modelGroupCandidateBaseKey(liveKey)
           && modelGroupCandidateAccountId(binding.pickedKey) === undefined
           && !!recoveredKey && modelGroupCandidateAccountId(recoveredKey) === undefined;
         if (!canonicalAccountless && (!aligned || alignedMatchesLive) && recoveredKey
           && (recoveredKey !== binding.pickedKey || (alignedMatchesLive && aligned))) {
+          if (options.signal?.aborted) return { switched: false };
           ports.assertRouteCurrent?.();
           bindModelGroupSession(sessionId, binding.selection, recoveredKey, Date.now(), {
             ...(alignedMatchesLive ? { completeAlignment: aligned! } : {}),
@@ -610,6 +616,7 @@ export async function runModelGroupBeforeSend(
       let committedProviderId = switchDecision.target.providerId;
       let switched = false;
       let stopRetry = false;
+      let deferredBootstrap = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
       const fallbackFastMode = recoveringScheduledBaseline
         ? (savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode)
@@ -654,19 +661,20 @@ export async function runModelGroupBeforeSend(
         ? { by: 'user', reason: 'explicit' }
         : { by: 'model-group', reason: switchDecision.cause };
       let routeCommitted = false;
+      const targetRouteKey = () => modelGroupCandidateKey({
+        agentKind: makerToDbEngineKind(targetMakerAgent),
+        providerId: committedProviderId,
+        model: committedModel,
+        agentDeviceId: switchDecision.target.agentDeviceId || undefined,
+        accountId: switchDecision.target.accountId,
+      });
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
         ports.assertRouteCurrent?.();
         routeCommitted = bindModelGroupSession(
           sessionId,
           switchDecision.selection,
-          modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(targetMakerAgent),
-            providerId: committedProviderId,
-            model: committedModel,
-            agentDeviceId: switchDecision.target.agentDeviceId || undefined,
-            accountId: switchDecision.target.accountId,
-          }),
+          targetRouteKey(),
           Date.now(),
           switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
@@ -731,6 +739,7 @@ export async function runModelGroupBeforeSend(
           }
         }
       } else {
+        const deferBootstrap = options.bootstrapAfterSwitch === true && !!ports.bootstrapSwitchedSession;
         const crossRes = await ports.performCrossSwitch({
           ...choiceOptions,
           sessionId,
@@ -740,11 +749,12 @@ export async function runModelGroupBeforeSend(
           providerId: switchDecision.target.providerId,
           effort: crossEffort,
           fastMode: crossFastMode,
-          skipBootstrap: !options.bootstrapAfterSwitch,
+          skipBootstrap: !options.bootstrapAfterSwitch || deferBootstrap,
           routeChangeAttribution,
           ...localRoute,
         });
         switched = crossRes.switched;
+        deferredBootstrap = switched && deferBootstrap;
       }
 
       if (!switched) {
@@ -759,6 +769,8 @@ export async function runModelGroupBeforeSend(
           model: committedModel,
           agentDeviceId: switchDecision.target.agentDeviceId,
         };
+        ports.assertRouteCurrent?.();
+        markModelGroupRecoveryTarget(sessionId, targetRouteKey());
         const retire = ports.assertRouteCurrent
           ? ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
           : ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget);
@@ -772,6 +784,17 @@ export async function runModelGroupBeforeSend(
       }
 
       commitRoute();
+      if (deferredBootstrap) {
+        try {
+          await ports.bootstrapSwitchedSession!(sessionId);
+        } catch (error) {
+          ports.assertRouteCurrent?.();
+          log.warn('model group switch bootstrap failed; next send will lazy-create', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
 
       if (applyingDeferredChoice) {
         await ports.settleAppliedChoice?.(sessionId);

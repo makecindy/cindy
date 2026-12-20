@@ -1514,4 +1514,137 @@ describe('persisted alignment', () => {
     expect(await run()).toEqual({ switched: false });
     expect(applySameEngineRoute).not.toHaveBeenCalled();
   });
+  it('fences pending alignment recovery with abort and the route guard', async () => {
+    prepare('recover-abort');
+    const controller = new AbortController();
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000, permissionMode: 'default',
+      }),
+      resolveDeferredSelection: vi.fn(),
+      readDeferredChoice: vi.fn(async () => {
+        controller.abort();
+        return null;
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, 'recover-abort', { signal: controller.signal });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('recover-abort')?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding('recover-abort')?.alignment).toEqual(alignment);
+  });
+
+  it('fences pending alignment recovery with a throwing route guard', async () => {
+    prepare('recover-guard');
+    const guard = vi.fn(() => { throw new Error('stale'); });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: guard,
+    }, 'recover-guard');
+    expect(result).toEqual({ switched: false });
+    expect(guard).toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('recover-guard')?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding('recover-guard')?.alignment).toEqual(alignment);
+  });
+
+  it('commits the route binding before deferred cross-switch bootstrap', async () => {
+    prepare('defer-bootstrap');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const events: string[] = [];
+    let bindingAtBootstrap: string | undefined;
+    const retireScheduledBaseline = vi.fn(async () => {
+      events.push(readModelGroupSessionBinding('defer-bootstrap')?.pickedKey === fromKey ? 'retire:before-bind' : 'retire:after-bind');
+      return true;
+    });
+    const performCrossSwitch = vi.fn(async (params: { skipBootstrap: boolean }) => {
+      events.push(`cross:skip=${params.skipBootstrap}`);
+      return { switched: true };
+    });
+    const bootstrapSwitchedSession = vi.fn(async (sid: string) => {
+      events.push('bootstrap');
+      bindingAtBootstrap = readModelGroupSessionBinding(sid)?.pickedKey;
+    });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      retireScheduledBaseline,
+      bootstrapSwitchedSession,
+      assertRouteCurrent: vi.fn(),
+    }, 'defer-bootstrap', { scheduled: true, bootstrapAfterSwitch: true });
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment' } });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ skipBootstrap: true }));
+    expect(events).toEqual(['cross:skip=true', 'retire:before-bind', 'bootstrap']);
+    expect(bindingAtBootstrap).toBe(targetKey);
+  });
+
+  it('recovers a retired alignment from its recovery marker after the plan is cleared', async () => {
+    prepare('recover-marker');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let guardCalls = 0;
+    const guard = vi.fn(() => {
+      guardCalls += 1;
+      if (guardCalls >= 2) throw new Error('stale');
+    });
+    const retireScheduledBaseline = vi.fn(async () => {
+      clearModelGroupAlignments(selection.id, alignment.id, 'recover-marker');
+      return true;
+    });
+    const first = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      retireScheduledBaseline,
+      assertRouteCurrent: guard,
+    }, 'recover-marker', { scheduled: true });
+    expect(first).toEqual({ switched: false });
+    expect(readModelGroupSessionBinding('recover-marker')?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding('recover-marker')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('recover-marker')?.recoveryTargetKey).toBe(targetKey);
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, 'recover-marker');
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('recover-marker')?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding('recover-marker')?.recoveryTargetKey).toBeUndefined();
+  });
 });

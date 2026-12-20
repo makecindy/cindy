@@ -49,6 +49,7 @@ export interface ModelGroupSessionBinding {
   alignment?: ModelGroupPendingAlignment;
   alignedAt?: number;
   undoneAlignmentId?: string;
+  recoveryTargetKey?: string;
 }
 
 export interface ModelGroupPendingAlignment {
@@ -119,6 +120,8 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
         ...(alignment ? { alignment } : {}),
         ...(typeof raw.undoneAlignmentId === 'string' && /^[a-f0-9]{64}$/.test(raw.undoneAlignmentId)
           ? { undoneAlignmentId: raw.undoneAlignmentId } : {}),
+        ...(typeof raw.recoveryTargetKey === 'string' && raw.recoveryTargetKey && raw.recoveryTargetKey.length <= PICKED_KEY_MAX
+          ? { recoveryTargetKey: raw.recoveryTargetKey } : {}),
         ...(alignedAt !== undefined ? { alignedAt } : {}),
         ...(raw.taskEffort === true ? { taskEffort: true as const } : {}),
         ...(taskEffortLevel ? { taskEffortLevel } : {}),
@@ -341,6 +344,21 @@ export function bindModelGroupSession(
   if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.detached.delete(sessionId);
+  if (!writeTo(file, state)) return false;
+  notifyBindingChanged(sessionId);
+  return true;
+}
+
+export function markModelGroupRecoveryTarget(sessionId: string, targetKey: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId) || !targetKey || targetKey.length > PICKED_KEY_MAX) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (!current) return false;
+  if (current.recoveryTargetKey === targetKey) return true;
+  const next = binding({ ...current, recoveryTargetKey: targetKey });
+  if (!next) return false;
+  state.bindings.set(sessionId, next);
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
   return true;
