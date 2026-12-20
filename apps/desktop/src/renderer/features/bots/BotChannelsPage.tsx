@@ -228,7 +228,7 @@ function officialStatusFromHook(
 }
 
 function officialProviderDetails(
-  provider: 'telegram' | 'feishu' | 'discord' | 'wecom' | 'x',
+  provider: 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'x',
   view: Partial<ProviderHookView>,
 ): HandedOverDetails {
   const bindings = Array.isArray(view.bindings) ? view.bindings : [];
@@ -311,7 +311,7 @@ function useHandedOverSettingsApps(botId: string, enabled: boolean) {
         if (hookView?.companionBotId === botId) {
           officialDetails.slack = officialSlackDetails(hookView);
         }
-        for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'x'] as const) {
+        for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
           const view = hookView?.[provider] as Partial<ProviderHookView> | undefined;
           if (view?.companionBotId === botId) {
             officialDetails[provider] = officialProviderDetails(provider, view);

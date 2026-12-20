@@ -258,7 +258,7 @@ async function fixture(context: TestContext, mode: 'official' | 'slack' = 'offic
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 6);
+  assert.equal(entries.length, 21);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -372,6 +372,9 @@ test('two windows use the same official connection but cannot borrow the other d
   assert.deepEqual(await read(await first.call(adoptable)), { bots: [{ channel: 'telegram', identity: null }] });
   const selected = await hook(second, select, selection);
   assert.equal(selected.feishu.binding?.workingDevice?.isCurrent, true);
+  for (const lane of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+    assert.deepEqual(selected[lane], JSON.parse(JSON.stringify(f.manager.snapshot()[lane])), `${lane} lane crosses the native route intact`);
+  }
   assert.equal(f.relay.count('provider.bind.select'), 1);
   await hook(first, start, bindRequest);
   await until(() => f.manager.snapshot().feishu.binding?.attemptId === 'current-attempt');

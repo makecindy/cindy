@@ -441,7 +441,12 @@
     "messageDeleteForbidden": "君无权删此言。",
     "slowmodeLimited": "今行缓言之制，候期满乃可复发。",
     "topicLocked": "此题已封，不可复答。",
-    "topicLockForbidden": "唯群主与执事可封启话题。"
+    "topicLockForbidden": "唯群主与执事可封启话题。",
+    "botInviteForbidden": "无权纳同伴入群。",
+    "externalInviteForbidden": "外宾不得向此群邀新成员。",
+    "orgPolicyLocked": "此项为组织章程所定，不可擅改。",
+    "publicAddressConflict": "改限本组织前，须先撤公开群链。",
+    "joinRequestAlreadyDecided": "此入群之请已由他员处置。"
   },
   "followUp": {
     "next": "分职 · 次步",
@@ -579,7 +584,8 @@
     "chatModeSwitchedToTopic": "自此始用话题之式",
     "chatModeSwitchedToStandard": "自此复归常谈",
     "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
-    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈"
+    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈",
+    "openOriginalSession": "览原叙"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -773,7 +779,37 @@
     "transferLeaveLabel": "将群主让渡予",
     "transferLeaveConfirm": "让渡并退出",
     "transferLeaveRowHint": "择新群主一步让渡并退出",
-    "hideQuiet": "仅自吾录隐去"
+    "hideQuiet": "仅自吾录隐去",
+    "inviteBotsLocked": "唯群主与司理可纳同伴。",
+    "inviteBotsLockedExternal": "外客不得纳同伴入此群。",
+    "joinControlSection": "入群与邀约之权",
+    "joinRequestsTitle": "入群呈请",
+    "joinRequestsHint": "查验并批复待决之入群呈请。",
+    "joinRequestsEmpty": "尚无待决之入群呈请。",
+    "joinRequestApprove": "准入",
+    "joinRequestReject": "谢绝",
+    "joinRequestRejectAndBan": "绝且禁入",
+    "joinScope": "可入之界",
+    "joinScopeAny": "众人皆可入",
+    "joinScopeOrgOnly": "唯本组织成员",
+    "orgPolicyLockedHint": "为组织章程所定，仅可查阅。",
+    "joinScopeOrgOnlyConfirmTitle": "改限唯本组织成员可入乎？",
+    "joinScopeOrgOnlyExistingExternal": "群内现有外宾 {{count}} 人。改后仅止新外宾入群，旧员不予移出。",
+    "joinScopeOrgOnlyDisablePublicAddress": "改限本组织后，本群公开之链亦将同步撤止。",
+    "joinVerification": "入群之法",
+    "joinVerificationOpen": "直入",
+    "joinVerificationExternalApproval": "外宾须核准",
+    "joinVerificationApprovalRequired": "众人皆须核准",
+    "joinVerificationClosed": "暂停凭链入群",
+    "joinVerificationOpenHint": "合乎界限且持有效链者，可径直入群。",
+    "joinVerificationExternalApprovalHint": "本组织诸君直入，外宾须经群主或管理员准行。",
+    "joinVerificationApprovalRequiredHint": "凡凭邀链或公开链入群者，皆须群主或管理员准行。",
+    "joinVerificationClosedHint": "暂止凭链入群，复启后未逾之链仍效。",
+    "memberInvitePermission": "孰可邀人",
+    "botInvitePermission": "纳同伴之权",
+    "invitePermissionManagers": "唯群主与管理员",
+    "invitePermissionOrgMembers": "唯本组织成员",
+    "invitePermissionAllMembers": "诸成员"
   },
   "invitation": {
     "join": "入群议",
@@ -801,7 +837,11 @@
       "forbidden": "请联系邀者，确认加入之权柄。",
       "auth": "登录之后，请重读此邀请。",
       "network": "请察网络后再试。今之邀请仍保留。",
-      "uncertain": "尚未确认是否加入成功。再试将续确认此番加入。"
+      "uncertain": "尚未确认是否加入成功。再试将续确认此番加入。",
+      "org_required": "此群唯本组织诸君可入，请易以本组织账号再试。",
+      "banned": "阁下未能入此群。",
+      "join_disabled": "此群今已暂停凭链入群，请询群管理员。",
+      "approval_required": "此群须经群主或管理员核准方可入内。"
     },
     "joining": "方入…",
     "close": "阖",
@@ -812,9 +852,21 @@
       "forbidden": "此名籍不能加入",
       "auth": "请先登门",
       "network": "邀请暂不能读取",
-      "uncertain": "加入之果尚未确认"
+      "uncertain": "加入之果尚未确认",
+      "org_required": "须易本组织账号",
+      "banned": "未能入群",
+      "join_disabled": "已暂停入群",
+      "approval_required": "须核准入群"
     },
-    "externalFormatError": "请自原讯重新打开完整链接。"
+    "externalFormatError": "请自原讯重新打开完整链接。",
+    "requestJoin": "呈请入群",
+    "withdrawRequest": "撤回呈请",
+    "submitting": "正呈入群之请…",
+    "withdrawing": "正撤回呈请…",
+    "pendingHint": "正候群主或管理员批复。",
+    "approvalRequiredHint": "呈请之后，须待群主或管理员准行方得入群。",
+    "noteLabel": "呈请附言（可选）",
+    "notePlaceholder": "略陈事由，以便管理员核验（可选）"
   },
   "waitingForOwner": "待确认",
   "externalBadge": "外部",
@@ -834,7 +886,9 @@
     "loadReactorsFailed": "暂不可见应者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "复语未遂",

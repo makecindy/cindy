@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
-import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
+import { projectForNewTask, projectForUserTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
@@ -150,6 +150,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       ) ?? undefined;
     const worktrees = ports.localPluginWorktrees;
     let worktreeRequest: CreateWorktreeReq | undefined;
+    let projectLookupDir = explicitWorkingDir;
     if (localPluginWorktree !== undefined) {
       if (!worktrees || bodyObj.agentKind !== 'acp' || requestedKind !== 'project' ||
         provisional || bodyObj.source !== undefined || bodyObj.orcaRole ||
@@ -158,6 +159,13 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         throwIpcError('INVALID_PARAMS', 'Worktree creation requires an ordinary local plugin engine project task');
       }
       const request = requireObject(localPluginWorktree, 'localPluginWorktree');
+      if (request.sourceDir !== undefined) {
+        const dir = requireString(request.sourceDir, 'worktree.sourceDir');
+        if (!isAbsolute(dir) || dir.includes('\0') || dir.length > 4096) {
+          throwIpcError('INVALID_PARAMS', 'Invalid worktree source directory');
+        }
+        projectLookupDir = normalizeWorkingDirForStorage(dir) ?? explicitWorkingDir;
+      }
       const name = requireString(request.name, 'worktree.name');
       const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
       const sparseProfile = request.sparseProfile === undefined
@@ -183,9 +191,13 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       remoteHostId: createBody?.remoteHostId,
       userData: ports.userDataDir,
     });
-    const membership = requestedKind === 'project' && !createBody?.remoteHostId
-      ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
-      : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
+    const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
+      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+    const membership = localUserProject && projectLookupDir
+      ? await projectForUserTask(projectLookupDir)
+      : requestedKind === 'project' && !createBody?.remoteHostId
+        ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
+        : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
     if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)

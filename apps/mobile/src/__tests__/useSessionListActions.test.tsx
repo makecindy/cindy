@@ -968,6 +968,93 @@ it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done',
   expect(Alert.alert).not.toHaveBeenCalled();
 });
 
+it('refreshes a stale inbox swipe without clearing the newer reply or retrying Done against it', async () => {
+  const stale = { ...task, id: 'stale-im', source: 'telegram', title: 'Telegram', status: 'active' as const, imInboxBound: true,
+    lastActivityAt: '2026-12-18T00:54:51.000Z', inboxHandledAt: null };
+  const fresh = { ...stale, lastActivityAt: '2026-12-18T00:56:27.486Z', preview: 'New reply' };
+  const handledAt = '2026-12-18T01:03:41.000Z';
+  const reload = vi.fn(() => remoteSessionStore.setDeviceSessions('old-shard', 'Host', [fresh]));
+  const unregister = remoteSessionStore.registerReseedHandler('old-shard', reload);
+  const notice = vi.fn();
+  const advance = { commit: vi.fn(() => true), cancel: vi.fn() };
+  function Probe() {
+    actions = useSessionListActions({ inboxMode: true, onInboxActivityChanged: notice, prepareSessionRemovalAdvance: () => advance });
+    return null;
+  }
+  remoteSessionStore.setDeviceSessions('old-shard', 'Host', [stale]);
+  remoteSessionStore.applySessionActivity('old-shard', {
+    sessionId: stale.id, phase: 'completed', attention: true, completionToken: 'second-turn',
+  });
+  const attempts: string[] = [];
+  mocks.invoke.mockImplementation(async (_host, channel, args) => {
+    if (channel === 'local-db:sessions:patch-meta') {
+      attempts.push(args[1].inboxHandled);
+      if (args[1].inboxHandled !== fresh.lastActivityAt) {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] Inbox activity changed before completion'), { code: 'IPC_ERROR' });
+      }
+      return { ...fresh, inboxHandledAt: handledAt };
+    }
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    return [];
+  });
+  try {
+    act(() => root.render(createElement(Probe)));
+    await act(async () => actions.sessionSwipeControls.onComplete?.(stale));
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(notice).toHaveBeenCalledWith(stale);
+    expect(attempts).toEqual([stale.lastActivityAt]);
+    expect(mocks.invoke.mock.calls.map(call => call[1])).toEqual(['local-db:sessions:patch-meta']);
+    expect(remoteSessionStore.getSessionLiveActivity(stale.id)?.attention).toBe(true);
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has(stale.id)).toBe(false);
+    expect(advance.cancel).toHaveBeenCalledOnce();
+    expect(advance.commit).not.toHaveBeenCalled();
+    const refreshed = remoteSessionStore.getHomeSessions()[0]!;
+    expect(refreshed.preview).toBe(fresh.preview);
+    await act(async () => actions.sessionSwipeControls.onComplete?.(refreshed));
+    expect(attempts).toEqual([stale.lastActivityAt, fresh.lastActivityAt]);
+    expect(remoteSessionStore.getSessions()[0]?.inboxHandledAt).toBe(handledAt);
+    expect(advance.commit).toHaveBeenCalledOnce();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
+
+it.each(['new-turn', 'new-message', 'unrelated-refusal', 'account-change'])('protects a pending Done receipt on %s', async reason => {
+  const row = { ...task, id: 'pending-inbox', status: 'active' as const, inboxHandledAt: null, pinnedAt: '2026-12-18T00:00:00Z' };
+  remoteSessionStore.setDeviceSessions('old-shard', 'Host', [row]);
+  const reload = vi.fn();
+  const unregister = remoteSessionStore.registerReseedHandler('old-shard', reload);
+  const other = '[PRECONDITION_FAILED] Session owner changed';
+  mocks.invoke.mockImplementation(async () => {
+    if (reason === 'unrelated-refusal') throw new Error(other);
+    if (reason === 'account-change') {
+      setMobileAuthOwner('different-account');
+      throw new Error('[PRECONDITION_FAILED] Inbox activity changed before completion');
+    }
+    if (reason === 'new-message') {
+      remoteSessionStore.applySessionPatch('old-shard', row.id, { lastActivityAt: '2026-12-18T01:03:42.000Z' });
+    } else {
+      remoteSessionStore.applySessionActivity('old-shard', {
+        sessionId: row.id, phase: 'completed', attention: true, completionToken: 'next',
+      });
+    }
+    return { ...row, inboxHandledAt: '2026-12-18T01:03:41.000Z' };
+  });
+  try {
+    mount();
+    await act(async () => actions.sessionSwipeControls.onComplete?.(row));
+    expect(mocks.invoke.mock.calls.map(call => call[1])).toEqual(['local-db:sessions:patch-meta']);
+    expect(reload).not.toHaveBeenCalled();
+    if (reason === 'new-turn') expect(remoteSessionStore.getSessionLiveActivity(row.id)?.attention).toBe(true);
+    if (reason === 'unrelated-refusal') expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.list.alert.actionFailed', other);
+    else expect(Alert.alert).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
+
 it.each([
   { reason: 'pinned', reply: '2026-12-05T08:00:00.000Z' },
   { reason: 'automation', reply: '2026-12-05T08:00:00.000Z' },
@@ -1399,6 +1486,65 @@ describe('swipe action dispatch haptics', () => {
     });
     await act(async () => { actions.sessionSwipeControls.onArchive(active); });
     expect(mocks.playHaptic).not.toHaveBeenCalled();
+  });
+
+  it('plays selection haptic on pin dispatch success from swipe and sheet, never on failure', async () => {
+    const active = { ...task, id: 'pin-haptic', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', active);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch: ((value: RemoteSession) => void) | undefined;
+    let triggerWritten: (() => void) | undefined;
+    mocks.invoke.mockImplementation((
+      _host,
+      channel,
+      _args,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => {
+          triggerWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePatch = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    mount();
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(active); });
+    await vi.waitFor(() => expect(triggerWritten).toBeDefined());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerWritten!());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
+    await act(async () => { resolvePatch!({ ...active, pinnedAt: '2026-12-20T00:00:00.000Z' }); });
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    mocks.playHaptic.mockClear();
+    const failing = { ...task, id: 'pin-fail', status: 'active', pinnedAt: '2026-12-20T00:00:00.000Z' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', failing);
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') throw new Error('CHANNEL_NOT_ALLOWED');
+      return [];
+    });
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(failing); });
+    await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.actionFailed', 'CHANNEL_NOT_ALLOWED'));
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    mocks.playHaptic.mockClear();
+    mocks.invoke.mockImplementation(async (
+      _host,
+      channel,
+      _args,
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      options?.onRequestWritten?.();
+      return channel === 'local-db:sessions:patch-meta' ? { ...active, pinnedAt: '2026-12-20T00:00:00.000Z' } : [];
+    });
+    await act(async () => { actions.showSessionOptions(active); });
+    await act(async () => { actions.handleSessionSheetAction('pin'); });
+    await vi.waitFor(() => expect(mocks.playHaptic).toHaveBeenCalled());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
   });
 
   it('plays commit haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wechatBot:set-companion",
+  "row": "| `wechatBot:set-companion` | invoke | contract | — | 0 | `im/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

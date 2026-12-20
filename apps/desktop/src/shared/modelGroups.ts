@@ -1,6 +1,7 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import type { ProviderShareQuotaAccount } from './providerShareInsights.js';
 import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -113,6 +114,7 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
+  source?: string;
   destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
   fromDisabledSource?: true;
@@ -423,12 +425,13 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_RESERVE_PERCENTS = [10, 15, 20, 25, 30] as const;
+export const MAX_MODEL_GROUP_RESERVE_PERCENT = 99;
+export const MODEL_GROUP_RESERVE_PERCENTS = [10, 20, 30, 50] as const;
 export const RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT = 10;
 
 export function sanitizeModelGroupReservePercent(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
-  return value >= 1 && value <= 99 ? value : undefined;
+  return value >= 1 && value <= MAX_MODEL_GROUP_RESERVE_PERCENT ? value : undefined;
 }
 
 export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
@@ -506,6 +509,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   createFileTransferWatchdog,
+  createFileStreamReadWindow,
   filePeerReuseMs,
   filePeerStreamReadsInFlight,
   fileTransferPath,
@@ -11,6 +12,37 @@ import {
   FILE_PEER_STREAM_READS_DIRECT,
   FILE_PEER_STREAM_READS_RELAY,
 } from "../fileTransferPolicy";
+
+it("limits the first high RTT response and adapts to the size that was actually requested", () => {
+  const window = createFileStreamReadWindow("direct", 320);
+  const budget = () => [window.limit, window.bytes / 1024];
+  expect(budget()).toEqual([1, 64]);
+  window.observe(65536, 3000);
+  expect(budget()).toEqual([1, 64]);
+  window.observe(65536, 2700);
+  expect(budget()).toEqual([1, 64]);
+  for (const step of [[2, 128], [4, 256]]) {
+    window.observe(window.bytes, 2278);
+    expect(budget()).toEqual(step);
+  }
+  window.observe(262144, 4000);
+  expect(budget()).toEqual([1, 64]);
+  for (const bytes of [262144, 0, 1234]) window.observe(bytes, 20);
+  for (const ms of [NaN, Infinity, -1]) window.observe(65536, ms);
+  expect(budget()).toEqual([1, 64]);
+});
+
+it("retains the existing fast and unmeasured routes and never increases the relay window", () => {
+  for (const rtt of [null, 0, 179, NaN, Infinity]) {
+    const direct = createFileStreamReadWindow("direct", rtt);
+    expect([direct.bytes, direct.limit]).toEqual([262144, 4]);
+  }
+  for (const path of ["relay", "unknown", null] as const) {
+    const relay = createFileStreamReadWindow(path, 500);
+    for (const ms of [4500, 100, 50]) relay.observe(262144, ms);
+    expect([relay.bytes, relay.limit]).toEqual([262144, 2]);
+  }
+});
 
 it("uses the advertised lifetime minus a command budget, rejecting invalid capabilities", () => {
   expect(filePeerReuseMs(undefined, true)).toBeNull();

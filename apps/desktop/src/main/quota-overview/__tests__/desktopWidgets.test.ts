@@ -121,6 +121,25 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   h.controller.stop();
 });
 
+it('updates for a changed route but lets WidgetKit count down the same reset', () => {
+  const h = harness();
+  h.setWidgets(1);
+  h.controller.start();
+  h.reloads.length = 0;
+  const snapshot = snapshotWith('50');
+  const row = { ...snapshot.sources[0]!, id: 'm:team', accountCount: 2, resetsAtMs: Date.now() + 3_600_000 };
+  snapshot.routing = { defaultScope: 'merged', scopes: [{ id: 'merged', label: 'Providers', sources: [row] }] };
+  h.build(snapshot);
+  vi.advanceTimersByTime(DESKTOP_WIDGETS_MIN_RELOAD_MS);
+  row.when = '50m';
+  h.build(snapshot);
+  expect(h.reloads).toHaveLength(1);
+  row.accountCount = 3;
+  h.build(snapshot);
+  expect(h.reloads).toHaveLength(2);
+  h.controller.stop();
+});
+
 it('clears the old account after collection stops', () => {
   const h = harness();
   h.setWidgets(1);

@@ -267,9 +267,13 @@ export async function fetchRemoteAbsFileOnce(
     await deps.openLink(deps.deviceId);
     assertActive();
     return resolveMobileRemoteMedia(
-      { kind: 'image', url: remoteFileMediaUrl(absPath, undefined, ssh, constraints) },
+      { kind: 'file', url: remoteFileMediaUrl(absPath, undefined, ssh, constraints) },
       { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
-      { onOssKey, signal, stream: false, skipCache: true, ...(onProgress ? { onProgress } : {}) },
+      {
+        onOssKey, signal, stream: false,
+        ...(deps.skipCache === false ? { revalidate: true } : { skipCache: true }),
+        ...(onProgress ? { onProgress } : {}),
+      },
     );
   });
 }

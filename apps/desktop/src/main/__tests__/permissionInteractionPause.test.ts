@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
 import { pendingInteractionResolvers, hasCurrentPendingChoice } from '../maker-ipc/pendingInteractionRegistry.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { submitIpcQuestionAnswer } from '../maker-ipc/asyncQuestionInput.js';
 import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
 import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
@@ -11,7 +12,11 @@ import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermiss
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
-import { attributeSubmittedCard, completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
+import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
+  attributeSubmittedCard,
+  completeSharedProviderTrustDecision,
+} from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
@@ -78,12 +83,15 @@ function harness() {
   const emptyBridge = { pendingSnapshots: () => [] };
   const deps = {
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
+    submitIpcQuestionAnswer,
+    isDeviceLinkInvoke: () => Boolean(sharedTask),
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
     assertSharedTaskInteractionResolveCurrent,
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    assertPluginInstallAlwaysAllowDecisionOrigin,
     completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,

@@ -40,9 +40,9 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -66,6 +66,20 @@ import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { botSessionLinks } from '../../localDb/schema.js';
+import { botDmThreadAuthoritySql } from '../../localDb/botDmThreadAuthorityCore.js';
+import type { Schedule } from '@cindy/maker-scheduler';
+import { SchedulerScriptCapabilityBroker, type SchedulerScriptRuntime } from '../../scheduler-host/script-capability-broker.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import {
+  awaitAgentInputQueueSnapshotPersistence, getPersistedInputClientIds, hasInputDeliveryCancellation,
+  loadAgentInputQueueSnapshotState, readInputDeliveryReceipts, saveAgentInputQueueSnapshot, saveCancelledInputDelivery,
+} from '../../localDb/agentInputQueueSnapshots.js';
+import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
@@ -166,6 +180,8 @@ const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
 return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
 captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport function getTaskActionInputState(')},
+buildQueuedItem: ${slice('async function buildSessionControlInputItem(params: {', '\n  const workerInputs =')},
+${slice('onDiscardedQueuedMessage: (sessionId, item, opts) => {', '\n    hasPendingCredentialSwitch: createDeferredRestartQueueGate(')}
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
@@ -179,9 +195,12 @@ const loadBotTaskDispatch = new Function(
   inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
+  buildQueuedItem: (input: Record<string, unknown>) => Promise<AgentInputQueuedMessage>;
+  onDiscardedQueuedMessage: NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
-  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
+  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) =>
+    ReturnType<NonNullable<ReturnType<SchedulerScriptRuntime['tryGetOrcaCollabService']>>['sendToSession']>;
   ensureGroupAssistantSession: (input: { sessionId?: string; title: string; projectDir: string | null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   dispatchBotSessionMessage: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -299,6 +318,7 @@ function botTaskDispatchHarness(
         : null,
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => dbClient,
+    assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
     parseSessionCreatedBy,
     readGroupToolSource: () => undefined,
@@ -325,7 +345,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
-    canRecoverDirectSessionOrigin,
+    canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -397,6 +417,165 @@ function botTaskDispatchHarness(
   });
   return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb, ackSessionTurnEndedDurable };
 }
+
+describe('keyed script dispatch', () => {
+  const sid = 'busy-session';
+
+  function start(db: DbClient, target = sid) {
+    setCurrentDbClient(db, 'scheduler-test');
+    const noop = () => {};
+    const h = botTaskDispatchHarness({ [target]: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      withSendToSessionLock, sessionQueueOriginForDispatcher, bindTaskActionInput,
+      getPersistedInputClientIds, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, hasInputDeliveryCancellation,
+      buildCreateOptsForQueuedSession: async () => ({ agentKind: 'claude-code', model: 'fixture', workingDir: '/fixture' }),
+      settleTaskActionInput: async () => {}, notePluginTaskLifecycle: noop, saveCancelledInputDelivery,
+      welcomeDispatchReceipts: { settle: noop }, discardQueuedAttachmentOwnership: noop,
+      orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: noop },
+      settleUndispatchedInterruptedAutoResume: noop, finalizeUndispatchedClaimedRetry: noop,
+      schedulerQueuedPromptDiscardWatchers: new Map(), schedulerQueuedPromptPreparations: new Map(),
+    });
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, sendToAgent: async () => { throw new Error('target busy'); },
+      steerToAgent: async () => {}, abortSession: async () => {}, createUserMessage: async () => { throw new Error('target busy'); },
+      touchUserSend: async () => {}, emitProjection: noop, isTurnRunning: () => true, hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
+      loadQueueSnapshot: loadAgentInputQueueSnapshotState, getPersistedClientIds: getPersistedInputClientIds,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot, awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+      onDiscardedQueuedMessage: h.onDiscardedQueuedMessage,
+    });
+    Object.assign(h.scope, { inputCoordinator: coordinator, buildSessionControlInputItem: h.buildQueuedItem,
+      enqueueSendToSessionMessage: h.enqueueGroupMessage });
+    const broker = new SchedulerScriptCapabilityBroker({}, {
+      tryGetOrcaCollabService: () => ({ sendToSession: h.sendToSession }),
+      findTrustedXdGhostForScript: vi.fn(), findTrustedPublicFeishuGhostForScript: vi.fn(),
+      isScriptGhostAccountConnected: vi.fn(), getGhostCardService: vi.fn(), getGhostPipeDispatcher: vi.fn(),
+      getSessionRowSnapshotStrict: vi.fn(), restoreArchivedSessionForSend: vi.fn(),
+    });
+    const dispatch = (key?: string, scheduleId = 'script') => broker.call({
+      method: 'sessions.dispatch', params: { message: 'update', idempotency_key: key },
+    }, new Set(['sessions.dispatch']), {
+      schedule: { id: scheduleId, name: 'test', targetSessionId: target } as Schedule,
+    }) as Promise<{ delivery_id: string; wake_kind: string }>;
+    return { coordinator, dispatch };
+  }
+
+  function fixture() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+    onTestFinished(() => {
+      clearCurrentDbClient(db);
+      sqlite.close();
+    });
+    return { db, sqlite, ...start(db) };
+  }
+
+  it('seals a withdrawal against concurrent and restarted retries', async () => {
+    const { db, coordinator, dispatch } = fixture();
+    const [first, retry] = await Promise.all([dispatch('event'), dispatch('event')]);
+    expect(first).toMatchObject({ wake_kind: 'queued', delivery_id: expect.stringMatching(/^schedule-delivery:/) });
+    expect(retry).toEqual(first);
+    const id = first.delivery_id;
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([id]);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'pending' }]);
+    coordinator.remove(sid, id);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'removed' }]);
+    const restarted = start(db);
+    await expect(restarted.dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect((await restarted.dispatch('event', 'another')).delivery_id).not.toBe(id);
+    expect((await start(db, 'other-target').dispatch('event')).delivery_id).not.toBe(id);
+  });
+
+  it('restores the delivery identity from snapshots written before the durable flag', async () => {
+    const { db, dispatch } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    const { items } = await loadAgentInputQueueSnapshotState(sid);
+    expect(items[0]).toMatchObject({ clientId: id, durableDelivery: true });
+    delete items[0].durableDelivery;
+    await saveAgentInputQueueSnapshot(sid, items);
+    const restarted = start(db);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    restarted.coordinator.remove(sid, id);
+    await expect(restarted.dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'removed' }]);
+  });
+
+  it('keeps unkeyed withdrawals reusable and visible retries idempotent', async () => {
+    const { db, sqlite, dispatch, coordinator } = fixture();
+    expect(await dispatch()).not.toHaveProperty('delivery_id');
+    const [ordinary] = coordinator.getProjection(sid).pendingQueue;
+    coordinator.remove(sid, ordinary.clientId);
+    expect(await readInputDeliveryReceipts(sid, [ordinary.clientId])).toEqual([{ clientId: ordinary.clientId, state: 'unknown' }]);
+    await dispatch();
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([ordinary.clientId]);
+    coordinator.remove(sid, ordinary.clientId);
+    const first = await dispatch('event');
+    sqlite.prepare("INSERT INTO messages (session_id, client_id, role, created_at) VALUES (?, ?, 'user', ?)")
+      .run(sid, first.delivery_id, Date.now());
+    coordinator.remove(sid, first.delivery_id);
+    expect(await dispatch('event')).toEqual(first);
+    const restarted = start(db);
+    expect(await restarted.dispatch('event')).toEqual(first);
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(await readInputDeliveryReceipts(sid, [first.delivery_id])).toEqual([{ clientId: first.delivery_id, state: 'accepted' }]);
+  });
+
+  it('retains a non-leading delivery even if writing its merge marker fails', async () => {
+    const { db, sqlite, coordinator, dispatch } = fixture();
+    const ids = [(await dispatch('one')).delivery_id, (await dispatch('two')).delivery_id];
+    expect(() => coordinator.mergeManualQueue(sid, ids)).toThrow('cannot be merged');
+    sqlite.exec("CREATE TRIGGER fail_alias BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'alias unavailable'); END;");
+    expect(coordinator.mergeQueuedMessagesAtomically(sid, ids, ([first]) => ({ ...first })).merged).toBe(true);
+    await expect(awaitAgentInputQueueSnapshotPersistence(sid)).rejects.toThrow('alias unavailable');
+    sqlite.exec('DROP TRIGGER fail_alias');
+    const restarted = start(db);
+    await expect(restarted.dispatch('two')).resolves.toMatchObject({ delivery_id: ids[1], wake_kind: 'queued' });
+    expect(restarted.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([ids[0]]);
+    restarted.coordinator.remove(sid, ids[0]);
+    await expect(restarted.dispatch('two')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+  });
+
+  it('does not upgrade an in-memory duplicate with no durable receipt', async () => {
+    const { dispatch, coordinator } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    await saveAgentInputQueueSnapshot(sid, []);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'AGENT_NOT_READY' });
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([id]);
+  });
+
+  it('only acknowledges an initially failed snapshot after a successful write', async () => {
+    const { sqlite, dispatch, coordinator } = fixture();
+    sqlite.exec("CREATE TRIGGER fail_snapshot BEFORE INSERT ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot unavailable'); END;");
+    await expect(dispatch('event')).rejects.toThrow('snapshot unavailable');
+    await expect(dispatch('event')).rejects.toThrow('snapshot unavailable');
+    sqlite.exec('DROP TRIGGER fail_snapshot');
+    await dispatch('next');
+    const { delivery_id: id } = await dispatch('event');
+    expect(coordinator.getProjection(sid).pendingQueue.filter(item => item.clientId === id)).toHaveLength(1);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'pending' }]);
+  });
+
+  it('does not readmit or acknowledge a withdrawal while the cancellation write fails', async () => {
+    const { sqlite, dispatch, coordinator } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    sqlite.exec("CREATE TRIGGER fail_cancel BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'disk full'); END;");
+    coordinator.remove(sid, id);
+    await expect(dispatch('event')).rejects.toThrow('disk full');
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect((await loadAgentInputQueueSnapshotState(sid)).items.map(item => item.clientId)).toEqual([id]);
+    sqlite.exec('DROP TRIGGER fail_cancel');
+    await saveAgentInputQueueSnapshot(sid, []);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+  });
+});
 
 it('settles a created handoff refused at the desktop restart fence', async () => {
   const id = '22222222-2222-4222-8222-222222222222';
@@ -730,6 +909,133 @@ describe('scheduled session delegation', () => {
       }));
       expect(h.sentTo).toEqual([]);
     });
+});
+
+describe('delivery to a private topic with an unavailable root', () => {
+  it('rejects delivery before model, permissions or queue changes', async () => {
+    const links = {};
+    const dbChain = { from: () => dbChain, where: () => dbChain,
+      limit: async () => [{ role: 'thread', botId: 'companion' }] };
+    const queryOne = vi.fn(async () => null);
+    const db = { drizzle: { select: () => dbChain }, queryOne };
+    const sync = vi.fn(async () => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => db, botSessionLinks: links, botDmThreadAuthoritySql: 'private topic authority', syncBotLanePermission: sync,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Reply to failed output', dispatcherSessionId: 'lead' }))
+      .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(queryOne).toHaveBeenCalledWith('private topic authority', ['child']);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+  });
+});
+
+describe('private topic delivery ownership between bots', () => {
+  function privateTopicHarness() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
+      CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    `);
+    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+    const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
+    const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
+    const insertMessage = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const addBot = (botId: string, root: string, anchor: string) => {
+      insertSession.run(root, 'bot', 'active', null, null);
+      insertProfile.run(botId, 'active', root);
+      insertLink.run(`link:${root}`, botId, root, 'canonical', null, null);
+      insertMessage.run(anchor, anchor, root, 'assistant', '{"text":"topic"}', null, 1000, null);
+    };
+    const addThread = (botId: string, root: string, id: string, anchor: string) => {
+      insertSession.run(id, 'bot', 'active', null, null);
+      insertLink.run(`link:${id}`, botId, id, 'thread', `dm-thread:${root}:${anchor}`, null);
+    };
+    insertSession.run('task-plain', 'maker', 'active', null, null);
+    addBot('bot-a', 'a-root', 'anchor-a1');
+    addBot('bot-b', 'b-root', 'anchor-b1');
+    addThread('bot-a', 'a-root', 'a-thread-1', 'anchor-a1');
+    addThread('bot-a', 'a-root', 'a-thread-2', 'anchor-a1');
+    addThread('bot-b', 'b-root', 'b-thread-1', 'anchor-b1');
+    const queryOne = vi.fn(async (sql: string, params: unknown[] = []) =>
+      (sqlite.prepare(sql).get(...(params as Array<string | number>))));
+    const db = { drizzle: drizzle(sqlite), queryOne };
+    onTestFinished(() => { sqlite.close(); });
+    const sync = vi.fn(async () => undefined);
+    const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
+      .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
+    const harness = () => {
+      const h = botTaskDispatchHarness(rows, {}, {
+        getDbClient: () => db, getCurrentDbClientSnapshot: () => db,
+        botSessionLinks, eq, botDmThreadAuthoritySql, syncBotLanePermission: sync,
+      });
+      const deliveryGuard = () => {
+        const enqueue = vi.mocked(h.scope.enqueueSendToSessionMessage as unknown as ((input: {
+          authorizationGuard?: { validate(): Promise<void> };
+        }) => Promise<void>));
+        return enqueue.mock.calls[0][0].authorizationGuard!;
+      };
+      return { ...h, deliveryGuard };
+    };
+    return { sqlite, db, sync, harness };
+  }
+
+  it.each([
+    ['another bot canonical chat', 'a-root'],
+    ['another bot private topic', 'a-thread-1'],
+    ['a plain task', 'task-plain'],
+  ])('rejects delivery from %s into a bot private topic without queue or model changes', async (_label, dispatcherSessionId) => {
+    const { harness, db, sync } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Cross-bot delivery',
+      dispatcherSessionId })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, ['b-thread-1']);
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, [dispatcherSessionId]);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
+  it.each([
+    ['its canonical chat', 'a-root', 'a-thread-1'],
+    ['a sibling private topic', 'a-thread-1', 'a-thread-2'],
+    ['itself', 'a-thread-2', 'a-thread-2'],
+  ])('keeps delivery from the same bot %s into its own topic', async (_label, dispatcherSessionId, targetSessionId) => {
+    const { harness, sync } = privateTopicHarness();
+    const h = harness();
+    const result = await h.sendToSessionInternal({ targetSessionId, message: 'Same bot delivery', dispatcherSessionId });
+    expect(result).toMatchObject({ ok: true, targetSessionId, wakeKind: 'queued' });
+    expect(sync).toHaveBeenCalledWith(targetSessionId);
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId, authorizationGuard: expect.objectContaining({ validate: expect.any(Function) }),
+    }));
+    await expect(h.deliveryGuard().validate()).resolves.toBeUndefined();
+  });
+
+  it('keeps target-only delivery for internal continuations without a dispatcher', async () => {
+    const { harness } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Task move continuation' }))
+      .toMatchObject({ ok: true, targetSessionId: 'b-thread-1', wakeKind: 'queued' });
+  });
+
+  it('rejects queue acceptance when the topic anchor or root changes after verification', async () => {
+    const { harness, sqlite } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'a-thread-2', message: 'Same bot delivery',
+      dispatcherSessionId: 'a-thread-1' })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const guard = h.deliveryGuard();
+    sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE id = ?').run(1500, 'anchor-a1');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+    sqlite.prepare('UPDATE messages SET rewind_at = NULL WHERE id = ?').run('anchor-a1');
+    await expect(guard.validate()).resolves.toBeUndefined();
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(2000, 'a-root');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+  });
 });
 
 describe('external handoff to hidden group lanes', () => {
@@ -2094,6 +2400,49 @@ describe('idle forwarded request authorization', () => {
       },
     });
     expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+  });
+
+  it.each(['opening', 'queueing', 'current'] as const)('checks the inbox owner during task %s', async stage => {
+    const row = { id: 'new-child', permissionMode: 'default', planModeEnabled: false };
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new Error('OWNER_CHANGED');
+    };
+    const enqueue = vi.fn(async (input: { assertDispatchCurrent?: () => void }) => {
+      if (stage === 'queueing') current = false;
+      input.assertDispatchCurrent?.();
+    });
+    const bootstrap = vi.fn(async () => ({ session: { id: row.id } }));
+    const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
+      openSession: async (input: { assertCurrent?: () => void }, create: (row: object, guard: () => void) => Promise<unknown>) => {
+        await Promise.resolve();
+        if (stage === 'opening') current = false;
+        input.assertCurrent?.();
+        return { row, value: await create(row, () => input.assertCurrent?.()) };
+      },
+      bootstrapSession: bootstrap,
+      noteSharedChannelSession: async () => {},
+      enqueueSendToSessionMessage: enqueue,
+      broadcastSessionCreated: vi.fn(),
+    });
+    const result = await h.sendToSessionInternal({
+      message: 'Inbox input', title: 'Message from a test peer', clientId: 'peer-inbox:message:2',
+      peerInbox: { messageId: 'message' }, assertDispatchCurrent: assertCurrent,
+      createDefaults: { agentKind: 'codex', model: 'fixture', workingDir: '/tmp/fixture', permissionMode: 'default' },
+    });
+    if (stage === 'current') {
+      expect(result).toMatchObject({ ok: true, targetSessionId: row.id });
+    } else {
+      expect(result).toMatchObject({ ok: false, message: 'OWNER_CHANGED' });
+    }
+    if (stage === 'opening') {
+      expect(bootstrap).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+    } else {
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        clientId: 'peer-inbox:message:2', assertDispatchCurrent: assertCurrent,
+      }));
+    }
   });
 
   it('queues the first verified request of a newly created task', async () => {

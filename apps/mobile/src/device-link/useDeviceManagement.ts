@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DeviceView } from '@cindy/device-link';
 import type { ApiFetchOptions } from '@/api/client';
 import { DEVICE_LINK_API_BASE_URL, MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { i18n } from '@/i18n';
@@ -32,6 +32,17 @@ type ApiFetch = <T>(path: string, options: ApiFetchOptions) => Promise<T>;
 const DEVICE_TIMEOUT_MS = 8_000;
 const REJECTED_DELETE_REFRESH_TIMEOUT_MS = 5_000;
 
+function directoryLoadError(cause: unknown) {
+  const message = formatRemoteError(cause);
+  if (!isAutoRecoveringRemoteError(cause)) return { transient: false, message };
+  return {
+    transient: true,
+    message: message.includes('REQUEST_TIMEOUT')
+      ? i18n.t('apiErrors.requestTimeout')
+      : i18n.t('apiErrors.requestFailed'),
+  };
+}
+
 function reconcileListedDevices(incoming: DeviceView[], current: DeviceView[]) {
   const known = [...current, ...remoteSessionStore.getDeviceIdentity()];
   const cache = hydrateDeviceIdentityCache({
@@ -57,13 +68,13 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const apiFetch = isVisualMock ? fetchMockManagement : accountFetch;
   const initialCachedDevices = useRef<DeviceView[] | null>(null);
   if (initialCachedDevices.current === null) {
-    const cached = isVisualMock ? null : getCachedDeviceDirectory();
+    const cached = isVisualMock ? null : getCachedDeviceDirectory(Date.now(), view === 'management');
     initialCachedDevices.current = cached ? reconcileListedDevices([...cached], []) : [];
   }
   const [devices, setDevices] = useState<DeviceView[]>(initialCachedDevices.current);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(initialCachedDevices.current.length > 0);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<ReturnType<typeof directoryLoadError> | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameSaving, setRenameSaving] = useState(false);
@@ -119,7 +130,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       requestSeqRef.current === seq &&
       isMobileAuthOwnerCurrent(owner);
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     return new Promise<DeviceView[] | null>((resolve) => {
       refreshWaitersRef.current.add(resolve);
       void apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', {
@@ -141,7 +152,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         })
         .catch((cause) => {
           if (!isCurrent()) return;
-          setError(formatRemoteError(cause));
+          setLoadError(directoryLoadError(cause));
           setLoading(false);
           settleRefreshWaiters(null);
         })
@@ -363,7 +374,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     devices,
     loading,
     loaded,
-    error,
+    error: loadError?.message ?? null,
+    transientError: loadError?.transient ?? false,
     refresh,
     openRename,
     closeRename,

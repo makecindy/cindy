@@ -1379,6 +1379,77 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(0);
   });
 
+  it('keeps an unconfirmed local file in its slot when a Host record arrives without it', async () => {
+    const sessionKey = 'keep-unconfirmed-attachment';
+    const hostAttachment: ComposerDraftAttachment = {
+      id: 'host-a', name: 'a.pdf', stagedPath: '/tmp/a.pdf', ext: '.pdf', size: 8,
+      category: 'pdf', mimeType: 'application/pdf', addedAt: 1,
+    };
+    const localAttachment: AttachedFile = {
+      id: 'local-b', name: 'b.pdf', path: '/tmp/b.pdf', ext: '.pdf', size: 8,
+      category: 'pdf', mimeType: 'application/pdf',
+    };
+    const listed = { sessionKey, text: 'base', attachments: [hostAttachment], revision: 2, updatedAt: 100 };
+    const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    setDataOwnerGeneration(ownerId, stamp.ownerGeneration);
+    localList.mockResolvedValueOnce({ drafts: [listed], revision: 2, clearedBySessionKey: {} });
+    localMutate.mockResolvedValue({ applied: false, revision: 2, draft: null });
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      const draft = getDraft(sessionKey)!;
+      saveDraft(sessionKey, { ...draft, attachments: [localAttachment, ...draft.attachments] });
+      localPushCb?.({ sessionKey, op: 'setText', revision: 3, updatedAt: 200,
+        draft: { ...listed, revision: 3, updatedAt: 200 } }, stamp);
+      expect(getDraft(sessionKey)?.attachments.map((file) => file.id)).toEqual(['local-b', 'host-a']);
+
+      localPushCb?.({ sessionKey, op: 'removeAttachment', revision: 4, updatedAt: 300,
+        draft: { ...listed, text: '', attachments: [], revision: 4, updatedAt: 300 } }, stamp);
+      expect(getDraft(sessionKey)?.attachments ?? []).toEqual([]);
+    } finally {
+      clearDraft(sessionKey);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  it('drops a host-confirmed attachment removed remotely after switching owners and back', async () => {
+    const sessionKey = 'owner-switch-removed-attachment';
+    const hostAttachment = {
+      id: 'host-a', name: 'a.pdf', stagedPath: '/tmp/a.pdf', ext: '.pdf', size: 8,
+      category: 'pdf' as const, mimeType: 'application/pdf', addedAt: 1,
+    };
+    activeText.set(sessionKey, plainTextToComposerDocument('base'));
+    activeAttachments.set(sessionKey, [
+      { id: 'host-a', name: 'a.pdf', path: '/tmp/a.pdf', ext: '.pdf', size: 8, category: 'pdf', mimeType: 'application/pdf' },
+    ]);
+    localList.mockResolvedValueOnce({
+      drafts: [{ sessionKey, text: 'base', attachments: [hostAttachment], revision: 2, updatedAt: 100 }],
+      revision: 2,
+      clearedBySessionKey: {},
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['host-a']);
+
+    ownerId = 'user-2';
+    bridge.resetOwnerState();
+    ownerId = 'user-1';
+    bridge.resetOwnerState();
+    appliedCalls = [];
+    localList.mockResolvedValueOnce({
+      drafts: [{ sessionKey, text: 'base', attachments: [], revision: 3, updatedAt: 200 }],
+      revision: 3,
+      clearedBySessionKey: {},
+    });
+
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(appliedCalls.at(-1)?.update.attachments?.map((item) => item.id)).toEqual([]);
+    expect(activeAttachments.get(sessionKey)).toEqual([]);
+  });
+
   it('defers incoming remote events during IME composition and applies them on composition end', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);

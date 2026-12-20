@@ -5,12 +5,11 @@ import { imText } from './imText';
 import fs from 'node:fs';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
-import {
-  hasSessionPermissionUpdates,
-  type Effort,
-  type EngineKind,
-  type InteractionDecision,
-  type PermissionMode,
+import type {
+  Effort,
+  EngineKind,
+  InteractionDecision,
+  PermissionMode,
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
@@ -69,6 +68,7 @@ import {
   buildPlanDenyDecision,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
+  isAlwaysAllowPermissionDecision,
   MAX_OPTIONS,
   PERMISSION_USER_DENIED_REASON,
   PLAN_USER_REJECTED_REASON,
@@ -1382,7 +1382,7 @@ export function createCardActionHandler(
     switch (d.kind) {
       case 'permission':
         if (d.behavior === 'deny') return ui.cards.permission.resolvedDeny;
-        return hasSessionPermissionUpdates(d)
+        return isAlwaysAllowPermissionDecision(d)
           ? ui.cards.permission.resolvedAllowAlways
           : ui.cards.permission.resolvedAllowOnce;
       case 'plan_review':

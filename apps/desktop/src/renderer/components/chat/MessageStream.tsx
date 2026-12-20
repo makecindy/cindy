@@ -1,3 +1,4 @@
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
@@ -9,6 +10,7 @@ import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
 import { usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
+import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
@@ -72,6 +74,7 @@ import {
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
+  DEFAULT_TURN_TOP_PADDING_PX,
   computePinnedScrollTop,
   shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
@@ -91,8 +94,8 @@ import {
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from './markdownImageTargets';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import {
-  isAgentTaskToolName,
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
 } from '@cindy/maker-shared/agent-task';
@@ -358,6 +361,7 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
@@ -371,18 +375,28 @@ import { PrevMessageJumpChipHost } from './PrevMessageJumpChip';
 import { useTopRightChipSlot } from './TopRightChipStack';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
+import { aroundMessagesByClientIdFor, navIndexPageFor } from '@/lib/makerTransport';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MessageNavRail } from './MessageNavRail';
 import {
+  appendDroppedNavRailEntries,
+  collectDroppedUnindexedNavRailEntries,
   collectPrevUserMessageTargets,
+  mergeNavRailEntries,
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
+  prependOlderNavIndexPage,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
+  type NavRailEntry,
 } from './messageNavRailModel';
+import type { NavIndexCursor } from '../../../shared/messageNavIndex';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
 import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
   decideAutoFillAction,
+  runWhenViewportHasHeight,
   decideUserIntentFillAction,
   MAX_AUTO_LOAD_ATTEMPTS,
   TOP_HISTORY_TRIGGER_PX,
@@ -436,6 +450,8 @@ interface MessageStreamProps {
   footer?: ReactNode;
   readingLocation?: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null;
   onResumeTimeline?: (anchor?: ChatMessage) => Promise<void>;
+  onExitReadingLocation?: () => void;
+  onLocateNavTarget?: (clientId: string, isCurrent?: () => boolean) => Promise<boolean>;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId?: string;
@@ -469,6 +485,7 @@ interface MessageStreamProps {
   historyLoaded: boolean;
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
+  historyClearedAtMs?: number | null;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   isSessionStreaming?: boolean;
@@ -479,6 +496,8 @@ interface MessageStreamProps {
   hasMoreMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
+  wallpaperViewport?: boolean;
+  prioritizeViewport?: boolean;
   bottomCenterClearanceOffset?: number;
   contentWidth?: CSSProperties['maxWidth'];
   getContentWidth?: () => number;
@@ -1301,16 +1320,42 @@ export function collectReplyGalleryImages(
   );
 }
 
+export interface TaskImageGalleryCacheEntry {
+  item: RenderItem;
+  images: GalleryImage[];
+  replyIds: readonly string[];
+}
+
+export interface TaskImageGalleryCache {
+  context: unknown;
+  entries: Map<string, TaskImageGalleryCacheEntry>;
+}
+
 export function collectTaskImageGallery(
   items: readonly RenderItem[],
   structuredImages: (item: RenderItem | WorkGroupChildItem) => readonly GalleryImage[],
   replyOptions: ReplyGalleryOptions,
   ghostCards?: GhostCardSnapshot,
+  cache?: TaskImageGalleryCache,
+  cacheContext?: unknown,
 ): GalleryImage[] {
+  if (cache && cache.context !== cacheContext) {
+    cache.context = cacheContext;
+    cache.entries.clear();
+  }
   const gallery: GalleryImage[] = [];
   const liveReplyIds = new Set<string>();
+  const liveKeys = new Set<string>();
   for (const item of items) {
+    liveKeys.add(item.key);
+    const cached = cache?.entries.get(item.key);
+    if (cached?.item === item) {
+      gallery.push(...cached.images);
+      for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
+      continue;
+    }
     const row: GalleryImage[] = [];
+    const replyIds: string[] = [];
     const visit = (node: RenderItem | WorkGroupChildItem) => {
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
@@ -1318,6 +1363,7 @@ export function collectTaskImageGallery(
       }
       if (node.type === 'message' && node.message.role === 'assistant') {
         liveReplyIds.add(node.message.clientId);
+        replyIds.push(node.message.clientId);
       }
       row.push(...structuredImages(node));
       row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
@@ -1325,13 +1371,20 @@ export function collectTaskImageGallery(
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
-    for (const image of row) {
+    const scoped = row.map((image) => {
       const at = structured.indexOf(image);
-      gallery.push({
+      return {
         ...image,
         scope: item.key,
         ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
-      });
+      };
+    });
+    cache?.entries.set(item.key, { item, images: scoped, replyIds });
+    gallery.push(...scoped);
+  }
+  if (cache) {
+    for (const key of cache.entries.keys()) {
+      if (!liveKeys.has(key)) cache.entries.delete(key);
     }
   }
   if (replyOptions.cache.size > 0) {
@@ -1800,7 +1853,12 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (!hasReviewableTurnChanges(changeSet)) continue;
+        if (
+          !hasReviewableTurnChanges(changeSet) &&
+          !changeSet.incompleteReasons.includes('outside-workspace')
+        ) {
+          continue;
+        }
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,
@@ -1963,7 +2021,8 @@ export function buildRenderItems(
         continue;
       }
 
-      if (isAgentTaskToolName(toolName) || isWorkflowToolName(toolName)) {
+      const update = findTaskUpdate(taskUpdates, msg);
+      if (isAgentTaskToolCall(toolName, msg, update) || isWorkflowToolName(toolName)) {
         flushSegment();
         let result =
           typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
@@ -1987,7 +2046,6 @@ export function buildRenderItems(
           }
           j++;
         }
-        const update = findTaskUpdate(taskUpdates, msg);
         const durableStatus = lookupSubagentRunStatus(
           opts?.subagentRunStatuses,
           msg.toolUseId,
@@ -2340,6 +2398,7 @@ export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
+  historyClearedAtMs = null,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2352,6 +2411,7 @@ export function buildMessageStreamRenderProjection({
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
+  historyClearedAtMs?: number | null;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2367,7 +2427,9 @@ export function buildMessageStreamRenderProjection({
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
+      const cloudRows: HistoryChatMessage[] = [];
       for (const row of historyLiveMessages) {
+        if (renderOptions?.botSessionId && isCloudScrollbackMessage(row)) cloudRows.push(row);
         if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
           liveAnsweredAskByClientId.set(row.clientId, row);
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
@@ -2409,7 +2471,8 @@ export function buildMessageStreamRenderProjection({
                 };
               })
             : [...rows];
-          const chunk = buildRenderItems(overlaidRows, taskUpdates, ghostCardSnapshot, {
+          const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, historyClearedAtMs ?? null);
+          const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -2995,6 +3058,8 @@ export function MessageStream({
   historyVisibleAfter,
   readingLocation,
   onResumeTimeline,
+  onExitReadingLocation,
+  onLocateNavTarget,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -3026,6 +3091,7 @@ export function MessageStream({
   historyLoaded,
   historyReadSource,
   historyCleared = false,
+  historyClearedAtMs = null,
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
@@ -3036,6 +3102,8 @@ export function MessageStream({
   hasMoreMessages: fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
+  wallpaperViewport,
+  prioritizeViewport,
   bottomCenterClearanceOffset,
   contentWidth,
   getContentWidth,
@@ -3088,8 +3156,13 @@ export function MessageStream({
     for (const detail of historySnapshot.details.values()) {
       for (const row of detail.messages) historyIds.add(row.clientId);
     }
+    if (simplifiedBotConversation) {
+      for (const row of messages) {
+        if (isCloudScrollbackMessage(row)) historyIds.add(row.clientId);
+      }
+    }
     return projectRemoteUsers(messages, historyIds);
-  }, [historySnapshot, messages]);
+  }, [historySnapshot, messages, simplifiedBotConversation]);
   const historyHandoff = useMemo(
     () => new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true),
     [historyView],
@@ -3328,7 +3401,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3389,6 +3462,7 @@ export function MessageStream({
     historyView,
     historySnapshot,
     historyLiveMessages,
+    historyClearedAtMs,
     handoff,
     isSessionStreaming,
     taskUpdates,
@@ -3622,6 +3696,8 @@ export function MessageStream({
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
     ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
     : null, [renderMetadataItems, focusAnchorClientId]);
+  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRenderItemKey &&
+    !visibleRenderItems.some((item) => item.key === focusedRenderItemKey));
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item, index) => ({
@@ -3784,7 +3860,7 @@ export function MessageStream({
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
-  if (hasTerminalError && latestTurnReplyKey) {
+  if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
   } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
@@ -3930,6 +4006,24 @@ export function MessageStream({
     },
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
+  const railJumpSeqRef = useRef(0);
+  const [railJumpRequest, setRailJumpRequest] = useState<{
+    id: string;
+    seq: number;
+    loading: boolean;
+    awaitingReadingExit?: boolean;
+  } | null>(null);
+  const lastAppliedRailJumpRef = useRef(0);
+  const cancelRailJump = useCallback(() => {
+    railJumpSeqRef.current += 1;
+    lastAppliedRailJumpRef.current = railJumpSeqRef.current;
+    setRailJumpRequest((prev) => (prev === null ? prev : null));
+  }, []);
+  const cancelRailJumpRef = useRef(cancelRailJump);
+  cancelRailJumpRef.current = cancelRailJump;
+  useLayoutEffect(() => {
+    cancelRailJump();
+  }, [sessionId, cancelRailJump]);
   const settleFocusJump = useCallback(() => {
     const jump = focusJumpRef.current;
     if (!jump || jump.settling) return;
@@ -4044,6 +4138,7 @@ export function MessageStream({
     if (!root) return;
     const onUserInput = () => {
       cancelFocusJump();
+      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     };
     const onNavigationKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -4086,10 +4181,12 @@ export function MessageStream({
       cancelFocusJump({ refreshAnchor: true });
     }
     if (lastAppliedFocusRef.current === focusRequestKey) return;
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     setHighlightMessageClientId(null);
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
     if (
+      !focusedRenderItemKey &&
       missingFocus?.clientId === focusMessageClientId &&
       missingFocus.requestKey === focusRequestKey &&
       missingFocus.itemCount === allRenderItems.length &&
@@ -4118,7 +4215,7 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+    if (focusNeedsWindow) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4167,6 +4264,7 @@ export function MessageStream({
     focusMessageClientId,
     focusRequestKey,
     focusedRenderItemKey,
+    focusNeedsWindow,
     visibleRenderItems,
     beginProgrammaticScroll,
     cancelFocusJump,
@@ -4181,6 +4279,30 @@ export function MessageStream({
   const ghostCardSpawnIndex = useMemo(
     () => createGhostCardSpawnIndex(ghostCardSnapshot),
     [ghostCardSnapshot],
+  );
+  const taskImageGalleryCacheRef = useRef<TaskImageGalleryCache>({
+    context: null,
+    entries: new Map(),
+  });
+  const taskImageGalleryContext = useMemo(
+    () => ({
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      localConfirmed: sessionFileValue.localConfirmed === true,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    }),
+    [
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      sessionFileValue.localConfirmed,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    ],
   );
   const messageImageCacheRef = useRef<{
     mediaOrigin: RemoteMediaOrigin | undefined;
@@ -4265,6 +4387,8 @@ export function MessageStream({
         ),
       replyOptions,
       ghostCardSnapshot,
+      taskImageGalleryCacheRef.current,
+      taskImageGalleryContext,
     );
     const prev = prevSessionImageGalleryRef.current;
     const sameAddressContext =
@@ -4296,6 +4420,7 @@ export function MessageStream({
     ghostCardSpawnIndex,
     simplifiedBotConversation,
     replyGalleryTargetCache,
+    taskImageGalleryContext,
   ]);
 
   const messageAttachmentCacheRef = useRef<{
@@ -4685,6 +4810,8 @@ export function MessageStream({
         messageOffset: measured.messageOffset,
         itemHeights,
         isNearBottom: savedIsNearBottom,
+        ...(savedIsNearBottom && windowCoversEndRef.current && latestTurnReplyKeyRef.current
+          ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
         ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
@@ -4771,40 +4898,42 @@ export function MessageStream({
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
 
-    const action = decideAutoFillAction({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      windowAtTop,
-      hasMoreMessages: hasMoreMessages ?? false,
-      isLoadingMore: isLoadingMore ?? false,
-      attemptCount: autoLoadAttemptCountRef.current,
-    });
+    return runWhenViewportHasHeight(el, () => {
+      const action = decideAutoFillAction({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        windowAtTop,
+        hasMoreMessages: hasMoreMessages ?? false,
+        isLoadingMore: isLoadingMore ?? false,
+        attemptCount: autoLoadAttemptCountRef.current,
+      });
 
-    switch (action) {
-      case 'expand-window': {
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        expandWindow();
-        return;
-      }
-      case 'load-from-db': {
-        if (!onLoadMore) return;
-        autoLoadAttemptCountRef.current += 1;
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        void runAutomaticLoad(onLoadMore);
-        return;
-      }
-      case 'none':
-        if (
-          firstVisibleItemKey !== null &&
-          !windowCoversEnd &&
-          Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
-        ) {
-          setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+      switch (action) {
+        case 'expand-window': {
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          expandWindow();
+          return;
         }
-        return;
-    }
+        case 'load-from-db': {
+          if (!onLoadMore) return;
+          autoLoadAttemptCountRef.current += 1;
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          void runAutomaticLoad(onLoadMore);
+          return;
+        }
+        case 'none':
+          if (
+            firstVisibleItemKey !== null &&
+            !windowCoversEnd &&
+            Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
+          ) {
+            setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+          }
+          return;
+      }
+    });
   }, [
     visibleRenderItems.length,
     bottomPadding,
@@ -4917,6 +5046,7 @@ export function MessageStream({
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
   const clearChipJumpSuppression = useCallback(() => {
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     restoringRef.current = false;
     suppressHeightCompensationUntilRef.current = 0;
     disclosureAnchorRef.current = null;
@@ -5475,6 +5605,7 @@ export function MessageStream({
       setIsTurnTopAnchored(false);
     }
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5518,6 +5649,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5561,6 +5693,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
+        if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5597,6 +5730,7 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
+      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
@@ -6238,11 +6372,17 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
-      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
-        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      if (
+        Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom &&
+        typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null
+      ) {
+        const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
+        const rect = target?.getBoundingClientRect();
+        if (
+          draggingScrollbar || !rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+        ) {
           turnTopAnchoredKeyRef.current = null;
-        }
-        if (typeof setIsTurnTopAnchored !== 'undefined') {
           setIsTurnTopAnchored(false);
         }
       }
@@ -6348,6 +6488,7 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     beginChipJump({
       clientId,
       selector: 'user-message',
@@ -6356,15 +6497,311 @@ export function MessageStream({
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [beginChipJump, cancelFocusJump]);
 
-  const navRailEntries = useMemo(
+  const navIndexEnabled = navRailEnabled && !simplifiedBotConversation;
+  const loadedNavRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
+  );
+  const loadedNavEntryIds = useMemo(
+    () => new Set(loadedNavRailEntries.map((entry) => entry.id)),
+    [loadedNavRailEntries],
+  );
+  const [indexedNavRailEntries, setIndexedNavRailEntries] = useState<NavRailEntry[] | null>(null);
+  const indexedNavRailEntriesRef = useRef<NavRailEntry[] | null>(indexedNavRailEntries);
+  indexedNavRailEntriesRef.current = indexedNavRailEntries;
+  const [navIndexStatus, setNavIndexStatus] = useState<'idle' | 'ready' | 'unavailable'>('idle');
+  const navIndexStatusRef = useRef(navIndexStatus);
+  navIndexStatusRef.current = navIndexStatus;
+  const [hasMoreOlderNavIndex, setHasMoreOlderNavIndex] = useState(false);
+  const navIndexPagingRef = useRef<{
+    scopeGeneration: number;
+    hasMore: boolean;
+    nextCursor: NavIndexCursor | null;
+    clearedAtMs: number | null;
+    loadingOlder: boolean;
+    abortController: AbortController | null;
+  }>({
+    scopeGeneration: 0,
+    hasMore: false,
+    nextCursor: null,
+    clearedAtMs: null,
+    loadingOlder: false,
+    abortController: null,
+  });
+  const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);
+  const navIndexRefreshTimerRef = useRef<number | null>(null);
+  const prevHistoryStaleForNavRef = useRef<boolean | undefined>(historySnapshot?.stale);
+  const prevLoadedNavEntriesRef = useRef<{
+    scopeKey: string;
+    entries: readonly NavRailEntry[];
+  } | null>(null);
+  const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
+  const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+  const hasUnloadedHistoryRef = useRef(hasUnloadedHistory);
+  hasUnloadedHistoryRef.current = hasUnloadedHistory;
+  const historyVisibleAfterRef = useRef(historyVisibleAfter);
+  historyVisibleAfterRef.current = historyVisibleAfter;
+
+  const scheduleNavIndexRefresh = useCallback(() => {
+    if (!hasUnloadedHistoryRef.current) return;
+    if (navIndexRefreshTimerRef.current !== null) return;
+    navIndexRefreshTimerRef.current = window.setTimeout(() => {
+      navIndexRefreshTimerRef.current = null;
+      if (!hasUnloadedHistoryRef.current) return;
+      setNavIndexRefreshTick((n) => n + 1);
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (navIndexRefreshTimerRef.current !== null) {
+        window.clearTimeout(navIndexRefreshTimerRef.current);
+        navIndexRefreshTimerRef.current = null;
+      }
+      navIndexPagingRef.current.abortController?.abort();
+      navIndexPagingRef.current.abortController = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevStale = prevHistoryStaleForNavRef.current;
+    const currentStale = historySnapshot?.stale;
+    prevHistoryStaleForNavRef.current = currentStale;
+    if (prevStale === true && currentStale === false && navIndexStatusRef.current === 'unavailable') {
+      scheduleNavIndexRefresh();
+    }
+  }, [historySnapshot?.stale, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !ownerDeviceId) return;
+    const isConnected = () => remoteProjectsStore.getDeviceIds().includes(ownerDeviceId);
+    let wasConnected = isConnected();
+    let prevEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+    return remoteProjectsStore.subscribe(() => {
+      const connected = isConnected();
+      const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+      const reconnected = connected && (!wasConnected || epoch !== prevEpoch);
+      wasConnected = connected;
+      prevEpoch = epoch;
+      if (reconnected && navIndexStatusRef.current === 'unavailable') {
+        scheduleNavIndexRefresh();
+      }
+    });
+  }, [navIndexEnabled, ownerDeviceId, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId) return;
+    if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
+    return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
+      const removed = new Set(removedClientIds);
+      if (removed.size > 0) {
+        for (const id of removed) {
+          removedNavEntryIdsRef.current.add(id);
+        }
+        setIndexedNavRailEntries((prev) =>
+          prev ? prev.filter((entry) => !removed.has(entry.id)) : prev,
+        );
+      }
+      if (hasUnloadedHistoryRef.current) {
+        scheduleNavIndexRefresh();
+      }
+    });
+  }, [navIndexEnabled, sessionId, scheduleNavIndexRefresh]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId || !historyLoaded) {
+      prevLoadedNavEntriesRef.current = null;
+      removedNavEntryIdsRef.current.clear();
+      return;
+    }
+    const scopeKey = `${sessionId}\0${historyCleared ? '1' : '0'}\0${historyClearedAtMs ?? ''}\0${historyVisibleAfter ?? ''}`;
+    const prev = prevLoadedNavEntriesRef.current;
+    if (!prev || prev.scopeKey !== scopeKey) {
+      removedNavEntryIdsRef.current.clear();
+      prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+      return;
+    }
+    if (removedNavEntryIdsRef.current.size > 0) {
+      for (const entry of loadedNavRailEntries) {
+        removedNavEntryIdsRef.current.delete(entry.id);
+      }
+    }
+    prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+    if (!hasUnloadedHistory) return;
+    const dropped = collectDroppedUnindexedNavRailEntries(
+      indexedNavRailEntriesRef.current,
+      prev.entries,
+      loadedNavRailEntries,
+      removedNavEntryIdsRef.current,
+    );
+    if (dropped.length === 0) return;
+    setIndexedNavRailEntries((current) => appendDroppedNavRailEntries(current, dropped));
+    if (indexedNavRailEntriesRef.current === null && navIndexStatusRef.current !== 'unavailable') {
+      scheduleNavIndexRefresh();
+    }
+  }, [
+    navIndexEnabled,
+    sessionId,
+    historyLoaded,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    hasUnloadedHistory,
+    loadedNavRailEntries,
+    scheduleNavIndexRefresh,
+  ]);
+
+  useEffect(() => {
+    const paging = navIndexPagingRef.current;
+    paging.scopeGeneration += 1;
+    const scopeGeneration = paging.scopeGeneration;
+    paging.abortController?.abort();
+    paging.abortController = null;
+    paging.hasMore = false;
+    paging.nextCursor = null;
+    paging.clearedAtMs = null;
+    paging.loadingOlder = false;
+    setHasMoreOlderNavIndex(false);
+
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+        hasUnloadedHistory,
+      })
+    ) {
+      setIndexedNavRailEntries(null);
+      setNavIndexStatus('idle');
+      return;
+    }
+    const activeSessionId = sessionId!;
+    const abortController = new AbortController();
+    let cancelled = false;
+    const filterVisibleRows = (rows: readonly NavRailEntry[]): NavRailEntry[] =>
+      historyVisibleAfter !== undefined
+        ? rows.filter((entry) => {
+            const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+            return Number.isNaN(ms) || ms >= historyVisibleAfter;
+          })
+        : [...rows];
+    setNavIndexStatus('idle');
+    void navIndexPageFor(activeSessionId, {
+      clearedAtMs: historyClearedAtMs,
+      signal: abortController.signal,
+    }).then(
+      (page) => {
+        if (cancelled || navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        if (page.source === 'aborted') return;
+        const visibleRows = filterVisibleRows(page.entries);
+        const legacyUnavailable =
+          page.source === 'legacy' && page.budgetExhausted && visibleRows.length === 0;
+        if (legacyUnavailable) {
+          setIndexedNavRailEntries(null);
+          setNavIndexStatus('unavailable');
+          return;
+        }
+        setIndexedNavRailEntries(visibleRows);
+        navIndexPagingRef.current.hasMore = page.hasMore;
+        navIndexPagingRef.current.nextCursor = page.nextCursor;
+        navIndexPagingRef.current.clearedAtMs = page.clearedAtMs;
+        setHasMoreOlderNavIndex(page.hasMore);
+        setNavIndexStatus('ready');
+      },
+      () => {
+        if (cancelled || navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        setIndexedNavRailEntries(null);
+        setNavIndexStatus('unavailable');
+      },
+    );
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      if (navIndexPagingRef.current.scopeGeneration === scopeGeneration) {
+        navIndexPagingRef.current.abortController?.abort();
+        navIndexPagingRef.current.abortController = null;
+        navIndexPagingRef.current.loadingOlder = false;
+      }
+    };
+  }, [
+    navRailEnabled,
+    simplifiedBotConversation,
+    sessionId,
+    historyLoaded,
+    hasUnloadedHistory,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    navIndexRefreshTick,
+  ]);
+
+  const handleLoadOlderNavIndex = useCallback(() => {
+    const paging = navIndexPagingRef.current;
+    if (!sessionId || !paging.hasMore || !paging.nextCursor || paging.loadingOlder) return;
+    const scopeGeneration = paging.scopeGeneration;
+    const before = paging.nextCursor;
+    const expectedClearedAtMs = paging.clearedAtMs;
+    const abortController = new AbortController();
+    paging.loadingOlder = true;
+    paging.abortController = abortController;
+    void navIndexPageFor(sessionId, {
+      before,
+      clearedAtMs: expectedClearedAtMs,
+      signal: abortController.signal,
+    }).then(
+      (page) => {
+        if (navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        navIndexPagingRef.current.loadingOlder = false;
+        if (navIndexPagingRef.current.abortController === abortController) {
+          navIndexPagingRef.current.abortController = null;
+        }
+        if (page.source === 'aborted') return;
+        if (page.clearedAtMs !== expectedClearedAtMs) {
+          navIndexPagingRef.current.hasMore = false;
+          navIndexPagingRef.current.nextCursor = null;
+          setHasMoreOlderNavIndex(false);
+          scheduleNavIndexRefresh();
+          return;
+        }
+        const visibleAfter = historyVisibleAfterRef.current;
+        const visibleRows =
+          visibleAfter !== undefined
+            ? page.entries.filter((entry) => {
+                const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+                return Number.isNaN(ms) || ms >= visibleAfter;
+              })
+            : page.entries;
+        const hitVisibleBoundary =
+          visibleAfter !== undefined &&
+          page.entries.length > 0 &&
+          visibleRows.length < page.entries.length;
+        setIndexedNavRailEntries((prev) => prependOlderNavIndexPage(visibleRows, prev));
+        const nextHasMore = !hitVisibleBoundary && page.hasMore && page.nextCursor !== null;
+        navIndexPagingRef.current.hasMore = nextHasMore;
+        navIndexPagingRef.current.nextCursor = nextHasMore ? page.nextCursor : null;
+        setHasMoreOlderNavIndex(nextHasMore);
+      },
+      () => {
+        if (navIndexPagingRef.current.scopeGeneration !== scopeGeneration) return;
+        navIndexPagingRef.current.loadingOlder = false;
+        if (navIndexPagingRef.current.abortController === abortController) {
+          navIndexPagingRef.current.abortController = null;
+        }
+      },
+    );
+  }, [sessionId, scheduleNavIndexRefresh]);
+
+  const navRailEntries = useMemo(
+    () => mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory),
+    [indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory],
   );
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
     if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
+    if (navIndexStatus !== 'unavailable') return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -6393,6 +6830,7 @@ export function MessageStream({
     sessionId,
     navRailEnabled,
     simplifiedBotConversation,
+    navIndexStatus,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6400,9 +6838,9 @@ export function MessageStream({
     runAutomaticLoad,
   ]);
 
-  const railJumpSeqRef = useRef(0);
-  const [railJumpRequest, setRailJumpRequest] = useState<{ id: string; seq: number } | null>(null);
-  const lastAppliedRailJumpRef = useRef(0);
+  const tailMessagesRef = useRef(tailMessages);
+  tailMessagesRef.current = tailMessages;
+
   const handleNavRailJump = useCallback(
     (clientId: string) => {
       cancelFocusJump();
@@ -6416,17 +6854,119 @@ export function MessageStream({
         setIsTurnTopAnchored(false);
       }
       railJumpSeqRef.current += 1;
-      setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
+      const seq = railJumpSeqRef.current;
+      const alreadyLoaded = Boolean(renderItemKeyForClientId(allRenderItemsRef.current, clientId));
+      if (!alreadyLoaded && sessionId) {
+        const isCurrent = () => railJumpSeqRef.current === seq;
+        const finishLoading = () => {
+          if (!isCurrent()) return;
+          setRailJumpRequest((prev) =>
+            prev && prev.seq === seq ? { ...prev, loading: false } : prev,
+          );
+        };
+        const failLoading = () => {
+          if (!isCurrent()) return;
+          toast.error(t('ccAgent.search.jumpFailed'));
+          finishLoading();
+        };
+        if (onLocateNavTarget) {
+          setRailJumpRequest({ id: clientId, seq, loading: true });
+          void onLocateNavTarget(clientId, isCurrent).then(finishLoading, finishLoading);
+          return;
+        }
+        if (section) {
+          if (onExitReadingLocation) {
+            const tailSnapshot = tailView?.getSnapshot();
+            const targetInTail = tailSnapshot?.ready
+              ? historyViewLeaves(tailSnapshot.items).some(
+                  (item) =>
+                    item.type === 'messages' &&
+                    item.messages.some((row) => row.clientId === clientId),
+                )
+              : tailMessagesRef.current.some((row) => row.clientId === clientId);
+            if (targetInTail) {
+              onExitReadingLocation();
+              setRailJumpRequest({
+                id: clientId,
+                seq,
+                loading: false,
+                awaitingReadingExit: true,
+              });
+              return;
+            }
+            setRailJumpRequest({ id: clientId, seq, loading: true });
+            void makerChatStore
+              .loadAroundMessageClientId(
+                sessionId,
+                clientId,
+                { radius: 60, skipBackfill: true },
+                isCurrent,
+              )
+              .then((row) => {
+                if (!isCurrent()) return;
+                if (row) {
+                  onExitReadingLocation();
+                  setRailJumpRequest((prev) =>
+                    prev && prev.seq === seq
+                      ? { ...prev, loading: false, awaitingReadingExit: true }
+                      : prev,
+                  );
+                  return;
+                }
+                failLoading();
+              }, failLoading);
+            return;
+          }
+          setRailJumpRequest({ id: clientId, seq, loading: true });
+          void aroundMessagesByClientIdFor(sessionId, clientId, { radius: 0 })
+            .then((rows) => {
+              if (!isCurrent()) return null;
+              const target = rows.find((row) => row.clientId === clientId);
+              return target ? section.locate(clientId, target.createdAt, isCurrent) : null;
+            })
+            .then((found) => {
+              if (!isCurrent()) return;
+              if (!found) {
+                failLoading();
+                return;
+              }
+              finishLoading();
+            }, failLoading);
+          return;
+        }
+        setRailJumpRequest({ id: clientId, seq, loading: true });
+        void makerChatStore
+          .loadAroundMessageClientId(
+            sessionId,
+            clientId,
+            { radius: 60, skipBackfill: true },
+            isCurrent,
+          )
+          .then((found) => {
+            if (!isCurrent()) return;
+            if (!found) {
+              failLoading();
+              return;
+            }
+            finishLoading();
+          }, failLoading);
+        return;
+      }
+      setRailJumpRequest({ id: clientId, seq, loading: false });
     },
-    [cancelFocusJump],
+    [cancelFocusJump, sessionId, section, tailView, onExitReadingLocation, onLocateNavTarget, t],
   );
 
   useLayoutEffect(() => {
     if (!railJumpRequest) return;
     if (lastAppliedRailJumpRef.current === railJumpRequest.seq) return;
+    if (railJumpRequest.awaitingReadingExit && section) return;
     const targetKey = renderItemKeyForClientId(allRenderItems, railJumpRequest.id);
     if (!targetKey) {
-      lastAppliedRailJumpRef.current = railJumpRequest.seq;
+      if (!railJumpRequest.loading) {
+        lastAppliedRailJumpRef.current = railJumpRequest.seq;
+        setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
+      }
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
@@ -6447,6 +6987,7 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     lastAppliedRailJumpRef.current = railJumpRequest.seq;
+    setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
     }
@@ -6463,7 +7004,7 @@ export function MessageStream({
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+  }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump]);
 
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
@@ -6649,6 +7190,7 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
@@ -6660,6 +7202,8 @@ export function MessageStream({
             <div
               ref={scrollRef}
               data-scroll-container=""
+              data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
+              style={wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : undefined}
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
@@ -6685,6 +7229,8 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  prioritizeViewport,
+                  ownerPositionsEntry: focusNeedsWindow,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
@@ -7085,6 +7631,9 @@ export function MessageStream({
             {navRailEnabled && (
               <MessageNavRail
                 entries={navRailEntries}
+                loadedEntryIds={loadedNavEntryIds}
+                hasMoreOlder={hasMoreOlderNavIndex}
+                onLoadOlder={handleLoadOlderNavIndex}
                 scrollRef={scrollRef}
                 contentMaxWidth={getContentWidth?.() || 880}
                 getContentMaxWidth={getContentWidth}
@@ -7113,6 +7662,7 @@ export function MessageStream({
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }
@@ -7211,6 +7761,9 @@ const MessageItem = memo(function MessageItem({
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const [messageSnapshot] = useState(() =>
+    message.role === 'assistant' && !message.isStreaming && canReuseSyntax(message.content) ? message : undefined,
+  );
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
     const record = readInputHandoffRecordData(message.systemCardData);
     return record ? <InputHandoffRecordRow record={record} at={message.createdAt} /> : null;
@@ -7327,6 +7880,7 @@ const MessageItem = memo(function MessageItem({
         <>
           <MessageSourceLabels sourceGroup={message.sourceGroup} align="start" />
           <AssistantMessage
+            messageSnapshot={messageSnapshot}
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}
