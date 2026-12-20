@@ -4896,6 +4896,47 @@ describe('Orca delivery scope', () => {
     expect(evaluate({ live: null })).toBe('ok');
   });
 
+  it.each(['unchanged', 'persisted-mode', 'persisted-plan', 'live-mode', 'live-plan', 'unstable'] as const)(
+    'rechecks a cold Lead that becomes live after queuing a Worker continuation (%s)', async (change) => {
+      const capturedRow = row();
+      const refreshedRow = row({
+        ...(change === 'persisted-mode' ? { permissionMode: 'ask' } : {}),
+        ...(change === 'persisted-plan' ? { planModeEnabled: true } : {}),
+      });
+      const refreshedLive = change === 'unstable'
+        ? { ...live('bypassPermissions'), stablePermissionModeState: null }
+        : live(change === 'live-mode' ? 'ask' : 'bypassPermissions', change === 'live-plan');
+      const deliver = vi.fn();
+      const capture = vi.fn<NonNullable<OrcaTeamServiceDeps['captureDeliveryAuthority']>>(async (_id, startup) => {
+        const baselines = captureOrcaDeliveryBaselines({ row: capturedRow, live: null });
+        return async () => {
+          if (evaluateOrcaDeliveryScope({ ...baselines, allowColdStartupLead: startup,
+            row: refreshedRow, live: refreshedLive }) !== 'ok') throw new Error('permissions changed');
+        };
+      });
+      const { service } = createDeps({
+        captureDeliveryAuthority: capture,
+        dispatchWorkerMessage: async (params) => {
+          await params.onAccepted?.();
+          deliver();
+          return {
+            ok: true, mode: 'dispatched', clientId: 'startup', targetTitle: null, targetLastUserSendAt: null,
+            dispatchOutcome: { kind: 'session-dispatch', source: 'test', dispatched: true },
+          };
+        },
+      });
+
+      const result = await service.dispatchWorkerTask({
+        targetSessionId: 'worker-session-1', message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        hostContinuation: () => true, dispatchMeta: { source: 'test', context: 'startup-worker' },
+      });
+      expect(result.dispatched).toBe(change === 'unchanged');
+      expect(deliver).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0);
+      expect(capture).toHaveBeenCalledExactlyOnceWith('lead-1', true);
+      expect(evaluate({ liveAtCapture: null })).toBe('permissions-changed');
+    },
+  );
+
   it('captures the two permission baselines from their own sources', () => {
     expect(captureOrcaDeliveryBaselines({
       row: row({ permissionMode: 'ask' }),

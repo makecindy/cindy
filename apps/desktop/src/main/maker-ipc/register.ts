@@ -3452,13 +3452,13 @@ async function resumeStartupInterruptedSessionNow(
   const isCurrent = () => isOwnerCurrent() && (row.orcaRole === 'worker'
     ? coordinator.canResumeStartupInterruptedWorker(sessionId)
     : coordinator.canResumeStartupInterruptedTurn(sessionId));
-  const noteDispatchStarting = () => {
+  const noteDispatchStarting = (workerClientId?: string) => {
     const startedAt = readHostAutoContinueInterruption(row.source, {
       ...row,
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
       hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
     });
-    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt);
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt, workerClientId);
   };
   if (row.orcaRole === 'worker') {
     const continueWorker = startupOrcaWorkerContinuationHolder;
@@ -3469,7 +3469,7 @@ async function resumeStartupInterruptedSessionNow(
       }
     }, (item) => {
       if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
-      noteDispatchStarting();
+      noteDispatchStarting(item.clientId);
       return true;
     });
   }
@@ -20948,7 +20948,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => (await captureOrcaTaskAuthority()).assertCurrent,
-    captureDeliveryAuthority: (leadSessionId) => captureOrcaDeliveryAuthority(leadSessionId),
+    captureDeliveryAuthority: (leadSessionId, startup) => captureOrcaDeliveryAuthority(leadSessionId, startup),
     withSessionSendLock: withSendToSessionLock,
     getWorkerLinkBySessionId: (workerSessionId) => getWorkerLink({ workerSessionId }),
     getWorkerLinkByWorkerId: (workerId) => getWorkerLink({ workerId }),
@@ -21210,7 +21210,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { assertCurrent };
   };
 
-  const captureOrcaDeliveryAuthority = async (leadSessionId: string) => {
+  const captureOrcaDeliveryAuthority = async (leadSessionId: string, startup?: true) => {
     const epoch = getCurrentDbClientSnapshot();
     if (!epoch) throw new PluginTaskError('HOST_NOT_READY', 'Task storage unavailable', true);
     const readSessionRow = async () => {
@@ -21229,10 +21229,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const sessionAtCapture = await readSessionRow();
     if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-    const baselines = captureOrcaDeliveryBaselines({
-      row: sessionAtCapture,
-      live: maker.getSession(leadSessionId) ?? null,
-    });
+    const liveAtCapture = maker.getSession(leadSessionId) ?? null;
+    const baselines = captureOrcaDeliveryBaselines({ row: sessionAtCapture, live: liveAtCapture });
     return async () => {
       if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
       if (isAppSessionBoundaryPending()) throw new PluginTaskError('HOST_NOT_READY', 'Account is switching');
@@ -21240,6 +21238,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
       const verdict = evaluateOrcaDeliveryScope({
         ...baselines,
+        allowColdStartupLead: startup === true && liveAtCapture === null,
         row,
         live: maker.getSession(leadSessionId) ?? null,
       });
@@ -26100,8 +26099,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         queuedInput: restoredFromSnapshot ? undefined : item,
       });
       if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
-      await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
-        schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));
+      try {
+        await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
+          schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));
+      } catch (error) {
+        if (error instanceof AcceptedCallbackDispatchCancelled && inputCoordinator.getActiveInputClientId(sessionId) === item.clientId) {
+          startupAutoContinuePending.noteWorkerDispatchRefused(sessionId, item.clientId, () => {
+            const activeId = inputCoordinator.getActiveInputClientId(sessionId);
+            return agentInputCoordinatorHolder === inputCoordinator && (activeId === null || activeId === item.clientId);
+          });
+        }
+        throw error;
+      }
       const pluginTaskSession = maker.getSession(sessionId);
       if (pluginTaskSession && pluginTaskServiceForCurrentOwner) {
         await pluginTaskServiceForCurrentOwner().accept(sessionId, item, { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() });
