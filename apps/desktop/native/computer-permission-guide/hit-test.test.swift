@@ -44,6 +44,10 @@ private enum PermissionGuideHitTests {
               "a window behind Settings is not a sheet")
         check(attachedAppPicker(windows: [(2, picker.offsetBy(dx: 180, dy: 0)), (1, pane)], parentID: 1) == nil,
               "a separate settings window is not a sheet")
+        check(inferredPickerParent(windows: [(2, picker), (1, pane)], pickerID: 2) == 1,
+              "an already-open file picker resolves to its Settings window before binding")
+        check(inferredPickerParent(windows: [(1, pane)], pickerID: 1) == nil,
+              "a lone Settings window has no picker parent")
         var target = SettingsTarget()
         check(target.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: start), "first pane")
         check(!target.accepts(pid: 1, window: 11, title: "Screen Recording", requested: .screenRecording, at: start), "other window hidden")

@@ -1825,7 +1825,8 @@ private final class PermissionGuideCoordinator {
         guard let settingsApp = apps.first(where: { $0.isActive }) ?? apps.first,
               let settingsInfo = systemSettingsWindowInfo(
                   pid: settingsApp.processIdentifier,
-                  pickerParentWindow: cardController.usesAppPicker ? target.number : nil
+                  pickerParentWindow: cardController.usesAppPicker ? target.number : nil,
+                  inferPickerParent: cardController.usesAppPicker && target.number == nil
               )
         else {
             if !isDragging {
@@ -2248,10 +2249,23 @@ private func attachedAppPicker(
     }
 }
 
-private func systemSettingsWindowInfo(pid: pid_t, pickerParentWindow: Int?) -> SystemSettingsWindowInfo? {
+/// Before the guide has bound a Settings window, an already-open file picker can be the
+/// largest window. Find the window it is attached to so that one is bound instead.
+private func inferredPickerParent(
+    windows: [(id: CGWindowID, frame: CGRect)], pickerID: CGWindowID
+) -> CGWindowID? {
+    windows.first { candidate in
+        candidate.id != pickerID &&
+            attachedAppPicker(windows: windows, parentID: candidate.id)?.id == pickerID
+    }?.id
+}
+
+private func systemSettingsWindowInfo(
+    pid: pid_t, pickerParentWindow: Int?, inferPickerParent: Bool = false
+) -> SystemSettingsWindowInfo? {
     guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] else { return nil }
-    var pickerParentTitle: String?
+    var windowTitles: [CGWindowID: String?] = [:]
     var bestTitle: String?
     var bestArea: CGFloat = 0
     var bestRect: CGRect?
@@ -2267,7 +2281,7 @@ private func systemSettingsWindowInfo(pid: pid_t, pickerParentWindow: Int?) -> S
               let windowID = info[kCGWindowNumber as String] as? NSNumber else { continue }
         let cgWindowID = CGWindowID(windowID.intValue)
         layerZeroWindows.append((id: cgWindowID, frame: rect))
-        if Int(cgWindowID) == pickerParentWindow { pickerParentTitle = info[kCGWindowName as String] as? String }
+        windowTitles[cgWindowID] = info[kCGWindowName as String] as? String
         guard rect.width > 360, rect.height > 260 else { continue }
         let area = rect.width * rect.height
         guard area > bestArea else { continue }
@@ -2279,12 +2293,17 @@ private func systemSettingsWindowInfo(pid: pid_t, pickerParentWindow: Int?) -> S
     guard var cgFrame = bestRect else { return nil }
     var modal = systemSettingsHasModalPresentation(pid: pid)
     var pickerID: CGWindowID?
+    var pickerParentWindow = pickerParentWindow
+    if pickerParentWindow == nil, inferPickerParent,
+       let parentID = inferredPickerParent(windows: layerZeroWindows, pickerID: bestWindowID) {
+        pickerParentWindow = Int(parentID)
+    }
     if let pickerParentWindow, let parentID = CGWindowID(exactly: pickerParentWindow),
        let parent = layerZeroWindows.first(where: { $0.id == parentID }),
        let picker = attachedAppPicker(windows: layerZeroWindows, parentID: parentID),
        bestWindowID == parentID || bestWindowID == picker.id {
         bestWindowID = parentID
-        bestTitle = pickerParentTitle
+        bestTitle = windowTitles[parentID] ?? nil
         cgFrame = parent.frame.union(picker.frame)
         pickerID = picker.id
         modal = true
