@@ -44,13 +44,20 @@ export function createSettingsOwnership(ports: SettingsOwnershipPorts) {
     released = false;
   }
 
+  function restoreWhenIdle() {
+    if (!writes) return restore();
+    state = 'fenced';
+    holder = undefined;
+    released = true;
+  }
+
   function settle(): SettingsOwnershipState {
     if (state !== 'fenced') return state;
     let gone = released;
     if (!gone && witness) {
       try { gone = ports.desktopGone(witness); } catch {}
     }
-    if (gone) restore();
+    if (gone) restoreWhenIdle();
     return state;
   }
 
@@ -92,7 +99,7 @@ export function createSettingsOwnership(ports: SettingsOwnershipPorts) {
       },
       release(how) {
         if (holder !== token) return;
-        if (how === 'normal' && (confirmed || prior === 'host')) restore();
+        if (how === 'normal' && (confirmed || prior === 'host')) restoreWhenIdle();
         else {
           if (!confirmed) {
             witness = priorWitness ?? witness;
@@ -106,7 +113,7 @@ export function createSettingsOwnership(ports: SettingsOwnershipPorts) {
   }
 
   function handback(from: DesktopSettingsWitness) {
-    if (settle() === 'fenced' && !holder && witness?.pid === from.pid) restore();
+    if (settle() === 'fenced' && !holder && witness?.pid === from.pid) restoreWhenIdle();
   }
 
   return {

@@ -156,8 +156,8 @@ test('competing handovers: a second begin waits for the first, a stale release c
 });
 
 function observed(options: { pidAlive?: boolean } = {}) {
-  const world = { version: 'v1', digest: DIGEST, gone: false };
-  const ownership = createSettingsOwnership({ reread() {}, desktopGone: () => world.gone });
+  const world = { version: 'v1', digest: DIGEST, gone: false, rereads: 0 };
+  const ownership = createSettingsOwnership({ reread() { world.rereads++; }, desktopGone: () => world.gone });
   const observation = createSettingsObservation({
     hostInstance: 'host-1', ownerId: () => 'owner', profileKey: () => 'root', holdGeneration: () => 0, held: () => false,
     fileVersion: () => world.version, fileDigest: version => (version === world.version ? world.digest : undefined),
@@ -226,11 +226,13 @@ test('attest races: a file change, a close or a replacing open during the drain 
   const second = closed.open(b);
   const proofB = Promise.resolve(closed.attest(b, second.epoch));
   assert.deepEqual(closed.observation.receive({ operation: 'close', epoch: second.epoch, handback: true }, b), { epoch: second.epoch, closed: true });
-  assert.equal(closed.ownership.state(), 'host');
+  assert.equal(closed.ownership.state(), 'fenced');
   slowB.open();
   await writeB;
   await assert.rejects(proofB, /PRECONDITION_FAILED/);
+  assert.equal(closed.world.rereads, 0);
   assert.equal(closed.ownership.state(), 'host');
+  assert.equal(closed.world.rereads, 1);
 
   const replaced = observed();
   const c = replaced.connection();
@@ -337,4 +339,75 @@ test('only a close that hands settings back restores Host, an error close or a c
   await write;
   await assert.rejects(proof, /PRECONDITION_FAILED/);
   assert.equal(pending.ownership.state(), 'fenced');
+});
+
+function stalledWrite(h: ReturnType<typeof observed>) {
+  const { file, store } = fileStore();
+  const guarded = guardHostSettingWrites(store as never, h.ownership);
+  const update = guarded.updateDeviceLinkSetting as unknown as (...args: unknown[]) => Promise<number>;
+  const slow = gate();
+  const stale = update('remoteControlEnabled', () => 1, undefined, slow.opened);
+  return { file, update, slow, stale };
+}
+
+test('a window that closes normally while attest drains never lets the stalled Host write land after the handback reread', async () => {
+  const h = observed();
+  const { file, update, slow, stale } = stalledWrite(h);
+  const via = h.connection();
+  const { epoch } = h.open(via);
+  const proof = Promise.resolve(h.attest(via, epoch));
+  assert.equal(h.ownership.state(), 'handing-over');
+  via.end('normal');
+  assert.equal(h.ownership.state(), 'fenced');
+  await assert.rejects(h.ownership.hostWrite(async () => 'early'), /PRECONDITION_FAILED/);
+  file.value = 2;
+  slow.open();
+  await assert.rejects(stale, /PRECONDITION_FAILED/);
+  await assert.rejects(proof, /PRECONDITION_FAILED/);
+  assert.deepEqual([file.value, file.writes, h.world.rereads], [2, 0, 0]);
+  assert.equal(h.ownership.state(), 'host');
+  assert.equal(h.world.rereads, 1);
+  assert.equal(await update('remoteControlEnabled', (current: number) => current + 1), 3);
+});
+
+test('a new observation started while the stalled Host write is still pending hands over only after that write is refused', async () => {
+  const h = observed();
+  const { file, slow, stale } = stalledWrite(h);
+  const a = h.connection();
+  const first = h.open(a);
+  const proofA = Promise.resolve(h.attest(a, first.epoch));
+  a.end('normal');
+  const b = h.connection('desktop-2');
+  const second = h.open(b);
+  const proofB = Promise.resolve(h.attest(b, second.epoch));
+  assert.equal(h.ownership.state(), 'handing-over');
+  file.value = 2;
+  slow.open();
+  await assert.rejects(stale, /PRECONDITION_FAILED/);
+  await assert.rejects(proofA, /PRECONDITION_FAILED/);
+  assert.deepEqual(await proofB, { epoch: second.epoch, seq: 1 });
+  assert.equal(h.ownership.state(), 'desktop');
+  assert.deepEqual([file.value, file.writes], [2, 0]);
+  h.observation.receive({ operation: 'close', epoch: second.epoch, handback: true }, b);
+  assert.equal(h.ownership.state(), 'host');
+  assert.equal(h.world.rereads, 1);
+});
+
+test('after an abnormal exit the stalled Host write stays out even once Desktop is gone, and Host rereads only after it settles', async () => {
+  const h = observed();
+  const { file, slow, stale } = stalledWrite(h);
+  const via = h.connection();
+  const { epoch } = h.open(via);
+  const proof = Promise.resolve(h.attest(via, epoch));
+  via.end('abnormal');
+  assert.equal(h.ownership.state(), 'fenced');
+  h.world.gone = true;
+  assert.equal(h.ownership.state(), 'fenced');
+  file.value = 2;
+  slow.open();
+  await assert.rejects(stale, /PRECONDITION_FAILED/);
+  await assert.rejects(proof, /PRECONDITION_FAILED/);
+  assert.deepEqual([file.value, file.writes, h.world.rereads], [2, 0, 0]);
+  assert.equal(h.ownership.state(), 'host');
+  assert.equal(h.world.rereads, 1);
 });
