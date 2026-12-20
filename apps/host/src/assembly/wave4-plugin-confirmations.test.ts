@@ -1,3 +1,4 @@
+import { ServerResponse } from 'node:http';
 import { LIVE_SCREEN_REPLY_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -1392,4 +1393,41 @@ test('live screen replies require the original main document and close on plugin
   const closed = await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true);
   assert.equal(closed.key, frame.key);
   assert.equal(screens.busy(f.richId), false);
+});
+
+test('live screen replies ignore an open overtaken by ended', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  assert.equal((await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ended: 'lv-test' })).body.result, true);
+  await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, requestId: frame.requestId, result: { ok: true, view: 'lv-test' } });
+  assert.equal(screens.busy(f.richId), false);
+  assert.notEqual((await pending as { ok: boolean }).ok, true);
+});
+
+test('live screen replies preserve queued retirement under backpressure', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const write = ServerResponse.prototype.write;
+  let queued: ServerResponse | undefined;
+  context.mock.method(ServerResponse.prototype, 'write', function (this: ServerResponse, ...args: unknown[]) {
+    const accepted = Reflect.apply(write, this, args);
+    if (!String(args[0]).includes('"retire":true')) return accepted;
+    queued = this;
+    Object.defineProperty(this, 'writableLength', { configurable: true, value: 12 });
+    return false;
+  });
+  screens.invalidate(f.richId);
+  await pending;
+  assert.ok(queued);
+  Reflect.deleteProperty(queued, 'writableLength');
+  assert.equal(queued.destroyed, false);
+  await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true && value.key === frame.key);
 });

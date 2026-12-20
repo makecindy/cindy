@@ -10,7 +10,7 @@ type Origin = {
   isReplyCurrent(): boolean;
   release(): void;
 };
-type Pending = { finish(result?: unknown): boolean };
+type Pending = { ended?: Set<string>; finish(result?: unknown): boolean };
 type Session = {
   origin: Origin;
   instance: string;
@@ -83,6 +83,7 @@ export function createPluginLiveScreens(capture: (check: () => boolean) => Origi
       const { origin, key, pending } = session;
       const requestId = randomUUID();
       return new Promise<unknown>(resolve => {
+        const ended = raw.op === 'open' ? new Set<string>() : undefined;
         const timer = setTimeout(() => retire(session), timeoutMs);
         const finish = (result?: unknown) => {
           if (!pending.delete(requestId)) return false;
@@ -92,13 +93,20 @@ export function createPluginLiveScreens(capture: (check: () => boolean) => Origi
             retire(session);
             return false;
           }
-          if (result.ok === true && raw.op === 'open' && typeof result.view === 'string') session.active.add(result.view);
+          if (result.ok === true && raw.op === 'open' && typeof result.view === 'string') {
+            if (ended?.has(result.view)) {
+              resolve(unavailable);
+              idle(session);
+              return false;
+            }
+            session.active.add(result.view);
+          }
           if (result.ok === true && raw.op === 'close' && typeof raw.view === 'string') session.active.delete(raw.view);
           resolve(result);
           idle(session);
           return true;
         };
-        pending.set(requestId, { finish });
+        pending.set(requestId, { finish, ended });
         const request = { op: raw.op, deviceId: raw.deviceId, id: raw.id, view: raw.view };
         try {
           if (!origin.target.send(channel, { requestId, key, identity, request })) retire(session);
@@ -110,6 +118,7 @@ export function createPluginLiveScreens(capture: (check: () => boolean) => Origi
       for (const session of sessions.values()) {
         if (session.key !== raw.key || session.origin.registration !== registration) continue;
         if (typeof raw.ended === 'string') {
+          for (const item of session.pending.values()) item.ended?.add(raw.ended);
           session.active.delete(raw.ended);
           idle(session);
           return true;

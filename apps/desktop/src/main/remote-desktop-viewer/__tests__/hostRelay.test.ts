@@ -88,3 +88,24 @@ it('compensates a late attached start with exit locking through the original doc
   expect(await pending).toEqual({ ok: false, code: 'DESKTOP_STOPPED' });
   expect(sent.at(-1)).toEqual(['old', { op: 'stop', lease: 'late-lease', lockScreen: true }]);
 });
+
+it('releases all cancelled media waits before Host replies without retiring the document', async () => {
+  const sender = { isDestroyed: () => false } as WebContents;
+  const doc = { id: 'viewer', signal: new AbortController().signal };
+  const cancel = new AbortController();
+  const late: Array<(error: Error) => void> = [];
+  const proxy = {
+    invoke: async () => late.length < 12
+      ? new Promise<unknown>((_, reject) => late.push(reject))
+      : { ok: true, result: { screens: [] } },
+  };
+  const relay = createViewerRelay(() => proxy, () => doc);
+  const waits = Array.from({ length: 12 }, () => relay(sender, 'peer', { op: 'offer' }, () => {}, cancel.signal));
+  const settled = Promise.allSettled(waits);
+  cancel.abort();
+  const first = await Promise.race([settled, new Promise(resolve => setImmediate(() => resolve('blocked')))]);
+  for (const reject of late) reject(new Error('late failure'));
+  expect(first).toEqual(waits.map(() => ({ status: 'rejected', reason: cancel.signal.reason })));
+  expect(doc.signal.aborted).toBe(false);
+  await expect(relay(sender, 'peer', { op: 'screens' }, () => {})).resolves.toMatchObject({ ok: true });
+});

@@ -34,9 +34,28 @@ export async function relayViewer(
     check();
     delivery = link.captureRemoteAgentAccess(peer, true);
   }, true);
-  checkReply();
+  let stopped = false;
+  const compensate = async () => {
+    if (stopped || message.op !== 'start' || !result.ok || !result.result ||
+        typeof result.result !== 'object' || !('lease' in result.result) ||
+        typeof result.result.lease !== 'string' || !result.result.lease) return;
+    stopped = true;
+    const samePeer = () => {
+      if (current() !== link) unavailable();
+      (delivery ?? unavailable()).assertDeliveryCurrent();
+    };
+    try {
+      samePeer();
+      const stop = { op: 'stop', lease: result.result.lease, ...(message.lockOnExit ? { lockScreen: true } : {}) };
+      await link.invokeRemoteWorker(peer, REMOTE_DESKTOP_CHANNEL, [stop], samePeer, true);
+    } catch {}
+  };
+  try { checkReply(); } catch (error) {
+    await compensate();
+    throw error;
+  }
   request.registerReplyCheck(() => {
-    try { checkReply(); return true; } catch { return false; }
+    try { checkReply(); return true; } catch { void compensate(); return false; }
   });
   return result;
 }

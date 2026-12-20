@@ -146,7 +146,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
   };
   const session = {
-    viewer: false, viewerCalls: 0, epoch: 1, plans: 0, actions: [] as string[], onRead: async () => {},
+    viewerRequests: [] as unknown[], viewer: false, viewerCalls: 0, epoch: 1, plans: 0, actions: [] as string[], onRead: async () => {},
     transfer: undefined as undefined | ((request: unknown) => Promise<unknown>),
     value: snapshot({ skills: [{ name: 'sample', version: '1', enabled: true, catalogScope: 'market', origin: 'installed' }] }),
   };
@@ -166,8 +166,9 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
         assert.equal(channel, 'device-link:remote-desktop:v1');
         before();
         session.viewerCalls++;
+        session.viewerRequests.push(args[0]);
         await session.onRead();
-        return { ok: true, result: args[0] };
+        return { ok: true, result: (args[0] as { op: string }).op === 'start' ? { lease: 'held-lease' } : args[0] };
       }
       if (channel === SETUP_TRANSFER_CHANNEL && session.transfer) {
         before();
@@ -2616,3 +2617,14 @@ for (const boundary of ['peer', 'owner', 'hold', 'document'] as const) {
     assert.notEqual(response.status, 200);
   });
 }
+
+test('attached viewer compensates a start that crossed a hold without delivering the lease', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  f.session.onRead = async () => { f.hold(); };
+  const response = await win.invoke('remote-viewer:host-relay', 'peer', { op: 'start', displayId: 'screen', lockOnExit: true });
+  assert.notEqual(response.status, 200);
+  assert.equal(f.session.viewerCalls, 2);
+  assert.deepEqual(f.session.viewerRequests[1], { op: 'stop', lease: 'held-lease', lockScreen: true });
+});

@@ -5,6 +5,20 @@ import type { HostIpcProxy } from '../host-ipc-proxy.js';
 
 export type ViewerRelay = (sender: WebContents, peer: string, request: unknown, check: () => void, cancel?: AbortSignal) => Promise<InvokeResultPayload>;
 
+async function waitForMedia(reply: Promise<unknown>, cancel: AbortSignal) {
+  let abort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(cancel.reason);
+    cancel.addEventListener('abort', abort, { once: true });
+    if (cancel.aborted) abort();
+  });
+  try {
+    return await Promise.race([reply, stopped]);
+  } finally {
+    cancel.removeEventListener('abort', abort);
+  }
+}
+
 export function createViewerRelay(
   getProxy: () => Pick<HostIpcProxy, 'invoke'> | undefined,
   document: (sender: WebContents) => { id: string; signal: AbortSignal } | undefined,
@@ -21,9 +35,11 @@ export function createViewerRelay(
     check();
     cancel?.throwIfAborted();
     originalDocument();
-    const result = await proxy.invoke(VIEWER_RELAY_IPC, [peer, request], origin);
+    const reply = proxy.invoke(VIEWER_RELAY_IPC, [peer, request], origin);
+    const start = request && typeof request === 'object' && 'op' in request && request.op === 'start';
+    const result = await (cancel && !start ? waitForMedia(reply, cancel) : reply);
     originalDocument();
-    if (!request || typeof request !== 'object' || !('op' in request) || request.op !== 'start') {
+    if (!start) {
       check();
       cancel?.throwIfAborted();
     }
