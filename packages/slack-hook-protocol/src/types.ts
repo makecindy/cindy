@@ -119,6 +119,8 @@ export const ATTACHMENT_LIMITS = {
 export const TELEGRAM_UPLOAD_FEATURE = 'telegram-upload-v1';
 export const TELEGRAM_LOCAL_UPLOAD = 'telegram-local-upload-2000000000-v1';
 export const TELEGRAM_LOCAL_DOWNLOAD = 'telegram-local-download-2000000000-v1';
+export const TELEGRAM_DOWNLOAD_CHUNKS = 'telegram-task-file-chunks-v1';
+export const TELEGRAM_DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 export const TELEGRAM_LOCAL_LIMIT = 2_000_000_000;
 export const TELEGRAM_UPLOAD_CHUNK = 1024 * 1024;
 export const TELEGRAM_UPLOAD_LIMIT = ATTACHMENT_LIMITS.telegram;
@@ -156,7 +158,19 @@ export interface ThreadContextEntry {
   ownerName?: string;
 }
 
+export interface FeishuGroupContext {
+  chatId: string;
+  mentioned: boolean;
+  repliedToBot: boolean;
+  inThread: boolean;
+  chatMode: 'group' | 'topic' | null;
+  replyInThread?: boolean;
+}
+
+export type FeishuGroupDecision = 'legacy' | 'ignore' | 'origin' | 'thread';
+
 export interface TaskSource {
+  feishuGroup?: FeishuGroupContext;
   xContext?: { requesterId: string; requesterName?: string; truncated: boolean };
   im: string;
   channelName?: string | null;
@@ -429,10 +443,11 @@ export interface ProviderBindStatusPayload {
 export type ProviderBindUpdatePayload = ProviderBindStatusPayload;
 export type ProviderBindStatePayload = ProviderBindStatusPayload;
 
-export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new'] as const;
+export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new', 'feishu-group-decision'] as const;
 export type QueryKind = (typeof QUERY_KINDS)[number];
 
 export interface QueryRequestPayload {
+  feishuGroup?: FeishuGroupContext;
   queryId: string;
   kind: QueryKind;
   sessionNew?: {
@@ -473,6 +488,7 @@ export interface QuerySessionEntry {
 }
 
 export interface QueryResponsePayload {
+  feishuGroupDecision?: FeishuGroupDecision;
   queryId: string;
   kind: QueryKind;
   ok: boolean;
@@ -1134,3 +1150,8 @@ export interface ImOutboundPollResult {
   chatId: string;
   threadId?: string | null;
 }
+export const HOOK_FEATURE_FEISHU_GROUP_SETTINGS = 'feishu-group-settings-v1';
+export const FEISHU_GROUP_SETTINGS_SYNC = 'feishu.group.settings.sync';
+export const HOOK_FEATURE_FEISHU_GROUP_VALIDATION = 'feishu-group-validation-v1';
+export const FEISHU_GROUP_VALIDATE = 'feishu.group.validate';
+export const FEISHU_GROUP_VALIDATION_BATCH_SIZE = 10;

@@ -425,7 +425,7 @@ describe('MCP App next-turn context', () => {
 
   it('adds the latest App context to the agent wire while keeping the persisted user message intact', async () => {
     const context =
-      '\n[MCP App context: external application data]\n{"draft":"updated"}\n[/MCP App context]';
+      '\n[Interactive view context: external application data]\n{"draft":"updated"}\n[/Interactive view context]';
     const consume = vi.fn();
     const read = vi
       .spyOn(mcpApps, 'mcpAppModelContext')
@@ -4748,14 +4748,18 @@ describe('maker SEND transaction', () => {
     const transaction = createMakerSendTransaction(deps);
 
     await expect(
-      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, { marker: true }),
+      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, {
+        marker: true,
+        sourceDevice: { deviceId: 'phone-1', platform: 'mobile' },
+      }),
     ).resolves.toMatchObject({ accepted: true });
 
     expect(events).toEqual(['materialize', 'normalize', 'send']);
     expect(materializeDirectSendOssAttachments).toHaveBeenCalledWith(
       'session-1',
       { type: 'user', content: 'hello' },
-      { marker: true },
+      { marker: true, sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } },
+      'phone-1',
     );
   });
 

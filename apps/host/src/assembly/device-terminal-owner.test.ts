@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, realpath, rm, writeFile, rename } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { IPty } from 'node-pty';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createDeviceTerminalOwner, type TerminalServices } from '../agent/m10/deviceTerminalOwnerCore.js';
+import { createHostSshPool } from '../ssh/pool.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
+import { createRequestDocumentRegistry } from './request-document.js';
+import { deviceTerminalFamily } from './device-terminal.js';
+
+async function fixture(t: TestContext) {
+  const profileDir = await realpath(await mkdtemp(path.join(tmpdir(), 'terminal-owner-')));
+  t.after(() => rm(profileDir, { recursive: true, force: true }));
+  const file = ownerScopedPath(profileDir, 'account', 'ssh-device-access.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  const metadata = JSON.stringify({ version: 1, targets: { peer: { status: 'ready', hostAdded: true, alias: 'cindy-studio' } } });
+  await writeFile(file, metadata);
+  const user = path.join(profileDir, 'config');
+  await writeFile(user, 'Host cindy-studio\n  HostName fixture.invalid\n  User fixture\n');
+  const owner = { dataOwnerId: 'account', ownerGeneration: 1, canEnterApp: true };
+  const db = { userId: 'account' };
+  let hold = 0;
+  const pool = createHostSshPool({
+    profileDir, configFiles: { user, managed: path.join(profileDir, 'managed') },
+    db: () => db, owner: () => owner, profileHold: () => null, holdGeneration: () => hold, isOwnerBoundaryPending: () => false,
+    requestWindow: async () => assert.fail('unexpected SSH connection'),
+    logger: { debug() {}, error() {}, info() {}, warn() {} },
+  });
+  t.after(() => pool.close());
+  const registry = createRequestDocumentRegistry();
+  function document(id: string) {
+    const controller = new AbortController();
+    const registration = { connection: Symbol(), document: id, signal: controller.signal, owner: { ...owner } };
+    return { controller, registration };
+  }
+  const source = document('source'), target = document('target'), other = document('other');
+  const stop = new Set<() => void>();
+  const subscribe = (fn: () => void) => { stop.add(fn); return () => stop.delete(fn); };
+  const calls: unknown[] = [];
+  let permitted = true;
+  const check = () => assert.ok(permitted);
+  const admission = { profile: profileDir, assertCurrent: check };
+  const services = {
+    currentDeviceId: 'local', profileDir, admission, hostSsh: { pool },
+    captureDocument: (ctx: HostIpcHandlerContext) => registry.capture(ctx, () => owner, admission),
+    targetedConfirmations: { assertEndorsed: (doc: object) => assert.equal(doc, source.registration) },
+    taskWriteAdmission: { readOwnerStamp: () => owner, profileHoldGeneration: () => hold,
+      assertWritable: check, isOwnerBoundaryPending: () => false },
+    ownerBoundary: { onStop: subscribe }, profileHolds: { subscribe },
+    captureDeviceAuthority: () => ({ check, assertDeliveryCurrent: check }),
+  } as unknown as TerminalServices;
+  let emit = (_chunk: string) => {};
+  const deviceTerminal = createDeviceTerminalOwner(services, (_command, args) => {
+    calls.push(args);
+    return {
+      pid: 20, cols: 80, rows: 24, process: 'synthetic', handleFlowControl: false,
+      pause() {}, resume() {}, clear() {},
+      write(data: string | Buffer) { calls.push(data); }, resize(x: number, y: number) { calls.push([x, y]); },
+      kill() { calls.push('kill'); },
+      onData(cb: typeof emit) { emit = cb; return { dispose() {} }; },
+      onExit() { return { dispose() {} }; },
+    } satisfies IPty;
+  }, ctx => {
+    const doc = [target, source, other].find(d => d.registration.document === (ctx as HostIpcHandlerContext).callerDocument)!;
+    return { signal: doc.controller.signal, assertCurrent: () => doc.controller.signal.throwIfAborted(),
+      streamId: 'stream', deliver: output => calls.push([doc.registration.document, output]) };
+  });
+  const bindings = deviceTerminalFamily.bind({ deviceTerminal } as Parameters<typeof deviceTerminalFamily.bind>[0]);
+  async function run(doc: typeof source, op: string, ...args: unknown[]) {
+    const finished: Array<() => void> = [];
+    const ctx = { owner: { ...owner }, caller: 'local', callerDocument: doc.registration.document,
+      signal: new AbortController().signal, assertCallerAuthorized() {}, registerReplyCheck() {},
+      onReplyFinished(fn: () => void) { finished.push(fn); } } as HostIpcHandlerContext;
+    registry.bindAuthenticatedRequest(ctx, doc.registration);
+    try { return await bindings['device-terminal:' + op](args, ctx); }
+    finally { for (const fn of finished) fn(); }
+  }
+  t.after(() => source.controller.abort());
+  const ticket = await run(source, 'open', { deviceId: 'peer', name: 'Studio' });
+  assert.deepEqual(calls, []);
+  const start = (doc = target) => run(doc, 'start', ticket, 7, 80, 24);
+  return { source, target, other, calls, start, run, emit: (chunk: string) => emit(chunk),
+    async replace() { await writeFile(file + '.new', metadata); await rename(file + '.new', file); },
+    rotate() { owner.ownerGeneration++; }, loseLease() { permitted = false; },
+    hold() { hold++; for (const fn of stop) fn(); } };
+}
+
+test('registered terminal routes pin both documents, epoch and PTY instance across request completion', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.start(f.source));
+  const id = await f.start();
+  await assert.rejects(f.start(f.other));
+  await assert.rejects(f.run(f.other, 'write', 7, id, 'foreign'));
+  await f.run(f.target, 'resize', 6, id, 80, 30);
+  await f.run(f.target, 'write', 7, 'retired', 'old');
+  await f.run(f.target, 'write', 7, id, 'original');
+  await f.run(f.target, 'resize', 7, id, 90, 32);
+  f.emit('private');
+  assert.deepEqual(f.calls, [['cindy-studio'], 'original', [90, 32], ['target', { generation: 7, instance: id, chunk: 'private' }]]);
+  const next = await f.start();
+  assert.notEqual(next, id);
+  await f.run(f.target, 'write', 7, id, 'replayed');
+  await f.run(f.target, 'write', 7, next, 'next');
+  assert.deepEqual(f.calls.slice(4), ['kill', ['cindy-studio'], 'next']);
+});
+
+for (const reason of ['source', 'target', 'hold', 'rotate', 'loseLease', 'replace'] as const) {
+  test('device terminal refuses late writes and resizes after ' + reason, async t => {
+    const f = await fixture(t);
+    const id = await f.start();
+    if (reason === 'source' || reason === 'target') f[reason].controller.abort();
+    else await f[reason]();
+    if (reason === 'source' || reason === 'target' || reason === 'hold') assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
+    await assert.rejects(f.run(f.target, 'write', 7, id, 'late'));
+    await assert.rejects(f.run(f.target, 'resize', 7, id, 110, 36));
+    f.emit('late');
+    assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
+  });
+}
