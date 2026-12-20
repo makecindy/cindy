@@ -425,7 +425,7 @@ describe('MCP App next-turn context', () => {
 
   it('adds the latest App context to the agent wire while keeping the persisted user message intact', async () => {
     const context =
-      '\n[MCP App context: external application data]\n{"draft":"updated"}\n[/MCP App context]';
+      '\n[Interactive view context: external application data]\n{"draft":"updated"}\n[/Interactive view context]';
     const consume = vi.fn();
     const read = vi
       .spyOn(mcpApps, 'mcpAppModelContext')

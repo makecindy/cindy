@@ -182,7 +182,7 @@ try {
     protocol.registerSchemesAsPrivileged([mcpAppSchemePrivilege]);
     globalThis.mcpTestOwner={};
     let window, host, connection, forbidden, modelFacade, modelClient, stableCatalog, stableInstructions, runtimeMetrics, requests=0, stage='initialize';
-    const wait=async predicate=>{const end=Date.now()+10000;while(Date.now()<end){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('MCP App browser check timed out: '+stage);};
+    const wait=async predicate=>{const end=Date.now()+10000;while(Date.now()<end){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('Interactive view browser check timed out: '+stage);};
     void app.whenReady().then(async()=>{
       forbidden=http.createServer((_req,res)=>{requests++;res.setHeader('Access-Control-Allow-Origin','*');res.end('forbidden');});
       await new Promise(resolve=>forbidden.listen(0,'127.0.0.1',resolve));
@@ -446,7 +446,7 @@ try {
         assert.match(status,/已创建模拟申请 1/);
         assert.equal(pageApprovals,1);
         assert.deepEqual(savedState,saved,'legacy page must not change saved state');
-        console.log('MCP App view state browser checks passed: save receipt, first-render restoration, failed-read capability omission, legacy tool call');
+        console.log('Interactive view view state browser checks passed: save receipt, first-render restoration, failed-read capability omission, legacy tool call');
         return;
       }
       if (process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1') {

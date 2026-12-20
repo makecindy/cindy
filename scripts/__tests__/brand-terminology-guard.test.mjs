@@ -157,3 +157,37 @@ test('brand CLI only permits the exact immutable historical bundle entry', () =>
   assert.ok(violation.stderr.includes(old + ':2'), violation.stderr);
   assert.ok(violation.stderr.includes(folder + '2026-12-06-sample.md:1'), violation.stderr);
 });
+
+test('brand CLI rejects obsolete interactive view wording across user and model surfaces', () => {
+  const paths = {
+    'README.en.md': 'Browse MCP Apps',
+    'docs/example.md': 'Old name: mCp\nApp',
+    'docs/product-rules/plugin-views.md': 'Open MCP App here',
+    'apps/desktop/src/renderer/i18n/locales/en/common.json': JSON.stringify({ value: 'MCP\tApp' }),
+    'apps/mobile/src/i18n/locales/en/permissions.json': JSON.stringify({ value: 'MCP Apps' }),
+    'apps/desktop/src/main/approvals.ts': 'export const label = "MCP App";',
+    'packages/example/src/prompt.mts': 'export const prompt = "MCP Apps";',
+    'apps/desktop/resources/system-skills/example/SKILL.md': 'Use MCP Apps',
+    'apps/desktop/resources/system-skills/example/files/page.html': '<h1>MCP APP</h1>',
+    'apps/desktop/resources/bot-packages/example/1.0.0/manifest.json': '{"description":"MCP apps"}',
+    'deploy/linux-desktop/runtime-skills/example/SKILL.md': 'Create an MCP App',
+  };
+  const result = runGuardWithFiles(paths);
+  assert.equal(result.status, 1, result.stdout);
+  for (const path of Object.keys(paths)) assert.ok(result.stderr.includes(path + ':'), result.stderr);
+});
+
+test('brand CLI permits stable protocol identifiers and narrow terminology exemptions', () => {
+  const legacy = 'MCP Apps';
+  const result = runGuardWithFiles({
+    'README.md': 'See mcpApps, mcp-apps, text/html;profile=mcp-app, @modelcontextprotocol/ext-apps, Cindy-MCP-Apps-Manual and Cindy-MCP-Apps-Manual-Sha256.',
+    'docs/product-rules/plugin-views.md': '面向用户的文案不得使用「MCP App / MCP Apps」。',
+    'apps/desktop/resources/system-skills/_versions/2026-12-03-record.md': legacy,
+    'apps/desktop/src/main/__tests__/fixture.html': legacy,
+    'apps/host/src/sample.test.mjs': legacy,
+    'packages/example/src/nested.spec.tsx': legacy,
+    'apps/desktop/src/vendor/generated.ts': legacy,
+    'packages/plugin-protocol/author/v3.0.0/ghost.schema.json': legacy,
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
