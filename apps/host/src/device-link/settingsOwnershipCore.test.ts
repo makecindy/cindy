@@ -225,7 +225,7 @@ test('attest races: a file change, a close or a replacing open during the drain 
   const writeB = closed.ownership.hostWrite(async () => { await slowB.opened; });
   const second = closed.open(b);
   const proofB = Promise.resolve(closed.attest(b, second.epoch));
-  assert.deepEqual(closed.observation.receive({ operation: 'close', epoch: second.epoch }, b), { epoch: second.epoch, closed: true });
+  assert.deepEqual(closed.observation.receive({ operation: 'close', epoch: second.epoch, handback: true }, b), { epoch: second.epoch, closed: true });
   assert.equal(closed.ownership.state(), 'host');
   slowB.open();
   await writeB;
@@ -276,7 +276,7 @@ test('a normal end of the window hands settings straight back, a broken link kee
   const again = retired.connection('desktop-2');
   const fourth = retired.open(again);
   await retired.attest(again, fourth.epoch);
-  assert.deepEqual(retired.observation.receive({ operation: 'close', epoch: fourth.epoch }, again), { epoch: fourth.epoch, closed: true });
+  assert.deepEqual(retired.observation.receive({ operation: 'close', epoch: fourth.epoch, handback: true }, again), { epoch: fourth.epoch, closed: true });
   assert.equal(retired.ownership.state(), 'host');
 });
 
@@ -301,4 +301,40 @@ test('a handover that fails before confirmation returns to the state it started 
   assert.equal(fenced.ownership.state(), 'fenced');
   fenced.world.gone = true;
   assert.equal(fenced.ownership.state(), 'host');
+});
+
+test('only a close that hands settings back restores Host, an error close or a close from another connection does not', async () => {
+  const h = observed();
+  const a = h.connection();
+  const first = h.open(a);
+  await h.attest(a, first.epoch);
+  assert.deepEqual(h.observation.receive({ operation: 'close', epoch: first.epoch }, a), { epoch: first.epoch, closed: true });
+  assert.equal(h.ownership.state(), 'fenced');
+
+  const b = h.connection('desktop-2');
+  const second = h.open(b);
+  await h.attest(b, second.epoch);
+  const other = h.connection('desktop-3');
+  assert.deepEqual(h.observation.receive({ operation: 'close', epoch: second.epoch, handback: true }, other), { epoch: second.epoch, closed: true });
+  assert.equal(h.ownership.state(), 'desktop');
+  assert.deepEqual(h.observation.receive({ operation: 'close', epoch: second.epoch, handback: true }, b), { epoch: second.epoch, closed: true });
+  assert.equal(h.ownership.state(), 'host');
+  const d = h.connection('desktop-4');
+  const fourth = h.open(d);
+  await h.attest(d, fourth.epoch);
+  assert.throws(() => h.observation.receive({ operation: 'close', epoch: fourth.epoch, handback: 'yes' }, d), /PRECONDITION_FAILED/);
+  assert.equal(h.ownership.state(), 'fenced');
+
+  const pending = observed();
+  const c = pending.connection();
+  const slow = gate();
+  const write = pending.ownership.hostWrite(async () => { await slow.opened; });
+  const third = pending.open(c);
+  const proof = Promise.resolve(pending.attest(c, third.epoch));
+  pending.observation.receive({ operation: 'close', epoch: third.epoch }, c);
+  assert.equal(pending.ownership.state(), 'fenced');
+  slow.open();
+  await write;
+  await assert.rejects(proof, /PRECONDITION_FAILED/);
+  assert.equal(pending.ownership.state(), 'fenced');
 });

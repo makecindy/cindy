@@ -28,7 +28,7 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
   let chain = Promise.resolve();
   let off = () => {};
   const aborted = () => stop(document.signal.reason);
-  function stop(reason: unknown) {
+  function stop(reason: unknown, handback = false) {
     if (stopped) return;
     stopped = true;
     failure = reason;
@@ -36,7 +36,7 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
     document.signal.removeEventListener('abort', aborted);
     const closing = epoch;
     epoch = undefined;
-    if (closing) chain = chain.then(() => send({ operation: 'close', epoch: closing }).then(() => {}, () => {}));
+    if (closing) chain = chain.then(() => send({ operation: 'close', epoch: closing, ...handback ? { handback: true } : {} }).then(() => {}, () => {}));
   }
   async function send(message: object) {
     document.signal.throwIfAborted();
@@ -96,7 +96,7 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
       if (stopped) throw failure ?? unavailable();
     },
     close() {
-      stop(createIpcError('PRECONDITION_FAILED', 'Desktop settings observation closed'));
+      stop(createIpcError('PRECONDITION_FAILED', 'Desktop settings observation closed'), true);
       return chain;
     },
   });

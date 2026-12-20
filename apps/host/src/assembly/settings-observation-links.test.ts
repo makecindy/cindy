@@ -136,7 +136,7 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
     get settingsObservationLinks() { return links; },
   })));
   const route = () => (links?.enabled ? family : links?.bindings as Record<string, typeof family[typeof DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL]> | undefined)?.[DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL];
-  function openWindow(connectionGeneration = 1) {
+  function openWindow(connectionGeneration = 1, options: { reply?(message: { operation?: string }, reply: unknown): unknown } = {}) {
     const stamp = getActiveDataOwnerPushStamp();
     const stream = new AbortController(), window = new AbortController();
     let dropped = false;
@@ -173,7 +173,8 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
       async invoke(entry: unknown, args: readonly unknown[], document: { id: string }) {
         assert.equal(entry, deviceLinkSettingsObservation);
         assert.equal(document.id, scope.document);
-        return send(args);
+        const reply = await send(args);
+        return options.reply ? options.reply(args[0] as { operation?: string }, reply) : reply;
       },
     } as unknown as Parameters<typeof openSettingsObservation>[0];
     return {
@@ -670,4 +671,34 @@ test('outside client mode the Desktop never opens an observation and the Host ro
   const bare = wireDeviceLinkSettingsObservation({});
   assert.throws(() => bare.deviceLinkSettingsObservation([{ operation: 'open', observer: 'o', seq: 0, pid: process.pid }], {} as HostIpcHandlerContext),
     /PRECONDITION_FAILED/);
+});
+
+test('a Desktop error stop closes without handing settings back, so Host stays refused and cannot overwrite a revocation', { timeout: 30_000 }, async t => {
+  const f = await linked(t);
+  if (!f.trusted) return;
+  const link = f.current()!;
+  let broken = false;
+  const win = f.openWindow(1, { reply: (message, reply) => broken && message.operation === 'commit' ? { ...(reply as object), seq: -1 } : reply });
+  const observation = await win.observe();
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  broken = true;
+  await f.desk.setDeviceControlEnabled('share:a', false);
+  await assert.rejects(observation.settled(), /PRECONDITION_FAILED/);
+  assert.equal(f.links().ownership?.state(), 'fenced');
+  const frozen = settingsFile(f);
+  await remoteControl(f, link);
+  await assert.rejects(link.revoke('synthetic-controller'), /PRECONDITION_FAILED/);
+  assert.equal(settingsFile(f), frozen);
+  assert.ok(f.desk.readDeviceLinkSettings().disabledControlDeviceIds.includes('share:a'));
+
+  const renewed = await f.openWindow(2).observe();
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  const stale = f.openWindow(3);
+  assert.deepEqual(await stale.raw({ operation: 'close', epoch: renewed.epoch, handback: true }), { epoch: renewed.epoch, closed: true });
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  await renewed.close();
+  assert.equal(f.links().ownership?.state(), 'host');
+  await hostWrites(f, link);
+  assert.ok(f.desk.readDeviceLinkSettings().disabledControlDeviceIds.includes('share:a'));
+  assert.equal(link.settingsRevocation, null);
 });

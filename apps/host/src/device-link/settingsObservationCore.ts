@@ -67,7 +67,10 @@ function parse(raw: unknown) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) refuse();
   const message = raw as Record<string, unknown>;
   const operation = message.operation;
-  if (operation === 'close') return text(message.epoch) ? { operation, epoch: message.epoch } as const : refuse();
+  if (operation === 'close') {
+    return text(message.epoch) && (message.handback === undefined || typeof message.handback === 'boolean')
+      ? { operation, epoch: message.epoch, handback: message.handback === true } as const : refuse();
+  }
   if ((operation !== 'open' && operation !== 'attest' && operation !== 'commit') || !text(message.observer) ||
       !Number.isSafeInteger(message.seq) || (message.seq as number) < 0) refuse();
   const seq = message.seq as number;
@@ -142,7 +145,7 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       throw error;
     }
     if (message.operation === 'close') {
-      if (active?.epoch === message.epoch && active.connection.key === connection.key) retire('normal');
+      if (active?.epoch === message.epoch && active.connection.key === connection.key) retire(message.handback ? 'normal' : 'abnormal');
       return { epoch: message.epoch, closed: true };
     }
     if (message.operation === 'open') {
