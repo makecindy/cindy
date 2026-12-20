@@ -10,6 +10,7 @@ import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
 import { usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
+import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
@@ -395,6 +396,7 @@ import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
   decideAutoFillAction,
+  runWhenViewportHasHeight,
   decideUserIntentFillAction,
   MAX_AUTO_LOAD_ATTEMPTS,
   TOP_HISTORY_TRIGGER_PX,
@@ -1318,16 +1320,42 @@ export function collectReplyGalleryImages(
   );
 }
 
+export interface TaskImageGalleryCacheEntry {
+  item: RenderItem;
+  images: GalleryImage[];
+  replyIds: readonly string[];
+}
+
+export interface TaskImageGalleryCache {
+  context: unknown;
+  entries: Map<string, TaskImageGalleryCacheEntry>;
+}
+
 export function collectTaskImageGallery(
   items: readonly RenderItem[],
   structuredImages: (item: RenderItem | WorkGroupChildItem) => readonly GalleryImage[],
   replyOptions: ReplyGalleryOptions,
   ghostCards?: GhostCardSnapshot,
+  cache?: TaskImageGalleryCache,
+  cacheContext?: unknown,
 ): GalleryImage[] {
+  if (cache && cache.context !== cacheContext) {
+    cache.context = cacheContext;
+    cache.entries.clear();
+  }
   const gallery: GalleryImage[] = [];
   const liveReplyIds = new Set<string>();
+  const liveKeys = new Set<string>();
   for (const item of items) {
+    liveKeys.add(item.key);
+    const cached = cache?.entries.get(item.key);
+    if (cached?.item === item) {
+      gallery.push(...cached.images);
+      for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
+      continue;
+    }
     const row: GalleryImage[] = [];
+    const replyIds: string[] = [];
     const visit = (node: RenderItem | WorkGroupChildItem) => {
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
@@ -1335,6 +1363,7 @@ export function collectTaskImageGallery(
       }
       if (node.type === 'message' && node.message.role === 'assistant') {
         liveReplyIds.add(node.message.clientId);
+        replyIds.push(node.message.clientId);
       }
       row.push(...structuredImages(node));
       row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
@@ -1342,13 +1371,20 @@ export function collectTaskImageGallery(
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
-    for (const image of row) {
+    const scoped = row.map((image) => {
       const at = structured.indexOf(image);
-      gallery.push({
+      return {
         ...image,
         scope: item.key,
         ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
-      });
+      };
+    });
+    cache?.entries.set(item.key, { item, images: scoped, replyIds });
+    gallery.push(...scoped);
+  }
+  if (cache) {
+    for (const key of cache.entries.keys()) {
+      if (!liveKeys.has(key)) cache.entries.delete(key);
     }
   }
   if (replyOptions.cache.size > 0) {
@@ -1817,7 +1853,12 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (!hasReviewableTurnChanges(changeSet)) continue;
+        if (
+          !hasReviewableTurnChanges(changeSet) &&
+          !changeSet.incompleteReasons.includes('outside-workspace')
+        ) {
+          continue;
+        }
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,
@@ -2357,6 +2398,7 @@ export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
+  historyClearedAtMs = null,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2369,6 +2411,7 @@ export function buildMessageStreamRenderProjection({
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
+  historyClearedAtMs?: number | null;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2384,7 +2427,9 @@ export function buildMessageStreamRenderProjection({
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
+      const cloudRows: HistoryChatMessage[] = [];
       for (const row of historyLiveMessages) {
+        if (renderOptions?.botSessionId && isCloudScrollbackMessage(row)) cloudRows.push(row);
         if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
           liveAnsweredAskByClientId.set(row.clientId, row);
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
@@ -2426,7 +2471,8 @@ export function buildMessageStreamRenderProjection({
                 };
               })
             : [...rows];
-          const chunk = buildRenderItems(overlaidRows, taskUpdates, ghostCardSnapshot, {
+          const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, historyClearedAtMs ?? null);
+          const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -3110,8 +3156,13 @@ export function MessageStream({
     for (const detail of historySnapshot.details.values()) {
       for (const row of detail.messages) historyIds.add(row.clientId);
     }
+    if (simplifiedBotConversation) {
+      for (const row of messages) {
+        if (isCloudScrollbackMessage(row)) historyIds.add(row.clientId);
+      }
+    }
     return projectRemoteUsers(messages, historyIds);
-  }, [historySnapshot, messages]);
+  }, [historySnapshot, messages, simplifiedBotConversation]);
   const historyHandoff = useMemo(
     () => new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true),
     [historyView],
@@ -3350,7 +3401,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3411,6 +3462,7 @@ export function MessageStream({
     historyView,
     historySnapshot,
     historyLiveMessages,
+    historyClearedAtMs,
     handoff,
     isSessionStreaming,
     taskUpdates,
@@ -4228,6 +4280,30 @@ export function MessageStream({
     () => createGhostCardSpawnIndex(ghostCardSnapshot),
     [ghostCardSnapshot],
   );
+  const taskImageGalleryCacheRef = useRef<TaskImageGalleryCache>({
+    context: null,
+    entries: new Map(),
+  });
+  const taskImageGalleryContext = useMemo(
+    () => ({
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      localConfirmed: sessionFileValue.localConfirmed === true,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    }),
+    [
+      galleryMediaOrigin,
+      ghostCardSnapshot,
+      isSessionStreaming,
+      sessionFileValue.localConfirmed,
+      sessionId,
+      simplifiedBotConversation,
+      workingDir,
+    ],
+  );
   const messageImageCacheRef = useRef<{
     mediaOrigin: RemoteMediaOrigin | undefined;
     ghostCards: GhostCardSnapshot;
@@ -4311,6 +4387,8 @@ export function MessageStream({
         ),
       replyOptions,
       ghostCardSnapshot,
+      taskImageGalleryCacheRef.current,
+      taskImageGalleryContext,
     );
     const prev = prevSessionImageGalleryRef.current;
     const sameAddressContext =
@@ -4342,6 +4420,7 @@ export function MessageStream({
     ghostCardSpawnIndex,
     simplifiedBotConversation,
     replyGalleryTargetCache,
+    taskImageGalleryContext,
   ]);
 
   const messageAttachmentCacheRef = useRef<{
@@ -4819,40 +4898,42 @@ export function MessageStream({
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
 
-    const action = decideAutoFillAction({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      windowAtTop,
-      hasMoreMessages: hasMoreMessages ?? false,
-      isLoadingMore: isLoadingMore ?? false,
-      attemptCount: autoLoadAttemptCountRef.current,
-    });
+    return runWhenViewportHasHeight(el, () => {
+      const action = decideAutoFillAction({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        windowAtTop,
+        hasMoreMessages: hasMoreMessages ?? false,
+        isLoadingMore: isLoadingMore ?? false,
+        attemptCount: autoLoadAttemptCountRef.current,
+      });
 
-    switch (action) {
-      case 'expand-window': {
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        expandWindow();
-        return;
-      }
-      case 'load-from-db': {
-        if (!onLoadMore) return;
-        autoLoadAttemptCountRef.current += 1;
-        prevScrollHeightRef.current = el.scrollHeight;
-        prevScrollTopAtLoadRef.current = el.scrollTop;
-        void runAutomaticLoad(onLoadMore);
-        return;
-      }
-      case 'none':
-        if (
-          firstVisibleItemKey !== null &&
-          !windowCoversEnd &&
-          Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
-        ) {
-          setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+      switch (action) {
+        case 'expand-window': {
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          expandWindow();
+          return;
         }
-        return;
-    }
+        case 'load-from-db': {
+          if (!onLoadMore) return;
+          autoLoadAttemptCountRef.current += 1;
+          prevScrollHeightRef.current = el.scrollHeight;
+          prevScrollTopAtLoadRef.current = el.scrollTop;
+          void runAutomaticLoad(onLoadMore);
+          return;
+        }
+        case 'none':
+          if (
+            firstVisibleItemKey !== null &&
+            !windowCoversEnd &&
+            Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
+          ) {
+            setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+          }
+          return;
+      }
+    });
   }, [
     visibleRenderItems.length,
     bottomPadding,

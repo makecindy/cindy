@@ -1030,6 +1030,14 @@ export function getMaker(): Maker {
       captureSharedTaskCommand: captureDesktopSharedTaskCommand,
       machineDirectory: {
         listDevices: async () => (await handleListDevices(deviceDirectoryDeps())).devices,
+        listDeviceDirectory: async () => {
+          const result = await handleListDevices(deviceDirectoryDeps());
+          return {
+            devices: result.devices,
+            ...(result.stale === true ? { stale: true } : {}),
+            ...(result.partial === true ? { partial: true } : {}),
+          };
+        },
         invokeStatus: (deviceId: string) => invokeDeviceValue(remoteBackgroundInvoke, deviceId, MACHINE_STATUS_CHANNEL, []),
       },
       historyRemote: createHistoryRemoteDeps({

@@ -23,4 +23,4 @@ When adding a remote project, if the window asks for access to an existing proje
 
 For `SSH_AGENT_UNAVAILABLE`, run `ssh-add -l` in the computer's terminal to list loaded keys. If the host key changed, verify the new fingerprint from the server console before updating trust. [Look up an error code](/docs/en/reference/errors/)
 
-If starting a Claude Code task reports `ENOTEMPTY (rename)`, npm could not replace a non-empty directory on the SSH host. Ask the administrator to check that directory and any files still in use by running sessions. After the conflict is resolved, retry installation from the host details. Automatic task starts can reuse the same error for up to one minute.
+If starting a Claude Code task reports `ENOTEMPTY (rename)`, the installer quarantines stale Claude package directories and retries the install once. Files still in use are left in the quarantine directory so existing sessions can finish. If the retry still fails, ask the administrator to check the remote runtime directory and running sessions, then retry installation from the host details. Automatic task starts can reuse the same error for up to one minute.

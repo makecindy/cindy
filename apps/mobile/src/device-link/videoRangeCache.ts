@@ -4,6 +4,7 @@ import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES, validFileVersion } from '@c
 import { PEER_FILE_DISK_RESERVE_BYTES } from './peerFileRegistry';
 
 export interface VideoRangeCache {
+  snapshot(): { bytes: number; start: number; limit: number; uri?: string } | undefined;
   read(start: number, end: number): Promise<Uint8Array> | undefined;
   write(start: number, bytes: Uint8Array): void;
   close(): void;
@@ -202,6 +203,19 @@ function openEntry(directory: Directory, entries: Map<string, IdleFile>, key: st
       users++;
       let closed = false;
       return {
+        snapshot() {
+          if (closed || failed) return;
+          try {
+            if (!file.exists) return;
+            const length = file.size;
+            if (length < (spans.at(-1)?.[1] ?? 0) || length > size) return;
+            const start = contiguous(spans);
+            const limit = spans[start === 0 ? 0 : 1]?.[0] ?? size;
+            return start === size && bytes === size && length === size
+              ? { bytes, start, limit, uri: file.uri }
+              : { bytes, start, limit };
+          } catch { return; }
+        },
         read(start, end) {
           if (closed || failed || start < 0 || end < start || end >= size) return;
           if (covers(start, end + 1)) return readBytes(file, start, end).catch(error => { failed = true; throw error; });

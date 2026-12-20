@@ -635,8 +635,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
           key.startsWith(PREFIX + encodeURIComponent(owner) + "/"),
         );
         const loaded: DurableOutboxRecord[] = [];
-        for (const key of keys) {
-          const raw = await storage.getItem(key);
+        const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+        for (const [index, key] of keys.entries()) {
+          const raw = raws[index];
           if (!raw) continue;
           let record: unknown;
           try {

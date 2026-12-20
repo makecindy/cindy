@@ -73,7 +73,13 @@ export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnaps
     <div className="flex min-h-0 flex-1">
       <section className="flex w-[300px] shrink-0 flex-col border-r border-[var(--border-default)]">
         <header className="flex shrink-0 items-center gap-1 pb-2 pl-2 pr-2 pt-8">
-          <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.people.back')} tooltipSide="bottom" onClick={onBack}>
+          <ChromeIconButton
+            aria-label={t('peerInbox.people.back')}
+            tooltipSide="bottom"
+            className="relative z-page-float"
+            style={WINDOW_NO_DRAG_STYLE}
+            onClick={onBack}
+          >
             <ArrowLeft size={15} aria-hidden="true" />
           </ChromeIconButton>
           <h1 className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.people.title')}</h1>
@@ -176,7 +182,10 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
           </span>
         </div>
         {person.relation !== 'outgoing' && (
-          <div className="flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+          <div
+            className="relative z-page-float flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]"
+            style={WINDOW_NO_DRAG_STYLE}
+          >
             <span>{t('peerInbox.arrival.label')}</span>
             <PeerInboxArrivalSelect
               value={own}
@@ -278,7 +287,12 @@ function AddPerson() {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.people.add')} tooltipSide="bottom">
+        <ChromeIconButton
+          aria-label={t('peerInbox.people.add')}
+          tooltipSide="bottom"
+          className="relative z-page-float"
+          style={WINDOW_NO_DRAG_STYLE}
+        >
           <UserPlus size={15} aria-hidden="true" />
         </ChromeIconButton>
       </PopoverTrigger>

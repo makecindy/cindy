@@ -9,6 +9,8 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -23,14 +25,21 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
+  - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
+  - "apps/desktop/src/main/remote-desktop/fileClipboardCore.ts"
+  - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-18
-verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
+verified: 2026-12-19
+verifiedRevision: ca169496b197ae14b6992e71a4f6c8be53481d37
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -38,17 +47,44 @@ verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
 ## 从手机或电脑打开远程桌面
 
 1. 用手机时，先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)。用另一台电脑时，在两台电脑上登录同一个账号，在被控电脑的 **设置 → 远程连接** 里开启 **允许同账号设备控制本机**。确认能打开目标电脑上的任务。
-2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导在系统设置中授予屏幕录制与辅助功能权限。
+2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导授予屏幕录制和键鼠控制权限。
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
-如果 Mac 上的权限引导显示 **Cindy Remote Daemon**，请按引导为这个后台程序单独授权。即使之前已给 Cindy 授权，升级后也可能需要这一步。如果系统设置里找不到它，点 **在访达中显示 CindyRemoteDaemon.app**，把选中的应用添加到对应的权限列表。如果 macOS 提示重新打开应用，请按提示操作。回到 Cindy 点 **重新检测**。
+在 Mac 上，**Cindy 远程桌面** 是独立 App，与 Cindy 不共用权限。点缺少权限的那一项旁的 **打开系统设置**，按引导中显示的 App 名称找到对应条目。
+
+- **列表中已有这个 App**，打开它旁边的开关。
+- **列表中没有这个 App**，按住浮窗里高亮的应用卡片，拖入权限列表，按系统提示确认并打开开关。也可以点 **在访达中显示 Cindy 远程桌面**，从访达拖入。
+
+录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。如果系统要求选择键鼠控制范围，请先核对权限。远程键鼠需要控制整台 Mac，只允许部分 App 时无法操作。Cindy 会自动检测授权状态。如果 macOS 提示重新打开 App，请按提示操作。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 
 从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## 在 Windows 上选择是否开启锁屏控制
+
+操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
+
+状态暂时无法确认时，点 **重新检测**。不再需要时点 **移除服务**，确认状态已恢复为未开启。
+
+## 在两台电脑之间传文件
+
+两台电脑都使用支持文件传输的 Windows 或 macOS 版 Cindy 时，打开远程桌面并取得控制权。
+
+- **拖到远端**。把本机文件或文件夹拖到远程画面里的文件夹图标、访达或文件资源管理器的空白处，或者远端桌面。Cindy 会识别保存位置，同名项会自动加编号。无法识别时，请打开目标文件夹再拖到空白处。Mac 可能提示允许访问访达。
+- **拖回本机**。在远程画面中拖动选中的文件，移到画面下方的下载区后松开。文件保存在本机「下载」中的独立文件夹里。
+- **复制粘贴**。从本机发送时，先复制文件，再在远程文件夹里按粘贴快捷键。从远端取回时，在远程画面中选中文件并按复制快捷键，等到「已复制到本机」的提示出现，再到本机文件夹粘贴。Windows 使用 Ctrl+C 和 Ctrl+V，Mac 使用 ⌘C 和 ⌘V。
+
+粘贴到 Windows 文件资源管理器时，请先点一下目标文件夹中列表的空白处。Cindy 确认位置后会直接保存文件，已有同名文件会保留，新文件自动加编号。传输完成前请保持该窗口在前台，避免切换目录或复制其他内容。
+
+**中断后继续拖放传输**。短暂超时会自动重试。断线时请保留原窗口，10 分钟内重新连接同一台电脑，取得控制权后点 **继续传输**。源文件被修改、目标目录被替换、进程重启或任务过期后，需要重新拖放。复制粘贴不支持续传。
+
+**传输大小和数量**。两端均支持新版传输且文件通道直连时，可以一次传输超过 1 GiB 或超过 2048 项的文件和文件夹。中转、线路未确认或旧版连接每批最多 1 GiB、2048 项，路径较长时可能需要再分批。超出这些限制的拖放在传输数据时失去直连会暂停，请在 10 分钟内恢复直连后继续。
+
+新版传输会并行分块发送，接收盘需有足够空间并额外预留 32 MiB。可以在进度条旁取消。符号链接和两端系统无法通用的文件名暂不支持。文件剪贴板使用临时副本，请及时粘贴保存。
 
 ## 在手机上展开需要悬停的子菜单
 
@@ -62,7 +98,9 @@ Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务
 
 勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
 
-当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮住所有显示器，隐私屏开关会显示为不可用，当前连接会继续。隐私屏开启期间，现场人员可以在电脑的实体键盘上**连按两次 Esc** 断开连接。此时手机不能使用画中画。
+
+如果之前已勾选隐私屏，但电脑无法确认遮挡，需要隐私保护时请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
 
 - 从电脑连接时，点 **关闭隐私屏并连接**。
 - 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。

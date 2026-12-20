@@ -43,6 +43,9 @@ export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolS
     full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom,
     ...(minWindowLeft !== undefined ? { minWindowLeft } : {}) };
 }
+export function isSwitchableAccountIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(value);
+}
 export const CODEX_POOL_RESET_PREFIX = 'openai-account:';
 export function codexResetScope(accountId: string): string {
   return accountId === 'default' ? 'openai' : `${CODEX_POOL_RESET_PREFIX}${accountId}`;
@@ -177,6 +180,7 @@ export type SubscriptionAccountCommand =
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   | { action: 'merge'; providerId: string; target: string }
   | { action: 'remove-provider'; providerId: string }
+  | { action: 'accept-sign-in'; providerId: string; accountId: string; previousIdentity: string; signedInIdentity: string }
   | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }

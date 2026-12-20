@@ -1,3 +1,4 @@
+import { stripBotGroupAttachmentLinks, stripDanglingBotGroupAttachmentLinkTail } from './botGroupAttachmentLinks';
 import { botGroupMessageSummaryText } from './botGroupTask';
 import type { BotGroupAttachment, BotGroupMessageView } from './botGroupChat';
 
@@ -51,7 +52,8 @@ function clip(text: string, max: number): string {
 }
 
 export function botGroupQuoteExcerpt(text: string): string {
-  return clip(text.replace(/\s+/g, ' ').trim(), BOT_GROUP_QUOTE_EXCERPT_MAX);
+  const excerpt = stripDanglingBotGroupAttachmentLinkTail(stripBotGroupAttachmentLinks(text));
+  return clip(excerpt.replace(/\s+/g, ' ').trim(), BOT_GROUP_QUOTE_EXCERPT_MAX);
 }
 
 export function botGroupQuoteFromMessage(message: Pick<BotGroupMessageView,
@@ -84,16 +86,17 @@ function fallbackText(quote: BotGroupQuoteView): string {
 }
 
 export function buildBotGroupQuoteCard(quote: BotGroupQuoteView): BotGroupQuoteCard {
+  const excerpt = botGroupQuoteExcerpt(quote.excerpt);
   return {
     type: 'card',
     namespace: BOT_GROUP_QUOTE_NAMESPACE,
     schemaRevision: BOT_GROUP_QUOTE_SCHEMA_REVISION,
-    fallback: fallbackText(quote),
+    fallback: fallbackText({ ...quote, excerpt }),
     data: {
       messageId: quote.messageId,
       authorName: quote.authorName,
       authorKind: quote.authorKind,
-      excerpt: quote.excerpt,
+      excerpt,
       attachmentCount: quote.attachmentCount,
       attachmentName: quote.attachmentName,
       seq: quote.sequence === null ? null : String(quote.sequence),
@@ -163,7 +166,7 @@ export function resolveBotGroupQuote(
 ): BotGroupQuoteDisplay {
   const original = loaded.find((message) => message.id === quote.messageId && isBotGroupQuoteSource(message, rootId));
   if (quote.originalDeleted) return { state: 'deleted', authorName: original?.authorName || quote.authorName };
-  if (!original) return { state: 'snapshot', authorName: quote.authorName, excerpt: quote.excerpt,
+  if (!original) return { state: 'snapshot', authorName: quote.authorName, excerpt: botGroupQuoteExcerpt(quote.excerpt),
     attachmentCount: quote.attachmentCount, attachmentName: quote.attachmentName };
   if (original.deleted) return { state: 'deleted', authorName: original.authorName || quote.authorName };
   const attachments: readonly Pick<BotGroupAttachment, 'name'>[] = original.attachments;

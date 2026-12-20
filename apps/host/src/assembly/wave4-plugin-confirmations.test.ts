@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs, { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,10 +19,13 @@ import type { User } from '../../../desktop/src/shared/authUser.js';
 import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import {
+  getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
+import { DEBUG_IDENTITY_CONFIRMATIONS_FILE } from '../../../desktop/src/main/cindy-brain/debugIdentityConfirmations.js';
+import type { GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -41,6 +44,7 @@ import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
+import { createHeadlessPluginSandbox } from '../plugins/chromium-sandbox.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -76,6 +80,57 @@ function orgMember(id = 'fixture-owner'): User {
     orgLogoUrl: null,
     passportId: 'passport-1',
   };
+}
+
+function personalMember(id = 'personal-owner'): User {
+  return {
+    id,
+    name: id,
+    avatar: null,
+    email: null,
+    defaultModel: 'fixture',
+    defaultEffort: 'medium',
+    membershipKind: 'personal',
+    membershipRole: 'owner',
+    orgId: null,
+    orgName: null,
+    orgSlug: null,
+    orgLogoUrl: null,
+    passportId: 'passport-personal',
+  };
+}
+
+async function createOidcForgePackage(
+  root: string,
+  id: string,
+  version: string,
+  hosts: string[] = ['service-a.x.test'],
+) {
+  const filePath = await writeTestCindyPackage(path.join(root, `${id}-${version}.cindy`), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id,
+    name: `Forge ${id}`,
+    kind: 'chip',
+    version,
+    entry: 'main.js',
+    network: {
+      hosts,
+      secrets: [{
+        key: 'cindy_identity',
+        label: 'Cindy identity',
+        source: 'oidc-token',
+        inject: {
+          header: 'Authorization',
+          format: 'Bearer {value}',
+          hosts,
+        },
+      }],
+    },
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  }, { 'main.js': `export default ${JSON.stringify(version)};` });
+  const packageSha256 = createHash('sha256').update(await readFile(filePath)).digest('hex');
+  return { filePath, packageSha256 };
 }
 
 function launchPair() {
@@ -132,13 +187,18 @@ function createEventWaiter<T>(signal: AbortSignal) {
   };
 }
 
-async function createFixture(context: TestContext) {
+async function createFixture(context: TestContext, options?: {
+  user?: User;
+  forgeConfirmTimeoutMs?: number;
+  confirmTimeoutMs?: number;
+  confirmPlugin?: boolean;
+}) {
   const t = lifoCleanup(context);
   const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   delayTrace?.first.splice(0);
 
   let clock = 10_000;
-  const user = orgMember();
+  const user = options?.user ?? orgMember();
 
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'wave4-plugin-confirmations-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -234,6 +294,8 @@ async function createFixture(context: TestContext) {
     lease: () => occupancy.admission,
     readOwnerStamp: readOwner,
     now: () => clock,
+    ...(options?.forgeConfirmTimeoutMs !== undefined ? { forgeConfirmTimeoutMs: options.forgeConfirmTimeoutMs } : {}),
+    ...(options?.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: options.confirmTimeoutMs } : {}),
   });
   t.after(() => wiredConfirmations.close());
   confirmations = wiredConfirmations.confirmations;
@@ -282,17 +344,51 @@ async function createFixture(context: TestContext) {
   assert.ok(!('rejection' in installedPlain), JSON.stringify(installedPlain));
   const plainId = installedGhostStoragePart(installedPlain.ghost);
 
+  let confirmId = '';
+  if (options?.confirmPlugin) {
+    const confirmPkg = await writeTestCindyPackage(path.join(root, 'ask-demo.cindy'), {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: 'ask-demo',
+      name: 'Ask Demo',
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      confirm: true,
+      launch: 'resident',
+      panel: { html: 'panel.html' },
+      tools: [{ name: 'ask', description: 'Ask', parameters: { type: 'object' } }],
+    }, { 'main.js': 'export default 1;', 'panel.html': '<p>Ask</p>' });
+    const installedConfirm = await manager.install(confirmPkg, { namespace: 'local', uiCapabilityApproved: true });
+    assert.ok(!('rejection' in installedConfirm), JSON.stringify(installedConfirm));
+    confirmId = installedGhostStoragePart(installedConfirm.ghost);
+  }
+  const pages = new Map<string, (message: unknown) => Promise<unknown>>();
+
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile,
     keyPromise: Promise.resolve(randomBytes(16)),
   });
   const runtime = await createHostPluginRuntime({
+    ...(options?.confirmPlugin ? {
+      createSandbox: (ports: Parameters<typeof createHeadlessPluginSandbox>[0]) => ({
+        ...createHeadlessPluginSandbox(ports),
+        adapter: {
+          create(source: Parameters<typeof ports.send>[0]) {
+            const key = installedGhostStoragePart(source);
+            pages.set(key, message => ports.send(source, message));
+            return { load: async () => {}, destroy() { pages.delete(key); }, crashForTest() {}, onGone() {} };
+          },
+        },
+      }),
+    } : {}),
     profileDir: profile,
     ownerId: user.id,
     manager,
     credentials,
     isProfileHeld: () => state.held,
     assertWritable: authority.assertWritable,
+    getUser: () => (state.authenticated ? user : null),
     getLoginEmail: () => null,
     getSession: () => undefined,
     requestFileConfirmation: async () => assert.fail('unexpected file confirmation'),
@@ -353,6 +449,7 @@ async function createFixture(context: TestContext) {
     batch: batchOneSources(services as never, source as never),
   });
   t.after(owners.retire);
+  if (options?.confirmPlugin) await runtime.reconcile();
 
   const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
   const bound = wave4PluginConfirmations.bind(assembly);
@@ -473,8 +570,8 @@ async function createFixture(context: TestContext) {
       assert.deepEqual(boundWindow.body.result, { handled: false });
     }
 
-    async function resolveInstallConsent(body: Record<string, unknown>, includeDocumentHeaders = true) {
-      const response = await fetch(`${baseUrl}/api/ghosts/install-consent/resolve`, {
+    async function resolveConfirmation(kind: 'confirm' | 'install-consent', body: Record<string, unknown>, includeDocumentHeaders = true) {
+      const response = await fetch(`${baseUrl}/api/ghosts/${kind}/resolve`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${serverToken}`,
@@ -495,7 +592,9 @@ async function createFixture(context: TestContext) {
       streamId: streamObj.id,
       events: eventLog.items,
       call: (channel: string, ...args: unknown[]) => postIpc(channel, { args, documentTicket: ticket }),
-      resolveInstallConsent,
+      resolveInstallConsent: (body: Record<string, unknown>, includeDocumentHeaders = true) =>
+        resolveConfirmation('install-consent', body, includeDocumentHeaders),
+      resolveConfirm: (body: Record<string, unknown>) => resolveConfirmation('confirm', body),
       retire: () => postIpc(lifetime, { operation: 'retire', ticket }),
       disconnect: () => stream.stop(),
       waitPrompt(channel: string, predicate?: (payload: Record<string, unknown>) => boolean) {
@@ -514,6 +613,9 @@ async function createFixture(context: TestContext) {
 
   return {
     t,
+    root,
+    profile,
+    user,
     state,
     manager,
     runtime,
@@ -524,6 +626,12 @@ async function createFixture(context: TestContext) {
     publishedEvents,
     richId,
     plainId,
+    confirmId,
+    sendFromPage(message: unknown) {
+      const send = pages.get(confirmId);
+      assert.ok(send, 'confirm plugin page is not running');
+      return send(message);
+    },
     delayTrace,
     advanceClock(ms: number) { clock += ms; },
     openWindow,
@@ -704,6 +812,100 @@ test('ghosts:form:resolve routes to original window, rejects cross-window/replay
   await winMain.waitPrompt('ghosts:form-request', p => p.requestId !== id1 && p.requestId !== id2);
   await winMain.retire();
   assert.deepEqual(await thirdForm, { ok: true, outcome: 'cancel' });
+});
+
+test('a confirm-request from the plugin page asks only the original window, answers once and fails closed without a window', async context => {
+  const f = await createFixture(context, { confirmPlugin: true });
+  const ask = { type: 'confirm-request', body: 'Delete the draft?', confirmText: 'Delete', danger: true };
+  const unavailable = (result: unknown) => assert.equal((result as { errorCode?: unknown }).errorCode, 'UNAVAILABLE', JSON.stringify(result));
+
+  unavailable(await f.sendFromPage(ask));
+  const winSecondary = await f.openWindow('secondary');
+  const winMain = await f.openWindow('main');
+
+  f.advanceClock(4_000);
+  unavailable(await f.sendFromPage({ ...ask, mobilePageId: randomUUID() }));
+  assert.equal(winMain.events.some(event => event.channel === 'ghosts:confirm-request'), false);
+
+  f.advanceClock(4_000);
+  const first = f.sendFromPage(ask);
+  const prompt1 = await winMain.waitPrompt('ghosts:confirm-request');
+  const id1 = prompt1.requestId as string;
+  assert.deepEqual({ ghostId: prompt1.ghostId, body: prompt1.body, confirmText: prompt1.confirmText, danger: prompt1.danger },
+    { ghostId: f.confirmId, body: 'Delete the draft?', confirmText: 'Delete', danger: true });
+  assert.equal(winSecondary.events.some(event => event.channel === 'ghosts:confirm-request'), false);
+  assert.equal((await f.sendFromPage(ask) as { errorCode?: unknown }).errorCode, 'RATE_LIMITED');
+  f.advanceClock(4_000);
+  assert.equal((await f.sendFromPage(ask) as { errorCode?: unknown }).errorCode, 'BUSY');
+
+  assert.deepEqual((await winSecondary.resolveConfirm({ requestId: id1, confirmed: true })).body, { handled: false });
+  assert.deepEqual((await winMain.resolveConfirm({ requestId: id1, confirmed: true })).body, { handled: true });
+  assert.deepEqual((await winMain.resolveConfirm({ requestId: id1, confirmed: false })).body, { handled: false });
+  assert.deepEqual(await first, { ok: true, confirmed: true });
+  await winMain.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === id1);
+
+  f.advanceClock(4_000);
+  const second = f.sendFromPage(ask);
+  await winMain.waitPrompt('ghosts:confirm-request', p => p.requestId !== id1);
+  await winMain.retire();
+  assert.deepEqual(await second, { ok: true, confirmed: false });
+
+  f.advanceClock(4_000);
+  const third = f.sendFromPage(ask);
+  const prompt3 = await winSecondary.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual((await winSecondary.resolveConfirm({ requestId: prompt3.requestId, confirmed: false })).body, { handled: true });
+  assert.deepEqual(await third, { ok: true, confirmed: false });
+
+  await winSecondary.retire();
+  f.advanceClock(4_000);
+  unavailable(await f.sendFromPage(ask));
+
+  const winAfter = await f.openWindow('main');
+  f.advanceClock(4_000);
+  const retired = f.sendFromPage(ask);
+  const retiredPrompt = await winAfter.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual(await f.runtime.setEnabled(f.confirmId, false), { ok: true });
+  assert.equal((await retired as { errorCode?: unknown }).errorCode, 'LIFECYCLE_INVALIDATED');
+  await winAfter.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === retiredPrompt.requestId);
+  assert.deepEqual((await winAfter.resolveConfirm({ requestId: retiredPrompt.requestId, confirmed: true })).body, { handled: false });
+});
+
+test('a confirm-request answered yes still returns no after a profile hold or an account switch back and forth', async context => {
+  const f = await createFixture(context, { confirmPlugin: true });
+  const ask = { type: 'confirm-request', body: 'Send it?' };
+  const win = await f.openWindow('main');
+  const seen = new Set<unknown>();
+  async function prompt() {
+    const next = await win.waitPrompt('ghosts:confirm-request', p => !seen.has(p.requestId));
+    seen.add(next.requestId);
+    return next.requestId;
+  }
+
+  const held = f.sendFromPage(ask);
+  const heldId = await prompt();
+  f.state.held = true;
+  f.state.generation += 1;
+  f.state.held = false;
+  assert.deepEqual((await win.resolveConfirm({ requestId: heldId, confirmed: true })).body, { handled: true });
+  assert.deepEqual(await held, { ok: true, confirmed: false });
+
+  f.advanceClock(4_000);
+  const switched = f.sendFromPage(ask);
+  const switchedId = await prompt();
+  configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner' });
+  configureHostOwner({ userDataDir: f.profile, ownerId: f.user.id });
+  assert.deepEqual((await win.resolveConfirm({ requestId: switchedId, confirmed: true })).body, { handled: false });
+  assert.equal((await switched as { errorCode?: unknown }).errorCode, 'LIFECYCLE_INVALIDATED');
+});
+
+test('an unanswered confirm-request times out as no and dismisses the prompt in the original window', async context => {
+  const f = await createFixture(context, { confirmPlugin: true, confirmTimeoutMs: 200 });
+  const win = await f.openWindow('main');
+  const pending = f.sendFromPage({ type: 'confirm-request', body: 'Still there?' });
+  const prompt = await win.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual(await pending, { ok: true, confirmed: false });
+  await win.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === prompt.requestId);
+  assert.deepEqual((await win.resolveConfirm({ requestId: prompt.requestId, confirmed: true })).body, { handled: false });
 });
 
 test('ghosts:model-picker:resolve enforces original window, keeps picker open on unavailable/ACP route, and resolves once', async context => {
@@ -903,4 +1105,266 @@ test('Host /api/interactions/respond enforces #21412 always-allow origin guard f
 
   abort.abort();
   await ordinaryPending;
+});
+
+test('forge-oidc-install:resolve-confirm enforces original window, one-shot resolve, and never relaxes OIDC under always-allow', async context => {
+  const f = await createFixture(context);
+  const winMain = await f.openWindow('main');
+  const winOther = await f.openWindow('secondary');
+  const sourceDir = path.join(f.root, 'forge-oidc-src');
+  await mkdir(sourceDir, { recursive: true });
+  const v1 = await createOidcForgePackage(f.root, 'acme-oidc', '1.0.0');
+
+  let consentCalls = 0;
+  const alwaysAllowPrompt: GhostInstallConsentPrompt = Object.assign(
+    async () => {
+      consentCalls += 1;
+      return true;
+    },
+    {
+      requestOutcome: async () => {
+        consentCalls += 1;
+        return { approved: true as const, alwaysAllowForge: true as const };
+      },
+    },
+  );
+  const installV1 = f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(v1.filePath, {
+    ghostId: 'acme-oidc',
+    packageSha256: v1.packageSha256,
+    namespace: 'acme',
+    canonicalSourceDir: sourceDir,
+    mutationOwner: getActiveAppSession(),
+    consentPrompt: alwaysAllowPrompt,
+  });
+
+  const prompt1 = await winMain.waitPrompt('forge-oidc-install:confirm-request', p => p.ghostId === 'acme-oidc');
+  const id1 = prompt1.requestId as string;
+  assert.equal(prompt1.document, winMain.docId);
+  assert.equal(prompt1.streamId, winMain.streamId);
+  assert.deepEqual(prompt1.hosts, ['service-a.x.test']);
+  assert.equal(prompt1.purpose, undefined);
+  assert.equal(winOther.events.some(event => event.channel === 'forge-oidc-install:confirm-request'), false);
+
+  const spoofed = await winOther.call('forge-oidc-install:resolve-confirm', { requestId: id1, confirmed: true });
+  assert.equal(spoofed.status, 200, JSON.stringify(spoofed.body));
+  assert.deepEqual(spoofed.body.result, { handled: false });
+
+  const invalid = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id1, confirmed: 'yes' });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+
+  const resolved = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id1, confirmed: true });
+  assert.equal(resolved.status, 200, JSON.stringify(resolved.body));
+  assert.deepEqual(resolved.body.result, { handled: true });
+
+  const replay = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id1, confirmed: true });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.result, { handled: false });
+
+  const result1 = await installV1;
+  assert.equal(result1.action, 'installed');
+  assert.equal(result1.ghost.manifest.id, 'acme-oidc');
+  assert.equal(result1.ghost.manifest.version, '1.0.0');
+  assert.equal(consentCalls, 1);
+  await winMain.waitPrompt('forge-oidc-install:confirm-dismissed', p => p.requestId === id1);
+
+  const v2 = await createOidcForgePackage(f.root, 'acme-oidc', '1.1.0');
+  const updateV2 = f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(v2.filePath, {
+    ghostId: 'acme-oidc',
+    packageSha256: v2.packageSha256,
+    namespace: 'acme',
+    canonicalSourceDir: sourceDir,
+    mutationOwner: getActiveAppSession(),
+    consentPrompt: async () => {
+      consentCalls += 1;
+      return true;
+    },
+  });
+  const updateV2Rejected = assert.rejects(updateV2, /MUTATION_CANCELLED/);
+
+  const prompt2 = await winMain.waitPrompt('forge-oidc-install:confirm-request', p => p.requestId !== id1);
+  const id2 = prompt2.requestId as string;
+  assert.equal(consentCalls, 1);
+  const declined = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id2, confirmed: false });
+  assert.equal(declined.status, 200);
+  assert.deepEqual(declined.body.result, { handled: true });
+  await updateV2Rejected;
+  assert.equal(f.manager.list().find(g => g.manifest.id === 'acme-oidc')?.manifest.version, '1.0.0');
+  await winMain.waitPrompt('forge-oidc-install:confirm-dismissed', p => p.requestId === id2);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(f.delayTrace && f.delayTrace.first.some(ms => ms > 0));
+    context.diagnostic('forge-oidc-confirm slow-fs max delay ms=' + Math.max(...f.delayTrace!.first));
+  }
+});
+
+test('forge-oidc-install:resolve-confirm records personal debug identity confirmation only when confirmed and clears on decline', async context => {
+  const f = await createFixture(context, { user: personalMember('personal-debug-owner') });
+  const winMain = await f.openWindow('main');
+  const v1 = await createOidcForgePackage(f.root, 'debug-oidc', '1.0.0', ['debug.x.test']);
+
+  const installV1 = f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(v1.filePath, {
+    ghostId: 'debug-oidc',
+    packageSha256: v1.packageSha256,
+    mutationOwner: getActiveAppSession(),
+    consentPrompt: async () => true,
+  });
+
+  const prompt1 = await winMain.waitPrompt('forge-oidc-install:confirm-request', p => p.ghostId === 'debug-oidc');
+  const id1 = prompt1.requestId as string;
+  assert.equal(prompt1.purpose, 'debug');
+  assert.deepEqual(prompt1.hosts, ['debug.x.test']);
+  const ok1 = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id1, confirmed: true });
+  assert.deepEqual(ok1.body.result, { handled: true });
+  const r1 = await installV1;
+  assert.equal(r1.action, 'installed');
+
+  const debugFile = path.join(ownerScopedUserDataPath(), 'plugin-identity', DEBUG_IDENTITY_CONFIRMATIONS_FILE);
+  const savedAfterConfirm = JSON.parse(await readFile(debugFile, 'utf8')) as {
+    entries?: Record<string, { packageSha256?: string; hosts?: string[] }>;
+  };
+  const key = installedGhostStoragePart(r1.ghost);
+  assert.equal(savedAfterConfirm.entries?.[key]?.packageSha256, v1.packageSha256);
+  assert.deepEqual(savedAfterConfirm.entries?.[key]?.hosts, ['debug.x.test']);
+
+  const v2 = await createOidcForgePackage(f.root, 'debug-oidc', '1.0.1', ['debug.x.test']);
+  const updateV2 = f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(v2.filePath, {
+    ghostId: 'debug-oidc',
+    packageSha256: v2.packageSha256,
+    mutationOwner: getActiveAppSession(),
+    consentPrompt: async () => true,
+  });
+  const prompt2 = await winMain.waitPrompt('forge-oidc-install:confirm-request', p => p.requestId !== id1);
+  const id2 = prompt2.requestId as string;
+  const decline2 = await winMain.call('forge-oidc-install:resolve-confirm', { requestId: id2, confirmed: false });
+  assert.deepEqual(decline2.body.result, { handled: true });
+  const r2 = await updateV2;
+  assert.equal(r2.action, 'updated');
+  assert.equal(r2.ghost.manifest.version, '1.0.1');
+
+  const savedAfterDecline = JSON.parse(await readFile(debugFile, 'utf8')) as {
+    entries?: Record<string, unknown>;
+  };
+  assert.equal(savedAfterDecline.entries?.[key], undefined);
+});
+
+test('forge-oidc-install:resolve-confirm blocks late execution on missing window, retire, invalidate, hold, timeout and owner drift', async context => {
+  const f = await createFixture(context, { forgeConfirmTimeoutMs: 120 });
+  const pkg = await createOidcForgePackage(f.root, 'guard-oidc', '1.0.0');
+
+  await assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /PRECONDITION_FAILED/,
+  );
+  assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
+
+  const seen = new Set<string>();
+  const winRetire = await f.openWindow('main');
+  const pendingRetire = assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /MUTATION_CANCELLED/,
+  );
+  const pRetire = await winRetire.waitPrompt('forge-oidc-install:confirm-request', p => !seen.has(String(p.requestId)));
+  seen.add(String(pRetire.requestId));
+  await winRetire.retire();
+  await pendingRetire;
+  assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
+
+  const winLive = await f.openWindow('main');
+  const pendingInvalidate = assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /MUTATION_CANCELLED/,
+  );
+  const pInv = await winLive.waitPrompt('forge-oidc-install:confirm-request', p => !seen.has(String(p.requestId)));
+  seen.add(String(pInv.requestId));
+  f.pluginWindowPrompts.invalidatePlugin('guard-oidc');
+  await pendingInvalidate;
+  await winLive.waitPrompt('forge-oidc-install:confirm-dismissed', p => p.requestId === pInv.requestId);
+  assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
+
+  const pendingHold = assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /MUTATION_CANCELLED/,
+  );
+  const pHold = await winLive.waitPrompt('forge-oidc-install:confirm-request', p => !seen.has(String(p.requestId)));
+  seen.add(String(pHold.requestId));
+  f.state.held = true;
+  f.state.generation += 1;
+  f.state.held = false;
+  const lateAfterHold = await winLive.call('forge-oidc-install:resolve-confirm', {
+    requestId: pHold.requestId,
+    confirmed: true,
+  });
+  assert.equal(lateAfterHold.status, 200);
+  assert.deepEqual(lateAfterHold.body.result, { handled: false });
+  await pendingHold;
+  assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
+
+  const pendingTimeout = assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /MUTATION_CANCELLED/,
+  );
+  const pTimeout = await winLive.waitPrompt('forge-oidc-install:confirm-request', p => !seen.has(String(p.requestId)));
+  seen.add(String(pTimeout.requestId));
+  await pendingTimeout;
+  await winLive.waitPrompt('forge-oidc-install:confirm-dismissed', p => p.requestId === pTimeout.requestId);
+  const lateAfterTimeout = await winLive.call('forge-oidc-install:resolve-confirm', {
+    requestId: pTimeout.requestId,
+    confirmed: true,
+  });
+  assert.equal(lateAfterTimeout.status, 200);
+  assert.deepEqual(lateAfterTimeout.body.result, { handled: false });
+
+  const pendingDrift = assert.rejects(
+    f.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(pkg.filePath, {
+      ghostId: 'guard-oidc',
+      packageSha256: pkg.packageSha256,
+      namespace: 'acme',
+      mutationOwner: getActiveAppSession(),
+      consentPrompt: async () => true,
+    }),
+    /MUTATION_CANCELLED/,
+  );
+  const pDrift = await winLive.waitPrompt('forge-oidc-install:confirm-request', p => !seen.has(String(p.requestId)));
+  seen.add(String(pDrift.requestId));
+  configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner' });
+  await pendingDrift;
+  const lateAfterDrift = await winLive.call('forge-oidc-install:resolve-confirm', {
+    requestId: pDrift.requestId,
+    confirmed: true,
+  });
+  assert.notEqual(lateAfterDrift.status, 200);
+  assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
+
+  configureHostOwner({ userDataDir: f.profile, ownerId: f.user.id });
 });

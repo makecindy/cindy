@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, HandlerDetails } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { registerLiveProjection } from '../live-projection-window.js';
+import { registerLiveProjection, restoreHiddenProjectionSource } from '../live-projection-window.js';
 
 const screen = vi.hoisted(() => ({
   getDisplayMatching: vi.fn(() => ({ scaleFactor: 1.5 })),
@@ -48,6 +48,26 @@ afterEach(() => {
 });
 
 describe('live projection', () => {
+  it.each([
+    [false, false, 'visible', true, 1],
+    [true, true, 'visible', true, 1],
+    [true, false, 'visible', true, 0],
+    [false, false, 'hidden', true, 0],
+    [false, false, 'visible', false, 0],
+  ] as const)('refreshes stale visibility only after throttling resumes (%s, %s, %s, %s)',
+    (visible, minimized, visibilityState, allowed, captures) => {
+      const capturePage = vi.fn().mockResolvedValue(undefined);
+      const owner = {
+        isVisible: () => visible,
+        isMinimized: () => minimized,
+        webContents: { mainFrame: { visibilityState }, getBackgroundThrottling: () => allowed, capturePage },
+      };
+      restoreHiddenProjectionSource(owner as unknown as BrowserWindow);
+      expect(capturePage).toHaveBeenCalledTimes(captures);
+      if (captures) expect(capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 1, height: 1 });
+    },
+  );
+
   it('keeps the source rendering until the last projection closes', () => {
     vi.useFakeTimers();
     const { owner, child, active } = setup();

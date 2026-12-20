@@ -796,6 +796,7 @@
     "dismissNotice": "Tutup pemberitahuan",
     "ignore": "Abaikan",
     "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
+    "worktreeReservationConflict": "File atau folder tambahan menghalangi checkout. Semuanya tetap tersimpan. Hanya jika ruang kerja tugas ini masih menunggu checkout, periksa juga item tersembunyi di komputer yang menjalankan tugas. Biarkan .git di tempatnya, pindahkan hanya item yang dipastikan tambahan, lalu coba lagi.",
     "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
     "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
     "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",

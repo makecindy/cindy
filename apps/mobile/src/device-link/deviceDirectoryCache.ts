@@ -241,10 +241,9 @@ export function flushDeviceDirectoryCache(): Promise<void> {
   return enqueue(async () => {
     scope.writeQueued = false;
     if (active !== scope || !scope.dirty || scope.readFailed || !storage) return;
-    const now = Date.now();
     scope.dirty = false;
     try {
-      if (!scope.devices || scope.expiresAt <= now) {
+      if (!scope.devices) {
         await storage.removeItem(scope.storageKey);
         return;
       }
@@ -313,7 +312,7 @@ export function activateDeviceDirectoryScope(accountKey: string, relayKey: strin
         || saved.relay !== relayKey
         || typeof saved.expiresAt !== 'number'
         || !Number.isFinite(saved.expiresAt)
-        || saved.expiresAt <= now
+        || saved.expiresAt <= 0
         || saved.expiresAt > now + DEVICE_DIRECTORY_TTL_MS
       ) {
         scope.dirty = true;
@@ -379,12 +378,14 @@ export function clearPersistedDeviceDirectoryCache(): Promise<void> {
   });
 }
 
-export function getCachedDeviceDirectory(now = Date.now()): readonly DeviceView[] | null {
+export function getCachedDeviceDirectory(now = Date.now(), allowStaleIdentity = false): readonly DeviceView[] | null {
   const scope = ensureActiveScope();
   if (!scope || !scope.devices) return null;
   if (scope.expiresAt <= now) {
-    scope.devices = null;
-    return null;
+    if (!allowStaleIdentity) return null;
+    return scope.devices.map(device => ({
+      ...device, online: false, busy: false, remoteControlEnabled: false, remoteDesktopEnabled: false,
+    }));
   }
   return scope.devices;
 }
@@ -429,8 +430,6 @@ export function renameCachedDeviceDirectoryEntry(
   if (!changed) return;
   scope.touched = true;
   scope.devices = next;
-  scope.updatedAt = Date.now();
-  scope.expiresAt = scope.updatedAt + DEVICE_DIRECTORY_TTL_MS;
   scheduleWrite(scope);
   notify();
 }
@@ -447,8 +446,6 @@ export function removeCachedDeviceDirectoryEntry(
   if (next.length === scope.devices.length) return;
   scope.touched = true;
   scope.devices = next;
-  scope.updatedAt = Date.now();
-  scope.expiresAt = scope.updatedAt + DEVICE_DIRECTORY_TTL_MS;
   scheduleWrite(scope);
   notify();
 }

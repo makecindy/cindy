@@ -345,6 +345,28 @@ it('rejects non-image avatar responses and persists recovered image bytes using 
   expect([...disk.files.keys()].filter(uri => uri.includes('/remote-media-share/'))).toEqual([]);
 });
 
+it('shares only complete video snapshots and counts overlapping and out-of-order bytes once', async () => {
+  const cache = await createPeerFileCache('snapshot');
+  const video = { ...metadata, size: 6, mimeType: 'video/mp4' };
+  const ranges = (await cache.videoRanges('mac', 'clip', video))!;
+  expect(ranges.snapshot()).toEqual({ bytes: 0, start: 0, limit: 6 });
+  ranges.write(4, new Uint8Array([5, 6]));
+  expect(ranges.snapshot()).toEqual({ bytes: 2, start: 0, limit: 4 });
+  ranges.write(0, new Uint8Array([1, 2]));
+  ranges.write(1, new Uint8Array([2, 3]));
+  expect(ranges.snapshot()).toEqual({ bytes: 5, start: 3, limit: 4 });
+  ranges.write(3, new Uint8Array([4]));
+  const snapshot = ranges.snapshot()!;
+  expect(snapshot).toEqual({ bytes: 6, start: 6, limit: 6, uri: expect.stringMatching(/\.part$/) });
+  const content = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  expect(disk.files.get(snapshot.uri!)).toEqual(content);
+  await vi.waitFor(async () => expect((await cache.lookupVideo('mac', 'clip'))?.isOpen()).toBe(true));
+  expect(ranges.snapshot()).toEqual(snapshot);
+  expect(await ranges.read(0, 5)).toEqual(content);
+  ranges.close();
+  expect(ranges.snapshot()).toBeUndefined();
+});
+
 it('resumes sparse video reads across players and publishes to the download cache only after filling every hole', async () => {
   const cache = await createPeerFileCache('video-playback');
   const content = Buffer.alloc(HEAD + 2 * BLOCK + 11);
@@ -475,6 +497,7 @@ it('falls back when a partial disappears or its saved ranges no longer fit the f
   expect(again.read(0, 1)).toBeUndefined();
   again.write(0, new Uint8Array([8, 9]));
   disk.files.delete(path);
+  expect(again.snapshot()).toBeUndefined();
   await expect(again.read(0, 1)).rejects.toThrow();
   expect(again.read(0, 1)).toBeUndefined();
   again.close();
@@ -488,7 +511,9 @@ it('never promotes zero-filled holes if the OS truncates an active sparse video'
   active.write(0, new Uint8Array([1, 2, 3]));
   const path = [...disk.files.keys()].find(uri => uri.endsWith('.part') && !before.has(uri))!;
   disk.files.set(path, new Uint8Array(1));
+  expect(active.snapshot()).toBeUndefined();
   active.write(3, new Uint8Array([4, 5, 6]));
+  expect(active.snapshot()).toBeUndefined();
   expect(active.read(0, 5)).toBeUndefined();
   active.close();
   expect(disk.files.has(path)).toBe(false);
