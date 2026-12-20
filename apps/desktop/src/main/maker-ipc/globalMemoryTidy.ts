@@ -471,6 +471,7 @@ export interface GlobalMemoryTidyCoordinatorDeps {
     tidySessionId?: string | null,
   ): Promise<boolean>;
   globalSkillsDir?: string;
+  scheduled?<T>(run: () => Promise<T>): Promise<T>;
   now?: () => number;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
@@ -688,16 +689,19 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     }
   }
 
+  function scheduledRun(): void {
+    const tick = () => run({ manual: false });
+    void (deps.scheduled ? deps.scheduled(tick) : tick()).catch(() => {});
+  }
+
   function start(): void {
     stop();
     startupTimer = setTimeout(() => {
       startupTimer = null;
-      void run({ manual: false }).catch(() => {});
+      scheduledRun();
     }, STARTUP_CHECK_DELAY_MS);
     startupTimer.unref?.();
-    periodicTimer = setInterval(() => {
-      void run({ manual: false }).catch(() => {});
-    }, PERIODIC_CHECK_INTERVAL_MS);
+    periodicTimer = setInterval(scheduledRun, PERIODIC_CHECK_INTERVAL_MS);
     periodicTimer.unref?.();
   }
 

@@ -4,6 +4,30 @@ import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export type ForkErrorCode =
+  | 'SOURCE_NOT_FOUND'
+  | 'MESSAGE_NOT_FOUND'
+  | 'NOT_USER_MESSAGE'
+  | 'NOT_CODEX_SESSION'
+  | 'REMOTE_NOT_SUPPORTED'
+  | 'SOURCE_NEVER_RAN'
+  | 'NO_PRIOR_ASSISTANT'
+  | 'CODEX_FORK_STATE_UNAVAILABLE'
+  | 'UNSUPPORTED_HISTORY';
+
+const FORK_ERROR_BRAND = Symbol('cindy.forkError');
+
+export function forkError(code: ForkErrorCode, message: string): Error & { code: ForkErrorCode } {
+  const err = new Error(message) as Error & { code: ForkErrorCode; [FORK_ERROR_BRAND]?: true };
+  err.code = code;
+  err[FORK_ERROR_BRAND] = true;
+  return err;
+}
+
+export function isForkError(err: unknown): err is Error & { code: ForkErrorCode } {
+  return err instanceof Error && (err as { [FORK_ERROR_BRAND]?: unknown })[FORK_ERROR_BRAND] === true;
+}
+
 export async function createSideChatWithWriter<Session extends { id: string }>(sourceSessionId: string, childId: string | undefined, ports: {
   activeDataOwnerId(): string | null;
   ownerGeneration(): number;
@@ -29,7 +53,7 @@ export async function createSideChatWithWriter<Session extends { id: string }>(s
     ports.broadcastSessionCreated(session.id);
     return session;
   } catch (error) {
-    if (isIpcError(error)) throw error;
+    if (isIpcError(error) && !isForkError(error)) throw error;
     return ports.onFailure(error);
   }
 }

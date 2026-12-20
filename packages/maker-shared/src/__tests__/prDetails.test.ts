@@ -74,6 +74,33 @@ describe('normalizePrChecks', () => {
       ['run-shard-4', 'failed'], ['run-shard-2', 'passed'], ['run-shard-3', 'skipped'],
     ]);
   });
+  it('排除被新一轮 PR 工作流替代的已取消任务，即使任务运行名称变化', () => {
+    const check = (databaseId: number, name: string, runNumber: number, conclusion: string,
+      suiteConclusion: string | null, workflowId = 100, event = 'pull_request') => ({
+      ...run(name, 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: {
+        databaseId: runNumber,
+        conclusion: suiteConclusion,
+        app: { slug: 'github-actions' },
+        workflowRun: { event, runNumber, workflow: { databaseId: workflowId, name: 'CI' } },
+      },
+    });
+    const checks = normalizePrChecks(ref, [
+      check(1, "matrix.suite == 'shell' && 'Shell checks'", 10, 'CANCELLED', 'CANCELLED'),
+      check(2, 'Deploy', 10, 'CANCELLED', 'CANCELLED'),
+      check(3, 'Unit tests', 11, 'SUCCESS', null),
+      check(4, 'Latest cancelled job', 11, 'CANCELLED', null),
+      check(5, 'Other workflow', 12, 'CANCELLED', 'CANCELLED', 101),
+      check(6, 'Push job', 9, 'CANCELLED', 'CANCELLED', 100, 'push'),
+      check(7, 'Completed failure', 10, 'FAILURE', 'CANCELLED'),
+      check(8, 'Independently cancelled job', 8, 'CANCELLED', 'FAILURE'),
+    ]);
+    expect(checks.map(({ id }) => id)).toEqual([
+      'run-Completed failure-7', 'run-Independently cancelled job-8', 'run-Latest cancelled job-4',
+      'run-Other workflow-5', 'run-Push job-6', 'run-Unit tests-3',
+    ]);
+  });
+
   it.each([
     ['COMPLETED', 'SUCCESS', 'passed'],
     ['COMPLETED', 'NEUTRAL', 'skipped'],

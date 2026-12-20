@@ -11,6 +11,11 @@ import { isBelowReserveUnavailable } from '../../shared/modelGroups.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
+
+const log = createLogger('maker-ipc:session-create-and-enqueue');
 
 export interface SessionCreateAndEnqueueExistingRow {
   id: string;
@@ -98,10 +103,16 @@ export interface SessionCreateAndEnqueuePorts {
     route: CreateSessionAndEnqueueModelRoute,
     draft: CreateSessionAndEnqueueRequest,
   ): Promise<ResolvedModelRouteResult | null>;
+  bindModelGroupSession?(
+    sessionId: string,
+    route: CreateSessionAndEnqueueModelRoute,
+    resolved: ResolvedModelRouteResult,
+  ): Promise<boolean | void>;
   applyModelGroupBinding?(
     sessionId: string,
     route: CreateSessionAndEnqueueModelRoute,
     resolved: ResolvedModelRouteResult,
+    options?: { skipBind?: boolean },
   ): Promise<void>;
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
@@ -330,10 +341,12 @@ function buildCreateSessionPayload(
     workingDir?: string;
     projectDir?: string;
     deferRuntimeStart?: boolean;
+    modelGroup?: string;
   } = {},
 ): Record<string, unknown> {
   const workingDir = overrides.workingDir ?? request.workingDir;
   const projectDir = overrides.projectDir ?? request.projectDir;
+  const modelGroup = asNonEmptyString(overrides.modelGroup);
   return {
     id: request.id,
     agentKind: request.agentKind,
@@ -346,6 +359,7 @@ function buildCreateSessionPayload(
     ...(request.displayReasoning ? { displayReasoning: request.displayReasoning } : {}),
     ...(request.permissionMode ? { permissionMode: request.permissionMode } : {}),
     ...(request.providerId ? { providerId: request.providerId } : {}),
+    ...(modelGroup ? { modelGroup } : {}),
     ...(request.planMode !== undefined ? { planMode: request.planMode } : {}),
     ...(request.fastMode !== undefined ? { fastMode: request.fastMode } : {}),
     ...(request.extraDirs ? { extraDirs: request.extraDirs } : {}),
@@ -436,6 +450,10 @@ async function resolveWorktreePlan(
     detected = await ports.detectWorktreeCwd!(worktree.workingDir);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const code = isIpcError(error) ? error.code : workdirDiagnosticErrorCode(error);
+    if (code !== 'ENOENT' && !(error instanceof Error && error.name === 'AbortError')) {
+      log.warn('session create worktree probe failed %j', { code });
+    }
     throwIpcError(
       'PRECONDITION_FAILED',
       `[WORKTREE_UNAVAILABLE] ${message || 'Worktree directory probe failed'}`,
@@ -816,6 +834,10 @@ export async function runSessionCreateAndEnqueue(
     if (!asNonEmptyString(request.model)) {
       throwIpcError('INVALID_PARAMS', 'Model is required');
     }
+    const routedModelGroup =
+      resolvedModelRoute?.outcome === 'routed'
+        ? asNonEmptyString(request.modelRoute?.routeId)
+        : undefined;
 
     if (!request.agentDeviceId && request.agentKind !== 'acp' && ports.checkProviderAuth) {
       const verdict = await ports.checkProviderAuth(request.agentKind, request);
@@ -857,6 +879,7 @@ export async function runSessionCreateAndEnqueue(
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: true,
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();
@@ -901,13 +924,28 @@ export async function runSessionCreateAndEnqueue(
     }
 
     let createdInThisCall = false;
+    let modelGroupPrebound = false;
     if (!sessionRecord) {
+      if (
+        request.modelRoute
+        && resolvedModelRoute?.outcome === 'routed'
+        && ports.bindModelGroupSession
+      ) {
+        try {
+          const bound = await ports.bindModelGroupSession(sessionId, request.modelRoute, resolvedModelRoute);
+          modelGroupPrebound = bound !== false;
+        } catch {
+          modelGroupPrebound = false;
+        }
+        ports.assertOwnerCurrent();
+      }
       if (canDeferRuntime) {
         const prepared = await ports.prepareDeferredSession!(
           buildCreateSessionPayload(request, {
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: true,
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();
@@ -923,6 +961,7 @@ export async function runSessionCreateAndEnqueue(
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: request.workspaceKind === 'dialogue',
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();
@@ -936,9 +975,16 @@ export async function runSessionCreateAndEnqueue(
     let modelRouteApplied = false;
     if (request.modelRoute && resolvedModelRoute && ports.applyModelGroupBinding) {
       try {
-        await ports.applyModelGroupBinding(sessionId, request.modelRoute, resolvedModelRoute);
+        await ports.applyModelGroupBinding(
+          sessionId,
+          request.modelRoute,
+          resolvedModelRoute,
+          modelGroupPrebound ? { skipBind: true } : undefined,
+        );
         modelRouteApplied = true;
-      } catch {
+      } catch (error) {
+        const code = modelGroupSettlementFailureCode(error);
+        if (code) log.warn('session create model group settlement failed %j', { apply: code });
         modelRouteApplied = false;
       }
       ports.assertOwnerCurrent();
@@ -1028,6 +1074,11 @@ function throwRetryableSessionStateError(error: unknown, detail: string): never 
     throw error;
   }
   throwIpcError('INTERNAL', `REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: ${detail}`);
+}
+
+function modelGroupSettlementFailureCode(error: unknown): string | undefined {
+  if (error instanceof Error && error.name === 'AbortError') return;
+  return isIpcError(error) ? error.code : extractSafeTransportErrorCode(error);
 }
 
 export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
@@ -1166,14 +1217,43 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
             : (record.agentDeviceId as string | null | undefined),
       };
     },
-    async applyModelGroupBinding(sessionId, route, resolved) {
+    async bindModelGroupSession(sessionId, route, resolved) {
+      const routeObj = asRecord(resolved.route);
+      if (resolved.outcome !== 'routed' || !routeObj) return false;
+      await deps.dispatchLocal('model-groups:bind-session', [
+        {
+          sessionId,
+          selection: { type: 'route', id: route.routeId },
+          route: {
+            agentKind: routeObj.agentKind,
+            providerId: routeObj.providerId,
+            model: routeObj.model,
+            ...(asNonEmptyString(routeObj.agentDeviceId)
+              ? { agentDeviceId: routeObj.agentDeviceId }
+              : {}),
+            ...(!asNonEmptyString(routeObj.agentDeviceId) && asNonEmptyString(routeObj.accountId)
+              ? { accountId: routeObj.accountId }
+              : {}),
+          },
+          ...(route.taskEffort
+            ? { taskEffort: true, taskEffortLevel: route.taskEffort }
+            : {}),
+        },
+      ]);
+      return true;
+    },
+    async applyModelGroupBinding(sessionId, route, resolved, options) {
       const decisionId = asNonEmptyString(resolved.decisionId);
       const tasks: Promise<unknown>[] = [];
+      let commitFailure: string | undefined;
+      let bindFailure: string | undefined;
       if (decisionId) {
-        tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch(() => undefined));
+        tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch((error: unknown) => {
+          commitFailure = modelGroupSettlementFailureCode(error);
+        }));
       }
       const routeObj = asRecord(resolved.route);
-      if (resolved.outcome === 'routed' && routeObj) {
+      if (!options?.skipBind && resolved.outcome === 'routed' && routeObj) {
         tasks.push(
           deps
             .dispatchLocal('model-groups:bind-session', [
@@ -1196,10 +1276,18 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
                   : {}),
               },
             ])
-            .catch(() => undefined),
+            .catch((error: unknown) => {
+              bindFailure = modelGroupSettlementFailureCode(error);
+            }),
         );
       }
       await Promise.all(tasks);
+      if (commitFailure || bindFailure) {
+        log.warn('session create model group settlement failed %j', {
+          ...(commitFailure ? { commit: commitFailure } : {}),
+          ...(bindFailure ? { bind: bindFailure } : {}),
+        });
+      }
     },
     async checkProviderAuth(agentKind) {
       if (agentKind === 'acp') return { authenticated: true };

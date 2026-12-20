@@ -47,6 +47,7 @@ export const STRICT_RULES = [
   'noSvgDirectAnimation',
   'noOptionalChainingOnSecurityHooks',
   'noUnsafeInodeIsInteger',
+  'noSignedBigintInodeComparison',
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
 ];
@@ -769,6 +770,31 @@ export function scanFileSource(relPath, code) {
       }
     }
 
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind;
+      const isOrderOp =
+        op === ts.SyntaxKind.GreaterThanToken ||
+        op === ts.SyntaxKind.GreaterThanEqualsToken ||
+        op === ts.SyntaxKind.LessThanToken ||
+        op === ts.SyntaxKind.LessThanEqualsToken;
+      if (isOrderOp) {
+        const unwrap = (expr) => (ts.isParenthesizedExpression(expr) ? unwrap(expr.expression) : expr);
+        const left = unwrap(node.left);
+        const right = unwrap(node.right);
+        const isInoExpr = (expr) =>
+          (ts.isPropertyAccessExpression(expr) && expr.name.text === 'ino') ||
+          (ts.isIdentifier(expr) && /(?:^|_)ino(?:de)?$/i.test(expr.text));
+        const isZeroBigInt = (expr) => ts.isBigIntLiteral(expr) && expr.text === '0n';
+        if ((isInoExpr(left) && isZeroBigInt(right)) || (isZeroBigInt(left) && isInoExpr(right))) {
+          add(
+            'noSignedBigintInodeComparison',
+            lineOf(sf, node),
+            'do not compare bigint inode with > 0n / <= 0n / < 0n / >= 0n (Node BigIntStats uses signed int64 and turns NTFS file IDs >= 2^63 negative); use !== 0n or === 0n',
+          );
+        }
+      }
+    }
+
     if (inDesktopMain && ts.isNewExpression(node) && node.expression.getText(sf) === 'BrowserWindow') {
       inspectBrowserWindowExpr(ts, sf, node, add);
     }
@@ -867,7 +893,7 @@ function walkSourceFiles(rootDir, gitFiles) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

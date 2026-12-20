@@ -53,6 +53,21 @@ it('uses a Host-restored authorization snapshot without reviving live or decorat
   })).toBe('');
 });
 
+it.each([
+  { kind: 'file-write', path: '/repo/report.txt' },
+  { kind: 'exec', command: 'npm test' },
+] as const)('requests confirmation for $kind when inherited Lead authorization was revoked', async action => {
+  const input = {
+    agentKind: 'pi', model: 'mock', userIntent: '', action, workspaceRoots: roots, platform: 'linux',
+    orcaLeadAuthorization: { revision: 'guest', revoked: true },
+  } as const;
+  const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+  expect((await resolveAutoReviewDecision(input, reviewer)).verdict).toBe('ask');
+  expect((await resolveAutoReviewDecision(input, reviewer, true)).verdict).toBe('ask');
+  expect(reviewer).not.toHaveBeenCalled();
+  expect((await resolveAutoReviewDecision({ ...input, action: { kind: 'read', path: '/repo/report.txt' } }, reviewer)).verdict).toBe('allow');
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -808,6 +823,20 @@ it.each(['timeout', 'interaction_timeout', 'hook_interaction_timeout', 'wechat_i
 it('keeps other system and user denials free of the timeout guidance', () => {
   expect(formatPermissionDenial('system', 'session_closed')).toBe('Cindy could not approve this tool call: session_closed');
   expect(formatPermissionDenial('user', 'timeout')).toBe('User denied this tool call via Cindy: timeout');
+});
+
+it.each(['User denied', ' user denied ', 'user_denied', 'wechat_user_denied', 'wecom_user_denied', 'dingtalk_user_denied'])(
+  'does not echo the placeholder user denial reason %j',
+  (reason) => {
+    expect(formatPermissionDenial('user', reason)).toBe('User denied this tool call via Cindy.');
+  },
+);
+
+it('keeps meaningful user notes and non-user sources when the text resembles a placeholder', () => {
+  expect(formatPermissionDenial('user', 'User denied: wrong recipient')).toBe('User denied this tool call via Cindy: User denied: wrong recipient');
+  expect(formatPermissionDenial('user', '不允许')).toBe('User denied this tool call via Cindy: 不允许');
+  expect(formatPermissionDenial('auto', 'User denied')).toBe('Cindy Auto-review denied this tool call: User denied');
+  expect(formatPermissionDenial('system', 'user_denied')).toBe('Cindy could not approve this tool call: user_denied');
 });
 
 

@@ -21,7 +21,7 @@ import { schedules, sessions, scheduleRuns, scheduleSessionLatestRuns, botSessio
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
-import { createDeviceOperationOrigin } from './deviceOperationOrigin.js';
+import { captureWindow, createDeviceOperationOrigin, type OperationAuthority } from './deviceOperationOrigin.js';
 
 const command = 'desktop-cmd:run';
 
@@ -161,3 +161,42 @@ test('paired template insert uses the original connection through the SQLite com
   f.state.link = {};
   assert.equal(f.state.delivered(), false);
 });
+
+for (const port of ['function', 'non-function', 'missing'] as const) {
+  test(`a committed reply uses delivery ports only when they are functions (${port})`, async t => {
+    const f = await setup(t);
+    const state = { source: true, sourceDelivery: true, lease: true, leaseDelivery: true };
+    const delivery = (key: 'sourceDelivery' | 'leaseDelivery') => port === 'function'
+      ? { assertDeliveryCurrent() { assert.ok(state[key]); } }
+      : port === 'non-function' ? { assertDeliveryCurrent: true } : {};
+    let reply = () => false;
+    const request = { ...f.request, registerReplyCheck(check: () => boolean) { reply = check; } };
+    const connection = {};
+    const ports = {
+      profileDir: f.profileDir, readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => f.state.hold, assertWritable() {},
+      admission: () => ({ profile: f.profileDir, assertCurrent() { assert.ok(state.lease); }, ...delivery('leaseDelivery') }),
+      document: (handle: HostIpcHandlerContext) => handle === request
+        ? { connection, assertCurrent() { assert.ok(state.source); }, ...delivery('sourceDelivery') } : null,
+      controller: () => null,
+    } as unknown as OperationAuthority;
+    const scope = captureWindow(ports, request);
+    assert.equal(reply(), true);
+    state.source = false;
+    state.lease = false;
+    assert.throws(scope.admit);
+    assert.throws(scope.check);
+    assert.equal(reply(), port === 'function');
+    if (port !== 'function') return;
+    state.sourceDelivery = false;
+    assert.equal(reply(), false);
+    state.sourceDelivery = true;
+    state.leaseDelivery = false;
+    assert.equal(reply(), false);
+    state.leaseDelivery = true;
+    assert.equal(reply(), true);
+    ++f.state.hold;
+    assert.throws(scope.check);
+    assert.equal(reply(), true);
+  });
+}

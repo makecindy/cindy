@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import type { MediaResultExtractor, PreparedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import type { CustomMediaConnection } from '../cindy-brain/customMediaConnection.js';
 import type { ProviderVideoApi } from '@cindy/model-providers';
 
@@ -78,6 +79,31 @@ function validateXaiVideo15Body(body: Record<string, unknown>, image: boolean): 
 export function videoRelayResultHosts(baseUrl: string): string[] {
   const host = new URL(baseUrl).hostname.toLowerCase();
   return /^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) && !host.endsWith('.local') ? [host] : [];
+}
+
+const TOKEN_PLAN_ORIGIN = 'https://token-plan.cn-beijing.maas.aliyuncs.com';
+const HAPPY_WAN_ROUTE = {
+  baseUrl: TOKEN_PLAN_ORIGIN + '/api/v1',
+  submitPath: '/services/aigc/video-generation/video-synthesis',
+  pollPath: '/tasks/{taskId}',
+  resultOrigin({ kind, path }: MediaResultExtractor) {
+    if (kind === 'video' && path.length === 2 && path[0] === 'output' && path[1] === 'video_url')
+      return 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com';
+  },
+} as const;
+
+export function happyWanTokenPlanRoute(guide: PreparedMediaInvocationGuide, baseUrl: string) {
+  if (guide.binding.executor !== 'provider-http' || guide.binding.guideSource !== 'official' ||
+      guide.modelId !== 'happywan' || !guide.capability.startsWith('video.') ||
+      guide.request.method !== 'POST' || guide.response.mode !== 'async') return;
+  const { poll } = guide.response;
+  if (poll.method !== 'GET' || poll.contentPath) return;
+  const base = baseUrl.replace(/\/+$/, '');
+  if (!['', '/compatible-mode/v1', '/apps/anthropic', '/api/v1'].some(path => base === TOKEN_PLAN_ORIGIN + path)) return;
+  const prefixes = ['/dashscope/api/v1', '/api/v1'];
+  if (base === HAPPY_WAN_ROUTE.baseUrl) prefixes.push('');
+  if (prefixes.some(prefix => guide.request.path === prefix + HAPPY_WAN_ROUTE.submitPath &&
+      poll.path === prefix + HAPPY_WAN_ROUTE.pollPath)) return HAPPY_WAN_ROUTE;
 }
 
 const MINIMAX_RESOLUTIONS = ['480P', '768P', '2K'];

@@ -27,6 +27,7 @@ interface Active {
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
   registered?: string;
+  authFailedCertificateSignature?: string;
 }
 
 function buildTrustSnapshot(
@@ -159,6 +160,7 @@ export function updateMobileAgentNetNotificationTrust(
       return;
     }
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
+    if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -218,8 +220,20 @@ export async function mutateMobileAgentNetNotificationRegistration(method: 'PUT'
     apnsEnv: body.apnsEnv ?? null, notificationKey: { ...plain, signature } };
   const fingerprint = JSON.stringify(registration);
   if (value.registered === fingerprint) return;
-  const result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
+  let result: { deliveryConfigured: boolean; notificationKeys: boolean };
+  try {
+    result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    const code = (error as { code?: unknown } | null)?.code;
+    if (status === 401 && (code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_REVOKED' || code === 'DEVICE_UNKNOWN')) {
+      value.authFailedCertificateSignature = value.identity.api.certificate.signature;
+    }
+    throw error;
+  }
   guard();
+  value.authFailedCertificateSignature = undefined;
   if (!result.notificationKeys) throw new Error('AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED');
   if (!result.deliveryConfigured) throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
   value.registered = fingerprint;

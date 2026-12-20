@@ -2,10 +2,18 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import { AGENT_NET_DEVICE_NAME_MAX_LENGTH, normalizeAgentNetReportedName } from '@cindy/device-link';
 
 const execFileAsync = promisify(execFile);
 let resolvedName: string | undefined;
 let initialization: Promise<void> | undefined;
+let devNameSuffix: string | undefined;
+
+export function configureIsolatedDevDeviceName(isolationName: string | null | undefined): void {
+  devNameSuffix = isolationName === undefined
+    ? undefined
+    : isolationName && isolationName.toLowerCase() !== 'dev' ? ` · Dev · ${isolationName}` : ' · Dev';
+}
 
 export function initializeDeviceName(): Promise<void> {
   initialization ??= readDeviceName().then((name) => {
@@ -15,11 +23,18 @@ export function initializeDeviceName(): Promise<void> {
 }
 
 export function deviceName(): string {
-  return getInstanceConfig()?.deviceName ?? resolvedName ?? hostnameFallback();
+  const instanceName = getInstanceConfig()?.deviceName;
+  if (instanceName !== undefined) return instanceName;
+  const computerName = resolvedName ?? hostnameFallback();
+  if (!devNameSuffix) return computerName;
+  const budget = AGENT_NET_DEVICE_NAME_MAX_LENGTH - devNameSuffix.length;
+  return normalizeAgentNetReportedName(computerName, 'Cindy', budget) + devNameSuffix;
 }
 
 export function localDeviceNameCandidates(): string[] {
-  return [...new Set([deviceName(), hostnameFallback()])];
+  const candidates = [deviceName(), hostnameFallback()];
+  if (devNameSuffix && resolvedName) candidates.push(resolvedName);
+  return [...new Set(candidates)];
 }
 
 async function readDeviceName(): Promise<string> {

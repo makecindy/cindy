@@ -63,6 +63,64 @@ describe('Telegram group history access scope', () => {
     expect(adapter.companionLane?.('g/-100/77')).toEqual({ kind: 'group', chatId: '-100', threadId: '77' });
   });
 
+  it('resolves connectedOwnerChatForInput only for the matching live companion bot and owner', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'tg-bot-1' });
+    const owner = vi.fn().mockReturnValue('123');
+    const companion = vi.fn<() => string | null>().mockReturnValue('bot-mimi');
+    const teammate = buildTelegramAdapter(
+      { getOwnerUserId: owner, getStatus: status } as never,
+      {} as never,
+      { companionBotId: companion },
+    );
+    const input = {
+      im: 'telegram' as const,
+      telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '123' },
+    };
+
+    expect(teammate.connectedOwnerChatForInput?.('bot-mimi', input)).toBe('123');
+    expect(teammate.connectedOwnerChatForInput?.('other-bot', input)).toBeUndefined();
+    expect(teammate.connectedOwnerChatForInput?.('bot-mimi', { im: 'telegram' })).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'wecom',
+        wecomDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-2', companionId: 'bot-mimi', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'other-bot', userId: '123' },
+      }),
+    ).toBeUndefined();
+    expect(
+      teammate.connectedOwnerChatForInput?.('bot-mimi', {
+        im: 'telegram',
+        telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '999' },
+      }),
+    ).toBeUndefined();
+
+    for (const mutate of [
+      () => owner.mockReturnValue('999'),
+      () => owner.mockReturnValue(''),
+      () => companion.mockReturnValue(null),
+      () => companion.mockReturnValue('other-bot'),
+      () => status.mockReturnValue({ kind: 'disconnected' }),
+      () => status.mockReturnValue({ kind: 'connected', appId: 'tg-bot-2' }),
+    ]) {
+      owner.mockReturnValue('123');
+      companion.mockReturnValue('bot-mimi');
+      status.mockReturnValue({ kind: 'connected', appId: 'tg-bot-1' });
+      mutate();
+      expect(teammate.connectedOwnerChatForInput?.('bot-mimi', input)).toBeUndefined();
+    }
+  });
+
   it('only lets owner-triggered group turns omit the policy in Full access', () => {
     const groupEvent = {
       messageId: 'm-policy',

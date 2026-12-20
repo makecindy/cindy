@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -743,6 +744,27 @@ describe('readProviderAccountUsage', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('forces one fresh GLM read after a rejected turn despite a recent panel read', async () => {
+    setAccountUsageProviderReader(() => mkProvider({
+      routing: { pi: { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
+    }));
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => jsonRes({ data: {
+        limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 20, nextResetTime: nowMs + 60_000 }],
+      } }))
+      .mockImplementationOnce(async () => jsonRes({ data: {
+        limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 100, nextResetTime: nowMs + 120_000 }],
+      } }));
+    setAccountUsageFetch(fetch);
+    await readZhipuCodingPlanAccountUsage({ providerId: 'glm' });
+    nowMs += 1_000;
+    const afterLimit = await readZhipuCodingPlanAccountUsage({ providerId: 'glm' }, 'after-limit');
+    expect(afterLimit).toMatchObject({ snapshot: { weekly: { usedPercent: 100 } }, stale: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await readZhipuCodingPlanAccountUsage({ providerId: 'glm' }, 'after-limit');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the new GLM window at reset even while the usual cache duration would still apply', async () => {
     setAccountUsageProviderReader(() => mkProvider({
       routing: { pi: { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
@@ -1240,17 +1262,38 @@ describe('Kimi Code subscription quota', () => {
     setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
     fetcher.mockImplementation(async () => jsonRes(payload));
     const both = () => Promise.all([read(), readKimiCodingAccountUsage({ providerId: current.id, agent: 'pi' })]);
-    expect(await both()).toMatchObject([
+    const [codex, pi] = await both();
+    expect([codex, pi]).toMatchObject([
       { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
     ]);
+    const ref = codex[PROVIDER_QUOTA_REF];
+    expect(ref).toMatch(/^[0-9a-f]{64}$/);
+    expect(pi[PROVIDER_QUOTA_REF]).toBe(ref);
+    expect(JSON.stringify(codex)).not.toContain(ref);
+    expect(structuredClone(pi)[PROVIDER_QUOTA_REF]).toBeUndefined();
     expect(fetcher).toHaveBeenCalledTimes(1);
     recordProviderAccountActivity(current.id);
     nowMs += 300_001;
-    await both();
+    expect((await both()).map(result => result[PROVIDER_QUOTA_REF])).toEqual([ref, ref]);
     expect(fetcher).toHaveBeenCalledTimes(2);
     invalidateKimiAccountUsage();
-    expect(await read()).toMatchObject({ status: 'ready' });
+    expect((await read())[PROVIDER_QUOTA_REF]).not.toBe(ref);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['endpoint', 'credential'] as const)('keeps equal Kimi quota readings from different %s scopes separate', async difference => {
+    current.routing.codex = { ...current.routing.pi!, upstream: difference === 'endpoint'
+      ? 'https://api.kimi.ai/coding' : 'https://api.kimi.com/coding' };
+    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
+    setAccountUsageOAuthReader((_id, agent) => difference === 'credential' && agent === 'pi' ? 'second-fixture' : 'first-fixture', async () => {});
+    fetcher.mockImplementation(async () => jsonRes(payload));
+    const results = await Promise.all(['codex', 'pi'].map(agent =>
+      readKimiCodingAccountUsage({ providerId: current.id, agent: agent as AgentKind })));
+    const refs = results.map(result => result[PROVIDER_QUOTA_REF]);
+    expect(results.map(result => result.status)).toEqual(['ready', 'ready']);
+    expect(refs.every(ref => typeof ref === 'string')).toBe(true);
+    expect(new Set(refs).size).toBe(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes OAuth through the host before reading its token, without using an API key', async () => {
@@ -1812,6 +1855,87 @@ describe('Command Code subscription quota', () => {
     const rejected = await readProviderAccountUsage({ providerId: 'mimo-cn', forceRefresh: true });
     expect(rejected).toMatchObject({ status: 'unavailable', error: 'auth' });
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' })).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+});
+
+describe('MiniMax plan usage', () => {
+  const start = 1796660400000;
+  const end = start + 5 * 60 * 60_000;
+  const weekEnd = start + 3 * 86_400_000;
+  const payload = {
+    base_resp: { status_code: 0 },
+    model_remains: [
+      { model_name: 'video', current_interval_remaining_percent: 100 },
+      { model_name: 'general', start_time: start, end_time: end, weekly_end_time: weekEnd,
+        current_interval_usage_count: 88, current_interval_remaining_percent: 27,
+        current_weekly_status: 2, current_weekly_remaining_percent: 0 },
+    ],
+  };
+  const fetcher = vi.fn<typeof fetch>();
+  beforeEach(() => {
+    setAccountUsageNow(() => start + 600);
+    setAccountUsageProviderReader(() => mkProvider({ id: 'minimax', routing: {
+      'claude-code': { upstream: 'https://api.minimax.io/anthropic', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://api.minimax.io.proxy.example/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'codex' ? 'fixture-cn' : 'fixture-global');
+    fetcher.mockReset().mockImplementation(async () => jsonRes(payload));
+    setAccountUsageFetch(fetcher);
+  });
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('pins requests to the regional plan endpoint and the selected runtime key without following redirects', async () => {
+    for (const [agent, domain, key] of [
+      ['claude-code', 'www.minimax.io', 'fixture-global'],
+      ['codex', 'www.minimaxi.com', 'fixture-cn'],
+    ] as const) {
+      const input = { providerId: 'minimax', agent };
+      const expected = { status: 'ready', stale: false, agent, snapshot: { kind: 'minimax-plan-quota',
+        windows: [{ id: 'current', remainingPercent: 27, resetsAt: end, durationMs: end - start },
+          { id: 'weekly', remainingPercent: 0, resetsAt: weekEnd, durationMs: null }] } };
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(fetcher).toHaveBeenLastCalledWith(`https://${domain}/v1/token_plan/remains`, expect.objectContaining({
+        redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${key}` }),
+      }));
+    }
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'pi' });
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' }, undefined, false);
+    setAccountUsageKeyReader(() => 'sk-api-fixture');
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toEqual({ status: 'unsupported' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([1004, 2049])('classifies MiniMax service code %s as auth and drops cached quota', async (code) => {
+    const input = { providerId: 'minimax', agent: 'codex' as const };
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready' });
+    setAccountUsageNow(() => start + 60_000);
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code }, model_remains: payload.model_remains }));
+    expect(await readProviderAccountUsage({ ...input, forceRefresh: true })).toEqual({ status: 'unavailable', error: 'auth', usageKind: 'minimax-plan-quota' });
+    expect(await readProviderAccountUsage(input)).toEqual({ status: 'unavailable', error: 'auth', usageKind: 'minimax-plan-quota' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    setAccountUsageKeyReader(() => 'fixture-replacement');
+    fetcher.mockResolvedValue(jsonRes(payload));
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready', stale: false });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([1000, '1004', null])('does not classify an unrelated or malformed MiniMax service code %s as auth', async (code) => {
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code } }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'unavailable', error: 'invalid-response',
+    });
+  });
+
+  it('does not infer missing percentages, display unlimited as full, or substitute other model buckets', async () => {
+    fetcher.mockResolvedValueOnce(jsonRes({ ...payload, model_remains: [payload.model_remains[0],
+      { model_name: 'MiniMax-M*', current_interval_total_count: 100, current_interval_usage_count: 90,
+        current_weekly_status: 3, current_weekly_remaining_percent: 100 },
+    ] }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'ready', snapshot: { windows: [] },
+    });
   });
 });
 

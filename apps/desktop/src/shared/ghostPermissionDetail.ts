@@ -65,6 +65,7 @@ export function permissionItemDetail(item: GhostPermissionItem, t: (key: string,
   }
   const prefix = 'settings.ghosts.perm.hostUi';
   const [subject, id] = (item.detailArgs?.subject ?? '').split(':');
+  if (subject === 'composerPet') return t(`${prefix}.composerPet`);
   if (subject === 'capability') return t(`${prefix}.capabilities.${id}`);
   if (subject === 'appearance') return t(`${prefix}.fields.${id}`);
   let detail: Record<string, unknown>;

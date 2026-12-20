@@ -25,6 +25,7 @@ const electronApiMocks = {
   cacheImageFromPath: vi.fn(async ({ originalName }: { originalName?: string }) => ({
     url: originalName?.includes('second') ? BLOB_URL_2 : BLOB_URL_1,
   })),
+  readImageFromClipboard: vi.fn(async (): Promise<ArrayBuffer | null> => null),
   cleanupCachedImages: vi.fn(async () => undefined),
 };
 
@@ -61,7 +62,7 @@ function renderPrompt(
 }
 
 describe('AskUserQuestionPrompt local async image attachments', () => {
-  it('supports pure-image clipboard paste and submits without fabricating text', async () => {
+  it.each([false, true])('submits a pasted image without fabricating text (empty DOM file: %s)', async empty => {
     const { view, onAnswer } = renderPrompt({
       requestId: 'req-async-pure',
       delivery: 'async',
@@ -73,7 +74,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       ],
     });
 
-    const pastedFile = makeImageFile('clip.png');
+    if (empty) electronApiMocks.readImageFromClipboard.mockResolvedValueOnce(PNG_BYTES.buffer);
+    const pastedFile = empty ? new File([], 'clip.png', { type: 'image/png' }) : makeImageFile('clip.png');
     const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
     Object.defineProperty(pasteEvent, 'clipboardData', {
       value: {
@@ -87,6 +89,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     await waitFor(() => {
       expect(view.getByTestId('ask-user-image-strip')).not.toBeNull();
     });
+    expect(electronApiMocks.readImageFromClipboard).toHaveBeenCalledTimes(empty ? 1 : 0);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: PNG_BYTES }));
     expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledOnce();
 
     fireEvent.click(view.getByRole('button', { name: 'Send answer' }));
@@ -214,6 +218,64 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     });
     expect(electronApiMocks.cacheImageFromPath).toHaveBeenCalledTimes(20);
     expect(view.getAllByRole('button', { name: /^Remove shot-/ })).toHaveLength(20);
+  });
+});
+
+describe('AskUserQuestionPrompt single-select answers without image attachments', () => {
+  it('submits a remote async option with a typed note and hides the image button', () => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-remote-combo',
+        delivery: 'async',
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
+      },
+      { allowImageAttachments: false },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    expect(view.queryByTestId('ask-user-add-image')).toBeNull();
+
+    const option = view.getByRole('button', { name: /^Plan B/ });
+    fireEvent.click(option);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    const send = view.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+      target: { value: 'Keep header compact' },
+    });
+    fireEvent.click(send);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-remote-combo', {
+      'Which option?': JSON.stringify(['Plan B', 'Keep header compact']),
+    });
+  });
+
+  it.each([
+    { scenario: 'a remote blocking question', delivery: undefined, answerConstraints: undefined, allowImageAttachments: false },
+    { scenario: 'an async question with answer constraints', delivery: 'async', answerConstraints: { required: true }, allowImageAttachments: true },
+  ] as const)('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-option-only',
+        delivery,
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }], answerConstraints }],
+      },
+      { allowImageAttachments },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+      target: { value: 'Keep header compact' },
+    });
+    const option = view.getByRole('button', { name: /^Plan A/ });
+    expect(option.getAttribute('aria-pressed')).toBeNull();
+    fireEvent.click(option);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-option-only', { 'Which option?': 'Plan A' });
   });
 });
 

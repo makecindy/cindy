@@ -73,21 +73,31 @@ vi.mock("@/components/AppText", async () => ({
 }));
 vi.mock("@/components/FileTypeIcon", () => ({ FileTypeIcon: () => null }));
 vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("@/session/RemoteAttachmentPreview", () => ({
+  RemoteAttachmentGallery: ({ items, selectedId }: {
+    items: import("@/session/RemoteAttachmentPreview").GalleryAttachment[];
+    selectedId: string;
+  }) => <div data-testid="draft-gallery" data-initial={selectedId}>
+    {items.map(item => item.image?.key ?? item.id).join(",")}
+  </div>,
+}));
 vi.mock("@/session/ImageLightbox", async () => {
   const { useEffect } = await import("react");
   return {
     ImageLightbox: ({
       images,
+      initialImageKey,
       onClose,
     }: {
-      images: { url: string }[];
+      images: { key: string; url: string }[];
+      initialImageKey?: string;
       onClose(): void;
     }) => {
       useEffect(() => {
         theme.mounts += 1;
       }, []);
       return (
-        <button data-testid="lightbox" onClick={onClose}>
+        <button data-testid="lightbox" data-keys={images.map(item => item.key).join(",")} data-initial={initialImageKey} onClick={onClose}>
           {theme.files && !theme.files.has(images[0].url)
             ? "missing"
             : images[0].url}
@@ -102,7 +112,7 @@ vi.mock("lucide-react-native", async () => {
     (name: string) =>
     ({ color }: { color: string }) =>
       createElement("i", { "data-testid": name, "data-color": color });
-  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
+  return { Clock: icon("clock"), Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
 });
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -154,6 +164,23 @@ const colorOf = (selector: string) =>
   host.querySelector(selector)?.getAttribute("data-color");
 
 describe("composer attachment tray overlay foreground", () => {
+  it("keeps pending items still during send and restores upload indicators on return to editing", () => {
+    const render = (sending: boolean) => act(() => root.render(
+      <ComposerAttachmentTray
+        attachments={[]} previews={{}} testIDPrefix="t"
+        pendingUploads={[pending("photo"), { ...pending("document"), kind: "file" }, pending("failed", true)]}
+        pastePlaceholderCount={1} sending={sending}
+        onPreview={() => {}} onPreviewPending={() => {}} onRemove={() => {}}
+      />,
+    ));
+    render(true);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-testid="clock"]')).toHaveLength(3);
+    expect(host.querySelector('[data-testid="t.attachmentPendingRetryButton"]')).not.toBeNull();
+    render(false);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(3);
+  });
+
   it.each(["light", "dark"])(
     "preserves named file chips through upload completion in %s mode",
     (mode) => {
@@ -270,6 +297,50 @@ describe("composer attachment tray overlay foreground", () => {
     render(0, 0);
     render(1, 0);
     expect(host.textContent).toBe("expanded");
+  });
+
+  it("starts on a pending photo and keeps earlier videos and documents when the photo finishes", () => {
+    function Test({ done }: { done: boolean }) {
+      const attachments: RemoteSerializedAttachment[] = [
+        { ...attachment("video"), name: "clip.mp4", category: "file", mimeType: "video/mp4" },
+        { ...attachment("doc"), name: "notes.pdf", category: "pdf", mimeType: "application/pdf" },
+      ];
+      if (done) attachments.push(attachment("delivered"));
+      const preview = useComposerPendingImagePreview({
+        attachments, previews: { delivered: "file:///photo.jpg" },
+        pendingUploads: done ? [] : [pending("photo")],
+        getUploadedAttachmentId: id => done && id === "photo" ? "delivered" : undefined,
+      });
+      return <><button onClick={() => preview.open("photo")} />{preview.host}</>;
+    }
+    act(() => root.render(<Test done={false} />));
+    act(() => host.querySelector("button")!.click());
+    const gallery = host.querySelector('[data-testid="draft-gallery"]')!;
+    expect(gallery.textContent).toBe("video,doc,photo");
+    expect(gallery.getAttribute("data-initial")).toBe("photo");
+    act(() => root.render(<Test done />));
+    expect(host.querySelector('[data-testid="draft-gallery"]')).toBe(gallery);
+    expect(gallery.textContent).toBe("video,doc,photo");
+  });
+
+  it("keeps pending page identities while adjacent uploads finish", () => {
+    function Test({ done }: { done: boolean }) {
+      const preview = useComposerPendingImagePreview({
+        attachments: done ? [attachment("a"), attachment("b")] : [attachment("a")],
+        previews: { a: "file:///a.jpg", b: "file:///b.jpg" },
+        pendingUploads: done ? [pending("second")] : [pending("first"), pending("second")],
+        getUploadedAttachmentId: id => done && id === "first" ? "b" : undefined,
+      });
+      return <><button onClick={() => preview.open("second")} />{preview.host}</>;
+    }
+    act(() => root.render(<Test done={false} />));
+    act(() => host.querySelector("button")!.click());
+    const lightbox = host.querySelector('[data-testid="lightbox"]')!;
+    expect(lightbox.getAttribute("data-keys")).toBe("a,first,second");
+    expect(lightbox.getAttribute("data-initial")).toBe("second");
+    act(() => root.render(<Test done />));
+    expect(host.querySelector('[data-testid="lightbox"]')).toBe(lightbox);
+    expect(lightbox.getAttribute("data-keys")).toBe("a,first,second");
   });
 
   it("switches an open preview to the durable URI when the temporary file is deleted", () => {

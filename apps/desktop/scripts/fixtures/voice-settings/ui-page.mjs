@@ -79,6 +79,7 @@ export default {
       },
     },
     default: { about: 'ElevenLabs default 1× without an override', data: {} },
+    'large-font': { about: 'Changing speed keeps the track stable at the largest UI font', data: { uiSize: 24 } },
     narrow: {
       about: 'Saved speed in a narrow settings drawer',
       viewport: { width: 320, height: 820 },
@@ -589,8 +590,11 @@ export default {
     const initial = ui.data.speed ?? 1;
     assert.equal(Number(await slider.getAttribute('aria-valuenow')), initial);
     await slider.focus();
+    const track = page.locator('.cindy-slider-track');
+    const before = await track.boundingBox();
     await page.keyboard.press('ArrowRight');
     assert.equal(Number(await slider.getAttribute('aria-valuenow')), initial + 0.05);
+    assert.deepEqual(await track.boundingBox(), before);
     await ui.capture('adjusted');
     await page
       .getByRole('button', { name: await ui.t('bots.voiceMode.resetPreference'), exact: true })

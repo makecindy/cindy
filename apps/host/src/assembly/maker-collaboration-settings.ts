@@ -11,7 +11,8 @@ export const makerCollaborationSettingsFamily = {
   family: 'maker-collaboration-settings',
   resultFields: {
     [channel]: {
-      result: { ...limits, defaults: 'required', customizedKeys: 'required', isCustomized: 'required' },
+      result: { ...limits, remoteWorkerModel: 'optional', defaults: 'required', customizedKeys: 'required', isCustomized: 'required' },
+      'result.remoteWorkerModel': { agent: 'required', model: 'required', providerId: 'optional', effort: 'optional' },
       'result.defaults': limits,
     },
   },

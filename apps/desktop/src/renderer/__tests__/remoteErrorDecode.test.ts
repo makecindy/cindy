@@ -7,6 +7,14 @@ import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
+  it('keeps the member token pause distinct from provider quota recovery', () => {
+    const raw = '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+    const banner = remoteErrorMessageForBanner(new Error(raw));
+    expect(sharedTaskRecoveryFor(banner, 'share:provider')).toBeUndefined();
+    expect(banner).toBe(raw);
+    expect(sharedTaskRecoveryFor('Provider usage limit reached', 'share:provider')).toBe('budget');
+  });
+
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;

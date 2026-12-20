@@ -10,7 +10,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../device-link/index.js';
-import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
+import { findReceivedShare, onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -23,7 +23,7 @@ import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
 import { isDisplayOnlyQuota, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
-import { coolingScope } from '../provider-group/cooling.js';
+import { activePoolCooldowns } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
@@ -136,17 +136,11 @@ function evaluatePoolQuota(
   const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (usable.length === 0) return { available: false, windows: null };
   const normalizedModel = source.agentKind === 'acp' ? source.model : source.model.replace(/^chatgpt\//, '');
-  const modelScope = coolingScope(normalizedModel);
   const evaluated = usable.map((account) => {
     const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
     const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
-    const accountWideCool = account.coolingScopes?.[''];
-    const modelCool = modelScope ? account.coolingScopes?.[modelScope] : undefined;
-    const coolingUntil = Math.max(
-      typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
-      typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
-    );
-    const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
+    const coolingUntil = Math.max(0, ...activePoolCooldowns(account.coolingScopes, normalizedModel, now).map(item => item.retryAt));
+    const hasAccountLimitDetails = (source.agentKind === 'acp' && account.coolingScopes?.[''] !== undefined)
       || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
         && (source.agentKind === 'acp' || window.kind !== 'scoped'));
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
@@ -239,7 +233,10 @@ function readPoolQuota(
         return evaluatePoolQuota(matchedPool.accounts.filter(account =>
           account.routingModelIds?.includes(source.model)), source, now, true);
       }
-      return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const fact = evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const credits = matchedPool.accounts.length === 1 ? matchedPool.accounts[0]?.codexCredits : undefined;
+      return fact.windows?.length && (credits?.unlimited || (credits?.remaining ?? 0) > 0)
+        ? { ...fact, credits: true } : fact;
     }
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
@@ -331,6 +328,12 @@ function readPoolQuota(
     return evaluatePoolQuota(accounts, source, now);
   }
   return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
+}
+
+export function readSharedRouteQuota(shareId: string, providerId: string) {
+  const share = findReceivedShare(shareId);
+  return share?.status === 'active' && share.hostOnline && share.hostCapable && share.providerId === providerId
+    ? getQuotaOverviewService().cachedSharedQuota(shareId) : null;
 }
 
 async function quotaWindows(options?: {
@@ -651,10 +654,18 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
-export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+export function readDesktopModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   return pluginEngineKeyFromProviderId(providerId)
-    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+    ? (nativeSessionId
+        ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundPluginEngineAccount(sessionId, providerId))
+    : (nativeSessionId
+        ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundSubscriptionAccount(sessionId, providerId));
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({
@@ -683,7 +694,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
@@ -705,7 +716,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId),
+  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),
@@ -756,7 +767,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
   waitRemote: false,
   ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
-}));
+}), desktopModelGroupRuntime);
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

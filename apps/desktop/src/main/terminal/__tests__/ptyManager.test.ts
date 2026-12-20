@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import type { WebContents } from 'electron';
@@ -12,6 +13,8 @@ import { getDesktopHostTerminalService } from '../terminalService.desktop';
 import * as appSessionState from '../../appSessionState';
 import { createTerminalToolExecutor } from '../terminalToolAccess';
 import type { InstalledGhost } from '../../../shared/ghost';
+
+const execFileAsync = promisify(execFile);
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -594,14 +597,75 @@ describe('PtyManager.dispose', () => {
     expect(mgr.has('t1')).toBe(false);
   });
 
-  it('已 exit 时不再 kill', () => {
-    const mgr = makeManager();
+  it('已 exit 时不再 kill (POSIX)', () => {
+    const mgr = makeManager({ platform: 'darwin' });
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0 });
     mgr.dispose('t1');
     expect(lastSpawn!.__killed).toBe(false);
     expect(mgr.has('t1')).toBe(false);
+  });
+
+  it.each(['stop', 'dispose'] as const)('Windows %s before readiness runs kill before releasing the input pipe', action => {
+    const events: string[] = [];
+    const inDestroy = vi.fn(() => { events.push('input destroyed'); });
+    const outDestroy = vi.fn();
+    const workerDispose = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: [] as Array<{ run: () => void }>,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: inDestroy },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: { dispose: workerDispose },
+      },
+    });
+    vi.mocked(pty.kill).mockImplementation(() => {
+      const run = () => { events.push('native kill'); };
+      if (pty._isReady) run();
+      else pty._deferreds.push({ run });
+    });
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    manager.create({ id: 'early', owner: makeFakeWebContents(), cwd: tmpdir() });
+    expect(pty._isReady).toBe(false);
+    manager[action]('early');
+    expect(pty._deferreds).toHaveLength(0);
+    pty.__triggerExit({ exitCode: 1 });
+    manager.dispose('early');
+    expect(events).toEqual(['native kill', 'input destroyed']);
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(workerDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows dispose that waits for the exit still releases ConPTY and counts the PTY until it exits', () => {
+    const outDestroy = vi.fn();
+    const workerDispose = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: vi.fn() },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: { dispose: workerDispose },
+      },
+    });
+    const manager = new PtyManager({
+      platform: 'win32', observeDisposedExit: true, spawn: () => pty,
+      sink: { emitData: vi.fn(), emitExit: vi.fn() },
+    });
+    manager.create({ id: 'observed', owner: makeFakeWebContents(), cwd: tmpdir() });
+    expect(manager.unexitedCount()).toBe(1);
+    manager.dispose('observed');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(workerDispose).toHaveBeenCalledTimes(1);
+    expect(manager.unexitedCount()).toBe(1);
+    pty.__triggerExit({ exitCode: 1 });
+    expect(manager.unexitedCount()).toBe(0);
   });
 
   it('未知 id dispose 是 no-op', () => {
@@ -1269,24 +1333,20 @@ describe('terminal resources after shell exit', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', () => {
+  it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
     for (const args of [[], ['--dispose'], ['--early-dispose'], ['--early-stop'], ['--ready-dispose']]) {
-      const result = spawnSync(process.execPath, ['--import', 'tsx', fixture, ...args], {
+      await execFileAsync(process.execPath, ['--import', 'tsx', fixture, ...args], {
         encoding: 'utf8', timeout: 10_000, windowsHide: true,
       });
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
     }
   }, 55_000);
 
-  it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', () => {
+  it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
-    const result = spawnSync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
+    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
       encoding: 'utf8', timeout: 20_000, windowsHide: true,
     });
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
   }, 22_000);
 });
 

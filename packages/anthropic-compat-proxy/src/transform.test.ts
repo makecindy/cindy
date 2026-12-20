@@ -1234,6 +1234,17 @@ describe('createActiveStripTransform', () => {
 
     expect(out).toBeNull();
   });
+
+  it('evicts least-recently-used threads once the cap is exceeded', () => {
+    const controller = createThreadStripController(2);
+    controller.markActive('t1', 'm');
+    controller.markActive('t2', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    controller.markActive('t3', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    expect(controller.shouldStrip('t2')).toBe(false);
+    expect(controller.shouldStrip('t3')).toBe(true);
+  });
 });
 
 describe('recovery rule factories', () => {
@@ -1281,6 +1292,10 @@ describe('recovery rule factories', () => {
     expect(rule.id).toBe('empty_thinking');
     expect(rule.enabled()).toBe(true);
     expect(rule.matches('messages.7.content.0.thinking: each thinking block must contain thinking')).toBe(true);
+    expect(rule.matches('messages.167.content.0.thinking: each thinking block must contain non-whitespace thinking')).toBe(true);
+    expect(rule.matches('each thinking block must contain non-whitespace thinking_signature')).toBe(false);
+    expect(rule.matches('messages.7.content.0.thinking.signature: Invalid signature in thinking block')).toBe(false);
+    expect(rule.matches('messages.7.content.0: text content blocks must contain non-whitespace text')).toBe(false);
     expect(rule.matches('invalid_encrypted_content')).toBe(false);
     expect(
       rule.strip(buf({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '' }] }] })),

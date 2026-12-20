@@ -4409,6 +4409,33 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect('providerId' in body.content).toBe(false);
   });
 
+  it('persists the failing ACP account and reset time while retaining the earlier source error', async () => {
+    const { clearSessionProvider, setSessionProvider } = await import('../maker-host/session-provider-store.js');
+    const sid = 'quota-after-source-switch';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const usageResetAt = 1_900_000_000_000;
+    setSessionProvider(sid, 'openai');
+    try {
+      const first = onTurnErrorEvent(sid, { message: 'Source A quota exhausted' });
+      const second = onTurnErrorEvent(sid, {
+        message: 'Individual quota reached.', reason: 'acp-usage-limit', providerId, usageResetAt,
+      });
+      const unknown = onTurnErrorEvent(sid, {
+        message: 'Plugin account quota reached.', reason: 'acp-usage-limit', usageResetAt,
+      });
+      await flushWrites();
+      const rows = vi.mocked(createMessage).mock.calls.filter(([id]) => id === sid).map(([, row]) => row);
+      expect(rows.map(row => [row.clientId, row.content])).toEqual([
+        [first, { message: 'Source A quota exhausted', providerId: 'openai', occurredAtMs: expect.any(Number) }],
+        [second, { message: 'Individual quota reached.', reason: 'acp-usage-limit', providerId, usageResetAt, occurredAtMs: expect.any(Number) }],
+        [unknown, { message: 'Plugin account quota reached.', reason: 'acp-usage-limit', usageResetAt, occurredAtMs: expect.any(Number) }],
+      ]);
+    } finally {
+      clearSessionProvider(sid);
+      clearSessionPersistState(sid);
+    }
+  });
+
   it('长时间静默后报错时保留消息排序并单独记录报错时间', async () => {
     const occurredAt = Date.now();
     const earlierAt = occurredAt - 5 * 60 * 60 * 1_000;

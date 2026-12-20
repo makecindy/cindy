@@ -1294,12 +1294,12 @@ SECTION 2: npm packages (605 packages)
 - bplist-parser@0.3.2 — MIT — https://github.com/nearinfinity/node-bplist-parser
 - brace-expansion@5.1.4 — MIT — https://github.com/juliangruber/brace-expansion
 - braces@3.0.3 — MIT — https://github.com/micromatch/braces
-- browserslist@4.28.6 — MIT — https://github.com/browserslist/browserslist
+- browserslist@4.29.6 — MIT — https://github.com/browserslist/browserslist
 - bser@2.1.1 — Apache-2.0 — https://github.com/facebook/watchman
 - buffer-from@1.1.2 — MIT — https://github.com/LinusU/buffer-from
 - bytes@3.1.2 — MIT — https://github.com/visionmedia/bytes.js
 - camelcase@6.3.0 — MIT — https://github.com/sindresorhus/camelcase
-- caniuse-lite@1.0.30001805 — CC-BY-4.0 — https://github.com/browserslist/caniuse-lite
+- caniuse-lite@1.0.30001833 — CC-BY-4.0 — https://github.com/browserslist/caniuse-lite
 - chalk@2.4.2 — MIT — https://github.com/chalk/chalk
 - chalk@4.1.2 — MIT — https://github.com/chalk/chalk
 - ci-info@3.9.0 — MIT — https://github.com/watson/ci-info
@@ -1345,7 +1345,7 @@ SECTION 2: npm packages (605 packages)
 - domhandler@5.0.3 — BSD-2-Clause — https://github.com/fb55/domhandler
 - domutils@3.2.2 — BSD-2-Clause — https://github.com/fb55/domutils
 - ee-first@1.1.1 — MIT — https://github.com/jonathanong/ee-first
-- electron-to-chromium@1.5.392 — ISC — https://github.com/Kilian/electron-to-chromium
+- electron-to-chromium@1.5.506 — ISC — https://github.com/Kilian/electron-to-chromium
 - emoji-regex@8.0.0 — MIT — https://github.com/mathiasbynens/emoji-regex
 - encodeurl@1.0.2 — MIT — https://github.com/pillarjs/encodeurl
 - encodeurl@2.0.0 — MIT — https://github.com/pillarjs/encodeurl
@@ -1518,8 +1518,8 @@ SECTION 2: npm packages (605 packages)
 - mime-types@2.1.35 — MIT — https://github.com/jshttp/mime-types
 - mime-types@3.0.2 — MIT — https://github.com/jshttp/mime-types
 - mimic-fn@1.2.0 — MIT — https://github.com/sindresorhus/mimic-fn
-- minimatch@10.2.5 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@11.0.12 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
+- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minipass@7.1.3 — BlueOak-1.0.0 — https://github.com/isaacs/minipass
 - ms@2.0.0 — MIT — https://github.com/zeit/ms
 - ms@2.1.3 — MIT — https://github.com/vercel/ms
@@ -1532,7 +1532,7 @@ SECTION 2: npm packages (605 packages)
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
 - node-forge@1.4.4 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
-- node-releases@2.0.51 — MIT — https://github.com/chicoxyzzy/node-releases
+- node-releases@2.0.69 — MIT — https://github.com/chicoxyzzy/node-releases
 - noxcturnal@0.1.12 — MIT — https://github.com/expo/noxcturnal
 - npm-package-arg@11.0.3 — ISC — https://github.com/npm/npm-package-arg
 - nth-check@2.1.1 — BSD-2-Clause — https://github.com/fb55/nth-check
@@ -1605,7 +1605,7 @@ SECTION 2: npm packages (605 packages)
 - sandbox-cli-detector@0.2.0 — MIT — https://github.com/davidmokos/sandbox-cli-detector
 - sax@1.6.0 — BlueOak-1.0.0 — https://github.com/isaacs/sax-js
 - scheduler@0.28.0 — MIT — https://github.com/react/react
-- semver@6.3.1 — ISC — https://github.com/npm/node-semver
+- semver@6.3.2 — ISC — https://github.com/npm/node-semver
 - semver@7.8.5 — ISC — https://github.com/npm/node-semver
 - send@0.19.2 — MIT — https://github.com/pillarjs/send
 - serialize-error@2.1.0 — MIT — https://github.com/sindresorhus/serialize-error
@@ -1661,7 +1661,7 @@ SECTION 2: npm packages (605 packages)
 - unicode-match-property-value-ecmascript@2.2.1 — MIT — https://github.com/mathiasbynens/unicode-match-property-value-ecmascript
 - unicode-property-aliases-ecmascript@2.2.0 — MIT — https://github.com/mathiasbynens/unicode-property-aliases-ecmascript
 - unpipe@1.0.0 — MIT — https://github.com/stream-utils/unpipe
-- update-browserslist-db@1.2.3 — MIT — https://github.com/browserslist/update-db
+- update-browserslist-db@1.4.0 — MIT — https://github.com/browserslist/update-db
 - use-latest-callback@0.2.6 — MIT — https://github.com/satya164/use-latest-callback
 - use-sync-external-store@1.6.0 — MIT — https://github.com/facebook/react
 - utils-merge@1.0.1 — MIT — https://github.com/jaredhanson/utils-merge
@@ -1678,8 +1678,8 @@ SECTION 2: npm packages (605 packages)
 - whatwg-url-minimum@0.2.0 — MIT — https://github.com/expo/whatwg-url-minimum
 - which@2.0.2 — ISC — https://github.com/isaacs/node-which
 - wrap-ansi@7.0.0 — MIT — https://github.com/chalk/wrap-ansi
-- ws@7.5.12 — MIT — https://github.com/websockets/ws
-- ws@8.21.1 — MIT — https://github.com/websockets/ws
+- ws@7.5.15 — MIT — https://github.com/websockets/ws
+- ws@8.23.2 — MIT — https://github.com/websockets/ws
 - xcode@4.0.0 — Apache-2.0 — https://github.com/apache/cordova-node-xcode
 - xml2js@0.6.0 — MIT — https://github.com/Leonidas-from-XIV/node-xml2js
 - xmlbuilder@11.0.1 — MIT — https://github.com/oozcitak/xmlbuilder-js
@@ -3530,7 +3530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[57] Applies to: npm:browserslist@4.28.6
+[57] Applies to: npm:browserslist@4.29.6
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3606,7 +3606,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[60] Applies to: npm:caniuse-lite@1.0.30001805
+[60] Applies to: npm:caniuse-lite@1.0.30001833
 ------------------------------------------------------------------------------
 Attribution 4.0 International
 
@@ -4886,7 +4886,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[91] Applies to: npm:electron-to-chromium@1.5.392
+[91] Applies to: npm:electron-to-chromium@1.5.506
 ------------------------------------------------------------------------------
 Copyright 2018 Kilian Valkhof
 
@@ -5856,7 +5856,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[124] Applies to: npm:isexe@2.0.0, npm:lru-cache@5.1.1, npm:semver@6.3.1, npm:semver@7.8.5, npm:which@2.0.2, npm:yallist@3.1.1
+[124] Applies to: npm:isexe@2.0.0, npm:lru-cache@5.1.1, npm:semver@6.3.2, npm:semver@7.8.5, npm:which@2.0.2, npm:yallist@3.1.1
 ------------------------------------------------------------------------------
 The ISC License
 
@@ -6862,7 +6862,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[145] Applies to: npm:minimatch@10.2.5, npm:minimatch@11.0.12
+[145] Applies to: npm:minimatch@11.0.12, npm:minimatch@11.0.13
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -7430,7 +7430,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[154] Applies to: npm:node-releases@2.0.51
+[154] Applies to: npm:node-releases@2.0.69
 ------------------------------------------------------------------------------
 The MIT License
 
@@ -9164,11 +9164,11 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[225] Applies to: npm:update-browserslist-db@1.2.3
+[225] Applies to: npm:update-browserslist-db@1.4.0
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
-Copyright 2022 Andrey Sitnik <andrey@sitnik.ru> and other contributors
+Copyright 2022 Andrey Sitnik <andrey@sitnik.es> and other contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in
@@ -9477,7 +9477,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[239] Applies to: npm:ws@7.5.12
+[239] Applies to: npm:ws@7.5.15
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -9502,7 +9502,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[240] Applies to: npm:ws@8.21.1
+[240] Applies to: npm:ws@8.23.2
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors

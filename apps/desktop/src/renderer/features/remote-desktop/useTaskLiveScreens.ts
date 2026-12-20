@@ -12,8 +12,7 @@ import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow'
 import {
   getRemoteDesktopProbeHub,
   nextLiveScreenFailureDelayMs,
-  PERMANENT_UNAVAILABLE_REASONS,
-  remoteDesktopAvailabilityError,
+  liveScreenFailureScope,
   remoteDesktopDirectoryBlockedReason,
   remoteDesktopProbeFingerprint,
   RETRYABLE_PROBE_REASONS,
@@ -235,9 +234,9 @@ export function useTaskLiveScreens(
             return;
           }
           publish(NONE, false);
-          const errorReason = remoteDesktopAvailabilityError(error);
-          if (PERMANENT_UNAVAILABLE_REASONS.has(errorReason)) {
-            hub.markCapabilitiesUnavailable(entry, error);
+          const scope = liveScreenFailureScope(error);
+          if (scope !== 'retry') {
+            if (scope === 'device') hub.markCapabilitiesUnavailable(entry, error);
             stoppedForUnsupported = true;
             nextDelayMs = null;
             return;

@@ -6,7 +6,7 @@ import {
   type MobileSessionBulkPatch,
 } from '@/session/sessionSelection';
 
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'markUnread' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 export interface SessionOptionsContext {
   pinnedSection?: true;
@@ -272,6 +272,7 @@ export function buildSessionActionMenu(
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
   allowAiRename = false,
   allowFork = false,
+  allowMarkUnread = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
@@ -279,6 +280,9 @@ export function buildSessionActionMenu(
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowMarkUnread && status === 'active'
+      ? [{ action: 'markUnread' as const, label: i18n.t('session.menu.markAsUnread') }]
+      : []),
     ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
@@ -290,7 +294,7 @@ export function buildSessionActionMenu(
 }
 
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markUnread'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

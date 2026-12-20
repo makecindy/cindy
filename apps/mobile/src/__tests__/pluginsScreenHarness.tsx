@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { DeviceLinkError } from "@cindy/device-link";
 import PluginsScreen from "@/plugins/PluginsScreen";
 import { __retainedForTests } from "@/plugins/usePluginManagement";
+import { clearPluginMarketCache } from "@/plugins/usePluginMarket";
 import { __testing as slotTesting } from "@/plugins/pluginManagementSlot";
 import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
 
@@ -340,6 +341,7 @@ export let element: HTMLDivElement;
 beforeEach(() => {
   slotTesting.reset();
   __retainedForTests?.clear();
+  clearPluginMarketCache();
   fixture.props.clear();
   fixture.originalSettingsMounts = 0;
   fixture.catalogAccountId = undefined;

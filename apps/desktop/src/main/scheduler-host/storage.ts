@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -14,6 +15,7 @@ import type {
   Schedule,
   ScheduleRun,
   ScheduleStorage,
+  InterruptedRunClaim,
   ListFilter,
   TransientPrecheckOutageState,
 } from '@cindy/maker-scheduler';
@@ -458,6 +460,13 @@ function canSwitchRunPluginEngine() {
   )`.mapWith(Boolean);
 }
 
+type CommittedScheduleRead = (read: (db: SchedulerDrizzleDb) => Promise<Schedule | null>) => Promise<Schedule | null>;
+const projectInsertRead = new AsyncLocalStorage<CommittedScheduleRead>();
+
+export function withCommittedProjectScheduleRead<T>(read: CommittedScheduleRead, work: () => T): T {
+  return projectInsertRead.run(read, work);
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -574,7 +583,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    const db = this.getDb();
+    return this.readSchedule(this.getDb(), id);
+  }
+
+  private async readSchedule(db: SchedulerDrizzleDb, id: string): Promise<Schedule | null> {
     const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
       targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
       .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
@@ -620,7 +632,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     assertTemplateDelivery();
     await commitReplyOrigin?.();
     assertTemplateDelivery();
-    const inserted = await this.get(s.id);
+    const read = s.source === 'project' ? projectInsertRead.getStore() : undefined;
+    const inserted = read ? await read(db => this.readSchedule(db, s.id)) : await this.get(s.id);
     assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
@@ -778,7 +791,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     if (settled) this.bumpSidebarIndexCache();
   }
 
-  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null> {
+  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<InterruptedRunClaim | null> {
     this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
@@ -803,9 +816,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         AND NOT EXISTS (SELECT 1 FROM schedule_runs owner
           WHERE owner.session_id = r.session_id AND owner.status = 'running')
       ORDER BY r.fired_at, r.id LIMIT 1
-    )`).returning();
-    if (row) this.bumpSidebarIndexCache();
-    return row ? scheduleRunToCamel(row) : null;
+    )`).returning({
+      ...getTableColumns(scheduleRuns),
+      standaloneSessionId: sql<string | null>`(
+        SELECT t.id FROM sessions t JOIN schedules s ON s.id = ${scheduleRuns.scheduleId}
+        WHERE t.id = ${sessionId} AND t.source = 'scheduler' AND t.created_at >= ${scheduleRuns.firedAt}
+          AND s.target_session_id IS NULL AND s.persistent_session = 0
+      )`,
+    });
+    if (!row) return null;
+    this.bumpSidebarIndexCache();
+    return { ...scheduleRunToCamel(row), ...(row.standaloneSessionId ? { standaloneSessionId: row.standaloneSessionId } : {}) };
   }
 
   async hasUnrecoveredMatchingFailure(run: ScheduleRun): Promise<boolean> {

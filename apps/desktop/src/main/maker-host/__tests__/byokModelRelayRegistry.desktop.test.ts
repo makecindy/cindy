@@ -122,7 +122,7 @@ it.each([false, true])('projects approved enterprise-market engines through the 
     publishedHarnessesStore: () => ({ read: () => ({ harnesses: [{ id: 'droid', available: true }] }) }),
     currentGhostAppContext: () => ({ context: { uiLocale: 'en' } }),
     captureDataOwnerBroadcastScope: () => ({}), isAppSessionBoundaryPending: () => false,
-    pluginEngineAccountRoot: () => null, log: { warn: vi.fn() },
+    pluginEngineAccountRoot: () => null, createPluginHarnessUsagePersistence: () => undefined, log: { warn: vi.fn() },
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgId: record.organizationId, orgSlug: namespace } }),
     getGhostManager: () => ({
       findInstalledInstance: findGhostForInstanceId,

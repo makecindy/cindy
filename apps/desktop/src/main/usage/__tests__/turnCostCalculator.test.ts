@@ -1674,6 +1674,19 @@ describe('PR #11464 Codex P2 regressions', () => {
         collisionResult.perModel,
       )?.model,
     ).toBe('claude-sonnet-4-6');
+    expect(
+      buildClaudeTurnUsageDetails(
+        undefined,
+        [delta('claude-sonnet-4-6', { inputTokensDelta: 2_000_000 })],
+        'fallback',
+        collisionResult.perModel,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )?.hasUnpricedUsage,
+    ).toBe(true);
   });
 });
 

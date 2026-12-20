@@ -1,3 +1,4 @@
+import { createNodeMcpAppInvoker } from '../../desktop/src/main/mcp-apps/operations.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +13,11 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
+import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
+import { createContributionSessionGatewayPorts } from './agent/wave4/plugin43/contributionSessionGatewayCore.ts';
+import { liveSessionContribution } from './assembly/wave4-contribution-live.ts';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
@@ -87,7 +93,12 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
   let send;
   const noop = () => {};
   const imports = new Proxy({
-    buildGhostHostCapabilities, createGhostExecutionPipe, installedGhostStoragePart,
+    buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
+    createHostPluginPipeCore, createHostPluginSessionStateReader,
+    createHostPluginPipeQueries: () => undefined,
+    PluginRetirement: class { admit() { return null; } },
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHeadlessPluginSandbox: options => {
@@ -133,6 +144,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
@@ -233,6 +245,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
@@ -283,10 +296,11 @@ test('page tools accept a null task without changing task-bound context', async 
   let held = false;
   let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
-  const contexts = [], restored = [];
+  const contexts = [], restored = [], grantDeps = [];
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,
@@ -300,11 +314,19 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
-    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context) {
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
+      grantDeps.push(hostDeps);
       contexts.push(context);
       return { callGhostTool: (...args) => completeTool(...args) };
     } }),
     pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
+      const live = getSession(id);
+      return live && live.instanceId === instance ? { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true } : null;
+    },
   };
   const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
@@ -368,6 +390,34 @@ test('page tools accept a null task without changing task-bound context', async 
     await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
       code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
     });
+  });
+
+  await t.test('the Host gateway grants a task its contribution account check only through the live executor', async () => {
+    const checks = [];
+    let executor = null;
+    const options = {
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} } },
+      profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
+      restoreSession: async () => session,
+      getSession: id => (id === session.id ? session : undefined),
+      contribution: () => executor,
+    };
+    const contributing = gatewayModule.exports.createHostPluginGateway(options);
+    contributing.provider.toClaudeSdkConfig({ sessionId: session.id, sessionInstanceId: session.instanceId });
+    const hostDeps = grantDeps.at(-1);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, session.instanceId).contributionAccountAllowed, undefined,
+      'without a live executor the task has no contribution account check and stays refused');
+    executor = {
+      accountAllowed(id, instance) {
+        checks.push([id, instance]);
+        return async accepted => accepted === true;
+      },
+    };
+    const granted = hostDeps.getLiveSessionGrantState(session.id, session.instanceId);
+    assert.equal(await granted.contributionAccountAllowed(true), true);
+    assert.equal(await granted.contributionAccountAllowed(false), false);
+    assert.deepEqual(checks, [[session.id, session.instanceId]]);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
   });
 });
 
@@ -447,16 +497,18 @@ test('plugin environment inheritance reaches real workers and their children onl
   await build({ entryPoints: [fileURLToPath(new URL('./plugins/node-worker.ts', import.meta.url))],
     outfile: workerEntry, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
   const rawEntry = path.join(dir, 'raw.cjs');
-  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID }));');
+  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID, cwd: process.cwd() }));');
   fs.writeFileSync(path.join(dir, 'worker.cjs'), String.raw`
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const request = JSON.parse(line);
       const child = require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'raw.cjs')], { encoding: 'utf8' });
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
-        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, child: JSON.parse(child.stdout)
+        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, cwd: process.cwd(), child: JSON.parse(child.stdout)
       } }) + '\n');
     });
   `);
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realPluginDir = fs.realpathSync(dir);
   for (const inheritEnv of [false, true]) {
     const ghost = { dir, enabled: true, approval: { state: 'approved', revision: 'env-probe' },
       manifest: { id: 'env-probe', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', inheritEnv } } };
@@ -465,7 +517,12 @@ test('plugin environment inheritance reaches real workers and their children onl
       const expected = inheritEnv ? 'synthetic-inherited-value' : null;
       const result = await broker.handleRequest('env-probe', { type: 'node-request', method: 'probe' });
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(result.result, { value: expected, child: { value: expected, id: 'env-probe' } });
+      const workerCwd = fs.realpathSync(result.result.cwd);
+      assert.notEqual(workerCwd, realTmp, 'plugin worker must not inherit shared os.tmpdir()');
+      assert.notEqual(workerCwd, realPluginDir, 'plugin worker must not lock plugin install dir');
+      assert.deepEqual(fs.readdirSync(workerCwd), [], 'plugin worker isolated cwd must stay empty');
+      assert.deepEqual({ value: result.result.value, child: { value: result.result.child.value, id: result.result.child.id } },
+        { value: expected, child: { value: expected, id: 'env-probe' } });
       const child = createNodePluginProcessFactory(workerEntry)(rawEntry, dir, 'env-probe', [], inheritEnv);
       let output = '';
       child.stdout.on('data', data => { output += data; });
@@ -473,7 +530,11 @@ test('plugin environment inheritance reaches real workers and their children onl
         new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
         new Promise(resolve => child.stdout.once('end', resolve)),
       ]);
-      assert.deepEqual(JSON.parse(output), { value: expected, id: 'env-probe' });
+      const parsedChild = JSON.parse(output);
+      const childCwd = fs.realpathSync(parsedChild.cwd);
+      assert.notEqual(childCwd, realTmp, 'plugin child must not inherit shared os.tmpdir()');
+      assert.notEqual(childCwd, realPluginDir, 'plugin child must not lock plugin install dir');
+      assert.deepEqual({ value: parsedChild.value, id: parsedChild.id }, { value: expected, id: 'env-probe' });
     } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
   }
 });

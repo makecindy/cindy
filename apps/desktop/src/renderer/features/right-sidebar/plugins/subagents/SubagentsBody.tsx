@@ -1,4 +1,4 @@
-import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useInRouterContext, useNavigate } from 'react-router-dom';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft, type ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { buildSessionDeepLink } from '@/lib/deepLink';
@@ -18,7 +18,10 @@ import type {
 } from '@cindy/maker-shared/subagent-workspace';
 
 import { getDataOwnerGeneration, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isRemoteControlUpdateRequired, reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
+import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
+import { useRemoteSubagentPoll, type SubagentPollRound } from './remoteSubagentPoll';
 import type { TabKindHostContext } from '../../types';
 import type { SubagentsState } from './index';
 import { DetailView, type SubagentControlIntent } from './DetailView';
@@ -32,6 +35,12 @@ import {
 } from './subagentChangeFence';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
+
+const subagentRunsCache = createOwnerScopedLruCache<
+  string,
+  { runs: SubagentRun[]; nextCursor: string | null }
+>(32);
+const subagentDetailCache = createOwnerScopedLruCache<string, SubagentRunDetail>(64);
 
 type RunListBoundary = Pick<SubagentRun, 'startedAt' | 'id'>;
 
@@ -63,6 +72,10 @@ function reconcileRunListPrefix(current: SubagentRun[], prefix: SubagentRun[], b
   return [...prefix, ...current.filter((run) => !refreshedIds.has(run.id) && isOlderThanRunListBoundary(run, boundary))];
 }
 
+function backgroundScheduling(round?: SubagentPollRound | null): [] | [{ background: true }] {
+  return round?.background ? [{ background: true }] : [];
+}
+
 const REMOTE_POLL_INTERVAL_MS = 1_000;
 
 const LOCAL_UNFINISHED_POLL_INTERVAL_MS = 4_000;
@@ -86,9 +99,12 @@ export function SubagentsBody(props: SubagentsBodyProps) {
     props.ctx.remoteHostId,
   );
   const canNavigate = useInRouterContext();
-  return canNavigate
-    ? <NavigableSubagentsBody key={scopeKey} {...props} />
-    : <ScopedSubagentsBody key={scopeKey} {...props} />;
+  if (canNavigate) return <NavigableSubagentsBody key={scopeKey} {...props} />;
+  return (
+    <MemoryRouter key={scopeKey}>
+      <ScopedSubagentsBody {...props} />
+    </MemoryRouter>
+  );
 }
 
 function NavigableSubagentsBody(props: SubagentsBodyProps) {
@@ -118,12 +134,32 @@ function ScopedSubagentsBody({
   onDiagnose,
 }: SubagentsBodyProps & { onDiagnose?: (source: ErrorDiagnosisSource) => void }) {
   const { t } = useTranslation();
-  const visible = active && shellVisible;
-  const [loadState, setLoadState] = useState<LoadState>('idle');
-  const [runs, setRuns] = useState<SubagentRun[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const waiting = useIsSecondaryWindowWaitingForAssignment();
+  const visible = active && shellVisible && !waiting && ctx.deviceLinkDeviceId !== undefined;
+  const poll = useRemoteSubagentPoll(waiting ? undefined : ctx.deviceLinkDeviceId, ctx.sessionId);
+  const lastList = useRef<SubagentPollRound | null>(null);
+  const readScopeKey = ctx.deviceLinkDeviceId !== undefined
+    ? subagentReadScopeKey(
+      getDataOwnerGeneration(),
+      ctx.sessionId,
+      ctx.deviceLinkDeviceId,
+      ctx.remoteHostId,
+    )
+    : null;
+  const selectedProviderHint = state.selectedProvider ?? null;
+  const selectedRunAlias = state.selectedRunId ?? null;
+  const remoteDevice = ctx.deviceLinkDeviceId !== null;
+  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
+  const cachedRunsEntry = readScopeKey ? subagentRunsCache.get(readScopeKey) : undefined;
+  const detailCacheKey = readScopeKey && selectedProvider && selectedRunAlias
+    ? `${readScopeKey}:${selectedProvider}:${selectedRunAlias}`
+    : null;
+  const cachedDetailEntry = detailCacheKey ? subagentDetailCache.get(detailCacheKey) : undefined;
+  const [loadState, setLoadState] = useState<LoadState>(() => (cachedRunsEntry ? 'ready' : 'idle'));
+  const [runs, setRuns] = useState<SubagentRun[]>(() => cachedRunsEntry?.runs ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(() => cachedRunsEntry?.nextCursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [detail, setDetail] = useState<SubagentRunDetail | null>(null);
+  const [detail, setDetail] = useState<SubagentRunDetail | null>(() => cachedDetailEntry ?? null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailRefreshVersion, setDetailRefreshVersion] = useState(0);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -139,13 +175,11 @@ function ScopedSubagentsBody({
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
   const listReadsRef = useRef(newRunListReads());
-  const selectedProviderHint = state.selectedProvider ?? null;
-  const selectedRunAlias = state.selectedRunId ?? null;
-  const remoteDevice = ctx.deviceLinkDeviceId !== null;
-  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
   const selectedDetail = detail && runMatchesSelection(detail, selectedProvider, selectedRunAlias)
     ? detail
-    : null;
+    : (cachedDetailEntry && runMatchesSelection(cachedDetailEntry, selectedProvider, selectedRunAlias)
+        ? cachedDetailEntry
+        : null);
 
   const invalidateRunList = useCallback(() => {
     const reads = listReadsRef.current;
@@ -161,12 +195,14 @@ function ScopedSubagentsBody({
   }, []);
 
   const loadRuns = useCallback(
-    async (cursor?: string, refreshPage = false) => {
+    async (cursor?: string, refreshPage = false, round?: SubagentPollRound) => {
+      const request = round ?? lastList.current;
+      if (remoteDevice && !(round ? round.current() : request?.canRead('list'))) return;
       const append = Boolean(cursor) && !refreshPage;
       const reads = listReadsRef.current;
       const revision = reads.revision;
       const requestOwner = getDataOwnerGeneration();
-      const isCurrent = () => listReadsRef.current === reads
+      const isCurrent = () => (!request || request.current()) && listReadsRef.current === reads
         && reads.revision === revision && isCurrentSubagentReadOwner(requestOwner);
       const publishCursor = (next: string | null) => {
         reads.cursor = next;
@@ -190,6 +226,7 @@ function ScopedSubagentsBody({
               ctx.deviceLinkDeviceId!,
               'local-db:subagent-runs:list',
               [input],
+              ...backgroundScheduling(round),
             ) as SubagentRunsListResponse
           : await window.electronAPI.localDb.subagentRuns.list(input);
         if (!isCurrent()) return;
@@ -212,6 +249,7 @@ function ScopedSubagentsBody({
           invalidateRunList();
           publishRows([]);
           setLoadState('unsupported');
+          request?.report('list', { code: 'UNSUPPORTED_CAPABILITY' });
           return;
         }
         const visibleRuns = response.runs;
@@ -226,6 +264,11 @@ function ScopedSubagentsBody({
           publishCursor(next);
           return;
         }
+        if (round) {
+          round.succeeded('list');
+          lastList.current = round;
+          invalidateRunList();
+        }
         const boundary = next ? visibleRuns.at(-1) : undefined;
         const keepTail = boundary && (reads.appending || reads.tailPages.size > 0);
         if (!keepTail) {
@@ -239,17 +282,25 @@ function ScopedSubagentsBody({
         const tail = boundary ? new Set(rows.filter((run) => isOlderThanRunListBoundary(run, boundary)).map((run) => run.id)) : null;
         for (const id of reads.tailPages.keys()) if (!tail?.has(id)) reads.tailPages.delete(id);
         publishRows(rows);
+        if (readScopeKey) {
+          subagentRunsCache.set(readScopeKey, { runs: rows, nextCursor: reads.cursor }, requestOwner);
+        }
         setLoadState('ready');
-      } catch {
+        if (round) {
+          setDetailRefreshVersion((version) => version + 1);
+          setTranscriptRefreshVersion((version) => version + 1);
+        }
+      } catch (error) {
         if (isCurrent() && !append && !refreshPage && !reads.hasFirstPage && !reads.refreshQueued) setLoadState('error');
+        request?.report('list', error);
       } finally {
-        if (isCurrent() && append) {
+        if (append && listReadsRef.current === reads && reads.revision === revision && isCurrentSubagentReadOwner(requestOwner)) {
           reads.appending = false;
           setLoadingMore(false);
         }
       }
     },
-    [ctx.deviceLinkDeviceId, ctx.sessionId, invalidateRunList, remoteDevice],
+    [ctx.deviceLinkDeviceId, ctx.sessionId, invalidateRunList, readScopeKey, remoteDevice],
   );
 
   const refreshRuns = useCallback(() => {
@@ -284,40 +335,23 @@ function ScopedSubagentsBody({
   useEffect(() => {
     if (!visible) return;
     invalidateRunList();
-    return () => { listReadsRef.current = newRunListReads(); };
+    return () => {
+      listReadsRef.current = newRunListReads();
+      lastList.current = null;
+    };
   }, [invalidateRunList, visible]);
 
   useEffect(() => {
     if (!visible) return;
     if (remoteDevice) {
-      let cancelled = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const armNextRound = (): void => {
-        if (cancelled) return;
-        timer = setTimeout(() => void runRound(), REMOTE_POLL_INTERVAL_MS);
-      };
-      const runRound = async (): Promise<void> => {
-        if (cancelled) return;
-        if (listReadsRef.current.appending || detailReadsInFlightRef.current > 0 || transcriptReadsInFlightRef.current > 0) {
-          armNextRound();
-          return;
-        }
-        try {
-          invalidateRunList();
-          await refreshRuns();
-        } finally {
-          if (!cancelled) {
-            setDetailRefreshVersion((version) => version + 1);
-            setTranscriptRefreshVersion((version) => version + 1);
-            armNextRound();
-          }
-        }
-      };
-      void runRound();
-      return () => {
-        cancelled = true;
-        if (timer) clearTimeout(timer);
-      };
+      return poll.current?.start({
+        current: () => true,
+        interval: () => REMOTE_POLL_INTERVAL_MS,
+        read: async (round) => {
+          if (listReadsRef.current.appending || detailReadsInFlightRef.current || transcriptReadsInFlightRef.current) return;
+          await loadRuns(undefined, false, round);
+        },
+      });
     }
     void refreshRuns();
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -349,7 +383,7 @@ function ScopedSubagentsBody({
       unsubscribeRuns();
       unsubscribeDeleted();
     };
-  }, [ctx.sessionId, invalidateRunList, refreshRuns, remoteDevice, visible]);
+  }, [ctx.sessionId, invalidateRunList, loadRuns, poll, refreshRuns, remoteDevice, visible]);
 
   const hasUnfinishedLocalRun = useMemo(
     () => !remoteDevice && runs.some(isUnfinishedRun),
@@ -400,9 +434,20 @@ function ScopedSubagentsBody({
       setDetailLoading(false);
       return;
     }
+    const round = lastList.current;
+    if (remoteDevice && !round?.canRead('detail')) {
+      setDetailLoading(false);
+      return;
+    }
     let disposed = false;
     const requestOwner = getDataOwnerGeneration();
-    setDetailLoading(true);
+    const cachedDetail = detailCacheKey ? subagentDetailCache.get(detailCacheKey, requestOwner) : undefined;
+    if (cachedDetail) {
+      setDetail(cachedDetail);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
     detailReadsInFlightRef.current += 1;
     const input = {
       sessionId: ctx.sessionId,
@@ -414,11 +459,18 @@ function ScopedSubagentsBody({
           ctx.deviceLinkDeviceId!,
           'local-db:subagent-runs:detail',
           [input],
+          ...backgroundScheduling(round),
         ) as Promise<SubagentRunDetailResponse>
       : window.electronAPI.localDb.subagentRuns.detail(input);
     void request.then((response) => {
-        if (disposed || !isCurrentSubagentReadOwner(requestOwner)) return;
-        setDetail(response.supported ? response.run : null);
+        if (disposed || !isCurrentSubagentReadOwner(requestOwner) || (round && !round.current())) return;
+        round?.succeeded('detail');
+        const nextDetail = response.supported ? response.run : null;
+        if (detailCacheKey) {
+          if (nextDetail) subagentDetailCache.set(detailCacheKey, nextDetail, requestOwner);
+          else subagentDetailCache.delete(detailCacheKey, requestOwner);
+        }
+        setDetail(nextDetail);
         if (
           response.run
           && (response.run.id !== selectedRunAlias || response.run.provider !== selectedProviderHint)
@@ -429,8 +481,10 @@ function ScopedSubagentsBody({
           });
         }
       })
-      .catch(() => {
-        if (!disposed && isCurrentSubagentReadOwner(requestOwner)) setDetail(null);
+      .catch((error) => {
+        if (disposed || !isCurrentSubagentReadOwner(requestOwner)) return;
+        if (round) round.report('detail', error);
+        else setDetail(null);
       })
       .finally(() => {
         detailReadsInFlightRef.current = Math.max(0, detailReadsInFlightRef.current - 1);
@@ -441,6 +495,7 @@ function ScopedSubagentsBody({
     };
   }, [
     ctx,
+    detailCacheKey,
     detailRefreshVersion,
     loadState,
     selectedProvider,
@@ -451,7 +506,7 @@ function ScopedSubagentsBody({
   ]);
 
   const fetchTranscriptPage = useCallback(
-    async (run: SubagentRunDetail, cursor?: string): Promise<SubagentTranscriptPageResponse> => {
+    async (run: SubagentRunDetail, cursor?: string, round?: SubagentPollRound | null): Promise<SubagentTranscriptPageResponse> => {
       const input = {
         sessionId: ctx.sessionId,
         provider: run.provider,
@@ -464,6 +519,7 @@ function ScopedSubagentsBody({
             ctx.deviceLinkDeviceId!,
             'local-db:subagent-runs:transcript',
             [input],
+            ...backgroundScheduling(round),
           ) as SubagentTranscriptPageResponse
         : await window.electronAPI.localDb.subagentRuns.transcript(input);
     },
@@ -471,7 +527,10 @@ function ScopedSubagentsBody({
   );
 
   const loadTranscript = useCallback(
-    async (run: SubagentRunDetail, fromCursor?: string) => {
+    async (run: SubagentRunDetail, fromCursor?: string, manual = false) => {
+      const round = lastList.current;
+      if (remoteDevice && !round?.canRead('transcript')) return;
+      const previousRevision = transcriptTargetRef.current === run.id ? transcriptRevisionRef.current : undefined;
       const requestOwner = getDataOwnerGeneration();
       const targetRunId = run.id;
       const append = fromCursor !== undefined;
@@ -484,12 +543,16 @@ function ScopedSubagentsBody({
         let tail: string | null = append ? fromCursor ?? null : null;
         const collected: SubagentTranscriptEntry[] = [];
         for (let page = 0; page < MAX_TRANSCRIPT_PAGES; page += 1) {
-          const response = await fetchTranscriptPage(run, cursor);
+          const response = await fetchTranscriptPage(run, cursor, manual ? null : round);
           if (
             !isCurrentSubagentReadOwner(requestOwner)
             || transcriptTargetRef.current !== targetRunId
             || transcriptRevisionRef.current !== run.transcriptRevision
           ) return;
+          if (round && !round.current()) {
+            transcriptRevisionRef.current = previousRevision;
+            return;
+          }
           if (!response.supported) {
             if (!append) {
               setTranscript([]);
@@ -503,6 +566,7 @@ function ScopedSubagentsBody({
           cursor = response.nextCursor;
           if (!cursor) break;
         }
+        round?.succeeded('transcript');
         transcriptTailRef.current = tail;
         setTranscriptCursor(cursor ?? null);
         setTranscript((current) => {
@@ -517,12 +581,17 @@ function ScopedSubagentsBody({
           const added = collected.filter((entry) => !seen.has(entry.id));
           return added.length > 0 ? [...current, ...added] : current;
         });
-      } catch {
+      } catch (error) {
         if (
           !isCurrentSubagentReadOwner(requestOwner)
           || transcriptTargetRef.current !== targetRunId
           || transcriptRevisionRef.current !== run.transcriptRevision
         ) return;
+        if (round) {
+          transcriptRevisionRef.current = previousRevision;
+          round.report('transcript', error);
+          return;
+        }
         transcriptRevisionRef.current = undefined;
         transcriptTailRef.current = null;
         if (!append) {
@@ -538,7 +607,7 @@ function ScopedSubagentsBody({
         ) setTranscriptLoading(false);
       }
     },
-    [fetchTranscriptPage],
+    [fetchTranscriptPage, remoteDevice],
   );
 
   useEffect(() => {
@@ -551,6 +620,16 @@ function ScopedSubagentsBody({
       setTranscriptLoading(false);
       return;
     }
+    if (transcriptForRunId !== null && transcriptForRunId !== detail.id) {
+      transcriptTargetRef.current = null;
+      transcriptRevisionRef.current = undefined;
+      transcriptTailRef.current = null;
+      setTranscript([]);
+      setTranscriptCursor(null);
+      setTranscriptForRunId(null);
+      setTranscriptLoading(false);
+    }
+    if (remoteDevice && !lastList.current?.canRead('transcript')) return;
     if (transcriptForRunId !== detail.id) {
       transcriptTailRef.current = null;
       transcriptSyncedVersionRef.current = transcriptRefreshVersion;
@@ -567,7 +646,7 @@ function ScopedSubagentsBody({
     if (transcriptSyncedVersionRef.current === transcriptRefreshVersion) return;
     transcriptSyncedVersionRef.current = transcriptRefreshVersion;
     void loadTranscript(detail, transcriptTailRef.current ?? undefined);
-  }, [detail, loadTranscript, transcriptForRunId, transcriptRefreshVersion, visible]);
+  }, [detail, loadTranscript, remoteDevice, transcriptForRunId, transcriptRefreshVersion, visible]);
 
   const openRun = useCallback(
     (run: SubagentRun) => ctx.patchState({
@@ -659,7 +738,7 @@ function ScopedSubagentsBody({
   );
 
   const loadMoreTranscript = useCallback(() => {
-    if (selectedDetail && transcriptCursor) void loadTranscript(selectedDetail, transcriptCursor);
+    if (selectedDetail && transcriptCursor) void loadTranscript(selectedDetail, transcriptCursor, true);
   }, [loadTranscript, selectedDetail, transcriptCursor]);
 
   const detailKey = useMemo(
@@ -712,7 +791,7 @@ function ScopedSubagentsBody({
             size="md"
             compact
             type="button"
-            onClick={() => void refreshRuns()}
+            onClick={() => remoteDevice ? poll.current?.request(true) : void refreshRuns()}
             className="mt-3"
           >
             <RefreshCw size={13} aria-hidden="true" />

@@ -1,5 +1,6 @@
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import type { RemoteSession } from "@/session/types";
+import type { AgentActivityState } from "./agentActivity";
 
 export interface AgentActivitySink {
   setState(json: string | null): void;
@@ -11,7 +12,7 @@ export type AgentActivityRetention = {
   row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
   workerQuestion: boolean;
 };
-type AgentActivityWrite = { json: string; identity: AgentActivityRetention };
+type AgentActivityWrite = { json: string; status: AgentActivityState["status"]; identity: AgentActivityRetention };
 
 function sameSelection(a: AgentActivityRetention, b: AgentActivityRetention): boolean {
   return a.scopeKey === b.scopeKey &&
@@ -76,6 +77,11 @@ export function createAgentActivitySync(
       timer = undefined;
       return;
     }
+    const elapsedBeforeRead = Date.now() - lastWrite;
+    if (!force && !stale && last === null && elapsedBeforeRead < 1_000) {
+      timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsedBeforeRead);
+      return;
+    }
     const next = read(last?.identity);
     if (next === undefined) {
       if (!stale) {
@@ -93,7 +99,9 @@ export function createAgentActivitySync(
     const samePresentation = !!next && !!last && next.json === last.json && sameSelection(next.identity, last.identity);
     if (samePresentation) last = next;
     if (!force && !stale && (next === null ? last === null : samePresentation && elapsed < 60_000)) return;
-    if (!force && (next !== null || last === null) && elapsed < 1_000) {
+    const finished = last?.status === "running" && (next?.status === "completed" || next?.status === "error") &&
+      sameSelection(last.identity, next.identity);
+    if (!force && !finished && (next !== null || last === null) && elapsed < 1_000) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsed);
       return;
     }

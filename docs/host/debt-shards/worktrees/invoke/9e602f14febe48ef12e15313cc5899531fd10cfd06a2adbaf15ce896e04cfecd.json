@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-review:push",
+  "row": "| `git-review:push` | invoke | contract | — | 0 | `git-review/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

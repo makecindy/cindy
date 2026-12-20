@@ -97,7 +97,6 @@ export function SlashCommandPalette({
     },
   });
   const tooltipRef = useRef<HTMLDivElement>(null);
-  const [panelScroll, setPanelScroll] = useState(0);
   const [tooltipMeasure, setTooltipMeasure] = useState<TooltipMeasure>({
     key: null,
     height: TOOLTIP_FALLBACK_H,
@@ -165,11 +164,16 @@ export function SlashCommandPalette({
         : Math.max(VIEWPORT_PAD, panelRect.left - TOOLTIP_GAP - TOOLTIP_W);
       const rawTop = (rowRect?.top ?? panelRect.top) - 6;
       const top = Math.max(VIEWPORT_PAD, Math.min(rawTop, bottomBoundary - measuredHeight));
-      setTooltipPos({
+      const next = {
         left: Math.round(left),
         top: Math.round(top),
         maxHeight: Math.round(tooltipMaxHeight),
-      });
+      };
+      setTooltipPos((previous) =>
+        previous?.left === next.left && previous.top === next.top && previous.maxHeight === next.maxHeight
+          ? previous
+          : next,
+      );
     };
     compute();
     const handle = () => compute();
@@ -179,7 +183,7 @@ export function SlashCommandPalette({
       window.removeEventListener('resize', handle);
       window.removeEventListener('scroll', handle, true);
     };
-  }, [focusedCmd, focusedIndex, panelScroll, filtered.length, maxHeight, tooltipHeight]);
+  }, [focusedCmd, focusedIndex, filtered.length, maxHeight, tooltipHeight]);
 
   const tooltipVisible = !!focusedCmd && !!tooltipPos;
   useEffect(() => {
@@ -215,7 +219,6 @@ export function SlashCommandPalette({
     >
       <div
         ref={highlightPanelRef}
-        onScroll={(e) => setPanelScroll(e.currentTarget.scrollTop)}
         {...menuPanelAttrs}
         className={cn(
           'relative w-[320px] overflow-y-auto',

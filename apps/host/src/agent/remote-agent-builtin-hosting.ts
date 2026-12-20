@@ -1,0 +1,146 @@
+import { isProviderSharePeer } from '@cindy/device-link';
+import type { Maker, StartSessionOptions } from '@cindy/maker-core';
+import type { ProviderView } from '@cindy/model-providers';
+import { hostedProviderOffersModel } from '../../../desktop/src/main/maker-host/guest-provider-route-store.js';
+import {
+  bindHostedSessionProvider,
+  getSessionProvider,
+  hasHostedSessionModelAccess,
+} from '../../../desktop/src/main/maker-host/session-provider-store.js';
+import {
+  hostedStartOptions,
+  type HostedContextWindowBudgetResolver,
+} from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import { guestProviderModelIds, resolveSharedProviderId } from '../../../desktop/src/main/remote-agent/host/providerAccess.js';
+import type { RemoteAgentHostDeps } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import {
+  purgeClaudeHostedSessionArtifacts,
+  purgeClaudeHostedTranscripts,
+  purgePiHostedSubagentRuns,
+} from '../../../desktop/src/main/remote-agent/host/transcripts.js';
+
+export interface HostRemoteModelAccess {
+  allows(providerId: string, model: string): boolean;
+  read(providerId: string): {
+    models: readonly string[] | null;
+    providerModels: readonly string[] | null;
+    memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
+    memberTokenLimit?: { enabled: boolean } | null;
+  };
+}
+
+export interface HostBuiltinRemoteHostingPorts {
+  getMaker(): Pick<Maker, 'listAvailableAgents' | 'startHostedAgentSession' | 'forkSdkSession'> | null;
+  readProviders(): Promise<readonly ProviderView[]>;
+  isRemoteProviderInvocationAllowed(providerId: string): boolean;
+  modelAccess(): HostRemoteModelAccess | null;
+  piAgentHome(): string;
+  settleContextWindowBudget?: HostedContextWindowBudgetResolver;
+  createFastModePolicy?(
+    hostSessionId: string,
+    providerId: () => string | null | undefined,
+    requireGroupPolicy?: boolean,
+  ): StartSessionOptions['fastModePolicy'] | undefined;
+  purge?: {
+    claudeTranscripts(hostSessionIds: readonly string[]): Promise<void>;
+    claudeArtifacts(nativeIds: readonly string[]): Promise<void>;
+    piSubagentRuns(hostSessionIds: readonly string[], agentHome: string): Promise<void>;
+  };
+}
+
+export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
+  | 'isAgentAvailable'
+  | 'startHosted'
+  | 'forkHosted'
+  | 'providerAccess'
+  | 'bindOwnerProviderRoute'
+  | 'ownerModelAllowed'
+  | 'readHostedSessionProvider'
+  | 'purgeHostedTranscripts'
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget'>;
+
+const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
+  claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
+  claudeArtifacts: ids => purgeClaudeHostedSessionArtifacts(ids),
+  piSubagentRuns: (ids, agentHome) => purgePiHostedSubagentRuns(ids, agentHome),
+};
+
+export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPorts): HostBuiltinRemoteHosting {
+  const purge = ports.purge ?? DEFAULT_PURGE;
+  const maker = () => {
+    const current = ports.getMaker();
+    if (!current) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+    return current;
+  };
+  const providerOpenTo = (controller: string, providerId: string): boolean =>
+    !isProviderSharePeer(controller) && ports.isRemoteProviderInvocationAllowed(providerId);
+  const modelAllowed = (providerId: string, model: string): boolean => {
+    try { return ports.modelAccess()?.allows(providerId, model) === true; }
+    catch { return false; }
+  };
+  return {
+    isAgentAvailable: kind => {
+      try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
+      catch { return false; }
+    },
+    async startHosted(input) {
+      if (input.guest) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Shared-provider guests cannot start tasks on this computer yet');
+      if (input.groupProviderId) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
+      input.assertStartupCurrent?.();
+      const fastModePolicy = ports.createFastModePolicy?.(
+        input.hostSessionId,
+        () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
+        input.requireGroupFastPolicy,
+      );
+      return maker().startHostedAgentSession(input.kind, {
+        ...hostedStartOptions(input),
+        ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
+        ...(fastModePolicy ? { fastModePolicy } : {}),
+      });
+    },
+    forkHosted: async (kind, options) => maker().forkSdkSession(kind, options),
+    ...(ports.settleContextWindowBudget ? { settleContextWindowBudget: ports.settleContextWindowBudget } : {}),
+    readHostedSessionProvider: hostSessionId => getSessionProvider(hostSessionId),
+    bindOwnerProviderRoute: (hostSessionId, providerId, allowsModel) =>
+      bindHostedSessionProvider(hostSessionId, providerId, allowsModel),
+    ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
+      && hostedProviderOffersModel(hostSessionId, providerId, kind, model),
+    providerAccess: {
+      async models(kind, providerId, controller) {
+        if (!providerOpenTo(controller, providerId)) return [];
+        const views = await ports.readProviders();
+        return guestProviderModelIds(views, providerId, kind)
+          .filter(model => providerOpenTo(controller, providerId) && modelAllowed(providerId, model));
+      },
+      restricted(providerId, controller) {
+        if (isProviderSharePeer(controller)) return true;
+        try {
+          const rule = ports.modelAccess()?.read(providerId);
+          if (!rule) return true;
+          return rule.models !== null || rule.providerModels !== null
+            || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length)
+            || !!rule.memberTokenLimit?.enabled;
+        } catch { return true; }
+      },
+      async resolve(kind, model, providerId, controller, _sessionId, context) {
+        if (isProviderSharePeer(controller)) return null;
+        const views = await ports.readProviders();
+        return resolveSharedProviderId(
+          views,
+          id => providerOpenTo(controller, id) && modelAllowed(id, model),
+          kind,
+          model,
+          providerId,
+          context,
+        );
+      },
+      isAllowed: (providerId, controller, model) =>
+        providerOpenTo(controller, providerId) && modelAllowed(providerId, model ?? ''),
+    },
+    async purgeHostedTranscripts(hostSessionIds, nativeIds) {
+      await purge.claudeTranscripts(hostSessionIds);
+      await purge.claudeArtifacts(nativeIds);
+      await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
+    },
+  };
+}

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker } from '@cindy/maker-core';
+import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
+import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
 
 export interface TidyTurnResources {
   getMaker(): Pick<Maker, 'createSession' | 'closeSession'> | null;
@@ -46,9 +47,24 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
   };
-  const session = resources.assertCurrent
-    ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
-    : await maker.createSession(sessionOptions);
+  let session: Session;
+  try {
+    session = resources.assertCurrent
+      ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
+      : await maker.createSession(sessionOptions);
+  } catch (error) {
+    const parsed = parseAgentErrorCode(error instanceof Error ? error.message : String(error));
+    if (parsed?.code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED') throw error;
+    resources.assertCurrent?.();
+    const reset = parseSubscriptionResetAtMs(parsed.fallback);
+    const signedOut = parsed.fallback.split('\n').includes('otherAccountSignedOut=true');
+    return {
+      ok: false,
+      output: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model'
+        + (reset !== undefined ? '\nresetAtMs=' + reset : '')
+        + (signedOut ? '\notherAccountSignedOut=true' : ''),
+    };
+  }
   try {
     resources.assertCleanupCurrent();
     await resources.hide(session.id);

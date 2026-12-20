@@ -94,6 +94,7 @@ it.each(cases)(
     const finished = new Promise<void>(resolve => { finish = resolve; });
     const outcomes: unknown[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => {
         const result = await transaction.sendToAgentAccepted(...args);
         outcomes.push(result);

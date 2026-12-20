@@ -285,11 +285,10 @@ export function buildListIndentDecorations(
         voiceReplacementRange !== null &&
         voiceReplacementRange.from < contentBase + line.end &&
         voiceReplacementRange.to > contentBase + line.start;
-      const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
       return (
         line.hasInlineAtom ||
         overlapsSlashCommandPill ||
-        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkPunctuation))
+        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkContextPunctuation(line.text)))
       );
     });
     const matchedPrefixes = lineMatches
@@ -387,7 +386,6 @@ export function buildListIndentDecorations(
       const [{ line, match }] = lineMatches;
       const prefix = match ? line.text.slice(0, match.prefixLength) : '';
       const body = line && match ? line.text.slice(match.prefixLength) : '';
-      const from = line ? contentBase + line.start : contentBase;
       const hasLongAlphanumericBody = LONG_ALPHANUMERIC_BODY_RE.test(body);
       const prefixHasCjkPunctuation =
         match !== null && hasCjkContextPunctuation(line.text, 0, match.prefixLength);

@@ -3,6 +3,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
+import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
 
 export type MobileLocalAttachmentKind = 'image' | 'file';
 
@@ -49,7 +50,7 @@ export interface PendingLocalAttachmentUpload {
 }
 
 export interface MobileLocalAttachmentUploadDeps {
-  preprocess(input: MobileImagePreprocessInput): Promise<MobileImagePreprocessOutput>;
+  preprocess(input: MobileImagePreprocessInput, options: { signal?: AbortSignal }): Promise<MobileImagePreprocessOutput>;
   statSize(uri: string): Promise<number>;
   assertSize(size: number, candidate: MobileLocalAttachmentUploadCandidate): void;
   upload(
@@ -209,8 +210,26 @@ export function createMobileLocalAttachmentUploadController(
     if (uris.length > 0) void cleanup(uris).catch(() => undefined);
   }
 
+  function discardTask(task: UploadTask) {
+    task.discarded = true;
+    if (task.state === 'queued' || task.state === 'failed') {
+      tasks.delete(task.localId);
+      cleanupTaskLocalUris(task, false);
+    }
+    if (!task.handoff || task.state === 'running') task.abort.abort();
+    task.resolveOutcome('discarded');
+  }
+
   function prepareTaskSource(task: UploadTask): Promise<MobileLocalAttachmentUploadCandidate> {
     if (task.prepared) return task.prepared;
+    const taskSignal = task.abort.signal;
+    const preparationAbort = process.env.EXPO_OS === 'android' ? new AbortController() : undefined;
+    const cancelPreparation = () => preparationAbort?.abort();
+    if (preparationAbort) {
+      if (taskSignal.aborted) cancelPreparation();
+      else taskSignal.addEventListener('abort', cancelPreparation, { once: true });
+    }
+    const signal = preparationAbort?.signal ?? taskSignal;
     let expired = false;
     let preparation!: Promise<MobileLocalAttachmentUploadCandidate>;
     let rejectTimeout!: (error: Error) => void;
@@ -218,6 +237,7 @@ export function createMobileLocalAttachmentUploadController(
     const timer = setTimeout(() => {
       expired = true;
       rejectTimeout(new Error(i18n.t('composer.upload.timeout')));
+      cancelPreparation();
     }, 180_000);
     const step = <T>(value: Promise<T>): Promise<T> => Promise.race([
       value.then((result) => {
@@ -233,7 +253,7 @@ export function createMobileLocalAttachmentUploadController(
     try {
     let source = task.candidate;
     if (source.resolve) {
-      source = { ...source, ...(await step(source.resolve(task.abort.signal))) };
+      source = { ...source, ...(await step(source.resolve(signal))) };
     }
     task.resolvedSource = source;
     task.localUris.add(source.uri);
@@ -249,7 +269,7 @@ export function createMobileLocalAttachmentUploadController(
         size: sourceSize,
         width: source.width,
         height: source.height,
-      }))
+      }, { signal }))
       : {
         uri: source.uri,
         name: source.name,
@@ -264,7 +284,15 @@ export function createMobileLocalAttachmentUploadController(
         : await step(deps.statSize(prepared.uri));
     deps.assertSize(size, task.candidate);
     return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
-    } finally { clearTimeout(timer); }
+    } catch (error) {
+      if (error instanceof MobileImageWorkCancelledError) {
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (preparationAbort) taskSignal.removeEventListener('abort', cancelPreparation);
+    }
     })();
     task.prepared = preparation;
     return preparation;
@@ -445,6 +473,8 @@ export function createMobileLocalAttachmentUploadController(
                 task.resolveOutcome('discarded');
               }
             }
+          } else if (process.env.EXPO_OS === 'android' && task.discarded && task.state !== 'running') {
+            task.abort.abort();
           }
           task.handoff = undefined;
           handoff?.resolve();
@@ -454,7 +484,26 @@ export function createMobileLocalAttachmentUploadController(
       };
       return {
         release,
-        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
+        async prepare() {
+          let next = 0;
+          let failed = false;
+          const result: PreparedOutboxAttachment[] = [];
+          const prepareNext = async () => {
+            while (!failed && next < captured.length) {
+              if (released) throw new Error(i18n.t('composer.upload.cancelled'));
+              const index = next++;
+              const task = captured[index]!;
+              try {
+                result[index] = { localId: task.localId, source: await prepareTaskSource(task) };
+              } catch (error) {
+                failed = true;
+                throw error;
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_UPLOADS, captured.length) }, prepareNext));
+          return result;
+        },
         async finishPickerUploads(onSettled) {
           release(false);
           await Promise.all(captured.map(async (task) => onSettled(task.localId, await task.outcome)));
@@ -491,15 +540,7 @@ export function createMobileLocalAttachmentUploadController(
     remove(localId) {
       const task = tasks.get(localId);
       if (!task || task.discarded) return;
-      if (task.state === 'queued' || task.state === 'failed') {
-        tasks.delete(task.localId);
-        cleanupTaskLocalUris(task, false);
-        task.resolveOutcome('discarded');
-      } else {
-        task.discarded = true;
-        task.abort.abort();
-        task.resolveOutcome('discarded');
-      }
+      discardTask(task);
       notifyPending();
     },
 
@@ -521,14 +562,7 @@ export function createMobileLocalAttachmentUploadController(
     removeAll() {
       for (const task of tasks.values()) {
         if (task.claimed || task.adopted) continue;
-        if (task.state === 'queued' || task.state === 'failed') {
-          tasks.delete(task.localId);
-          cleanupTaskLocalUris(task, false);
-        } else {
-          task.discarded = true;
-          task.abort.abort();
-        }
-        task.resolveOutcome('discarded');
+        discardTask(task);
       }
       notifyPending();
     },
@@ -615,14 +649,7 @@ export function createMobileLocalAttachmentUploadController(
       disposed = true;
       for (const task of tasks.values()) {
         if (task.adopted) continue;
-        if (task.state === 'queued' || task.state === 'failed') {
-          tasks.delete(task.localId);
-          cleanupTaskLocalUris(task, false);
-        } else {
-          task.discarded = true;
-          task.abort.abort();
-        }
-        task.resolveOutcome('discarded');
+        discardTask(task);
       }
     },
   };

@@ -7,16 +7,60 @@ import {
   prStatusKey, sessionPrUrl, type PrDetails,
 } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { CompanionSheet } from './CompanionSheet';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
 import { okStatus, prChecksSegments } from './sessionPrStripModel';
 
-const cache = new PrDetailsCache();
+const MAX_PEEK_ENTRIES = 64;
+let cache = new PrDetailsCache();
+const prDetailsPeekCache = new Map<string, PrDetails>();
+
+export function clearSessionPrDetailsCache(): void {
+  cache = new PrDetailsCache();
+  prDetailsPeekCache.clear();
+}
+
+function setPeekEntry(key: string, details: PrDetails): void {
+  prDetailsPeekCache.delete(key);
+  prDetailsPeekCache.set(key, details);
+  while (prDetailsPeekCache.size > MAX_PEEK_ENTRIES) {
+    const oldest = prDetailsPeekCache.keys().next().value;
+    if (oldest === undefined) return;
+    prDetailsPeekCache.delete(oldest);
+  }
+}
+
+export function peekSessionPrDetails(key: string): PrDetails | null {
+  const entry = prDetailsPeekCache.get(key);
+  if (!entry) return null;
+  prDetailsPeekCache.delete(key);
+  prDetailsPeekCache.set(key, entry);
+  return entry;
+}
+
+subscribeMobileAuthOwner(() => {
+  clearSessionPrDetailsCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearSessionPrDetailsCache();
+});
 
 type DetailsProps = {
   row: HomeSessionPrInfo;
@@ -44,18 +88,45 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
   const github = row.ref.provider !== 'gitlab';
   const online = !!deviceId && !isSharedTaskPeer(deviceId) && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
-  const scope = JSON.stringify([accountGeneration, deviceId]);
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const scope = JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    relayKey,
+    relayGeneration,
+    accountGeneration,
+    deviceId,
+  ]);
   const key = JSON.stringify([scope, prStatusKey(row.ref), prDetailsSignature(status)]);
-  const [loaded, setLoaded] = useState<{ key: string; details: PrDetails }>();
+  const [loaded, setLoaded] = useState<{ key: string; details: PrDetails } | undefined>(() => {
+    const seeded = peekSessionPrDetails(key);
+    return seeded ? { key, details: seeded } : undefined;
+  });
   useEffect(() => {
     if (!visible || !online || !github || !deviceId || !status) return;
     let active = true;
+    const ownerAtStart = getMobileAuthOwner();
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
     void cache.read(scope, row.ref, status, args =>
       link.invoke(deviceId, 'git-context:github-read', [{ method: 'get_pr_details', args }])
-    ).then(details => { if (active) setLoaded({ key, details }); });
+    ).then(details => {
+      if (
+        !isMobileAuthOwnerCurrent(ownerAtStart)
+        || ownerAtStart.switching
+        || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtStart
+        || getSelfHostedRelayRouteGeneration() !== relayGenAtStart
+      ) return;
+      setPeekEntry(key, details);
+      if (active) setLoaded({ key, details });
+    });
     return () => { active = false; };
   }, [visible, online, github, deviceId, scope, row.ref, status, link.invoke, key]);
-  const details = online && loaded?.key === key ? loaded.details : null;
+  const details = online
+    ? (loaded?.key === key ? loaded.details : peekSessionPrDetails(key))
+    : null;
   const checks = details?.checks;
   const reviewers = details?.reviewers;
   const decision = status && github ? prApprovalState(status, reviewers ?? null) : null;

@@ -74,6 +74,51 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
     );
   });
 
+  it('preserves concurrent metadata updates and reports each committed transition', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, agent_meta TEXT);
+        INSERT INTO messages VALUES ('msg', 's1', 'c1', NULL);
+      `);
+      const client = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      const changes = await Promise.all([
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { piEntryId: 'entry' }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { samplingAttemptPending: false }),
+      ]);
+
+      const stored = sqlite.prepare('SELECT agent_meta FROM messages').pluck().get() as string;
+      expect(JSON.parse(stored)).toEqual({ turnCompleted: true, piEntryId: 'entry', samplingAttemptPending: false });
+      expect(changes.map(change => Object.keys(change!.previous).length).sort()).toEqual([0, 1, 2]);
+      expect(changes.find(change => Object.keys(change!.next).length === 3)?.next).toEqual(JSON.parse(stored));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not apply an old metadata update to a replacement with the same client ID', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, agent_meta TEXT);
+        INSERT INTO messages VALUES ('old', 's1', 'c1', NULL);
+      `);
+      const client = { drizzle: drizzle(sqlite, { logger: {
+        logQuery(query) {
+          if (query.startsWith('update ')) sqlite.exec("UPDATE messages SET id = 'replacement' WHERE id = 'old'");
+        },
+      } }) } as unknown as DbClient;
+
+      const result = await patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true });
+
+      expect(result).toBeNull();
+      expect(sqlite.prepare('SELECT id, agent_meta FROM messages').get()).toEqual({ id: 'replacement', agent_meta: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('maintains SQL predicate parity with legacy rows and compacts legacy false flags on patch', async () => {
     const sqlite = new Database(':memory:');
     try {

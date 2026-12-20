@@ -161,6 +161,7 @@ export interface ProxyOptions {
     ctx?: RequestTransformCtx,
   ) => RoutingDecision | null;
   responseObserver?: ResponseObserver;
+  localResponseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];

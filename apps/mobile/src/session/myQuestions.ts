@@ -1,7 +1,7 @@
 import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
-import { forwardedRequestPreviewText, sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { forwardedRequestPreviewText, isRealAutomationOrigin, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import type { NormalizedRemoteMessage } from './messageNormalize';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 import type { MessageReadingPosition } from './messageReadingPosition';
@@ -14,7 +14,7 @@ export interface MyQuestion {
   isOwn: boolean;
   isAnswer?: boolean;
   responderName?: string;
-  source?: Pick<NormalizedRemoteMessage, 'agentSender' | 'orcaCard' | 'sourcePlugin' | 'automationOrigin' | 'sessionOrigin' | 'sharedAuthorName' | 'hookSource'>;
+  source?: Pick<NormalizedRemoteMessage, 'agentSender' | 'orcaCard' | 'sourcePlugin' | 'sessionOrigin' | 'sharedAuthorName' | 'hookSource'>;
   imSenderName?: string;
   attachmentsOnly?: number;
   attachmentKind?: 'image' | 'file';
@@ -23,9 +23,27 @@ export interface MyQuestion {
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+function isCollapsedAutomationMessage(message: NormalizedRemoteMessage): boolean {
+  const meta = message.source.agentMeta;
+  const rawOrigin = record(meta?.origin);
+  const hasAutomationOrigin = Boolean(message.automationOrigin) || isRealAutomationOrigin(rawOrigin);
+  if (
+    !hasAutomationOrigin ||
+    message.hookSource ||
+    record(meta?.imSource) ||
+    record(meta?.hookSource) ||
+    message.orcaCard
+  ) {
+    return false;
+  }
+  const rawContent = typeof message.source.content === 'string' ? message.source.content : '';
+  return !parseOrcaCommunicationContent(rawContent);
+}
+
 function isVisibleUserMessage(message: NormalizedRemoteMessage): boolean {
   return message.role === 'user' && message.kind === 'user' && !message.isSyntheticTrigger
-    && !message.systemCardType && message.source.agentMeta?.delivery !== 'steer';
+    && !message.systemCardType && message.source.agentMeta?.delivery !== 'steer'
+    && !isCollapsedAutomationMessage(message);
 }
 
 export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): MyQuestion[] {
@@ -83,7 +101,7 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn,
       ...(requestId && { isAnswer: true }),
       ...(!isOwn && { source: { agentSender: m.agentSender, orcaCard: m.orcaCard,
-        sourcePlugin: m.sourcePlugin, automationOrigin: m.automationOrigin, sessionOrigin: m.sessionOrigin,
+        sourcePlugin: m.sourcePlugin, sessionOrigin: m.sessionOrigin,
         sharedAuthorName: m.sharedAuthorName, hookSource: m.hookSource },
         imSenderName: sanitizeSourceName(rawSender?.name) ?? sanitizeSourceName(rawSender?.id) }),
       ...(attachmentKind && { attachmentKind }), ...(!preview && { attachmentsOnly: attachments }) });

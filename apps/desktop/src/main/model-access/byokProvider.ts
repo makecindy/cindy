@@ -46,7 +46,10 @@ export function byokProviderPresentation(provider: ByokConnection['provider']) {
         modalities: model.modalities,
         currency: model.currency,
         cost: effectiveGatewayModelCost(model),
-        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess } : {}),
+        costDiscount: model.costDiscount,
+        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess,
+          ...(provider.upstreamGuide ? { upstreamGuide: provider.upstreamGuide } : {}),
+        } : {}),
       }] : []),
     } : {}),
     ...(provider.icon ? { customIcon: provider.icon } : {}),
@@ -147,6 +150,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       if (provider.upstreamAccess) {
         resolved.availability = 'requires_payment';
         resolved.upstreamAccess = { ...provider.upstreamAccess };
+        if (provider.upstreamGuide) resolved.upstreamGuide = provider.upstreamGuide;
       }
       return resolved;
     });

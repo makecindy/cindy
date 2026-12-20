@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
@@ -27,6 +28,8 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_group_history::search',
+  'cindy_group_history::get_images',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -64,12 +67,14 @@ function readJsonObject(value: unknown): Record<string, unknown> | undefined {
 
 export interface GhostToolApprovalFacts {
   declared: 'auto' | 'each-call' | null;
+  confirmedPublicRoot?: boolean;
 }
 
 export type GhostToolApprovalResolver = (target: {
   ghostId: string;
   namespace?: string | null;
   tool: string;
+  requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
@@ -84,6 +89,19 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function isConfirmedPublicRootGhostTool(target: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+}): boolean | null {
+  if (!ghostToolApprovalResolver) return null;
+  try {
+    return ghostToolApprovalResolver({ ...target, requireConfirmedPublicRoot: true })?.confirmedPublicRoot === true;
+  } catch {
+    return false;
+  }
 }
 
 function startupToolArgs(params: Record<string, unknown> | undefined) {
@@ -260,6 +278,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
     const action = progressive ? innerName : toolName;
     if (isProjectAccessAction(action, args)) return 'prompt-each-time';
+    if (isTeammateManagementWriteAction(action, args)) return 'prompt-each-time';
     if (
       action === 'file_request' &&
       (!args || !['read', 'list', 'watch', 'changes', 'unwatch'].includes(String(args.op)))

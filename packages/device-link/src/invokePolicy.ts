@@ -6,11 +6,13 @@ import {
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
 } from './taskMigration.js';
+import { isOrcaRemoteWorkerWorktreeStatus, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from './orcaRemoteWorker.js';
 import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
+import { REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
@@ -45,6 +47,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:mr-status',
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'maker:usage:zhipu-coding-plan',
@@ -84,6 +87,8 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 }
 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
+  'device-link:subscribe',
+  'device-link:unsubscribe',
   'maker:create-session',
   CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:send',
@@ -132,6 +137,11 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
 }
 
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
+
+export function isLatestHistoryRead(payload: InvokePayload): boolean {
+  return payload.channel === 'local-db:messages:view'
+    && (payload.args?.[1] as { before?: unknown } | undefined)?.before == null;
+}
 
 export function resolveInvokePriority(channel: string, backgroundHint?: boolean, args?: readonly unknown[]): InvokePriority {
   if (isInteractiveInvoke(channel, args)) return 'interactive';
@@ -286,6 +296,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:messages:work-details',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:subagent-runs:list',
@@ -299,7 +310,8 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
 ]);
 
 export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): boolean {
-  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
+  return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
+    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
@@ -349,6 +361,7 @@ export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new 
   'maker:list-available-agents',
   'maker:list-plugin-engines',
   'maker:remote-resources:manifest',
+  REMOTE_RESOURCE_LIST_CHANNEL,
 ]);
 
 export function isControllerCoalescibleListingChannel(channel: string | undefined): boolean {
@@ -426,17 +439,20 @@ export function normalizeRemoteListingArgsKey(
     if (rawArgs.length < 1 || rawArgs.length > 2 || typeof rawArgs[0] !== 'string') return null;
     const rawOptions = rawArgs[1];
     if (rawOptions !== undefined && !isPlainRecord(rawOptions)) return null;
+    const fresh = rawOptions?.forceReload === true;
     const entries: Array<[string, unknown]> = [];
     if (rawOptions) {
       for (const key of Object.keys(rawOptions).sort()) {
         const value = rawOptions[key];
         if (value === undefined) continue;
+        if (key === 'forceReload' && typeof value === 'boolean') continue;
         entries.push([key, value]);
       }
     }
     return serializeListingKey(
       channel,
       entries.length > 0 ? [rawArgs[0], Object.fromEntries(entries)] : [rawArgs[0]],
+      fresh,
     );
   }
   if (channel === 'maker:list-agent-skills') {

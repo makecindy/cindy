@@ -3,6 +3,9 @@ import { UDP_RELAY_PROBE_BYTES, encodeUdpDown, encodeUdpProbeAck, encodeUdpRegis
   type UdpRelayCredentials } from '@cindy/agent-net-relay';
 import { UDP_RELAY_DOWN, UDP_RELAY_REGISTER_ACK, udpRelayPeerHash } from '@cindy/agent-net-relay/client';
 import { RELAY_UDP_DATA_COOLDOWNS_MS, RELAY_UDP_PROBE_COOLDOWNS_MS, RelaySendCounters, RelayUdpPath, selectRelayServerAddress, type RelayUdpOptions } from '../relayUdp.js';
+import { SessionPeer } from '../session/peer.js';
+import { AgentNetSessionLinks } from '../session/sessionLinks.js';
+import type { SessionLane } from '../session/lanes.js';
 import { StunClient, isFakeIp, parseDohIpv4, resolveUdpHost, resolveUdpHosts } from '../stun.js';
 import { PathRouter, type DirectAddress, type PathRoutePort } from '../pathRouter.js';
 import { AUTO_SWITCH_COOLDOWN_MS, decideAutoPreferRelay } from '../transport.js';
@@ -252,6 +255,48 @@ it('leaves relay UDP after two session request timeouts within a minute even whi
   expect(registrations().at(-1)!.receiving).toBe(false);
   path.noteStall();
   expect(path.suspension?.cooldownMs).toBe(RELAY_UDP_DATA_COOLDOWNS_MS[0]);
+});
+
+it('recovers two unanswered reads through relay fallback while UDP registrations and other traffic still arrive', async () => {
+  const { path, step, reply } = await upWithAckingRelay(47);
+  let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
+  let toHost!: (lane: SessionLane, bytes: Uint8Array) => void;
+  const held: Array<() => void> = [];
+  const received: string[] = [];
+  const caller = new SessionPeer({ laneFor: () => 'normal', wire: {
+    bufferedAmount: 0, onData: handler => { toCaller = handler; }, write: (lane, bytes) => toHost(lane, bytes),
+  } });
+  const host: SessionPeer = new SessionPeer({ laneFor: () => 'normal', wire: {
+    bufferedAmount: 0, onData: handler => { toHost = handler; },
+    write: (lane, bytes) => { held.push(() => toCaller(lane, bytes)); },
+  }, onRequest: request => {
+    received.push(request.channel);
+    host.respond(request.id, { ok: true, result: { ok: true, result: request.channel } });
+  } });
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 220, onRelayStall: dst => path.noteStall(dst),
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const channels = ['maker:model-catalog:read', 'maker:remote-resources:list'];
+    const pending = Promise.all(channels.map(channel => links.invoke('member', { channel, args: [] }, 30_000)));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual(channels);
+    step(4_000);
+    reply();
+    expect(path.suspension).toBeNull();
+    step(4_000);
+    expect(path.suspension?.reason).toBe('request-timeouts');
+    expect(path.send('member', new Uint8Array(100))).toBe(false);
+    for (const deliver of held) deliver();
+    await expect(pending).resolves.toEqual(channels.map(result => ({ ok: true, result })));
+    expect(received).toEqual(channels);
+  } finally {
+    links.stop();
+    caller.dispose('test-end');
+    host.dispose('test-end');
+  }
 });
 
 it('backs off repeated uplink loss despite incoming UDP, then resets after sustained acknowledged traffic', async () => {
@@ -1570,4 +1615,28 @@ it('scales relay UDP unacked tolerance under high RTT to avoid transient 4s drop
   expect(path.up).toBe(true);
   vi.advanceTimersByTime(2_000);
   expect(path.up).toBe(false);
+});
+
+it.each([false, true])('does not choose a now slower relay using an earlier 625 ms sample (network changed: %s)', changed => {
+  let now = 0;
+  let latency = 625;
+  const direct = { address: '192.0.2.1', port: 41000 };
+  const router = new PathRouter<string>({
+    closed: () => false, path: () => 'relay', directAddress: () => null, relayAddress: () => 'relay',
+    activeRttMs: () => latency, probe() {}, measure() {}, setPreferRelay() {}, writeControl() {},
+  }, 10_000, () => now, () => 0.5);
+  try {
+    router.pathMetrics();
+    now += 2000;
+    if (changed) router.onLocalNetworkChanged();
+    latency = 1849;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(false);
+    latency = 300;
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    now += 6000;
+    router.onProbeRtt(direct, false, 967000);
+    expect(router.effectivePreferRelay()).toBe(true);
+  } finally { router.stop(); }
 });

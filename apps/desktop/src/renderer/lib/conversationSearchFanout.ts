@@ -319,10 +319,11 @@ export function searchCachedSessionsByTitle(
   const workingDirs = normalizeWorkingDirSet(filters.workingDirs);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
   const titleMatches: Array<{
-    session: ConversationSearchSessionSummary;
+    session: Session;
     score: number;
     indices: number[];
     index: number;
+    activityMs: number | undefined;
   }> = [];
 
   sessions.forEach((session, index) => {
@@ -339,7 +340,11 @@ export function searchCachedSessionsByTitle(
     ) {
       return;
     }
-    if (activityCutoff !== null && sessionActivityMs(session) < activityCutoff) return;
+    let activityMs: number | undefined;
+    if (activityCutoff !== null) {
+      activityMs = sessionActivityMs(session);
+      if (activityMs < activityCutoff) return;
+    }
     const title = session.source === 'plugin-page' ? session.title : conversationSearchTitle(session.title, request.unnamedLabel);
     const match = parsed.explicit ? matchExplicitConversationSearchText(title, parsed) : fuzzyMatch(title, query);
     const source = session.pluginSession?.name;
@@ -347,17 +352,19 @@ export function searchCachedSessionsByTitle(
       ? matchExplicitConversationSearchText(source, parsed) : fuzzyMatch(source, query));
     if (!match && !sourceMatch) return;
     titleMatches.push({
-      session: sessionToSearchSummary(session),
+      session,
+      activityMs,
       score: match?.score ?? (sourceMatch ? sourceMatch.score : 0),
       indices: match?.indices ?? [],
       index,
     });
   });
 
+  const activity = (match: typeof titleMatches[number]) => (match.activityMs ??= sessionActivityMs(match.session));
   titleMatches.sort(
     (a, b) =>
       b.score - a.score ||
-      sessionActivityMs(b.session) - sessionActivityMs(a.session) ||
+      activity(b) - activity(a) ||
       a.index - b.index,
   );
 
@@ -365,7 +372,7 @@ export function searchCachedSessionsByTitle(
   const results: ConversationSearchResultItem[] = titleMatches
     .slice(0, limit)
     .map((match, index) => ({
-      session: match.session,
+      session: sessionToSearchSummary(match.session),
       matchKind: 'title',
       titleMatchIndices: match.indices,
       titleScore: match.score,

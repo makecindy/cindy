@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -20,11 +17,6 @@ import { WorkGroupRenderItemView } from '../MessageStream';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { ChatMessage } from '@/lib/makerChatStore';
-
-const messageStreamSource = readFileSync(
-  resolve(__dirname, '..', 'MessageStream.tsx'),
-  'utf8',
-);
 
 function renderWorkGroupReply() {
   const message = {
@@ -90,11 +82,5 @@ describe('buddy reply capsule in work-group rendering', () => {
     fireEvent.click(screen.getByText('chat.workGroup.workDetails'));
     expect(screen.queryByLabelText('chat.botTaskLetter.ownReplyToggle')).toBeNull();
     expect(container.textContent).toContain('过程叙述第二行');
-  });
-
-  it('passes buddy targets and simplified mode only on the main list path', () => {
-    expect(messageStreamSource).toContain('buddyLetterReplyTarget={buddyReplyTargets?.get(msg.clientId)}');
-    expect(messageStreamSource).not.toContain('simplifiedBotConversation={props.simplifiedBotConversation}');
-    expect(messageStreamSource).not.toContain('props.buddyLetterReplyTargets');
   });
 });

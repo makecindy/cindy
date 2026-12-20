@@ -1173,6 +1173,7 @@ function PluginDirectory() {
   const detailView =
     selected && model ? (
       <PluginDetailView
+        screenFocused={focused}
         row={selected.row}
         enabled={enabled}
         busy={busy || detailLoading || !!holder || managementPending}

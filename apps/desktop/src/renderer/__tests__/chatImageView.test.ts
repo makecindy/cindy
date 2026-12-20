@@ -35,7 +35,12 @@ vi.mock('../components/chat/ImageMissingPlaceholder', async (importOriginal) => 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { prepareShareMessageClone } from '../lib/shareConversationImage';
 import { activateInlineLinkFromKeyboard } from '../components/chat/linkInteraction';
-import { buildRemoteMediaUrl, toRemoteMediaPreviewUrl } from '../../shared/remoteMediaUrl';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  stripRemoteMediaRetry,
+  toRemoteMediaPreviewUrl,
+} from '../../shared/remoteMediaUrl';
 
 afterEach(() => {
   cleanup();
@@ -474,6 +479,11 @@ describe('ChatImageView', () => {
     const retryBtn = screen.getByRole('button', { name: 'commonUi.retry: shot.png' });
     fireEvent.click(retryBtn);
     const reloaded = screen.getByAltText('shot.png');
+    expect(parseRemoteMediaManualRetry(reloaded.getAttribute('src') ?? '')).toBeTruthy();
+    expect(stripRemoteMediaRetry(reloaded.getAttribute('src') ?? '')).toBe(
+      toRemoteMediaPreviewUrl(originalUrl),
+    );
+    expect(reloaded.getAttribute('data-gallery-src')).toBe(originalUrl);
     fireEvent.load(reloaded);
     fireEvent.click(screen.getByRole('button', { name: 'shot.png' }));
     expect(screen.getByTestId('image-lightbox').dataset.src).toBe(originalUrl);

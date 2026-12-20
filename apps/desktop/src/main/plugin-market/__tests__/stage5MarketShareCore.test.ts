@@ -67,7 +67,7 @@ it('uses the standalone Desktop document generation and refresh writer for signe
   vi.doMock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: request, ServerApiError }));
   vi.doMock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: clipboard }));
   vi.doMock('../ledger.js', () => ({ pluginMarketLedgerRevision: () => 1 }));
-  for (const module of ['../localSharing.js', '../service.js', '../serverIconCacheHost.js']) vi.doMock(module, () => ({}));
+  for (const module of ['../localSharing.js', '../service.desktop.js', '../serverIconCacheHost.js']) vi.doMock(module, () => ({}));
   const { registerPluginMarketIpc } = await import('../registerIpc.js');
   registerPluginMarketIpc();
   const frame = { isDestroyed: () => false, detached: false, frameToken: 'original' };

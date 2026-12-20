@@ -6,13 +6,16 @@ import type {
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
-export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
+export { NETWORK_RECOVERY_WAITS_FILENAME } from './recoveryWaitFiles.js';
 
 export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  undispatchedQueueHead?: true;
+  childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
   errorReason?: string;
   sleepHeld?: boolean;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
@@ -118,16 +121,20 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
+          const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
             enumerable: true,
             configurable: true,
             writable: true,
             value: {
               ...wait,
+              ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
+                ? { undispatchedQueueHead: true } : {}),
               item: sanitizeQueuedMessageForPersistence(v.item),
               ...(batch ? { batch } : {}),
+              ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
             },
           });
         }

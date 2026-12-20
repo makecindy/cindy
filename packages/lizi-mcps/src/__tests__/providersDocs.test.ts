@@ -5,6 +5,25 @@ import { describe, expect, it, vi } from 'vitest';
 import { createLiziMcpProviders } from '../providers.js';
 import type { LiziMcpSessionContext } from '../types.js';
 
+const loadExcel = vi.hoisted(() => vi.fn());
+const loadGenerator = vi.hoisted(() => vi.fn());
+vi.mock('pptxgenjs', async importOriginal => {
+  loadGenerator('pptxgenjs');
+  return importOriginal();
+});
+vi.mock('jszip', async importOriginal => {
+  loadGenerator('jszip');
+  return importOriginal();
+});
+vi.mock('docx', async importOriginal => {
+  loadGenerator('docx');
+  return importOriginal();
+});
+vi.mock('exceljs', async importOriginal => {
+  loadExcel();
+  return importOriginal();
+});
+
 const ctx: LiziMcpSessionContext = {
   agentKind: 'claude-code',
   workingDir: '/tmp/does-not-matter',
@@ -52,6 +71,8 @@ describe('createLiziMcpProviders — cindy_docs', () => {
     const client = new Client({ name: 'docs-provider-test', version: '0.0.0' });
     await Promise.all([config.instance.connect(serverTx), client.connect(clientTx)]);
     const { tools } = await client.listTools();
+    expect(loadExcel).not.toHaveBeenCalled();
+    expect(loadGenerator).not.toHaveBeenCalled();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'make_docx',
       'make_pptx',

@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { describe, expect, it, vi } from 'vitest';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from '@/session/newSessionWorktree';
-import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
+import { createLatestWriteGuard, createSessionWriteQueue, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
-import { cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
@@ -60,6 +61,7 @@ function fixture() {
     sessionMetaWriteQueue: { enqueue: vi.fn((_id, _fields, send) => send()) },
     invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
+    cacheConfirmedHomeSessionStatus: vi.fn(), isMobileAuthOwnerCurrent: () => true,
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
@@ -104,6 +106,13 @@ describe('orphan task status actions', () => {
       }
       await request;
       expect(f.store.beginSessionListRemovalPreview.mock.results[0].value).toHaveBeenCalledOnce();
+      if (outcome === 'confirm') {
+        expect(f.bindings.cacheConfirmedHomeSessionStatus).toHaveBeenCalledWith(
+          'owner', 'shard', 's1', expect.objectContaining({ status: 'archived' }), expect.any(Function),
+        );
+      } else {
+        expect(f.bindings.cacheConfirmedHomeSessionStatus).not.toHaveBeenCalled();
+      }
       if (outcome === 'fail') {
         expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
         expect(f.bindings.Alert.alert).toHaveBeenCalled();
@@ -361,6 +370,94 @@ describe('orphan task status actions', () => {
       }
       expect(remoteSessionStore.getSessions().map(s => s.id).sort()).toEqual(expected);
       expect((await getCachedHomeListSnapshot('another'))[0].sessions.map(s => s.id)).toEqual([row.id]);
+    }
+  });
+
+  it('persists a detail restore after the pending write masks the host push', async () => {
+    const f = fixture();
+    const archivedAt = '2026-11-01T00:00:00Z';
+    const row = { ...session, status: 'archived', createdAt: archivedAt, archivedAt } as RemoteSession;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('shard', 'PC', [row]);
+    await cacheHomeListSnapshot('owner', [row]);
+    const patch = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', {
+      ...f.bindings, currentSession: row, remoteSessionStore, sessionPendingWrites, cacheConfirmedHomeSessionStatus,
+    });
+
+    patch({ status: 'active' });
+    remoteSessionStore.applyRemotePush('shard', 'local-db:sessions:patched', {
+      sessionId: row.id, patch: { status: 'active' },
+    });
+    expect((await getCachedHomeListSnapshot('owner'))[0].sessions[0].status).toBe('archived');
+    f.resolve({ ...row, status: 'active', archivedAt: null });
+    await tick();
+
+    expect((await getCachedHomeListSnapshot('owner'))[0].sessions[0]).toMatchObject({ status: 'active', archivedAt: null });
+    remoteSessionStore.clear();
+  });
+
+  it.each([
+    { timing: 'after reply', archiveConfirmed: false },
+    { timing: 'after reply', archiveConfirmed: true },
+    { timing: 'before reply', archiveConfirmed: false },
+  ])('keeps host confirmations ordered when archive starts $timing (success=$archiveConfirmed)', async ({ timing, archiveConfirmed }) => {
+    const f = fixture();
+    const archivedAt = '2026-11-01T00:00:00Z';
+    const row = { ...session, id: 'restore-then-archive', status: 'archived', createdAt: archivedAt, archivedAt } as RemoteSession;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('shard', 'PC', [row]);
+    await cacheHomeListSnapshot('owner', [row]);
+
+    const readStorage = AsyncStorage.getItem.bind(AsyncStorage);
+    let releaseRead!: () => void;
+    const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    const storageRead = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(async key => {
+      const value = await readStorage(key);
+      await heldRead;
+      return value;
+    });
+    let releaseReply!: () => void;
+    const heldReply = new Promise<void>(resolve => { releaseReply = resolve; });
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, args: [string, { status: string }]) => {
+      const status = args[1].status;
+      if (status === 'archived' && !archiveConfirmed) throw new Error('HOST_REJECTED');
+      remoteSessionStore.applyRemotePush('shard', 'local-db:sessions:patched', { sessionId: row.id, patch: { status } });
+      if (status === 'active' && timing === 'before reply') await heldReply;
+      return { ...row, status, archivedAt: status === 'archived' ? '2026-11-02T00:00:00Z' : null };
+    });
+    const patch = callback('src/session/useSessionListActions.ts', 'patchSession', {
+      ...f.bindings, invoke, remoteSessionStore, sessionPendingWrites, cacheConfirmedHomeSessionStatus,
+      sessionMetaWriteGuard: createLatestWriteGuard(), sessionMetaWriteQueue: createSessionWriteQueue(),
+    });
+    try {
+      const restore = patch(row, { status: 'active' });
+      if (timing === 'after reply') {
+        await expect(restore).resolves.toBe(true);
+        await vi.waitFor(() => expect(storageRead).toHaveBeenCalledOnce());
+      } else {
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+      }
+      const restored = remoteSessionStore.getSessions().find(item => item.id === row.id);
+      expect(restored?.status).toBe('active');
+      const archive = patch(restored, { status: 'archived' });
+      if (timing === 'before reply') {
+        releaseReply();
+        await expect(restore).resolves.toBe(false);
+        await vi.waitFor(() => expect(storageRead).toHaveBeenCalledOnce());
+      }
+      if (archiveConfirmed) await expect(archive).resolves.toBe(true);
+      else await expect(archive).rejects.toThrow('HOST_REJECTED');
+      releaseRead();
+
+      const [device] = await getCachedHomeListSnapshot('owner');
+      expect(device.sessions[0]).toMatchObject(archiveConfirmed
+        ? { status: 'archived', archivedAt: '2026-11-02T00:00:00Z' }
+        : { status: 'active', archivedAt: null });
+    } finally {
+      releaseReply();
+      releaseRead();
+      storageRead.mockRestore();
+      remoteSessionStore.clear();
     }
   });
 });

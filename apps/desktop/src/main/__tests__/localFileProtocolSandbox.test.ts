@@ -127,4 +127,55 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('image/png');
   });
+
+  it('falls back to percent-decoded path on ENOENT for bare Markdown paths like Application%20Support', async () => {
+    const encoded = path.join(ABS_DIR, 'Application%20Support', 'preview.png');
+    const decoded = path.join(ABS_DIR, 'Application Support', 'preview.png');
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encoded) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      if (p === decoded) return decoded;
+      throw Object.assign(new Error('unexpected'), { code: 'ENOENT' });
+    });
+    const url = normalizeMarkdownImageSrc(encoded.split(path.sep).join('/'), ABS_DIR, true);
+    const res = await getHandler()(new Request(url!));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('image/png');
+    expect(realpathMock).toHaveBeenNthCalledWith(1, encoded);
+    expect(realpathMock).toHaveBeenNthCalledWith(2, decoded);
+  });
+
+  it('prefers an existing literal %20 filename over its decoded counterpart', async () => {
+    const literal = path.join(ABS_DIR, 'report%20final.png');
+    realpathMock.mockImplementation(async (p: string) => p);
+    const res = await getHandler()(
+      new Request(`xdt-file://local/?path=${encodeURIComponent(literal)}`),
+    );
+    expect(res.status).toBe(200);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(literal);
+  });
+
+  it('blocks a sensitive path revealed by percent-decoding BEFORE calling realpath on it', async () => {
+    const encodedSsh = path.join(os.homedir(), '%2essh', 'id_rsa.png');
+    const decodedSsh = path.join(os.homedir(), '.ssh', 'id_rsa.png');
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encodedSsh) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return p;
+    });
+    const res = await getHandler()(
+      new Request(`xdt-file://local/?path=${encodeURIComponent(encodedSsh)}`),
+    );
+    expect(res.status).toBe(403);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(encodedSsh);
+    expect(realpathMock).not.toHaveBeenCalledWith(decodedSsh);
+  });
+
+  it('does not fall back on percent-encoded traversal segments', async () => {
+    const traversal = path.join(ABS_DIR, 'safe', '%2e%2e', 'etc', 'evil.png');
+    realpathMock.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    const res = await getHandler()(
+      new Request(`xdt-file://local/?path=${encodeURIComponent(traversal)}`),
+    );
+    expect(res.status).toBe(404);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(traversal);
+  });
 });

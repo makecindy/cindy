@@ -624,16 +624,25 @@ export function BackgroundTasksBody({
     if (pending.length === 0) return;
     let disposed = false;
     let inFlightIndex = -1;
+    let inFlightCompleted = false;
     void (async () => {
       for (let i = 0; i < pending.length; i++) {
         if (disposed) return;
         inFlightIndex = i;
+        inFlightCompleted = false;
         const taskId = pending[i];
         let mapped: ReturnType<typeof fileStatusToTaskStatus> = null;
         try {
           const progress = await getWorkflowProgressFor(sessionId, taskId);
           mapped = fileStatusToTaskStatus(progress?.status);
+          inFlightCompleted = true;
         } catch {
+          fileStatusRequestedRef.current.delete(taskId);
+          continue;
+        }
+        if (disposed) {
+          fileStatusRequestedRef.current.delete(taskId);
+          return;
         }
         if (mapped) {
           const status = mapped;
@@ -648,7 +657,8 @@ export function BackgroundTasksBody({
     })();
     return () => {
       disposed = true;
-      for (let i = inFlightIndex + 1; i < pending.length; i++) {
+      const startIndex = inFlightIndex >= 0 && !inFlightCompleted ? inFlightIndex : inFlightIndex + 1;
+      for (let i = startIndex; i < pending.length; i++) {
         fileStatusRequestedRef.current.delete(pending[i]);
       }
     };
