@@ -15,6 +15,7 @@ import {
   MAX_STATE_JSON_BYTES,
 } from '../../shared/rightSidebarTabState.js';
 import {
+  isValidPluginPreviewSlot,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -125,6 +126,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
     if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
         (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
+        (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
+        (preview.reload !== undefined && preview.reload !== true) ||
         (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
       throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
     }
@@ -135,6 +138,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
         instanceId: preview.instanceId,
         ownerStamp: { dataOwnerId, ownerGeneration },
         ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+        ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
+        ...(preview.reload === true ? { reload: true } : {}),
         ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
       },
     };

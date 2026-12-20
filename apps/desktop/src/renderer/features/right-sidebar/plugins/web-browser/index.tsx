@@ -13,12 +13,19 @@ const BrowserTabBody = lazy(() =>
   import('./BrowserTabBody').then((module) => ({ default: module.BrowserTabBody })),
 );
 
+export interface WebBrowserPluginPreviewIdentity {
+  instanceId: string;
+  dataOwnerId: string;
+  slot?: string;
+}
+
 export interface WebBrowserState {
   url: string;
   title: string;
   favicon: string | null;
   isAudible: boolean;
   nativePopupSurfaceId?: string;
+  pluginPreview?: WebBrowserPluginPreviewIdentity;
 }
 
 const DEFAULT_STATE: WebBrowserState = {
@@ -104,7 +111,19 @@ const plugin: TabKindPlugin<WebBrowserState> = {
         : obj.favicon === null
         ? null
         : DEFAULT_STATE.favicon;
-    return { url, title, favicon, isAudible: false };
+    const rawPreview = obj.pluginPreview;
+    let pluginPreview: WebBrowserPluginPreviewIdentity | undefined;
+    if (rawPreview && typeof rawPreview === 'object' && !Array.isArray(rawPreview)) {
+      const p = rawPreview as Record<string, unknown>;
+      if (typeof p.instanceId === 'string' && typeof p.dataOwnerId === 'string') {
+        pluginPreview = {
+          instanceId: p.instanceId,
+          dataOwnerId: p.dataOwnerId,
+          ...(typeof p.slot === 'string' && p.slot ? { slot: p.slot } : {}),
+        };
+      }
+    }
+    return { url, title, favicon, isAudible: false, ...(pluginPreview ? { pluginPreview } : {}) };
   },
 };
 

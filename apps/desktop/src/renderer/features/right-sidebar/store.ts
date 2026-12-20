@@ -5,6 +5,7 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
+import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
@@ -832,6 +833,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   persistedStateBaselines.delete(key);
   clearTabGroup(tabId);
   if (kind === 'web-browser' || kind === 'file-browser') browserWebviewPool.release(tabId);
+  clearBrowserTabNavigation(tabId);
   unmarkPopupSpawnedTab(tabId);
   closeNativePopupForTab(tabId);
   if (!isSidebarTabWindow() && isTabPoppedOut(tabId)) {
@@ -1095,6 +1097,7 @@ export function _resetStore(): void {
   for (const timer of refreshTimers.values()) clearTimeout(timer);
   refreshTimers.clear();
   tabsChangeSubscribed = false;
+  clearAllBrowserTabNavigations();
   resetStateWriteQueue();
   listeners.clear();
 }

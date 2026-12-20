@@ -12,6 +12,10 @@ import {
   _resetNativePopupTabsForTests,
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
+import {
+  clearAllBrowserTabNavigations,
+  queueBrowserTabNavigation,
+} from '../../../lib/browserTabNavigation';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import * as sidebarTabs from '../../../store';
 import { BrowserTabBody } from '../BrowserTabBody';
@@ -1203,5 +1207,68 @@ describe('BrowserTabBody hidden audio', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('BrowserTabBody queued plugin preview navigation', () => {
+  beforeEach(() => {
+    clearAllBrowserTabNavigations();
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn(() => vi.fn()),
+      },
+    });
+  });
+
+  afterEach(() => {
+    clearAllBrowserTabNavigations();
+    cleanup();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('navigates an already-mounted visible tab in place and reloads when URL matches', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, true));
+    browserNavigate.mockClear();
+    vi.mocked(browserState.reload).mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
+
+    browserState.url = 'http://localhost:8794/_studio/?view=wall';
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserState.reload).toHaveBeenCalledOnce();
+  });
+
+  it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    const view = render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, false));
+    browserNavigate.mockClear();
+    patchState.mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, false));
+    expect(browserNavigate).not.toHaveBeenCalled();
+    expect(patchState).not.toHaveBeenCalledWith({ url: 'http://localhost:8792/_studio/?view=single' });
+
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
   });
 });

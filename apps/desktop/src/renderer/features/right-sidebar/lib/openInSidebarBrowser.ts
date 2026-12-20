@@ -3,7 +3,8 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
-import { addTab, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
+import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
+import { queueBrowserTabNavigation } from './browserTabNavigation';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -105,17 +106,61 @@ export async function openUrlInSidebarBrowser(
   const pluginIdentity = pluginPreview && {
     instanceId: pluginPreview.instanceId,
     dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
+    ...(pluginPreview.slot ? { slot: pluginPreview.slot } : {}),
   };
-  const urlKey = pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
-  if (pluginIdentity && urlKey) {
-    const match = getBucket(hostSessionId).tabs.find((tab) => {
+  const slotKey = pluginPreview?.slot;
+  const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
+  if (pluginIdentity && (slotKey || urlKey)) {
+    const bucket = getBucket(hostSessionId);
+    const isSamePlugin = (tab: (typeof bucket.tabs)[number]): boolean => {
       if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
-      const state = tab.state as { url?: unknown; pluginPreview?: Partial<typeof pluginIdentity> };
+      const state = tab.state as { pluginPreview?: Partial<typeof pluginIdentity> };
       return state.pluginPreview?.instanceId === pluginIdentity.instanceId &&
-        state.pluginPreview.dataOwnerId === pluginIdentity.dataOwnerId &&
-        typeof state.url === 'string' && previewUrlKey(state.url) === urlKey;
-    });
+        state.pluginPreview.dataOwnerId === pluginIdentity.dataOwnerId;
+    };
+    let match: (typeof bucket.tabs)[number] | undefined;
+    if (slotKey) {
+      match = bucket.tabs.find((tab) => {
+        if (!isSamePlugin(tab)) return false;
+        const state = tab.state as { pluginPreview?: { slot?: unknown } };
+        return state.pluginPreview?.slot === slotKey;
+      });
+      if (!match) {
+        const legacyMatches = bucket.tabs.filter((tab) => {
+          if (!isSamePlugin(tab)) return false;
+          const state = tab.state as { pluginPreview?: { slot?: unknown } };
+          return typeof state.pluginPreview?.slot !== 'string';
+        });
+        match = legacyMatches.find((tab) => tab.id === bucket.activeTabId) ?? legacyMatches.at(-1);
+      }
+    } else if (urlKey) {
+      match = bucket.tabs.find((tab) => {
+        if (!isSamePlugin(tab)) return false;
+        const state = tab.state as { url?: unknown; pluginPreview?: { slot?: unknown } };
+        return typeof state.pluginPreview?.slot !== 'string' &&
+          typeof state.url === 'string' && previewUrlKey(state.url) === urlKey;
+      });
+    }
     if (match) {
+      const prevState = match.state as { url?: unknown; pluginPreview?: { slot?: unknown } };
+      const prevUrl = typeof prevState.url === 'string' ? prevState.url : '';
+      const prevUrlKey = previewUrlKey(prevUrl);
+      const nextUrlKey = previewUrlKey(url);
+      const urlChanged = prevUrlKey !== undefined && nextUrlKey !== undefined
+        ? prevUrlKey !== nextUrlKey
+        : prevUrl !== url;
+      const needsIdentityUpdate = Boolean(slotKey && prevState.pluginPreview?.slot !== slotKey);
+      if (urlChanged || needsIdentityUpdate) {
+        await patchTabState(hostSessionId, match.id, (current) => ({
+          ...(current && typeof current === 'object' ? (current as Record<string, unknown>) : {}),
+          ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
+          pluginPreview: pluginIdentity,
+        }));
+      }
+      if (!isCurrent()) return 'stale-context';
+      if (urlChanged || pluginPreview?.reload === true) {
+        queueBrowserTabNavigation(match.id, url, { reloadIfSame: pluginPreview?.reload === true });
+      }
       await setActiveTab(hostSessionId, match.id, { userInitiated: false });
       if (!isCurrent()) return 'stale-context';
       requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });

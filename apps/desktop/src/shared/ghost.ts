@@ -6447,6 +6447,8 @@ export interface GhostPipePreviewRequest {
   url: string;
   sessionId?: string;
   reuseExisting?: boolean;
+  slot?: string;
+  reload?: boolean;
 }
 
 export type GhostPipePreviewResult =

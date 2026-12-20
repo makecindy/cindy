@@ -15,6 +15,11 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
+import {
+  consumeBrowserTabNavigation,
+  peekBrowserTabNavigation,
+  subscribeBrowserTabNavigation,
+} from '../../lib/browserTabNavigation';
 import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
@@ -96,11 +101,16 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   const lastNavigatedWrapperRef = useRef<HTMLDivElement | null>(null);
   const stateUrlRef = useRef(state.url);
   const browserUrlRef = useRef(browser.url);
+  const crashRef = useRef(browser.crash);
   const suppressStaleUrlRef = useRef<{ targetUrl: string; staleUrl: string } | null>(null);
   const navigateRef = useRef(browser.navigate);
+  const [navSignal, setNavSignal] = useState(0);
   stateUrlRef.current = state.url;
   browserUrlRef.current = browser.url;
+  crashRef.current = browser.crash;
   navigateRef.current = browser.navigate;
+
+  useEffect(() => subscribeBrowserTabNavigation(tabId, () => setNavSignal((n) => n + 1)), [tabId]);
 
   useLocalHtmlAutoReload({
     sessionId,
@@ -113,6 +123,14 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
 
   useEffect(() => {
     if (!browser.url) return;
+    const pending = peekBrowserTabNavigation(tabId);
+    if (
+      pending &&
+      isSameNavigationUrl(state.url || 'about:blank', pending.url) &&
+      !isSameNavigationUrl(browser.url, pending.url)
+    ) {
+      return;
+    }
     const suppress = suppressStaleUrlRef.current;
     if (suppress) {
       if (
@@ -127,7 +145,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     }
     if (browser.url === state.url) return;
     ctx.patchState({ url: browser.url });
-  }, [browser.url, ctx, state.url]);
+  }, [browser.url, ctx, state.url, tabId]);
 
   useEffect(() => {
     if (browser.title === state.title) return;
@@ -152,18 +170,6 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     if (browser.isAudible === state.isAudible) return;
     ctx.patchState({ isAudible: browser.isAudible });
   }, [browser.isAudible, ctx, state.isAudible]);
-
-  useEffect(() => {
-    const wrapper = browser.wrapper;
-    if (isNativePopup || !tabVisible || !wrapper || lastNavigatedWrapperRef.current === wrapper)
-      return;
-    lastNavigatedWrapperRef.current = wrapper;
-    const nextUrl = stateUrlRef.current || 'about:blank';
-    const currentUrl = browserUrlRef.current;
-    if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
-      return;
-    navigateRef.current(nextUrl);
-  }, [tabId, browser.wrapper, isNativePopup, tabVisible]);
 
   useEffect(() => {
     if (!isNativePopup || !nativeBrowser.closed) return;
@@ -201,6 +207,31 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     },
     [browser.url, ctx],
   );
+  const handleNavigateRef = useRef(handleNavigate);
+  handleNavigateRef.current = handleNavigate;
+
+  useEffect(() => {
+    const wrapper = browser.wrapper;
+    if (isNativePopup || !tabVisible || !wrapper) return;
+    const pending = consumeBrowserTabNavigation(tabId);
+    if (pending) {
+      lastNavigatedWrapperRef.current = wrapper;
+      const currentUrl = browserUrlRef.current;
+      if (crashRef.current || !currentUrl || !isSameNavigationUrl(currentUrl, pending.url)) {
+        handleNavigateRef.current(pending.url);
+      } else if (pending.reloadIfSame) {
+        reloadRef.current();
+      }
+      return;
+    }
+    if (lastNavigatedWrapperRef.current === wrapper) return;
+    lastNavigatedWrapperRef.current = wrapper;
+    const nextUrl = stateUrlRef.current || 'about:blank';
+    const currentUrl = browserUrlRef.current;
+    if (currentUrl && (currentUrl !== 'about:blank' || isSameNavigationUrl(currentUrl, nextUrl)))
+      return;
+    navigateRef.current(nextUrl);
+  }, [tabId, browser.wrapper, isNativePopup, tabVisible, navSignal]);
 
   function focusBrowserAddress() {
     chromeRef.current?.focusAddressButton();

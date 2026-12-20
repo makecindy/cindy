@@ -28,6 +28,7 @@ vi.mock('../detachedSidebarRouting', () => ({
 
 import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState } from '../../store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
 import {
@@ -157,6 +158,71 @@ describe('openUrlInSidebarBrowser', () => {
     await openUrlInSidebarBrowser('s1', url, previewOptions());
     expect(getBucket('s1').tabs).toHaveLength(3);
     expect(getBucket('s1').activeTabId).not.toBe(first.id);
+  });
+
+  it('reuses a single plugin slot tab across URL changes, adopts legacy tabs, and queues reload', async () => {
+    const legacyUrl = 'http://localhost:8792/_studio/?view=single&preset=iphone&mode=sandbox';
+    const wallUrl = 'http://localhost:8792/_studio/?view=wall&preset=iphone&mode=sandbox';
+    const nextPortUrl = 'http://localhost:8794/_studio/?game=abc123&view=single&preset=fit&mode=sandbox';
+
+    await openUrlInSidebarBrowser('s1', legacyUrl, previewOptions('_root__taptap-play', true));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    const [tab] = getBucket('s1').tabs;
+
+    const slotPreview = (reload = true) => ({
+      userInitiated: false,
+      pluginPreview: {
+        instanceId: '_root__taptap-play',
+        reuseExisting: true as const,
+        slot: 'studio',
+        ...(reload ? { reload: true as const } : {}),
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      },
+    });
+
+    await openUrlInSidebarBrowser('s1', wallUrl, slotPreview());
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').activeTabId).toBe(tab.id);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({
+      url: wallUrl,
+      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner-a', slot: 'studio' },
+    });
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: wallUrl, reloadIfSame: true });
+
+    await openUrlInSidebarBrowser('s1', nextPortUrl, slotPreview(false));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({ url: nextPortUrl });
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: nextPortUrl, reloadIfSame: false });
+
+    await openUrlInSidebarBrowser('s1', nextPortUrl, slotPreview(true));
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: nextPortUrl, reloadIfSame: true });
+
+    await openUrlInSidebarBrowser('s2', legacyUrl, slotPreview());
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s2').tabs).toHaveLength(1);
+    expect(getBucket('s2').tabs[0].id).not.toBe(tab.id);
+  });
+
+  it('keeps one tab for concurrent slot preview requests in the same session', async () => {
+    const slotPreview = {
+      userInitiated: false,
+      pluginPreview: {
+        instanceId: '_root__taptap-play',
+        reuseExisting: true as const,
+        slot: 'studio',
+        reload: true as const,
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      },
+    };
+    await Promise.all([
+      openUrlInSidebarBrowser('s1', 'http://localhost:8792/_studio/?view=single', slotPreview),
+      openUrlInSidebarBrowser('s1', 'http://localhost:8792/_studio/?view=wall', slotPreview),
+    ]);
+    expect(getBucket('s1').tabs).toHaveLength(1);
+    expect(getBucket('s1').tabs[0].state).toMatchObject({
+      url: 'http://localhost:8792/_studio/?view=wall',
+    });
   });
 
   it('keeps instance, task and account boundaries', async () => {
