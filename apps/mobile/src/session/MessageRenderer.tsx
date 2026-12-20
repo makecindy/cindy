@@ -7713,6 +7713,7 @@ function MarkdownBodyBase({
           <HighlightedCodeText
             SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
             allowIosUITextView={singleBlockAllowsIosUITextView}
+            defer={streaming === true}
             language={block.language}
             selectable={selectable === true}
             styles={styles}
@@ -7724,7 +7725,7 @@ function MarkdownBodyBase({
           ) : null}
       </View>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, streaming, styles]);
   const renderSvgSource = useCallback(
     (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
     [renderCodeBlock],

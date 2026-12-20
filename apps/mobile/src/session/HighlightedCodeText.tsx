@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useLayoutEffect, useMemo, useState } from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
@@ -23,9 +23,12 @@ function syntaxStyleFor(
   }
 }
 
+const CODE_HIGHLIGHT_DEFER_MS = 240;
+
 export const HighlightedCodeText = memo(function HighlightedCodeText({
   SpanComponent,
   allowIosUITextView,
+  defer = false,
   language,
   selectable,
   styles,
@@ -33,25 +36,35 @@ export const HighlightedCodeText = memo(function HighlightedCodeText({
 }: {
   SpanComponent: typeof Text;
   allowIosUITextView: boolean;
+  defer?: boolean;
   language: string | undefined;
   selectable: boolean;
   styles: HighlightedCodeStyles;
   text: string;
 }) {
-  const tokens = useMemo(() => tokenizeCode(text, language), [language, text]);
+  const [tokenizedText, setTokenizedText] = useState('');
+  const settled = !defer || tokenizedText === text;
+  useLayoutEffect(() => {
+    if (!defer) return;
+    const timer = setTimeout(() => setTokenizedText(text), CODE_HIGHLIGHT_DEFER_MS);
+    return () => clearTimeout(timer);
+  }, [defer, text]);
+  const tokens = useMemo(() => (settled ? tokenizeCode(text, language) : []), [language, settled, text]);
   return (
     <MarkdownSelectableText
       allowIosUITextView={allowIosUITextView}
       selectable={selectable}
       style={styles.markdownCodeText}
     >
-      {tokens.map((token, index) =>
-        token.kind === 'plain' ? token.text : (
-          <SpanComponent key={index} style={syntaxStyleFor(styles, token.kind)}>
-            {token.text}
-          </SpanComponent>
-        ),
-      )}
+      {settled
+        ? tokens.map((token, index) =>
+          token.kind === 'plain' ? token.text : (
+            <SpanComponent key={index} style={syntaxStyleFor(styles, token.kind)}>
+              {token.text}
+            </SpanComponent>
+          ),
+        )
+        : text}
     </MarkdownSelectableText>
   );
 });
