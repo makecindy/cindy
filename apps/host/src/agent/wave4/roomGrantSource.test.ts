@@ -566,3 +566,148 @@ test('group detail and direct read keep their own room kind checks', async t => 
   group.finish();
   assert.deepEqual(f.writes, []);
 });
+
+test('join-control grants enforce applicant withdrawal without membership, read-only listing, manager decisions, and strict dispatch allowlists', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  const targetRoom = randomUUID();
+  const reqId = randomUUID();
+
+  let snapshotCalled = false;
+  f.state.snapshot = () => { snapshotCalled = true; };
+  const withdrawReq = request();
+  const withdrawGrant = await withdrawReq.prepare('maker:chat-server:manage', {
+    groupId: targetRoom, action: { type: 'withdrawJoinRequest' },
+  });
+  assert.equal(snapshotCalled, false);
+  assert.ok('writable' in withdrawGrant);
+  assert.equal(withdrawGrant.writable, true);
+  assert.ok(withdrawGrant.onDispatch);
+  withdrawGrant.run(() => {
+    const { authority } = withdrawGrant.capture(withdrawReq.ctx, undefined);
+    authority.assertWritable(undefined);
+    assert.throws(() => authority.assertReadable(targetRoom), /PERMISSION_DENIED/);
+    assert.throws(() => withdrawGrant.onDispatch!(`/conversations/${targetRoom}/members`, 'POST', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+    assert.throws(() => withdrawGrant.onDispatch!(`/conversations/${groupId}/join-requests/mine`, 'DELETE', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+    assert.throws(() => withdrawGrant.onDispatch!(`/conversations/${targetRoom}/join-requests/mine`, 'POST', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+    const commit = withdrawGrant.onDispatch!(`/conversations/${targetRoom}/join-requests/mine`, 'DELETE', { operationId: randomUUID() });
+    commit();
+    assert.throws(() => withdrawGrant.onDispatch!(`/conversations/${targetRoom}/join-requests/mine`, 'DELETE', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+  });
+  withdrawReq.finish();
+
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId: 'not-a-uuid', action: { type: 'withdrawJoinRequest' },
+  }));
+  f.state.held = true;
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId: targetRoom, action: { type: 'withdrawJoinRequest' },
+  }));
+  f.state.held = false;
+  f.state.snapshot = () => {};
+
+  const joinReq = request();
+  const joinGrant = await joinReq.prepare('maker:chat-server:acceptInvite', {
+    link: 'https://share.invalid/g/team-alpha', clientId: randomUUID(), mode: 'request',
+  });
+  assert.ok('onDispatch' in joinGrant && joinGrant.onDispatch);
+  joinGrant.run(() => {
+    assert.throws(() => joinGrant.onDispatch!(`/conversations/${groupId}/members`, 'POST', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+    assert.throws(() => joinGrant.onDispatch!('/invite-links/request', 'GET', { operationId: randomUUID() }), /PERMISSION_DENIED/);
+    for (const route of ['/public-addresses/join', '/invite-links/accept', '/public-addresses/request', '/invite-links/request']) {
+      joinGrant.onDispatch!(route, 'POST', { operationId: randomUUID() })();
+    }
+  });
+  joinReq.finish();
+
+  const listReq = request();
+  const listGrant = await listReq.prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'listJoinRequests', status: 'pending' },
+  });
+  assert.ok('writable' in listGrant);
+  assert.equal(listGrant.writable, false);
+  listGrant.run(() => {
+    const { authority } = listGrant.capture(listReq.ctx, groupId);
+    authority.assertReadable(groupId);
+    assert.throws(() => authority.assertWritable(groupId), /PERMISSION_DENIED/);
+  });
+  listReq.finish();
+
+  f.room.archived = true;
+  const archivedList = request();
+  const archivedListGrant = await archivedList.prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'listJoinRequests', status: 'pending' },
+  });
+  archivedListGrant.run(() => archivedListGrant.capture(archivedList.ctx, groupId).authority.assertReadable(groupId));
+  archivedList.finish();
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: reqId, decision: 'approve' },
+  }), /PERMISSION_DENIED/);
+  f.room.archived = false;
+
+  f.member.role = 'member';
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'listJoinRequests', status: 'pending' },
+  }), /PERMISSION_DENIED/);
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: reqId, decision: 'approve' },
+  }), /PERMISSION_DENIED/);
+  f.member.role = 'owner';
+
+  await assert.rejects(request().prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: 'bad-id', decision: 'approve' },
+  }));
+
+  const decideReq = request();
+  const decideGrant = await decideReq.prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: reqId, decision: 'approve' },
+  });
+  assert.ok('onDispatch' in decideGrant && decideGrant.onDispatch);
+  const opId = randomUUID();
+  const applicantActorId = randomUUID();
+  decideGrant.run(() => {
+    const { authority } = decideGrant.capture(decideReq.ctx, groupId);
+    assert.throws(() => decideGrant.onDispatch!(`/conversations/${groupId}/join-requests/${randomUUID()}/decide`, 'POST', { operationId: opId }), /PERMISSION_DENIED/);
+    assert.throws(() => decideGrant.onDispatch!(`/conversations/${groupId}/members`, 'POST', { operationId: opId }), /PERMISSION_DENIED/);
+    const commit = decideGrant.onDispatch!(`/conversations/${groupId}/join-requests/${reqId}/decide`, 'POST', { operationId: opId });
+    f.raw({ type: 'membership.changed', data: { operationId: opId, actorId: applicantActorId, role: 'member', state: 'joined' } });
+    f.raw({ type: 'conversation.updated', data: { operationId: opId, pendingJoinRequestCount: 0 } });
+    assert.equal(decideReq.valid(), false);
+    commit();
+    assert.equal(decideReq.valid(), true);
+    authority.assertReadable(groupId);
+  });
+  decideReq.finish();
+
+  const selfDemoteReq = request();
+  const selfDemoteGrant = await selfDemoteReq.prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: reqId, decision: 'approve' },
+  });
+  assert.ok('onDispatch' in selfDemoteGrant && selfDemoteGrant.onDispatch);
+  const opId2 = randomUUID();
+  selfDemoteGrant.run(() => {
+    const { authority } = selfDemoteGrant.capture(selfDemoteReq.ctx, groupId);
+    const commit = selfDemoteGrant.onDispatch!(`/conversations/${groupId}/join-requests/${reqId}/decide`, 'POST', { operationId: opId2 });
+    f.raw({ type: 'membership.changed', data: { operationId: opId2, actorId: f.person.id, role: 'member' } });
+    commit();
+    assert.equal(selfDemoteReq.valid(), false);
+    assert.throws(() => authority.assertReadable(groupId));
+  });
+  selfDemoteReq.finish();
+
+  const externalChangeReq = request();
+  const externalChangeGrant = await externalChangeReq.prepare('maker:chat-server:manage', {
+    groupId, action: { type: 'decideJoinRequest', requestId: reqId, decision: 'reject' },
+  });
+  assert.ok('onDispatch' in externalChangeGrant && externalChangeGrant.onDispatch);
+  const opId3 = randomUUID();
+  externalChangeGrant.run(() => {
+    const { authority } = externalChangeGrant.capture(externalChangeReq.ctx, groupId);
+    const commit = externalChangeGrant.onDispatch!(`/conversations/${groupId}/join-requests/${reqId}/decide`, 'POST', { operationId: opId3 });
+    f.raw({ type: 'membership.changed', data: { operationId: randomUUID(), actorId: applicantActorId, state: 'joined' } });
+    commit();
+    assert.equal(externalChangeReq.valid(), false);
+    assert.throws(() => authority.assertReadable(groupId));
+  });
+  externalChangeReq.finish();
+});
