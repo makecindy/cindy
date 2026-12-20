@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WinterSnow } from '../WinterDecor';
 
@@ -30,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.wallpaperMotion;
   if (original) Object.defineProperty(canvasPrototype, 'transferControlToOffscreen', original);
   else Reflect.deleteProperty(canvasPrototype, 'transferControlToOffscreen');
   vi.unstubAllGlobals();
@@ -40,6 +41,21 @@ afterEach(() => {
 it('preserves motion when no compositing signal is available', () => {
   render(<WinterSnow />);
   expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', running: true });
+});
+
+it('pauses snow while a dynamic wallpaper is ready', async () => {
+  render(<WinterSnow />);
+  expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', running: true });
+
+  await act(async () => {
+    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+  });
+  expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'running', running: false });
+
+  await act(async () => {
+    delete document.documentElement.dataset.wallpaperMotion;
+  });
+  expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'running', running: true });
 });
 
 it('stops a visible snow surface on blur and resumes only with focus and native visibility', () => {
