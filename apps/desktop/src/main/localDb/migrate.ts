@@ -25,6 +25,7 @@ import {
   hasDbMigrationStartupProgressListeners,
 } from './dbMigrationStartupState';
 import { getMigrationRuntimeConfig } from './migrationRuntime';
+import { pinFirstBetaBackup } from './betaBackupPin';
 
 const log = createLogger('migrate');
 
@@ -123,6 +124,9 @@ export async function runMigrations(
       throw failure;
     }
     const backupPath = typeof backupResult === 'string' ? backupResult : null;
+    if (currentVersion >= 0 && backupPath && backupPath !== 'NO_DB_TO_BACKUP') {
+      pinFirstBetaBackup(dbFilePath, backupPath);
+    }
     log.info(
       JSON.stringify({
         event: 'localDb.migrate.backup',

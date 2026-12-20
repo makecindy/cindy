@@ -61,7 +61,8 @@ async function loadSharedCatalog(
   const maker = window.electronAPI.maker;
   const mcpResult = await maker.listCustomMcpServers({
     agentKind: session.runtimePending?.profile.agentKind ?? session.runtimeEffective?.agentKind ?? dbToMakerEngineKind(session.agentKind),
-    botSessionId, modelChain,
+    botSessionId,
+    ...(modelChain.length ? { modelChain } : {}),
   });
   const agentKind = mcpResult.agentKind;
   if (!isCurrent() || !agentKind) return {};

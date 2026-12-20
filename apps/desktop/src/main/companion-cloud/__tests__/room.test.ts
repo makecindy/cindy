@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCompanionTranscriptCache, createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, searchCompanionRooms, transcriptPageOf } from '../room.js';
-import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
+import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, searchCompanionRooms } from '../room.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
 
@@ -62,53 +61,6 @@ describe('reading the whole room for a take-over or a merge', () => {
   });
 });
 
-describe('transcript pages', () => {
-  const at = (createdAt: number, n: number): CompanionTranscriptMessage => ({ id: `x${n}`, seq: String(n), role: 'user', text: `${n}`, createdAt });
-
-  it.each([true, false])('older pages use the latest initiated completed scan (older finishes first: %s)', async olderFirst => {
-    const cache = createCompanionTranscriptCache();
-    const older = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const newer = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const first = cache.read('room', undefined, () => older.promise);
-    const second = cache.read('room', undefined, () => newer.promise);
-    if (olderFirst) { older.resolve([at(1, 1)]); await first; }
-    newer.resolve([at(2, 2)]);
-    await second;
-    older.resolve([at(1, 1)]);
-    await first;
-    const load = vi.fn(async () => []);
-    const authorize = vi.fn(async () => undefined);
-    expect((await cache.read('room', '3', load, authorize)).messages.map(item => item.text)).toEqual(['2']);
-    expect(authorize).toHaveBeenCalledTimes(1);
-    expect(load).not.toHaveBeenCalled();
-  });
-
-  it('does not repopulate an invalidated room from its old in-flight scan', async () => {
-    const cache = createCompanionTranscriptCache();
-    const scan = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const pending = cache.read('room', undefined, () => scan.promise);
-    cache.invalidate('room');
-    scan.resolve([at(1, 1)]);
-    await pending;
-    const load = vi.fn(async () => [at(2, 2)]);
-    expect((await cache.read('room', '3', load)).messages.map(item => item.text)).toEqual(['2']);
-    expect(load).toHaveBeenCalledTimes(1);
-  });
-
-  it('returns the latest page and a cursor for older messages, keeping equal times together', () => {
-    const messages = Array.from({ length: 102 }, (_, i) => at(i === 2 ? 1 : i, i));
-    const first = transcriptPageOf(messages);
-    expect(first.messages).toHaveLength(101);
-    expect(first.messages[0]!.text).toBe('1');
-    expect(first.nextBefore).toBe('1');
-    expect(transcriptPageOf(messages, 1).messages.map(m => m.text)).toEqual(['0']);
-    const short = transcriptPageOf(Array.from({ length: 150 }, (_, i) => at(i + 1, i + 1)));
-    expect(short.messages).toHaveLength(100);
-    expect(short.nextBefore).toBe('51');
-    expect(transcriptPageOf(Array.from({ length: 150 }, (_, i) => at(i + 1, i + 1)), 51).messages.map(m => m.text).at(-1)).toBe('50');
-  });
-});
-
 describe('searching companion rooms', () => {
   const roomRow = (id: string, createdAt: number, over = {}) => ({ id, seq: id, authorId: 'actor-a', createdAt: new Date(createdAt).toISOString(), content: [{ type: 'text', text: `about ${id}` }], ...over });
   const companion = (id: string, room = async () => `room-${id}`) => ({ id: `actor-${id}`, externalId: `bot_${id}`, name: id, room });
@@ -158,6 +110,21 @@ describe('searching companion rooms', () => {
     const stopped = await searchCompanionRooms(endless.api, [companion('a')], 'q', { roles: ['user'] });
     expect(stopped).toMatchObject({ hits: [], failed: [], incomplete: true });
     expect(endless.calls).toHaveLength(10);
+  });
+
+  it('keeps uploaded media attachments on search hits so partially uploaded mirrors can be matched', async () => {
+    const { api } = fakeApi(() => [roomRow('media', 1_000, {
+      content: [
+        { type: 'text', text: 'Agenda\n[附件: notes.pdf]' },
+        { type: 'media', mediaId: 'm1', caption: 'map.png' },
+      ],
+    })]);
+    const found = await searchCompanionRooms(api, [companion('a')], 'q');
+    expect(found.hits[0]).toMatchObject({
+      messageId: 'media',
+      text: 'Agenda\n[附件: notes.pdf]',
+      attachments: [{ mediaId: 'm1', name: 'map.png' }],
+    });
   });
 });
 
@@ -270,5 +237,77 @@ describe('reading companion room history for history tools', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('readRecentRoomMessages', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const now = 1_800_000_000_000;
+
+  it('stops once hot-window count and age cutoffs are both met', async () => {
+    const rows = Array.from({ length: 600 }, (_, i) => {
+      const seq = 600 - i;
+      const ageDays = i < 150 ? 5 : 40 + i;
+      return message(seq, now - ageDays * dayMs);
+    });
+    const { api, calls } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+    });
+    const result = await readRecentRoomMessages(api, 'room', 'bot', {
+      maxMessages: 300,
+      minCreatedAt: now - 30 * dayMs,
+      maxPages: 10,
+    });
+    expect(calls).toHaveLength(3);
+    expect(result.hasMoreOlder).toBe(true);
+    expect(result.messages).toHaveLength(300);
+    expect(result.messages[0]!.seq).toBe('301');
+    expect(result.messages.at(-1)!.seq).toBe('600');
+  });
+
+  it('respects maxPages even when all messages are within minCreatedAt and reports complete rooms accurately', async () => {
+    const dense = Array.from({ length: 500 }, (_, i) => message(500 - i, now - i * 1000));
+    const { api: denseApi, calls: denseCalls } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return dense.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+    });
+    const capped = await readRecentRoomMessages(denseApi, 'room', 'bot', {
+      maxMessages: 300,
+      minCreatedAt: now - 30 * dayMs,
+      maxPages: 2,
+    });
+    expect(denseCalls).toHaveLength(2);
+    expect(capped.hasMoreOlder).toBe(true);
+    expect(capped.truncated).toBe(true);
+    expect(capped.messages).toHaveLength(200);
+
+    const small = Array.from({ length: 40 }, (_, i) => message(40 - i, now - 90 * dayMs - i * 1000));
+    const { api: smallApi } = fakeApi(() => small);
+    const complete = await readRecentRoomMessages(smallApi, 'room', 'bot', {
+      maxMessages: 300,
+      minCreatedAt: now - 30 * dayMs,
+      maxPages: 10,
+    });
+    expect(complete.hasMoreOlder).toBe(false);
+    expect(complete.truncated).toBe(false);
+    expect(complete.messages).toHaveLength(40);
+  });
+
+  it('stops after crossing sinceCreatedAt in incremental mode and filters out older rows', async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => message(250 - i, now - i * 60_000));
+    const { api, calls } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+    });
+    const result = await readRecentRoomMessages(api, 'room', 'bot', {
+      maxMessages: 200,
+      sinceCreatedAt: now - 5 * 60_000,
+      maxPages: 5,
+    });
+    expect(calls).toHaveLength(1);
+    expect(result.hasMoreOlder).toBe(true);
+    expect(result.truncated).toBe(false);
+    expect(result.messages.map(m => m.seq)).toEqual(['245', '246', '247', '248', '249', '250']);
   });
 });

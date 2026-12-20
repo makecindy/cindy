@@ -19,6 +19,7 @@ const SPEECH_LOCALE_BY_APP_LANGUAGE: Record<string, string> = {
 const KANA_PATTERN = /[\u3040-\u309f\u30a0-\u30ff]/g;
 const HANGUL_PATTERN = /[\uac00-\ud7af\u1100-\u11ff]/g;
 const HAN_PATTERN = /[\u4e00-\u9fff]/g;
+const LATIN_FALLBACK_LANGUAGES = new Set(['de', 'es', 'fr', 'id', 'pt']);
 const LATIN_PATTERN = /[A-Za-z]/g;
 
 function languageOf(tag: string): string {
@@ -111,6 +112,8 @@ export function inferPreferredSpokenLocale(input: {
   }
   if (bestLocale) {
     if (bestLocale === 'en-US') {
+      const fallback = resolveFallbackSpeechLocale(input.appLanguage, input.deviceLanguageTag);
+      if (LATIN_FALLBACK_LANGUAGES.has(languageOf(fallback))) return fallback;
       const device = input.deviceLanguageTag?.trim();
       if (device && languageOf(device) === 'en') return device;
     }

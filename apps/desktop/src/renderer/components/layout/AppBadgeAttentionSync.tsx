@@ -5,14 +5,25 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
-import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
+import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { createLogger } from '@/lib/logger';
-import { countAppAttention } from '@/features/cc-agent/lib/appAttentionCount';
+import {
+  collectAppAttentionStatuses,
+  type AppAttentionStatus,
+} from '@/features/cc-agent/lib/appAttentionCount';
+import { useSidebarVisibilityContext } from '@/features/cc-agent/hooks/useSidebarVisibilityContext';
+import {
+  createSidebarVisibilityMatcher,
+  type SidebarVisibilityContext,
+} from '@/features/cc-agent/lib/sidebarTaskFilters';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { useOrcaLeadWorkerAttention } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import {
+  mergeOrcaLeadAttentionKind,
+  useOrcaLeadWorkerAttention,
+} from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 
 import { useBotProfiles, useBotUnreadCounts } from '@/features/bots/botStore';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
@@ -69,7 +80,9 @@ export function AppBadgeAttentionSync() {
     sessionIds: string[];
     groupNotificationModes: Map<string, ChatGroupNotificationMode | undefined>;
     unreadBadgeGroupIds: Set<string>;
-    nonGroupCount: number;
+    unreadLocalBots: number;
+    allTaskAttentionStatuses: Map<string, AppAttentionStatus>;
+    visibleTaskAttentionStatuses: Map<string, AppAttentionStatus>;
   } | null>(null);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const history = useCCSessions({ includeArchived: 'archived' });
@@ -87,6 +100,45 @@ export function AppBadgeAttentionSync() {
   const attentionKinds = useSessionAttentionKinds();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
+  const creatorSessions = useMemo(
+    () => [...sessions, ...remoteSessions, ...history.sessions],
+    [sessions, remoteSessions, history.sessions],
+  );
+  const { visibilityContext } = useSidebarVisibilityContext(sessions, creatorSessions);
+  const badgeVisibilityContext = useMemo<SidebarVisibilityContext>(() => {
+    if (!visibilityContext.rules.hideTaskCreated) return visibilityContext;
+    const mergedAttentionKinds = new Map<string, AttentionKind>(
+      visibilityContext.attention?.attentionKinds,
+    );
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') {
+        mergedAttentionKinds.set(sessionId, kind);
+      }
+    }
+    for (const [sessionId, kind] of orcaLeadWorkerAttention) {
+      const merged = mergeOrcaLeadAttentionKind(mergedAttentionKinds.get(sessionId), kind);
+      if (merged === 'awaiting' || merged === 'error') {
+        mergedAttentionKinds.set(sessionId, merged);
+      }
+    }
+    const mergedLocalActivities = new Map(visibilityContext.attention?.localActivities);
+    for (const [sessionId, activity] of localActivities) {
+      if (
+        activity
+        && (activity.phase === 'needs-interaction' || (activity.phase === 'error' && activity.attention === true))
+      ) {
+        mergedLocalActivities.set(sessionId, activity);
+      }
+    }
+    return {
+      ...visibilityContext,
+      attention: {
+        ...visibilityContext.attention,
+        attentionKinds: mergedAttentionKinds,
+        localActivities: mergedLocalActivities,
+      },
+    };
+  }, [visibilityContext, attentionKinds, orcaLeadWorkerAttention, localActivities]);
   const running = useSyncExternalStore(
     makerChatStore.subscribeAll,
     makerChatStore.getRunningSnapshot,
@@ -100,14 +152,33 @@ export function AppBadgeAttentionSync() {
     allSessions,
     runningSessionIds,
   );
-  const count = countAppAttention({
-    sessions: allSessions,
-    localSchedules,
-    attentionKinds,
-    localActivities,
-    runningSessionIds: displayRunningSessionIds,
-    orcaLeadWorkerAttention,
-  });
+  const allTaskAttentionStatuses = useMemo(
+    () => collectAppAttentionStatuses({
+      sessions: allSessions,
+      localSchedules,
+      attentionKinds,
+      localActivities,
+      runningSessionIds: displayRunningSessionIds,
+      orcaLeadWorkerAttention,
+    }),
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention],
+  );
+  const visibleTaskAttentionStatuses = useMemo(
+    () => collectAppAttentionStatuses({
+      sessions: allSessions,
+      localSchedules,
+      attentionKinds,
+      localActivities,
+      runningSessionIds: displayRunningSessionIds,
+      orcaLeadWorkerAttention,
+      isSessionHidden: createSidebarVisibilityMatcher({
+        ...badgeVisibilityContext,
+        now: Date.now(),
+      }),
+    }),
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, badgeVisibilityContext],
+  );
+  const count = visibleTaskAttentionStatuses.size;
   useEffect(() => {
     publishNavigationAttention({ tasks: count, teammates });
   }, [count, teammates, owner]);
@@ -118,15 +189,33 @@ export function AppBadgeAttentionSync() {
       usesTaskbarAttention ? groups.map(group => [group.id, group.notificationMode]) : [],
     );
     const unreadBadgeGroupIds = new Set(unreadAttentionGroups.map(group => group.id));
-    const nonGroupCount = count + unreadLocalBots;
-    const badgeCount = nonGroupCount + unreadBadgeGroupIds.size;
+    const badgeCount = count + unreadLocalBots + unreadBadgeGroupIds.size;
+    const hasNewTaskAttention = previous
+      ? [...visibleTaskAttentionStatuses].some(([sessionId, status]) => {
+          if (previous.visibleTaskAttentionStatuses.has(sessionId)) return false;
+          const previousStatus = previous.allTaskAttentionStatuses.get(sessionId);
+          if (previousStatus === undefined) return true;
+          return previousStatus === 'done' && (status === 'awaiting' || status === 'error');
+        })
+      : false;
     const windowsHasNewAttention = usesTaskbarAttention && previous
-      ? nonGroupCount > previous.nonGroupCount || unreadAttentionGroups.some(
+      ? hasNewTaskAttention
+        || unreadLocalBots > previous.unreadLocalBots
+        || unreadAttentionGroups.some(
           group => !previous.unreadBadgeGroupIds.has(group.id)
             && !isRelaxedNotificationRestore(group, previous.groupNotificationModes),
         )
       : undefined;
-    const next = { owner, count: badgeCount, sessionIds: catalogSessionIds, groupNotificationModes, unreadBadgeGroupIds, nonGroupCount };
+    const next = {
+      owner,
+      count: badgeCount,
+      sessionIds: catalogSessionIds,
+      groupNotificationModes,
+      unreadBadgeGroupIds,
+      unreadLocalBots,
+      allTaskAttentionStatuses,
+      visibleTaskAttentionStatuses,
+    };
     previousBadge.current = next;
     if (previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
     void window.electronAPI
@@ -141,6 +230,6 @@ export function AppBadgeAttentionSync() {
         if (previousBadge.current === next) previousBadge.current = previous;
         log.warn('failed to update app attention count', err);
       });
-  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses]);
   return null;
 }

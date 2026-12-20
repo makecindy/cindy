@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   action: undefined as { onPress(): void } | undefined,
 }));
 
+vi.mock('@/recap/RecapTicket', () => ({ RecapTicket: () => null }));
 vi.mock('react-native', () => ({
   AppState: {
     currentState: 'active',
@@ -63,8 +64,11 @@ vi.mock('@/widgets/UsageDashboard', () => ({
 vi.mock('@/widgets/usageWidgetSync', () => ({
   get usageWidgetsSupported() { return mock.supported; },
   automaticUsageState: () => null,
-  refreshAllUsageWidgetComputers: vi.fn(async () => false),
+  refreshUsageWidgets: vi.fn(async () => false),
 }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
+vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ NativePullDownMenu: () => null, usesNativePullDownMenu: () => true }));
+vi.mock('lucide-react-native', () => ({ ChevronDown: () => null }));
 vi.mock('@/platform/chrome', () => ({
   SimpleStackHeader: ({ action, rightToolbar }: { action?: typeof mock.action; rightToolbar?: ReactNode }) => {
     if (rightToolbar) expect(action).toBeUndefined();

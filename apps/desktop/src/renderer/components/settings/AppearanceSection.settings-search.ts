@@ -90,6 +90,16 @@ export const appearanceSettings = defineSettings({
       { value: 'detailed', labelKey: 'settings.appearance.answersOnly.detailed' },
     ],
   },
+  liveView: {
+    id: 'appearance.liveView',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-live-view',
+    fallbackTargetId: 'settings-search-target-appearance-sidebar',
+    titleKey: 'settings.appearance.liveView.label',
+    descriptionKey: 'settings.appearance.liveView.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    aliases: ['Cindy Live', 'OBS'],
+  },
   chatLayout: {
     id: 'appearance.chatLayout',
     tab: 'appearance',

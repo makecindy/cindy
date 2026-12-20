@@ -8,6 +8,7 @@ import {
   aggregateTeammateStatus,
   mergeTeammateTaskStatus,
 } from '@cindy/maker-shared/teammate-status';
+import { companionCatTaskStatus } from './companionCatTaskStatus';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import {
   localBotActivitySessionIds,
@@ -88,7 +89,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { useAgentIslandActivitiesFor } from '@/state/agentIslandActivity';
-import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
+import { setRemoteBotPinned, useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
@@ -461,7 +462,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       return;
     }
     const next = readPinnedBotGroups(dataOwnerId);
-    const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0));
+    const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0), ...remoteBots.map((bot) => bot.pinnedAt ?? 0));
     next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
     if (!writePinnedBotGroups(dataOwnerId, next)) toast.error(t('bots.list.pinFailed'));
   };
@@ -680,30 +681,30 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   }, [groups, visibleGroups]);
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
-      localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
-      pinTieKey: bot.id,
+      pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
+      pinnedAt: bot.pinnedAt ?? 0,
+      pinTieKey: 'deviceId' in bot ? remoteBotKey(bot) : bot.id,
       activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
     ...visibleGroups.map(group => {
       const groupPinnedAt = pinnedGroups[group.id] ?? 0;
       return { kind: 'group' as const, group, pinned: groupPinnedAt > 0,
-        localPinnedAt: groupPinnedAt,
+        pinnedAt: groupPinnedAt,
         pinTieKey: group.id,
         activityAt: botGroupActivityAt(group) };
     }),
-    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(option => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt)),
-      localPinnedAt: 0,
+    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(({ bot }) => 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt)),
+      pinnedAt: 0,
       pinTieKey: 'cindy-devices',
       activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
-  const localPinnedChats = visibleChats
-    .filter(entry => entry.localPinnedAt > 0)
-    .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
-  let localPinnedIndex = 0;
+  const datedPins = visibleChats
+    .filter(entry => entry.pinnedAt > 0)
+    .sort((a, b) => b.pinnedAt - a.pinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
+  let nextDatedPin = 0;
   visibleChats.forEach((entry, index) => {
-    if (entry.localPinnedAt > 0) {
-      visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
+    if (entry.pinnedAt > 0) {
+      visibleChats[index] = datedPins[nextDatedPin++]!;
     }
   });
 
@@ -1446,13 +1447,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const rawMentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
     const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
       : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
+    const taskStatusOptions = entry.kind === 'group'
+      ? undefined
+      : { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) };
     const mergedStatus = mergeTeammateTaskStatus(
       baseStatus,
       nestedSummary,
       entry.kind === 'group' ? 'group' : 'bot',
-      entry.kind === 'group'
-        ? undefined
-        : { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
+      taskStatusOptions,
     );
 
     let status = mergedStatus;
@@ -1495,6 +1497,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       name,
       selected,
       status,
+      catStatus: entry.kind === 'group' ? status : companionCatTaskStatus(baseStatus, nestedSummary, taskStatusOptions),
       mentioned,
       ordinaryWatchedGroupUnread,
       ordinaryUnreadCount,
@@ -1526,6 +1529,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           && (menuRemoteBot.online || cloudSyncedRemote);
         return (
           <>
+            {typeof menuRemoteBot.pinned === 'boolean' && (
+              <DropdownMenuItem disabled={!menuRemoteBot.online}
+                onSelect={() => rosterAction(setRemoteBotPinned(menuRemoteBot.deviceId, menuRemoteBot.id, !menuRemoteBot.pinned), 'bots.list.pinFailed')}>
+                <Pin size={14} className="mr-2" />
+                {t(menuRemoteBot.pinned ? 'bots.list.unpin' : 'bots.list.pin')}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => openPartnerInNewWindow(route, menuRemoteBot)}>
               <AppWindow size={14} className="mr-2" />
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
@@ -1704,7 +1714,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
             return (
               <>
-                {shown.map(({ entry, key, selected, status, mentioned, label }) => (
+                {shown.map(({ entry, key, selected, status, catStatus, mentioned, label }) => (
                   <Tip key={key} text={label} side="bottom">
                     <button
                       type="button"
@@ -1780,7 +1790,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                                 livePriority: selected ? 'high' : 'normal',
                                 sidebarPresenceKey: companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined),
                                 liveState: resolveCompanionCatState({
-                                  status,
+                                  status: catStatus,
                                   hasPendingChoice: stripBot.hasPendingChoice,
                                   activity: stripActivity,
                                   workingPhase: stripWorking,
@@ -1891,15 +1901,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
                   : botListSubtitleText(bot, t('bots.list.startChat'));
-                const cindyRowStatus = mergeTeammateTaskStatus(
-                  cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus,
-                  cindyNestedSummary,
-                  'bot',
-                  { taskDoneAck: taskDoneAckForBot(bot) },
-                );
+                const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
+                const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
+                const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
                 const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
                 const cindyCatState = resolveCompanionCatState({
-                  status: cindyRowStatus,
+                  status: companionCatTaskStatus(cindyOwnStatus, cindyNestedSummary, taskStatusOptions),
                   hasPendingChoice: bot.hasPendingChoice,
                   activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
                   workingPhase:
@@ -1982,6 +1989,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 );
               }
               const bot = entry.bot;
+              const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
               if ('deviceId' in bot) {
                 const selected = bot.id === botId && bot.deviceId === deviceId;
                 const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
@@ -1990,12 +1998,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
                 const remoteKey = remoteBotKey(bot);
                 const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
-                const remoteRowStatus = mergeTeammateTaskStatus(
-                  status,
-                  remoteNestedSummary,
-                  'bot',
-                  { taskDoneAck: taskDoneAckForBot(bot) },
-                );
+                const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions);
                 const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
                 const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
                 const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
@@ -2053,7 +2056,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                               livePriority: selected ? 'high' : 'normal',
                               sidebarPresenceKey: companionPresenceKey(bot.id, bot.deviceId),
                               liveState: resolveCompanionCatState({
-                                status: remoteRowStatus,
+                                status: companionCatTaskStatus(status, remoteNestedSummary, taskStatusOptions),
                                 hasPendingChoice: bot.hasPendingChoice,
                                 activity: bot.teammateActivity,
                                 workingPhase: bot.generation?.phase,
@@ -2068,6 +2071,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         </span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                           <span className="flex min-w-0 items-baseline gap-2">
+                            {bot.pinned && <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0 text-[var(--sidebar-list-muted)]" />}
                             <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
                             <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
                           </span>
@@ -2104,12 +2108,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               const showRunning = typing && status !== 'awaiting';
               const localRowKey = `local:${bot.id}`;
               const localNestedSummary = nestedTasksByPartner.get(localRowKey);
-              const localRowStatus = mergeTeammateTaskStatus(
-                status,
-                localNestedSummary,
-                'bot',
-                { taskDoneAck: taskDoneAckForBot(bot) },
-              );
+              const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary, 'bot', taskStatusOptions);
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
@@ -2182,7 +2181,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           livePriority: selected ? 'high' : 'normal',
                           sidebarPresenceKey: companionPresenceKey(bot.id),
                           liveState: resolveCompanionCatState({
-                            status: localRowStatus,
+                            status: companionCatTaskStatus(status, localNestedSummary, taskStatusOptions),
                             hasPendingChoice: bot.hasPendingChoice,
                             activity,
                             voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),

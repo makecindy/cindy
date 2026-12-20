@@ -180,7 +180,14 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
     await act(async () => vi.advanceTimersByTime(55_599));
-    expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).not.toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).toContain('session.recovery.checking');
+    const card = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(card.textContent).toContain('session.recovery.followingPaused');
+    expect(card.textContent).not.toContain('message.queue.paused');
+    await act(async () => button('resume').click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(props.onCancelUsageLimitWait).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
@@ -233,6 +240,38 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, steerUnsupported: false }, isRunning: true });
   expect(notice()).toBeNull();
+});
+
+it('shows how many messages are paused once only paused messages are left', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1', held: true }, { clientId: 'q2' }],
+    queueHoldPerMessage: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+  const notice = () => host.querySelector('[data-testid="queue.inline.heldNotice"]');
+  const allHeld = [{ clientId: 'q1', held: true }, { clientId: 'q2', held: true }] as never[];
+
+  await show({ projection: base, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()?.textContent).toBe('message.queue.heldCount');
+
+  await show({ projection: { ...base, queueHoldPerMessage: false, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, queuePaused: true, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
 });
 
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {

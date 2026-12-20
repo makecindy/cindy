@@ -11,6 +11,9 @@ export async function openNativeMediaStream(api: NativeMediaApi | (() => NativeM
 
 export interface NativeByteReader {
   size: number;
+  prefixBytes?: number;
+  blockBytes?: number;
+  served?(start: number, end: number): void;
   read(start: number, end: number, write: (bytes: Uint8Array, offset: number) => Promise<void>, activity?: NativeMediaReadActivity): Promise<unknown>;
   close(): Promise<void>;
 }
@@ -36,7 +39,11 @@ export async function openNativeByteStream(engine: NativeEnginePort, contentType
     assertCurrent(); options.signal?.addEventListener('abort', abort, { once: true });
     reader = await openReader({ ...options, signal: controller.signal, assertCurrent });
     assertCurrent();
-    const result = await engine.command<{ url: string; progress?: boolean }>({ op: 'httpMediaStart', size: reader.size, contentType: contentType.split(';', 1)[0] });
+    const result = await engine.command<{ url: string; progress?: boolean }>({
+      op: 'httpMediaStart', size: reader.size, contentType: contentType.split(';', 1)[0],
+      ...(reader.prefixBytes ? { prefixBytes: reader.prefixBytes } : {}),
+      ...(reader.blockBytes ? { blockBytes: reader.blockBytes } : {}),
+    });
     assertCurrent();
     if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9_-]{43}$/.test(result.url)) throw new Error('INVALID_MEDIA_STREAM_URL');
     const updates = new Map<number, { id: number; state: 'queued' | 'active'; loaded: number }>();
@@ -55,7 +62,10 @@ export async function openNativeByteStream(engine: NativeEnginePort, contentType
         await reader!.read(request.start, request.end, async (bytes, offset) => {
           assertCurrent(); data.set(bytes, offset); activity('active', Math.max(loaded, offset + bytes.length));
         }, activity); assertCurrent();
-        if (!job.signal.aborted) await engine.command({ op: 'httpMediaReply', id: request.id, data: toBase64Url(data) });
+        if (!job.signal.aborted) {
+          const accepted = await engine.command({ op: 'httpMediaReply', id: request.id, data: toBase64Url(data) });
+          if (accepted === true && !job.signal.aborted) reader!.served?.(request.start, request.end);
+        }
       } catch { if (!job.signal.aborted) await close(); }
       finally { data.fill(0); jobs.delete(request.id); updates.delete(request.id); }
     };

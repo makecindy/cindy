@@ -164,6 +164,35 @@ function credential(): StoredMobileVoiceCredential {
 }
 
 describe('mobileVoiceController', () => {
+  it.each([
+    ['raw final', ['raw final']],
+    ['before drain', ['before drain', 'raw final']],
+  ] as const)('overlaps stable draft %s with native shutdown and only applies the final match', async (stable, expected) => {
+    const asr = new FinalOnlyAsrProvider();
+    const requests: string[] = [];
+    const order: string[] = [];
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, initialDraft: '', onDraftChanged: vi.fn(),
+      startAudio: async () => async () => { order.push('drain'); },
+      refiner: {
+        async refine(input) {
+          order.push('refine');
+          requests.push(input.text);
+          return {
+            accepted: true, basedOnText: input.text, sourceSegmentIds: input.segmentIds,
+            refinedText: 'refined ' + input.text, elapsedMs: 1,
+          };
+        },
+      },
+    });
+    await session.start();
+    asr.emit({ type: 'stable', text: stable, at: Date.now() });
+    const result = await session.stop({ refinementDeadlineMs: 750 });
+    expect(order.slice(0, 2)).toEqual(['refine', 'drain']);
+    expect(requests).toEqual(expected);
+    expect(result).toBe('refined raw final');
+  });
+
   it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
     const asr = new FinalOnlyAsrProvider();
     const abort = vi.fn();

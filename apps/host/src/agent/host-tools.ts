@@ -1,3 +1,4 @@
+import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -6,7 +7,9 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
@@ -45,7 +48,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -71,6 +74,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
@@ -80,7 +84,9 @@ interface Options {
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  listActiveSessionIds?: () => Iterable<string>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
@@ -89,7 +95,27 @@ export function createHostToolService(options: Options) {
   const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
     getScopeKey: () => activeOwnerScopeKey(),
   });
-  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
+  const createBreakerLogger = createLogger('host-tools:create-breaker');
+  const sendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+    getScopeKey: () => activeOwnerScopeKey(),
+    listActiveSessionIds: options.listActiveSessionIds,
+    readDelegationDepth: (sessionId, maxHops) => {
+      const db = current() ? tryGetDbClient() : null;
+      return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+    onTripped: (event) => {
+      createBreakerLogger.warn('send_to_session create circuit breaker tripped', {
+        reason: event.reason,
+        callerKey: event.callerKey,
+        current: event.current,
+        limit: event.limit,
+        isLocalTarget: event.isLocalTarget,
+        ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+      });
+    },
+  });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -102,7 +128,7 @@ export function createHostToolService(options: Options) {
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
     const writesProfile = call.server === 'cindy_scheduler' ||
-      (call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool));
+      (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
     let held = profileHold();
     if (held) {
@@ -263,7 +289,14 @@ export function createHostToolService(options: Options) {
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
-      ...(options.groupTasks ? { sendToSession: options.groupTasks, sendToSessionCreateDeduplicator } : {}),
+      ...(options.groupTasks
+        ? {
+            sendToSession: options.groupTasks,
+            sendToSessionCreateDeduplicator,
+            sendToSessionCreateBreaker,
+            ...(options.deviceId ? { isLocalTaskDevice: (device: string) => device === options.deviceId?.() } : {}),
+          }
+        : {}),
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
@@ -287,8 +320,47 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
-      hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
+      hostServices: createHostServiceToolExecutor(services, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: options.getGhost,
+        supportsPluginServer,
+        listDevices: async (context) => {
+          const assertNotBlocked = () => {
+            if (
+              context.sessionId
+              && (options.isSessionCallerBlocked?.(context.sessionId)
+                || options.companionHistory?.isCallerBlocked?.(context.sessionId))
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+          };
+          try {
+            return await withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+              await assertCurrent();
+              assertNotBlocked();
+              return {
+                devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+                crossDeviceAvailable: false,
+              };
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (
+              message === 'PERMISSION_DENIED'
+              || message === 'OWNER_SCOPE_CHANGED'
+              || message === 'Account data is unavailable for this task'
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+            throw error;
+          }
+        },
+      }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
+      botDmThreads: options.botDmThreads && {
+        ...options.botDmThreads,
+        sessionUrl: (id: string) => buildSessionDeepLink(id, { deviceId: options.deviceId?.() }),
+      },
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
         const db = current() ? tryGetDbClient() : null;
@@ -361,6 +433,12 @@ export function createHostToolService(options: Options) {
       });
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
-    close() { closed = true; services.replace([]); terminal.disposeScoped(); },
+    close() {
+      closed = true;
+      sendToSessionCreateDeduplicator.clear();
+      sendToSessionCreateBreaker.clear();
+      services.replace([]);
+      terminal.disposeScoped();
+    },
   };
 }

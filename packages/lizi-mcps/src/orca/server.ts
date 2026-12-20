@@ -177,7 +177,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   }) => Promise<
     ControlResult<{ workerId: string | null; queuedMessageId: string }, QueuedMessageControlErrorCode>
   >;
-  releaseOwnQueueHold: (params: { callerLeadSessionId: string }) => Promise<
+  releaseOwnQueueHold: (params: { callerLeadSessionId: string; queuedMessageId?: string }) => Promise<
     ControlResult<{ released: true }, QueuedMessageControlErrorCode>
   >;
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<

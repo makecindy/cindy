@@ -281,6 +281,14 @@ export function useSessionSubscriptionAccount(
   return (remoteDeviceId || null) === value.deviceId ? value.account : null;
 }
 
+export function isMovedCodexSubscriptionAccount(
+  providerId: string | null | undefined,
+  account: SessionSubscriptionAccountState | null,
+): boolean {
+  return providerId === 'openai' && account?.state === 'bound'
+    && !!account.account.ownerProviderId && account.account.ownerProviderId !== providerId;
+}
+
 export interface SessionAccountDisplay {
   identity: string | null;
   plan?: string;

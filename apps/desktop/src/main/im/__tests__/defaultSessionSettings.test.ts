@@ -272,6 +272,20 @@ describe('resolveImSessionDefaults', () => {
     }));
     await expect(resolveImSessionDefaults(config, undefined, 'wechat')).resolves.toMatchObject({ agentKind: 'codex' });
   });
+
+  it('does not filter automatic engines by turn policy capability on wechat bypassPermissions', async () => {
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      permissionMode: 'bypassPermissions',
+    });
+    mocks.getCapabilities.mockImplementation((agent: string) => ({
+      availableModels: [], turnPermissionPolicy: { supported: { supported: agent === 'codex' } },
+    }));
+    await expect(resolveImSessionDefaults(config, undefined, 'wechat')).resolves.toMatchObject({
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+    });
+  });
   it.each(['claude-code', 'codex', 'pi'] as const)('resolves a shared %s model only against its own catalog', async (agentKind) => {
     mocks.readImDefaultSettings.mockReturnValue({ agentKind, permissionMode: 'auto', agents: {
       [agentKind]: { agentDeviceId: 'share:owner', providerId: 'owner-only', model: 'remote-model', effort: 'high' },

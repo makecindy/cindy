@@ -22,6 +22,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_SOURCE_UNAVAILABLE_MESSAGE,
   ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
@@ -154,6 +155,8 @@ function oversizedImagePrompt(): TurnDispatchRejectedError {
 }
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
+const ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.';
+const ACP_AUTO_DENIAL_NO_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.';
 export const ACP_BACKGROUND_QUIET_MS = 30_000;
 export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
@@ -162,6 +165,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -172,7 +176,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -424,6 +432,16 @@ export class AcpRequiredMcpUnavailableError extends Error {
 
 export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
+}
+
+function isAcpInputTokenOverflow(message: string): boolean {
+  const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
+  if (!match) return false;
+  const limit = Number(match[1]);
+  if (!Number.isSafeInteger(limit)) return false;
+  if (match[2] === undefined) return true;
+  const input = Number(match[2]);
+  return Number.isSafeInteger(input) && input > limit;
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -1962,20 +1980,19 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          requestedModel !== 'default' &&
+          (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        }
         if (this.requireSelectedModel) {
           if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
             throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
           }
           throw error;
-        }
-        const modelOption = findModelOption(this.configOptions);
-        if (
-          this.resumeOutcome === 'new' &&
-          requestedModel !== 'default' &&
-          !this.model &&
-          (!modelOption || modelOption.options.length === 0)
-        ) {
-          throw new AcpModelCatalogUnavailableError(requestedModel, error);
         }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
@@ -2437,7 +2454,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt();
+    this.translator.beginPrompt(this.providerId);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2481,6 +2498,10 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.takeServiceUnavailableNotice()) {
+          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'provider_auth_or_access' });
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
@@ -2651,17 +2672,17 @@ export class AcpSession {
         },
       };
     }
-    if (error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /\binput token count exceeds the maximum number of tokens allowed \([1-9]\d*\)/i.test(error.peerMessage ?? '')) {
-      return { error: error.message, reason: CONTEXT_OVERFLOW_REASON };
-    }
-    if (error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
-      return {
-        error: error.message,
-        reason: 'acp-request-failed',
-        signals: { sdkError: 'invalid_request', usageLimit: false },
-      };
+    if (error instanceof AcpRpcError && error.method === 'session/prompt' && error.peerMessage) {
+      if (/\brequest inline media budget exceeded\b/i.test(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { sdkError: 'invalid_request', usageLimit: false },
+        };
+      }
+      if (isAcpInputTokenOverflow(error.peerMessage)) {
+        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
@@ -3284,8 +3305,11 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
-        this.turn.pendingAutoDenial = policyCause ? formatPermissionDenial('auto', policyCause)
-          : 'Cindy Auto-review blocked a tool call. The failed tool result contains the reason.';
+        this.turn.pendingAutoDenial = policyCause
+          ? formatPermissionDenial('auto', policyCause)
+          : reason?.trim()
+            ? ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY
+            : ACP_AUTO_DENIAL_NO_REASON_SUMMARY;
       }
       return rejectDecision(formatPermissionDenial('auto', reason));
     };

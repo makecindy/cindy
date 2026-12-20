@@ -1,3 +1,5 @@
+import { remoteDesktopRequiresEncryption } from "@cindy/device-link";
+
 export type ControlFailureAction =
   | "release"
   | "ignore"
@@ -24,6 +26,7 @@ export function remoteDesktopErrorCode(cause: unknown): string | undefined {
       : message.match(
           /\b(?:DESKTOP|CHANNEL|DEVICE|INVOKE|REMOTE|ACCESS)_[A-Z_]+\b/,
         )?.[0];
+  if (remoteDesktopRequiresEncryption(code, message)) return "DESKTOP_ENCRYPTION_REQUIRED";
   return code && /^[A-Z_]+$/.test(code) ? code : undefined;
 }
 

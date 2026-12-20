@@ -8,14 +8,17 @@ import { MessageListVisibilityContext, type MessageListVisibility } from './mess
 export const OversizedMarkdownRowContext = createContext<string | null>(null);
 
 export function useOversizedMarkdownRow(rowKey: string, threshold: number) {
+  const list = useContext(MessageListVisibilityContext);
+  useEffect(() => () => list?.updateOversized(rowKey, false), [list, rowKey]);
   const [candidate, setCandidate] = useState<string | null>(null);
   const current = useRef<string | null>(null);
   useViewabilityAmount(useCallback(({ key, size, scrollSize, sizeVisible }: ViewAmountToken) => {
     const next = scrollSize > 0 && sizeVisible > 0 && scrollSize * 100 < size * threshold ? key : null;
+    if (next || current.current) list?.updateOversized(rowKey, next === rowKey && sizeVisible * 100 >= scrollSize * threshold);
     if (next === current.current) return;
     current.current = next;
     setCandidate(next);
-  }, [threshold]));
+  }, [list, rowKey, threshold]));
   return candidate === rowKey ? candidate : null;
 }
 

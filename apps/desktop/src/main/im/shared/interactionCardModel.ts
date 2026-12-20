@@ -1,9 +1,15 @@
 import { imText } from './imText';
-import type {
-  AskUserQuestionItem,
-  InteractionDecision,
-  InteractionRequest,
+import {
+  hasSessionPermissionUpdates,
+  type AskUserQuestionItem,
+  type InteractionDecision,
+  type InteractionRequest,
 } from '@cindy/maker-core';
+import {
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+} from '@cindy/maker-shared/interaction';
 import {
   hasProviderShareCredentialSessionApproval,
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
@@ -123,8 +129,18 @@ export function buildAskAnswersDecision(answers: Record<string, string>): Intera
   return { kind: 'ask_user_question', answers };
 }
 
-export function isOneTimePermission(request: Pick<SessionPermissionRequest, 'metadata'>): boolean {
-  return request.metadata?.permissionScope === 'once';
+export function isOneTimePermission(request: Pick<SessionPermissionRequest, 'metadata' | 'suggestions'>): boolean {
+  if (request.metadata?.permissionScope === 'once') return true;
+  if (request.metadata?.hostOwnedConfirmation === 'plugin_install') {
+    return !hasPluginInstallAlwaysAllowForge(request.suggestions);
+  }
+  return false;
+}
+
+export function isAlwaysAllowPermissionDecision(decision: InteractionDecision): boolean {
+  return decision.kind === 'permission'
+    && decision.behavior === 'allow'
+    && (hasSessionPermissionUpdates(decision) || isPluginInstallAlwaysAllowForge(decision.permissionUpdates));
 }
 
 export function buildPermissionAllowOnceDecision(): InteractionDecision {
@@ -133,6 +149,10 @@ export function buildPermissionAllowOnceDecision(): InteractionDecision {
 
 export function buildPermissionAllowAlwaysDecision(request: SessionPermissionRequest): InteractionDecision {
   if (isOneTimePermission(request)) return buildPermissionAllowOnceDecision();
+  if (request.metadata?.hostOwnedConfirmation === 'plugin_install'
+    && hasPluginInstallAlwaysAllowForge(request.suggestions)) {
+    return { kind: 'permission', behavior: 'allow', permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] };
+  }
   if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
     && hasProviderShareCredentialSessionApproval(request.suggestions)) {
     return { kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] };

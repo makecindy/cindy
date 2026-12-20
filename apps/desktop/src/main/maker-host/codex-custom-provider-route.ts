@@ -139,6 +139,14 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
         if (!model.route) return [model.id, { ...frozenRouting }];
         const inherited = { ...frozenRouting };
         delete inherited.requestPath;
+        if (
+          provider.source === 'user'
+          && model.route.wireProtocol === 'openai-responses'
+          && frozenRouting.authStrategy !== 'oauth-passthrough'
+          && inherited.supportsResponsesCustomTools === undefined
+        ) {
+          inherited.supportsResponsesCustomTools = false;
+        }
         return [
           model.id,
           {
@@ -154,6 +162,7 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
 }
 
 export function codexCustomProviderConfigSignature(config: CustomProviderConfig): string {
+  if (config.runtimes.codex?.supportsImageGeneration !== true) return '';
   const route = routeForProvider(buildUserProvider(config));
   if (!route) return '';
   return createHash('sha256')

@@ -1,3 +1,5 @@
+import '../downloader/transport.desktop.js';
+import { createModelWrites } from './ollamaOwnershipCore.js';
 import { getActiveLocalModelCatalog } from '../maker-host/active-catalog.js';
 import {
   normalizeOllamaPullName,
@@ -76,6 +78,8 @@ export function registerLocalModelHandlers(
     });
   registerManagedSidecarQuitHook((stop) => onQuit('ollama-sidecar', stop, 'sync'));
 
+  const write = createModelWrites(deps.currentOwnerSession, deps.assertTrustedSender);
+  onQuit('ollama-model-writes', write.close, 'async');
   const ownerMatches = (owner: LocalModelOwnerScope | undefined): boolean => {
     if (!deps.currentOwnerSession || !owner) return true;
     const current = deps.currentOwnerSession();
@@ -124,19 +128,15 @@ export function registerLocalModelHandlers(
     },
   );
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_PULL, async (event, name: unknown) => {
-    deps.assertTrustedSender(event);
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_PULL, async (event, name: unknown) => write(event, async (scope, check) => {
     const pullName = requirePullName(name);
-    const owner = deps.currentOwnerSession?.();
     const status = await service.status();
+    check();
     if (status.kind !== 'ready' && status.kind !== 'pulling') {
       throwIpcError('PRECONDITION_FAILED', 'ollama is not ready');
     }
     try {
-      await service.pull(pullName, {
-        owner,
-        ownerStillActive: () => ownerMatches(owner),
-      });
+      await service.pull(pullName, scope);
     } catch (error) {
       if (error instanceof PullAbortedError) {
         return { ok: true as const, stopped: error.reason };
@@ -152,38 +152,34 @@ export function registerLocalModelHandlers(
       }
       throw error;
     }
-    if (!ownerMatches(owner)) {
-      throwIpcError('INTERNAL', 'active account changed during local model download');
-    }
+    check();
     await deps.refreshCatalog();
+    check();
     deps.broadcastChanged();
     return { ok: true as const };
-  });
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_ABORT, async (event, reason: unknown, name: unknown) => {
-    deps.assertTrustedSender(event);
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_ABORT, async (event, reason: unknown, name: unknown) => write(event, async scope => {
     if (reason !== 'pause' && reason !== 'cancel') {
       throwIpcError('INVALID_PARAMS', 'reason must be pause or cancel');
     }
-    return service.abortPull(reason, requirePullName(name));
-  });
+    return service.abortPull(reason, requirePullName(name), scope);
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_INSTALL, async (event, input: unknown) => {
-    deps.assertTrustedSender(event);
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_INSTALL, async (event, input: unknown) => write(event, async (scope, check) => {
     if (!input || typeof input !== 'object' || (input as { consent?: unknown }).consent !== true) {
       throwIpcError('INVALID_PARAMS', 'consent is required');
     }
     try {
-      const owner = deps.currentOwnerSession?.();
-      const status = await service.installRuntime();
+      const status = await service.installRuntime(scope);
+      check();
       if (status.kind === 'ready') {
         const result = throwManagedResult(
-          await service.ensureProvider({
-            owner,
-            ownerStillActive: () => ownerMatches(owner),
-          }),
+          await service.ensureProvider(scope),
         );
+        check();
         await deps.refreshCatalog();
+        check();
         deps.broadcastChanged();
         return { ok: true as const, status, created: result.created };
       }
@@ -194,55 +190,51 @@ export function registerLocalModelHandlers(
       }
       throw error;
     }
-  });
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_INSTALL_ABORT, async (event) => {
-    deps.assertTrustedSender(event);
-    return service.abortInstall();
-  });
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_INSTALL_ABORT, async (event) => write(event, async scope => {
+    return service.abortInstall(scope);
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_ENSURE, async (event) => {
-    deps.assertTrustedSender(event);
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_ENSURE, async (event) => write(event, async (scope, check) => {
     const status = await service.status();
+    check();
     if (status.kind !== 'ready' && status.kind !== 'pulling') {
       throwIpcError('PRECONDITION_FAILED', 'ollama is not ready');
     }
-    const owner = deps.currentOwnerSession?.();
     const result = throwManagedResult(
-      await service.ensureProvider({
-        owner,
-        ownerStillActive: () => ownerMatches(owner),
-      }),
+      await service.ensureProvider(scope),
     );
+    check();
     await deps.refreshCatalog();
+    check();
     deps.broadcastChanged();
     return result;
-  });
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_DISCARD_PAUSED, async (event, name: unknown) => {
-    deps.assertTrustedSender(event);
-    await service.discardPaused(requirePullName(name));
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_DISCARD_PAUSED, async (event, name: unknown) => write(event, async (scope, check) => {
+    await service.discardPaused(requirePullName(name), scope);
+    check();
     await deps.refreshCatalog();
+    check();
     deps.broadcastChanged();
     return { ok: true as const };
-  });
+  }));
 
-  registry.handle(MAKER_INVOKE.LOCAL_MODEL_DELETE, async (event, name: unknown) => {
-    deps.assertTrustedSender(event);
+  registry.handle(MAKER_INVOKE.LOCAL_MODEL_DELETE, async (event, name: unknown) => write(event, async (scope, check) => {
     const pullName = requirePullName(name);
     const status = await service.status();
+    check();
     if (status.kind !== 'ready' && status.kind !== 'pulling') {
       throwIpcError('PRECONDITION_FAILED', 'ollama is not ready');
     }
     try {
-      const owner = deps.currentOwnerSession?.();
       const result = throwManagedResult(
-        await service.deleteInstalled(pullName, {
-          owner,
-          ownerStillActive: () => ownerMatches(owner),
-        }),
+        await service.deleteInstalled(pullName, scope),
       );
+      check();
       await deps.refreshCatalog();
+      check();
       deps.broadcastChanged();
       return result;
     } catch (error) {
@@ -251,7 +243,7 @@ export function registerLocalModelHandlers(
       }
       throw error;
     }
-  });
+  }));
 
   return service;
 }

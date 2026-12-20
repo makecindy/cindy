@@ -726,6 +726,22 @@ describe('onTurnError (automatic switch)', () => {
     expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
   });
 
+  it('shows source-unavailable on the switch card for the ACP source-unavailable notice while keeping auth cooling', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.service.onTurnError('s1', {
+      reason: 'provider_auth_or_access',
+      message: 'The current model source is unavailable.',
+    }, 7);
+    await flush();
+    expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({
+      agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause: 'source-unavailable' },
+    }));
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
+      1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
+    );
+  });
+
   it('switches back to this computer with its provider when a remote member fails', async () => {
     const h = harness({ members: [MINI, LOCAL] , row: { agentDeviceId: 'mini', providerId: 'anthropic-1a2b3c4d' } });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });

@@ -19,7 +19,7 @@ const noop = () => undefined;
 const browser: UseBrowserWebviewResult = {
   wrapper: null, webview: null, url: 'https://example.test/', title: '', favicon: '',
   isLoading: false, canGoBack: false, canGoForward: false, isAudible: false,
-  crash: null, resourceAlert: { cpuPercent: 95 }, navigate: noop, reload: noop,
+  crash: null, resourceAlert: { cpuPercent: 95 }, navigate: noop, reload: noop, reuseNavigation: () => false,
   goBack: noop, goForward: noop, stop: noop, dismissResourceAlert: vi.fn(),
 };
 const ctx: TabKindHostContext = {
