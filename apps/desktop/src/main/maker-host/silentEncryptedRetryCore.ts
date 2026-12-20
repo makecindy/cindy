@@ -58,7 +58,7 @@ const store = createOverrideSettingsFile<SilentEncryptedRetrySettings>({
   log.info('silent encrypted retry setting written', { enabled });
 } function resetSilentEncryptedRetrySettings(): SilentEncryptedRetrySettings {
   return store.reset();
-} const silentEncryptedRetryPortableSettings = portableOverrideSettings(store);
+} const silentEncryptedRetryPortableSettings = portableOverrideSettings({ ...store, readState: readSilentEncryptedRetrySettingsState });
 function inspectSilentEncryptedRetrySettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean }),

@@ -2570,6 +2570,16 @@ test('setup apply writes a Host-owned global settings file into the shared Host 
   assert.equal(f.retry.readSilentEncryptedRetrySettings().enabled, false);
 });
 
+test('setup migration sees a silent encrypted retry change written by the runtime store after its first read', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-retry-profile-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const migration = createSilentEncryptedRetryStore({ getUserDataDir: () => profile }).silentEncryptedRetryPortableSettings;
+  const runtime = createSilentEncryptedRetryStore({ getUserDataDir: () => profile });
+  assert.deepEqual(migration.readCustomized(), {});
+  runtime.writeSilentEncryptedRetryEnabled(false);
+  assert.deepEqual(migration.readCustomized(), { enabled: false });
+});
+
 test('setup apply keeps Host-owned settings on Desktop when the Host speaks an older handoff version', async t => {
   const f = await hostExecution(t, 'old-window');
   f.session.value = snapshot({ settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
