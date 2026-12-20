@@ -1720,6 +1720,89 @@ it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its
   await expect(f.poll(event.seq)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
 });
 
+it.each(['empty batch', 'discarded batch'] as const)(
+  'delivers retained teardown and the save receipt without retrying the client poll after a %s', async batch => {
+    const caller = 'renderer:1';
+    let visible = true;
+    let changed = () => {};
+    const save = vi.fn(async () => {});
+    const f = await fixture(caller, true, undefined, {
+      viewState: () => ({ read: async () => null, save }),
+      localPluginEnvironment: () => ({
+        read: () => ({ region: 'global', window: { visible, focused: visible } }),
+        subscribe(callback) { changed = callback; return () => {}; },
+      }),
+    });
+    vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+    const initial = await f.poll(0);
+    vi.useFakeTimers();
+    visible = false;
+    changed();
+    const hidden = await f.poll(initial.at(-1)!.seq);
+    expect(hidden.at(-1)?.message).toMatchObject({
+      method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+    });
+
+    const transport = f.host['views'].get(f.viewId)!.transport;
+    const transportPoll = transport.poll.bind(transport);
+    const entered = deferred<void>();
+    const poll = vi.spyOn(transport, 'poll').mockImplementation(cursor => {
+      const batch = transportPoll(cursor);
+      entered.resolve();
+      return batch;
+    });
+    const delivered = vi.fn();
+    const cursor = hidden.at(-1)!.seq;
+    const pending = f.poll(cursor).then(events => { delivered(events); return events; });
+    await entered.promise;
+    await f.host.setSuspended(caller, 'task', f.viewId, true, true);
+    const release = f.host.waitForRetentionRelease(caller, 'task', f.viewId, Date.now(), true);
+    if (batch === 'discarded batch') await transport.send({ jsonrpc: '2.0', id: 70, result: {} });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(poll).toHaveBeenCalledExactlyOnceWith(cursor);
+    expect(f.host['views'].get(f.viewId)?.resumeWaiters.size).toBe(1);
+    expect(delivered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(release).resolves.toBe(true);
+
+    const teardownResource = AppBridge.prototype.teardownResource;
+    const teardownReady = deferred<void>();
+    vi.spyOn(AppBridge.prototype, 'teardownResource').mockImplementation(async function (
+      this: AppBridge, ...args
+    ) {
+      await teardownReady.promise;
+      return teardownResource.apply(this, args);
+    });
+    const close = f.host.teardown(caller, 'task', f.viewId, false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    const discardedCursor = cursor + (batch === 'discarded batch' ? 1 : 0);
+    expect(poll.mock.calls).toEqual([[cursor], [discardedCursor]]);
+    await transport.send({ jsonrpc: '2.0', id: 71, result: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll.mock.calls).toEqual([[cursor], [discardedCursor], [discardedCursor + 1]]);
+    expect(delivered).not.toHaveBeenCalled();
+
+    teardownReady.resolve();
+    const events = await pending;
+    expect(events).toHaveLength(1);
+    const [event] = events;
+    const teardown = event.message;
+    expect(teardown).toMatchObject({ method: 'ui/resource-teardown', id: expect.anything() });
+    if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown ID');
+
+    const receipt = f.poll(event.seq);
+    await transport.send({ jsonrpc: '2.0', id: 72, result: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll.mock.calls.slice(-2)).toEqual([[event.seq], [event.seq + 1]]);
+    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } });
+    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } });
+    await expect(receipt).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 73, result: {} } })]);
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+    await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+    await close;
+  },
+);
+
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');
@@ -1853,10 +1936,14 @@ it.each(['timeout', 'owner switch'])('releases a retained close without replayin
   const request = f.poll(hidden.at(-1)!.seq);
   const closed = vi.fn();
   const close = f.host.teardown(caller, 'task', f.viewId, false, true).then(closed);
-  await expect(request).resolves.toEqual([expect.objectContaining({
+  const events = await request;
+  expect(events).toEqual([expect.objectContaining({
     message: expect.objectContaining({ method: 'ui/resource-teardown' }),
   })]);
   expect(closed).not.toHaveBeenCalled();
+  const waiting = f.poll(events.at(-1)!.seq);
+  const unavailable = expect(waiting).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await vi.advanceTimersByTimeAsync(0);
   if (ending === 'owner switch') {
     f.revoke('owner');
     const reset = f.host.reset();
@@ -1871,6 +1958,7 @@ it.each(['timeout', 'owner switch'])('releases a retained close without replayin
     await vi.advanceTimersByTimeAsync(1);
   }
   await close;
+  await unavailable;
   expect(closed).toHaveBeenCalledOnce();
   expect(f.methods.callTool).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();

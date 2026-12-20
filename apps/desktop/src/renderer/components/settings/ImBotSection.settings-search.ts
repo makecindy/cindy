@@ -92,6 +92,21 @@ export const imBotSettings = defineSettings({
     ],
     aliases: ['Feishu', 'Lark', '飞书', 'Feishu bot', 'Lark bot'],
   },
+  cindyFeishuGroupSettings: {
+    id: 'imBot.cindy.feishu.groupSettings',
+    isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
+    fallbackTargetId: 'cindy-im-feishu',
+    tab: 'im-bot',
+    targetId: 'cindy-im-feishu-group-settings',
+    titleKey: 'settings.remoteControl.hook.feishu.groupSettings.title',
+    sectionKey: 'settings.imBot.groups.cindy',
+    keywordKeys: [
+      'settings.remoteControl.hook.feishu.groupSettings.requireMention',
+      'settings.remoteControl.hook.feishu.groupSettings.alwaysUseThread',
+      'settings.remoteControl.hook.feishu.groupSettings.overrides',
+    ],
+    aliases: ['Feishu group', 'Lark thread', '飞书群聊', '话题回复'],
+  },
   cindyFeishuWorkingDevice: {
     id: 'imBot.cindy.feishu.workingDevice',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),

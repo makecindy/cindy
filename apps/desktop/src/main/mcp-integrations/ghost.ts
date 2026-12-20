@@ -12,6 +12,7 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
 import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
+import type { ContributionReleaseView, MyPluginFilter } from '../../shared/pluginContributions.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -203,6 +204,23 @@ export interface CindyGhostsHostDeps {
   requestHostPermission?: HostPermissionRequester;
 
 }
+type PreparedContributionSummary = ReturnType<typeof import('../plugin-contributions/prepared.js').getPreparedContribution>['summary'];
+export interface ContributionConfirmation { preparedId: string; ghostId: string; version: string; sha256: string }
+export interface ContributionSessionSource {
+  open(caller: { sessionId: string; sessionInstanceId: string; current(): boolean; assert(): Promise<void>; assertAccepted(): Promise<void> }): {
+    prepareContribution(storagePart: string): Promise<unknown>;
+    preparedSummary(preparedId: string): PreparedContributionSummary;
+    submitContribution(preparedId: string, confirmed: ContributionConfirmation): Promise<unknown>;
+    contributionTransferStatus(transferId: string): unknown;
+    cancelContribution(transferId: string): unknown;
+    listMyPlugins(input: { query: string; filter: MyPluginFilter; cursor?: string }): Promise<unknown>;
+    myPluginDetail(pluginId: string, cursor?: string): Promise<unknown>;
+    myPluginSubmission(pluginId: string, submissionId: string): Promise<unknown>;
+    myPluginReviewTarget(pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+    cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string }, confirmed: ContributionConfirmation): Promise<unknown>;
+  };
+  mapContributionError(error: unknown): never;
+}
 export interface GhostGatewayPorts {
   readRosterOptions?(): GhostRosterOptions | undefined;
   callEvaluate: typeof import('../cindy-evaluate/service.js').callEvaluate;
@@ -214,6 +232,7 @@ export interface GhostGatewayPorts {
   contributionOwnerKey: typeof import('../plugin-contributions/prepared.js').contributionOwnerKey;
   assertContributionOwner: typeof import('../plugin-contributions/prepared.js').assertContributionOwner;
   getPreparedContribution: typeof import('../plugin-contributions/prepared.js').getPreparedContribution;
+  contributionSource?: ContributionSessionSource;
   createPluginMarketAgentTools: typeof import('../plugin-market/agentTools.js').createPluginMarketAgentTools;
   createTaskInstallConsentPrompt: typeof import('../cindy-brain/ghostInstallConsentInteraction.js').createTaskInstallConsentPrompt;
   getBotAuthorizationService: typeof import('../maker-ipc/botAuthorizationService.js').getBotAuthorizationService;
@@ -2074,7 +2093,13 @@ function getCindyGhostsMcpDeps(
       requireService('assertContributionOwner')(owner);
     };
     await assert();
-    return { context: context!, assert: () => assert(), assertAccepted: () => assert(true) };
+    const current = () => {
+      try {
+        requireService('assertContributionOwner')(owner);
+        return !!live && (!write || (live.isCurrent?.() === true && !!live.permissionMode && workdirWriteVerdict(live.permissionMode, false) !== 'deny'));
+      } catch { return false; }
+    };
+    return { context: context!, current, assert: () => assert(), assertAccepted: () => assert(true) };
   };
   const mcpDeps = {
     ...(marketTools ? {
@@ -2123,20 +2148,26 @@ function getCindyGhostsMcpDeps(
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));
+        const sourced = ports.contributionSource?.open({
+          sessionId: authority.context.sessionId!, sessionInstanceId: authority.context.sessionInstanceId!,
+          current: authority.current, assert: authority.assert, assertAccepted: authority.assertAccepted,
+        });
         let result: unknown;
         if (input.action === 'prepare') {
           const resolved = resolveInstalledGhost(getGhostManager().list(), input.ghostId, input.namespace);
           if (resolved.status !== 'unique') return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
-          result = await requireService('community').prepareContribution(installedGhostStoragePart(resolved.ghost), 'ai');
+          result = sourced
+            ? await sourced.prepareContribution(installedGhostStoragePart(resolved.ghost))
+            : await requireService('community').prepareContribution(installedGhostStoragePart(resolved.ghost), 'ai');
         } else if (input.action === 'submit' || input.action === 'cancel-review') {
-          const cancelTarget = input.action === 'cancel-review' ? await requireService('community').myPluginReviewTarget(input.pluginId, input.release.releaseId) : null;
+          const cancelTarget = input.action === 'cancel-review' ? await (sourced ?? requireService('community')).myPluginReviewTarget(input.pluginId, input.release.releaseId) : null;
           if (input.action === 'cancel-review' && (!cancelTarget || cancelTarget.release.sha256 !== input.release.sha256 || cancelTarget.release.revision !== input.release.revision)) throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh this version before cancelling its review');
           if (input.action === 'cancel-review' && cancelTarget && ['approved', 'rejected', 'cancelled'].includes(cancelTarget.release.reviewStatus ?? '')) {
             await authority.assert();
             return { ok: true, result: cancelTarget.release };
           }
           const toolName = input.action === 'cancel-review' ? 'ghost_cancel_plugin_review' : 'ghost_contribution_submit';
-          const prepared = input.action === 'cancel-review' && cancelTarget ? { preparedId: cancelTarget.release.releaseId, ghostId: input.pluginId, version: cancelTarget.release.version, sha256: cancelTarget.release.sha256, name: cancelTarget.name, description: t('settings.ghosts.contribution.cancelReviewDescription').replaceAll('{{version}}', cancelTarget.release.version) } : input.action === 'submit' ? requireService('getPreparedContribution')(input.id).summary : undefined;
+          const prepared = input.action === 'cancel-review' && cancelTarget ? { preparedId: cancelTarget.release.releaseId, ghostId: input.pluginId, version: cancelTarget.release.version, sha256: cancelTarget.release.sha256, name: cancelTarget.name, description: t('settings.ghosts.contribution.cancelReviewDescription').replaceAll('{{version}}', cancelTarget.release.version) } : input.action === 'submit' ? (sourced ? sourced.preparedSummary(input.id) : requireService('getPreparedContribution')(input.id).summary) : undefined;
           if (!prepared) throwIpcError('PRECONDITION_FAILED', 'Contribution preparation is unavailable');
           const context = authority.context;
           const live = hostDeps.getLiveSessionGrantState!(context.sessionId!, context.sessionInstanceId!);
@@ -2173,18 +2204,23 @@ function getCindyGhostsMcpDeps(
           }
           await authority.assert();
           if (!allowed) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
-          result = input.action === 'cancel-review' ? await requireService('community').cancelPluginReview(input.pluginId, input.release, authority.assert) : await requireService('community').submitContribution(input.id, authority.assertAccepted);
-        } else if (input.action === 'status') result = await requireService('community').contributionTransferStatus(input.id);
-        else if (input.action === 'cancel') result = requireService('community').cancelContribution(input.id);
-        else if (input.action === 'list') result = await requireService('community').listMyPlugins({ query: input.query ?? '', filter: input.filter ?? 'all', cursor: input.cursor });
-        else if (input.action === 'submission') result = await requireService('community').myPluginSubmission(input.pluginId, input.submissionId);
-        else if (input.action === 'detail') result = await requireService('community').myPluginDetail(input.pluginId, input.cursor);
+          const confirmed = { preparedId: prepared.preparedId, ghostId: prepared.ghostId, version: prepared.version, sha256: prepared.sha256 };
+          result = input.action === 'cancel-review' ? await (sourced
+            ? sourced.cancelPluginReview(input.pluginId, input.release, confirmed)
+            : requireService('community').cancelPluginReview(input.pluginId, input.release, authority.assert))
+            : sourced ? await sourced.submitContribution(input.id, confirmed)
+            : await requireService('community').submitContribution(input.id, authority.assertAccepted);
+        } else if (input.action === 'status') result = await (sourced ? sourced.contributionTransferStatus(input.id) : requireService('community').contributionTransferStatus(input.id));
+        else if (input.action === 'cancel') result = sourced ? sourced.cancelContribution(input.id) : requireService('community').cancelContribution(input.id);
+        else if (input.action === 'list') result = await (sourced ?? requireService('community')).listMyPlugins({ query: input.query ?? '', filter: input.filter ?? 'all', cursor: input.cursor });
+        else if (input.action === 'submission') result = await (sourced ?? requireService('community')).myPluginSubmission(input.pluginId, input.submissionId);
+        else if (input.action === 'detail') result = await (sourced ?? requireService('community')).myPluginDetail(input.pluginId, input.cursor);
         await authority.assert();
         return input.action === 'list' || input.action === 'detail'
           ? { ok: true, result, publishTargets: forgePublishTargets() }
           : { ok: true, result };
       } catch (error) {
-        try { requireService('community').mapContributionError(error); } catch (safe) {
+        try { (ports.contributionSource ?? requireService('community')).mapContributionError(error); } catch (safe) {
           return {
             ok: false,
             errorCode: isIpcError(safe) ? safe.code : 'INTERNAL',
