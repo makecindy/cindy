@@ -5,7 +5,10 @@ import { parseSetupSnapshot } from '@cindy/device-link';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { captureProfileDirectory } from '../product-token-usage/revocationCore.js';
-import type { SetupMigrationApplyResponse, SetupMigrationPlan, SetupMigrationProgress } from '../../shared/setupMigration.js';
+import type {
+  SetupMigrationApplyRequest, SetupMigrationApplyResponse, SetupMigrationPlan, SetupMigrationProgress,
+} from '../../shared/setupMigration.js';
+import { errorCode } from './apply.js';
 import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
@@ -40,14 +43,41 @@ export function installSetupHostApply(port: SetupHostApplyPort | undefined) {
   hostApply = port;
 }
 
+export type SetupApplyContinuation = { request: SetupMigrationApplyRequest; token: object };
+type Routed = {
+  response: SetupMigrationApplyResponse;
+  rest?: SetupMigrationApplyRequest;
+  token?: object;
+  settled?(): Promise<SetupMigrationApplyResponse>;
+};
+
 export function dispatchSetupApply(event: IpcMainInvokeEvent, raw: unknown, emit: (progress: SetupMigrationProgress) => void,
-  local: () => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
+  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
   const hosted = routeSetupApply(event, raw, emit);
-  return hosted ? hosted.then(routed => routed ? routed.response : local()) : local();
+  return hosted ? hosted.then(routed => routed ? continueSetupApply(routed, local) : local()) : local();
+}
+
+async function continueSetupApply(routed: Routed,
+  local: (continuation: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
+  const { response, rest, token } = routed;
+  if (!rest) return response;
+  let tail: SetupMigrationApplyResponse;
+  try {
+    if (!token) throw createIpcError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+    tail = await local({ request: rest, token });
+  } catch (error) {
+    const code = errorCode(error);
+    const settled = await routed.settled!();
+    const keys = rest.keys;
+    return { ...settled, results: [...settled.results, ...keys.map(key => ({ key, outcome: 'failed' as const, code }))],
+      handledKeys: [...settled.handledKeys, ...keys] };
+  }
+  return { results: [...response.results, ...tail.results], checklist: tail.checklist,
+    handledKeys: [...response.handledKeys, ...tail.handledKeys] };
 }
 
 function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
-  emit: (progress: SetupMigrationProgress) => void): Promise<{ response: SetupMigrationApplyResponse } | null> | null {
+  emit: (progress: SetupMigrationProgress) => void): Promise<Routed | null> | null {
   const native = windowServices;
   const port = hostApply;
   const owner = native?.owner();
@@ -106,11 +136,15 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
       if (!handoff.offer || !handoff.results || !isDeepStrictEqual(response?.results, handoff.results)) {
         throw createIpcError('RESULT_UNKNOWN', 'Migration result could not be confirmed');
       }
-      reserved.settle(true);
       fence.settled(handoff.offer);
-      if (!Array.isArray(response.checklist)) return { response };
-      const checklist = await native.service.refreshChecklist(response.checklist).catch(() => response.checklist);
-      return { response: owner === native.owner() ? { ...response, checklist } : response };
+      const settled = async () => {
+        if (!Array.isArray(response.checklist)) return response;
+        const checklist = await native.service.refreshChecklist(response.checklist).catch(() => response.checklist);
+        return owner === native.owner() ? { ...response, checklist } : response;
+      };
+      const token = reserved.settle(true, true);
+      if (reserved.rest) return { response, settled, rest: reserved.rest, token };
+      return { response: await settled() };
     } catch (error) {
       await close();
       const offer = handoff.offer;
