@@ -74,7 +74,7 @@ import {
 import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { OwnedInFlight } from '../menubar/ownedInFlight.js';
 import { invalidateMenubarRemoteCatalog, needsMenubarRemoteCatalogRecovery, onMenubarRouteConfigChanged, readMenubarRouteConfig } from '../menubar/routeConfig.js';
-import { isRemoteQuotaDevice, readRemoteSubscriptions, retainRemoteSubscriptions, type RemoteSeen } from '../menubar/remoteSubscriptions.js';
+import { isQuotaPeer, isRemoteQuotaDevice, readRemoteSubscriptions, retainRemoteSubscriptions, type RemoteSeen } from '../menubar/remoteSubscriptions.js';
 import { readMenubarSettings, writeMenubarSettings } from '../menubar/settingsStore.js';
 import { SharedQuotaReader } from '../menubar/sharedSubscriptions.js';
 import {
@@ -823,6 +823,7 @@ export class QuotaOverviewService {
     if (peer !== null) {
       const device = devices.find(item => item.deviceId === peer);
       if (!device || cached.unreachable.has(peer)) return 'quota';
+      if (!isQuotaPeer(device)) return null;
     } else if (cached.incomplete) return 'quota';
     return needsMenubarRemoteCatalogRecovery(peer) ? 'catalog' : null;
   }

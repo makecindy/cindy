@@ -1436,9 +1436,9 @@ it.each([true, false])('recovers a second computer after directory failure (prev
   } finally { release(); }
 });
 
-it('refreshes the route catalog when a route-only computer reconnects', async () => {
+it('refreshes the route catalog when a route-only computer reconnects but ignores phones', async () => {
   mocks.deviceLink = true;
-  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'older', appVersion: '0.0.0', remoteControlEnabled: false }] });
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'older', appVersion: '0.1.0' }, { ...QUOTA_PEER, deviceId: 'phone', platform: 'ios' }] });
   mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
     channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
   const invalidate = vi.fn();
@@ -1446,6 +1446,9 @@ it('refreshes the route catalog when a route-only computer reconnects', async ()
   const release = overview.acquire();
   try {
     await vi.advanceTimersByTimeAsync(0);
+    signalConnectivity({ kind: 'peer-online', deviceId: 'phone' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).not.toHaveBeenCalled();
     signalConnectivity({ kind: 'peer-online', deviceId: 'older' });
     await vi.advanceTimersByTimeAsync(500);
     expect(invalidate).toHaveBeenCalledTimes(1);

@@ -52,7 +52,7 @@ export interface RemoteSubscriptionDeps {
   onError?(scope: string, error: unknown): void;
 }
 
-function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
+export function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
   return !device.isSelf && !isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)
     && device.remoteControlEnabled && device.controlEnabled && !MOBILE_PLATFORMS.has(device.platform ?? '');
 }
