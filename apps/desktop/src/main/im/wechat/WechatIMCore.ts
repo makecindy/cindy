@@ -204,7 +204,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   readonly #activeTasks = new Map<string, ActiveTask>();
   readonly #pendingInteractions = new Map<string, PendingWechatInteraction>();
   #state: Omit<WechatBotState, 'bound'> = { phase: 'disconnected', queuedTasks: 0 };
-  #deferredPollState: { phase: WechatBotPhase; errorCode?: string } | null = null;
+  #deferredPollState: { epoch: object; phase: WechatBotPhase; errorCode?: string } | null = null;
   #hasBinding = false;
   #store: WechatTaskStore | null = null;
   #turnRuntime: TurnRuntime | null = null;
@@ -580,7 +580,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     this.#authorizationAbort?.abort();
     this.#authorizationAbort = null;
     if (this.#state.phase === 'authorizing' || this.#state.phase === 'waiting_confirmation') {
-      const deferred = this.#epoch ? this.#deferredPollState : null;
+      const deferred = this.#epoch && this.#deferredPollState?.epoch === this.#epoch ? this.#deferredPollState : null;
       this.#deferredPollState = null;
       const next = deferred
         ? { ...this.#state, phase: deferred.phase, errorCode: deferred.errorCode }
@@ -2188,7 +2188,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       this.#setState(state);
       return;
     }
-    this.#deferredPollState = { phase: state.phase, errorCode: state.errorCode };
+    this.#deferredPollState = this.#epoch ? { epoch: this.#epoch, phase: state.phase, errorCode: state.errorCode } : null;
     this.#setState({ ...state, phase: this.#state.phase, errorCode: this.#state.errorCode });
   }
 
