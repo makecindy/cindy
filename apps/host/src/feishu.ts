@@ -229,11 +229,22 @@ export function createHostFeishu(ports: HostFeishuPorts) {
             const { verdict } = await im.reconnect(assertWritable);
             return { ...project(), verdict };
           }
+          case 'set-lifecycle-announcement': {
+            if (typeof input.enabled !== 'boolean') {
+              throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+            }
+            if (!im.setLifecycleAnnouncement(input.enabled)) {
+              throwIpcError('PRECONDITION_FAILED', 'Feishu lifecycle preference could not be saved');
+            }
+            return { ok: true as const };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
+      }, input.action === 'connect' || input.action === 'reconnect' || input.action === 'set-lifecycle-announcement'
+        ? scope?.assertDelivery
+        : undefined);
     },
   };
 }

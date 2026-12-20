@@ -1,0 +1,9 @@
+{
+  "botImConnection:archive-lane": "0ba19a190b6258b8",
+  "botImConnection:list-lanes": "dfe56a95a3976ca4",
+  "botImConnection:reset-lane": "34a8fffa12597a55",
+  "feishuBot:set-lifecycle-announcement": "c26aff701c639e26",
+  "telegramBot:set-behavior": "3181096f8e7eff10",
+  "telegramBot:set-group-activation": "8efe29ebe5bcfcaf",
+  "telegramBot:set-persona": "7dac0a48ecab89a8"
+}
