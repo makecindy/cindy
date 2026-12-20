@@ -4,9 +4,14 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 2;
+export const SETUP_HOST_EXECUTION_VERSION = 3;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
+
+export function isSetupHostSkill(item: { state: string; localTransfer?: true },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && (item.localTransfer === true || version >= 3);
+}
 
 export function isSetupHostExecutionKey(key: unknown): key is string {
   return typeof key === 'string' && key.startsWith('skill:');
