@@ -12,6 +12,7 @@ import { recordPrRefsForImportedMessages } from '../../../../desktop/src/main/gi
 import { createSessionShareImporter } from '../../../../desktop/src/main/session-share/sessionShareImportCore.js';
 import { copyDigest, copyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { IncomingMigration } from '../../../../desktop/src/main/task-migration/journal.js';
+import { isDbTransportOutcomeUnknown } from '../../../../desktop/src/main/localDb/client/DbTransport.js';
 import { restoreTaskWorkspace, trackTaskDirectory } from './taskWorkspaceCore.js';
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import type { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
@@ -76,6 +77,31 @@ export async function receiveDeviceCopy(
   const pinned = pinTransferEntry(stage, true);
   let project: { dir: string; check(): void } | undefined;
   let pending: IncomingMigration | undefined;
+  let keep = false;
+  let sending: 'idle' | 'flipping' | 'sent' | 'committed' | 'rejected' | 'unknown' = 'idle';
+  const phase = (): typeof sending => sending;
+  const db: typeof scope.db = Object.create(scope.db, { tx: { value: async (
+    name: string, args: unknown, transfer?: unknown[], preSend?: () => void,
+  ) => {
+    if (name !== 'session.importShare') return scope.db.tx(name, args, transfer, preSend);
+    if (sending !== 'idle' || !pending || pending.commitPending !== false) conflict();
+    try {
+      const result = await scope.db.tx(name, args, transfer, () => {
+        preSend?.();
+        sending = 'flipping';
+        const sent = { ...pending!, commitPending: true };
+        scope.save(sent);
+        pending = sent;
+        sending = 'sent';
+      });
+      sending = 'committed';
+      return result;
+    } catch (error) {
+      const now = phase();
+      sending = now === 'sent' && isDbTransportOutcomeUnknown(error) ? 'unknown' : now === 'idle' ? 'idle' : 'rejected';
+      throw error;
+    }
+  } } });
   function check() {
     scope.assertCurrent();
     pinned();
@@ -167,40 +193,54 @@ export async function receiveDeviceCopy(
         if (profile !== realpathSync.native(getUserDataDir())) conflict();
         if (pending?.copyProof && !providers().has(pending.copyProof.provider)) conflict();
       };
-      await service.commitShareImport({
-        draftId: draft.draftId, workingDir: dir, draftPrefs: { permissionMode: 'ask', planMode: false, fastMode: false },
-        projectsRootOverride: stage, sharedMediaRootOverride: stage, piSessionsRootOverride: stage,
-      }, {
-        dbClient: scope.db, assertDelivery: delivery,
-        assertStillValid: validate,
-        refCompensationScope: hostMediaJournal.captureMediaRefCompensationScope(),
-        migration: {
-          sessionId: id, workingDir: dir, availableAcpProviders: providers(),
-          peerCopy: {
-            sourceSessionId,
-            prepare(messageId, provider) {
-              validate();
-              if (pending || !providers().has(provider)) conflict();
-              pending = {
-                kind: 'incoming', id, sessionId: id, sourceDeviceId: peer, sourceSessionId, receiverDeviceId: self,
-                stage: 'receiving', workingDir: dir, commitPending: true,
-                copyProof: {
-                  digest: copyDigest(request), directory: copyDirectory(dir), messageId, provider,
-                },
-              };
-              scope.save(pending);
+      try {
+        await service.commitShareImport({
+          draftId: draft.draftId, workingDir: dir, draftPrefs: { permissionMode: 'ask', planMode: false, fastMode: false },
+          projectsRootOverride: stage, sharedMediaRootOverride: stage, piSessionsRootOverride: stage,
+        }, {
+          dbClient: db, assertDelivery: delivery,
+          assertStillValid: validate,
+          refCompensationScope: hostMediaJournal.captureMediaRefCompensationScope(),
+          migration: {
+            sessionId: id, workingDir: dir, availableAcpProviders: providers(),
+            peerCopy: {
+              sourceSessionId,
+              prepare(messageId, provider) {
+                validate();
+                if (pending || !providers().has(provider)) conflict();
+                pending = {
+                  kind: 'incoming', id, sessionId: id, sourceDeviceId: peer, sourceSessionId, receiverDeviceId: self,
+                  stage: 'receiving', workingDir: dir, commitPending: false,
+                  copyProof: {
+                    digest: copyDigest(request), directory: copyDirectory(dir), messageId, provider,
+                  },
+                };
+                scope.save(pending);
+              },
             },
           },
-        },
-      });
+        });
+      } catch (error) {
+        const now = phase();
+        if (pending && now !== 'idle' && now !== 'rejected') keep = true;
+        else if (pending && now === 'rejected') {
+          try {
+            const unsent = { ...pending, commitPending: false };
+            scope.save(unsent);
+            pending = unsent;
+          } catch { keep = true; }
+        }
+        throw error;
+      }
       if (!pending) conflict();
+      keep = true;
       return pending;
     } finally {
       service.cancelShareDraft(draft.draftId);
     }
   } finally {
     try {
-      if (project && !pending) {
+      if (project && !keep) {
         project.check();
         await fs.rm(project.dir, { recursive: true, force: true });
       }

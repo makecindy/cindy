@@ -17,6 +17,7 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { buildPlainFile } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
@@ -262,36 +263,87 @@ test('Host receiver refuses unsupported copy content before any journal, project
   assert.equal(f.count(), 0);
 });
 
-for (const event of ['hold', 'disconnect', 'account', 'device', 'database']) {
-  test('Host receiver fences the SQLite import on ' + event + ' and never cancels a pending commit', async t => {
-    const f = await incomingCopy(t);
-    const original = f.client.tx;
-    let calls = 0;
-    f.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
-      calls++;
-      assert.equal(name, 'session.importShare');
-      if (event === 'hold') { f.hold(); f.state.held = false; }
-      if (event === 'disconnect') f.controller.abort();
-      if (event === 'account') f.switchOwner('synthetic-b');
-      if (event === 'device') f.session.epoch++;
-      if (event === 'database') setCurrentDbClient(f.client, f.owner.dataOwnerId!);
-      return original(name, input, transfer, check);
-    };
-    await assert.rejects(f.invoke(f.receive));
-    assert.equal(calls, 1);
-    assert.equal(f.count(), 0);
-    const pending = await read(f.file);
-    assert.equal(pending.stage, 'receiving');
-    assert.equal(pending.commitPending, true);
-    assert.ok(!(await fs.readdir(f.journal.root)).some(name => name.startsWith('receiving-')));
-    if (event !== 'hold' && event !== 'disconnect') return;
-    const next = target(f);
-    await assert.rejects(next.invoke(f.request), /CANNOT_CANCEL/);
-    await assert.rejects(next.invoke(f.receive), /CANNOT_CANCEL/);
-    assert.equal((await next.invoke(f.status)).stage, 'receiving');
-    assert.equal(calls, 1);
-  });
+for (const [event, recoveries] of [
+  ['hold', ['retry', 'cancel']], ['disconnect', ['retry', 'cancel']], ['rejected', ['retry', 'cancel']],
+  ['account', ['none']], ['device', ['none']], ['database', ['none']],
+] as const) {
+  for (const recovery of recoveries) {
+    test('Host receiver settles a definite SQLite rollback on ' + event + (recovery === 'none' ? ' as unsent' : ' so the sender can ' + recovery), async t => {
+      const f = await incomingCopy(t);
+      const original = f.client.tx;
+      let calls = 0;
+      f.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
+        calls++;
+        assert.equal(name, 'session.importShare');
+        if (calls > 1) return original(name, input, transfer, check);
+        if (event === 'rejected') {
+          check!();
+          assert.equal(JSON.parse(sync.readFileSync(f.file, 'utf8')).commitPending, true);
+          throw new Error('SQLITE_CONSTRAINT');
+        }
+        if (event === 'hold') { f.hold(); f.state.held = false; }
+        if (event === 'disconnect') f.controller.abort();
+        if (event === 'account') f.switchOwner('synthetic-b');
+        if (event === 'device') f.session.epoch++;
+        if (event === 'database') setCurrentDbClient(f.client, f.owner.dataOwnerId!);
+        return original(name, input, transfer, check);
+      };
+      await assert.rejects(f.invoke(f.receive));
+      assert.equal(calls, 1);
+      assert.equal(f.count(), 0);
+      const unsent = await read(f.file);
+      assert.equal(unsent.stage, 'receiving');
+      assert.equal(unsent.commitPending, false);
+      assert.ok(!(await fs.readdir(f.journal.root)).some(name => name.startsWith('receiving-')));
+      if (recovery === 'none') return;
+      const next = target(f);
+      assert.equal((await next.invoke(f.status)).stage, undefined);
+      if (recovery === 'cancel') {
+        assert.equal((await next.invoke(f.request)).stage, 'cancelled');
+        assert.equal((await next.invoke(f.receive)).stage, 'cancelled');
+        assert.equal((await next.invoke(f.status)).stage, 'cancelled');
+        assert.equal(calls, 1);
+        assert.equal(f.count(), 0);
+        assert.deepEqual(await f.leftovers(), []);
+        return;
+      }
+      const result = await next.invoke(f.receive);
+      assert.equal(result.stage, 'active');
+      assert.deepEqual(await next.invoke(f.status), result);
+      assert.deepEqual(await next.invoke(f.request), result);
+      assert.equal(calls, 2);
+      assert.equal(f.count(), 1);
+      const record = f.journal.readIncoming(f.request.id)!;
+      assert.notEqual(record.workingDir, unsent.workingDir);
+      assert.equal(await fs.readFile(path.join(record.workingDir, 'note.md'), 'utf8'), 'example');
+      assert.deepEqual(await f.leftovers(), [path.basename(record.workingDir)]);
+    });
+  }
 }
+
+test('Host receiver keeps an unknown SQLite outcome pending and refuses retry and cancel', async t => {
+  const f = await incomingCopy(t);
+  let calls = 0;
+  f.client.tx = async (_name: string, _input: unknown, _transfer?: unknown[], check?: () => void) => {
+    calls++;
+    check!();
+    throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'synthetic lost reply');
+  };
+  await assert.rejects(f.invoke(f.receive), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+  assert.equal(calls, 1);
+  assert.equal(f.count(), 0);
+  const pending = await read(f.file);
+  assert.equal(pending.stage, 'receiving');
+  assert.equal(pending.commitPending, true);
+  assert.deepEqual(await f.leftovers(), [path.basename(pending.workingDir)]);
+  const next = target(f);
+  assert.equal((await next.invoke(f.status)).stage, 'receiving');
+  await assert.rejects(next.invoke(f.request), /CANNOT_CANCEL/);
+  await assert.rejects(next.invoke(f.receive), /CANNOT_CANCEL/);
+  assert.equal(calls, 1);
+  assert.deepEqual(await read(f.file), pending);
+  assert.deepEqual(await f.leftovers(), [path.basename(pending.workingDir)]);
+});
 
 test('Host receiver holds the incoming lock through SQL and reconciles a lost reply without a second import', async t => {
   const f = await incomingCopy(t);

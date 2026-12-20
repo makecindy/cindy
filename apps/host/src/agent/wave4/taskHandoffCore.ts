@@ -13,7 +13,7 @@ import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../../desktop/
 import { migrationScope, type IncomingMigration, type MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
 import { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
-import { reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { copyDirectory, reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { assertCopyRequest, providers, receiveDeviceCopy } from './taskReceiveCore.js';
 import type { BatchTwoPorts } from './runtimeOwners.js';
 
@@ -115,6 +115,15 @@ export async function requestDeviceSettlement(raw: unknown, admission: TaskDevic
   }
   if (request.action !== 'receipt' && request.action !== 'cancel-receive' && request.action !== 'receive') unsupported();
   if (request.action === 'receive') assertCopyRequest(request, peer, self);
+  async function discardUnsent(current: { assertCurrent(): void }, record: IncomingMigration, base: string) {
+    if (path.dirname(record.workingDir) !== base || !path.basename(record.workingDir).startsWith('project-')) conflict();
+    current.assertCurrent();
+    if (!lstatSync(record.workingDir, { bigint: true, throwIfNoEntry: false })) return;
+    if (copyDirectory(record.workingDir) !== record.copyProof?.directory) conflict();
+    current.assertCurrent();
+    await fs.rm(record.workingDir, { recursive: true, force: true });
+    current.assertCurrent();
+  }
   const result = await receiver.withIncomingLock(scope, request.id, async () => {
     const file = path.join(root, 'receipts', request.id + '.json');
     function revision() {
@@ -139,14 +148,16 @@ export async function requestDeviceSettlement(raw: unknown, admission: TaskDevic
     let record = receiver.incomingRecord(scope, request, peer);
     if (!!initial !== !!record || (record && record.receiverDeviceId !== self)) conflict();
     if (record && (record.move || record.workers || (record.stage !== 'cancelled' && !record.copyProof))) conflict();
-    if (record?.copyProof) {
+    const unsent = record?.copyProof && record.stage === 'receiving' && record.commitPending === false ? record : null;
+    if (record?.copyProof && !unsent) {
       const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery);
       delivery();
       return receipt(self, confirmed);
     }
     const confirmed = await receiver.committedImport(scope, request.id, record);
     checkJournal();
-    if (!record && request.action === 'receive') {
+    if (unsent && !confirmed && request.action !== 'receipt') await discardUnsent(scope, unsent, root);
+    if ((!record || (unsent && !confirmed)) && request.action === 'receive') {
       record = await receiveDeviceCopy(guarded, receiver, request, peer, self, admission.signal, delivery, checkJournal);
       checkJournal();
       return receipt(self, await reconcilePeerCopy(scope, request, record, peer, () => self, delivery));
