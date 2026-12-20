@@ -469,7 +469,12 @@ import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLin
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
-import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
+import {
+  resolveNewMakerDraftEffort,
+  savedDraftModelIssue,
+  savedPluginEngineIssue,
+  savedPluginEngineSelection,
+} from './newMakerDraftModelPrefs';
 import {
   loadSshSessionModelSelection,
   SshModelSelectionError,
@@ -1538,7 +1543,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     () => {
       if (!(
         (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length
-          || localProviders.some(provider => provider.byokPluginModels?.length))) ||
+          || localProviders.some(provider => provider.byokPluginModels?.length) || draft.pluginEngine)) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -1773,8 +1778,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return true;
       };
-      return {
-        engines: pluginEngineChoices,
+      const pickerSelection = savedPluginEngineSelection({
+        selection: draft.pluginEngine,
         active: activePluginEngine
           ? {
               providerId: activePluginEngine.engine.providerId,
@@ -1783,6 +1788,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
             }
           : null,
+      });
+      return {
+        engines: pluginEngineChoices,
+        active: pickerSelection,
         readCatalogue: readPluginEngineCatalogues,
         onSelect: selectPluginEngine,
         onSelectEffort: selectPluginEngineEffort,
@@ -1796,6 +1805,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineDevices,
       pluginEngineChoices,
       localProviders,
+      draft.pluginEngine,
       activePluginEngine,
       dlPluginEngine,
       readPluginEngineCatalogues,
@@ -1860,6 +1870,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     && !sourcePinnedForRouting;
   const unresolvedDraftPluginEngine =
     !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
+  const localPluginEnginePending = Boolean(
+    pluginEnginesAllowed &&
+      draft.pluginEngine &&
+      (draft.pluginEngine.deviceId
+        ? !selectableDevicesLoaded ||
+          (rememberedPluginEngineDeviceListed &&
+            devicePluginEnginesSettled.get(draft.pluginEngine.deviceId) !== true)
+        : !pluginEnginesSettled),
+  );
   const activeModelGroup = useMemo(() => {
     const selection = activeDraftModelGroupSelection;
     if (!modelGroupsAllowed || activePluginModel || !selection) return null;
@@ -3378,10 +3397,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         : localAlternate?.fast ?? activeRestoredWorkdir?.builtin?.fastMode ?? resolveDraftFast(calibratedDraftModel)
       : false;
 
+  const pluginEngineModelIssue = savedPluginEngineIssue({
+    selection: draft.pluginEngine,
+    active: Boolean(activePluginEngine),
+    pending: localPluginEnginePending,
+  });
   const localModelIssue = !usesDeviceCatalog && !effectiveRemoteHostId &&
     !activePluginEngine && !activePluginModel && !effectiveDisplayModelGroup &&
-    (savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
-    ? savedDraftModelIssue({
+    (pluginEngineModelIssue || savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
+    ? pluginEngineModelIssue ?? savedDraftModelIssue({
         selectionPending: !localAlternate && !activeRestoredWorkdir?.builtin && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
         agent: capabilityAgentKind,
         engineAvailable: availableVendors.has(persistedAgentKind),
@@ -9853,15 +9877,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       (dlModelGroup && !deviceModelGroups.settled && !deviceModelGroups.unsupported)),
   );
 
-  const localPluginEnginePending = Boolean(
-    pluginEnginesAllowed &&
-      draft.pluginEngine &&
-      (draft.pluginEngine.deviceId
-        ? !selectableDevicesLoaded ||
-          (rememberedPluginEngineDeviceListed &&
-            devicePluginEnginesSettled.get(draft.pluginEngine.deviceId) !== true)
-        : !pluginEnginesSettled),
-  );
   const localPluginModelPending = Boolean(
     pluginModelsAllowed && draft.pluginModel && !pluginModelsLoaded,
   );
