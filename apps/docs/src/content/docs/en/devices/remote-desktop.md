@@ -94,6 +94,12 @@ If tapping a menu item doesn’t open its submenu, go to **Controls → Input mo
 
 Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
 
+## Keep the computer awake while you are away
+
+On the computer you want to access, open **Settings → General → When You're Away**. On a Mac or Windows PC where Cindy detects a battery, choose the plugged-in sleep behavior and set **Keep awake on battery power** separately. Cindy applies the matching setting when the power source changes. Computers without a detected battery use the single sleep setting.
+
+When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
+
 ## When a Windows PC cannot confirm the privacy screen
 
 If **Privacy screen while connected** is selected, Cindy first checks whether the PC can cover all displays before connecting. If the PC lacks this feature, the connection stops. If you see **Turning on the privacy screen**, wait for the PC to confirm coverage. Only then will the viewer show video and accept input. The connection stops if confirmation takes too long. Cindy checks again on reconnect.

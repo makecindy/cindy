@@ -11925,6 +11925,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接上電源時）",
+      "keepAwakeOnBattery": "使用電池時保持喚醒",
+      "batteryHint": "關閉後，使用電池時會遵循系統的睡眠設定。",
+      "batteryPrivacyHint": "隱私螢幕開啟時，使用電池也會保持喚醒。",
       "title": "離開電腦時",
       "mode": {
         "system": {

@@ -30,6 +30,16 @@ export const awayFromComputerSettings = defineSettings({
     aliases: ['休眠', '睡眠', '保持唤醒', '不休眠', 'sleep', 'keep awake', 'stay awake'],
     isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
   },
+  keepAwakeOnBattery: {
+    id: 'settings.awayFromComputer.keepAwakeOnBattery',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-away-keep-awake-on-battery',
+    titleKey: 'settings.awayFromComputer.keepAwakeOnBattery',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.awayFromComputer.batteryHint',
+    isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && ['darwin', 'win32'].includes(platform),
+  },
   awayGuard: {
     id: 'settings.windowBehavior.awayGuard.label',
     fallbackTargetId: 'settings-away-from-computer',

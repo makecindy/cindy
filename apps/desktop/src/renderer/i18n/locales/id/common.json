@@ -11972,6 +11972,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (saat tersambung ke daya)",
+      "keepAwakeOnBattery": "Tetap aktif saat menggunakan baterai",
+      "batteryHint": "Nonaktifkan opsi ini untuk mengikuti pengaturan tidur sistem saat menggunakan baterai.",
+      "batteryPrivacyHint": "Layar privasi menjaga komputer tetap aktif saat menggunakan baterai.",
       "title": "Saat kamu pergi",
       "mode": {
         "system": {

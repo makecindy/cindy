@@ -12092,6 +12092,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (sur secteur)",
+      "keepAwakeOnBattery": "Maintenir l’ordinateur éveillé sur batterie",
+      "batteryHint": "Désactivez cette option pour suivre les paramètres de veille du système sur batterie.",
+      "batteryPrivacyHint": "L’écran de confidentialité maintient aussi l’ordinateur éveillé sur batterie.",
       "title": "En votre absence",
       "mode": {
         "system": {

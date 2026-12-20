@@ -12092,6 +12092,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (con alimentación de CA)",
+      "keepAwakeOnBattery": "Mantener el equipo activo con batería",
+      "batteryHint": "Desactiva esta opción para usar la configuración de suspensión del sistema cuando el equipo funcione con batería.",
+      "batteryPrivacyHint": "La pantalla de privacidad mantiene el equipo activo también con batería.",
       "title": "Cuando no estás",
       "mode": {
         "system": {

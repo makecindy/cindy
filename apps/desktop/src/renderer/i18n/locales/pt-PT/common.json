@@ -12092,6 +12092,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (ligado à corrente)",
+      "keepAwakeOnBattery": "Manter o computador ativo com bateria",
+      "batteryHint": "Desative esta opção para seguir as definições de suspensão do sistema quando estiver a usar a bateria.",
+      "batteryPrivacyHint": "O ecrã de privacidade mantém o computador ativo também com bateria.",
       "title": "Quando se ausenta",
       "mode": {
         "system": {

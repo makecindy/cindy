@@ -11988,6 +11988,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (plugged in)",
+      "keepAwakeOnBattery": "Keep awake on battery power",
+      "batteryHint": "Turn this off to follow the system sleep settings on battery power.",
+      "batteryPrivacyHint": "The privacy screen keeps this computer awake on battery power.",
       "title": "When You're Away",
       "mode": {
         "system": {
