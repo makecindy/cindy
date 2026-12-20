@@ -21,6 +21,14 @@ const m = vi.hoisted(() => ({
   mainWindow: null as { webContents: Record<string, unknown> } | null,
   logInfo: vi.fn(),
   logWarn: vi.fn(),
+  engineStartError: null as Error | null,
+  modelSpec: null as null | {
+    encoder: string;
+    decoder: string;
+    joiner: string;
+    tokens: string;
+    lexicon: string;
+  },
 }));
 
 vi.mock('../../../logger.js', () => ({
@@ -75,6 +83,7 @@ vi.mock('../engine.js', () => ({
     }
     start(_spec: unknown, keywordsPath: string, threshold: number) {
       m.engineStarts.push({ keywordsPath, threshold });
+      if (m.engineStartError) return Promise.reject(m.engineStartError);
       return Promise.resolve();
     }
     stop(reason?: string) {
@@ -89,14 +98,8 @@ vi.mock('../engine.js', () => ({
   },
 }));
 vi.mock('../model.js', () => ({
-  resolveWakeWordModelSpec: () => ({
-    encoder: '/model/encoder.onnx',
-    decoder: '/model/decoder.onnx',
-    joiner: '/model/joiner.onnx',
-    tokens: '/model/tokens.txt',
-    lexicon: '/model/en.phone',
-  }),
-  wakeWordModelDir: () => '/model',
+  resolveWakeWordModelSpec: () => m.modelSpec,
+  wakeWordModelDir: () => '/Users/alice/app/voice-models/wake-word',
 }));
 vi.mock('../keywords.js', () => ({
   loadWakeWordLexicon: () => ({ tokens: new Set(), english: new Map() }),
@@ -170,6 +173,14 @@ describe('WakeWordService', () => {
     m.mainWindow = null;
     m.logInfo.mockClear();
     m.logWarn.mockClear();
+    m.engineStartError = null;
+    m.modelSpec = {
+      encoder: '/model/encoder.onnx',
+      decoder: '/model/decoder.onnx',
+      joiner: '/model/joiner.onnx',
+      tokens: '/model/tokens.txt',
+      lexicon: '/model/en.phone',
+    };
     powerMonitor.removeAllListeners();
     setHostClientMode(false);
   });
@@ -790,5 +801,81 @@ describe('WakeWordService', () => {
     await vi.advanceTimersByTimeAsync(250);
 
     expect(service.getStatus().listening).toBe(false);
+  });
+
+  it('keeps diagnostics out of published wake word status', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.modelSpec = null;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    const status = service.getStatus();
+    expect(status).toMatchObject({ error: 'model_missing' });
+    expect(status).not.toHaveProperty('detail');
+    expect(JSON.stringify(status)).not.toContain('alice');
+    expect(JSON.stringify(m.sent)).not.toContain('alice');
+    const logged = JSON.stringify(m.logWarn.mock.calls);
+    expect(logged).not.toContain('alice');
+    expect(logged).toContain('<path>');
+  });
+
+  it('masks engine error paths in the local log without publishing them in status', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.engineStartError = new Error('failed to load /Users/alice/models/encoder.onnx');
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    const status = service.getStatus();
+    expect(status).toMatchObject({ error: 'engine' });
+    expect(status).not.toHaveProperty('detail');
+    expect(JSON.stringify(status)).not.toContain('/Users/alice');
+    expect(JSON.stringify(m.sent)).not.toContain('/Users/alice');
+    const logged = JSON.stringify(m.logWarn.mock.calls);
+    expect(logged).not.toContain('/Users/alice');
+    expect(logged).toContain('<path>');
+  });
+
+  it('does not let an outgoing refresh release the account pause before the replacement refresh runs', async () => {
+    const service = new WakeWordService();
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+
+    let resolveRows: ((rows: unknown[]) => void) | undefined;
+    m.dbClient = fakeDbClient(
+      () => new Promise<unknown[]>((resolve) => { resolveRows = resolve; }),
+    );
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    service.setPaused('account', true);
+    service.applySettings(settings, { resumeAccount: true });
+    m.dbClient = fakeDbClient(async () => botRows);
+    resolveRows?.(botRows);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(service.getStatus().listening).toBe(false);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(true);
   });
 });

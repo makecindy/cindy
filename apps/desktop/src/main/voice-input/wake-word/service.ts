@@ -38,6 +38,11 @@ const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64'])
 const REFRESH_DEBOUNCE_MS = 250;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
+const MAX_DIAGNOSTIC_CHARS = 200;
+const UNC_PATH_RE = /\\\\[^\s"'\x60|\\]+\\[^\s"'\x60|]+/g;
+const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'\x60|]+/g;
+const POSIX_ABS_PATH_RE =
+  /(?<![A-Za-z0-9:/.])\/(?:Users|home|Volumes|root|private|var|tmp|opt|srv|mnt|media|etc|workspace|projects?|src)\/[^\s"'\x60|]+/gi;
 
 type WakeWordTarget = {
   bot: {
@@ -96,7 +101,7 @@ export class WakeWordService {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private listeningListener: ((listening: boolean) => void) | null = null;
-  private resumeAccountAfterRefresh = false;
+  private resumeAccountGeneration: number | null = null;
   private observedMainWindow: BrowserWindow | null = null;
   private observedMainWindowLoadListener: (() => void) | null = null;
 
@@ -121,20 +126,26 @@ export class WakeWordService {
     if (this.stopped) return;
     const disabling = this.settings.wakeWordEnabled === true && settings.wakeWordEnabled !== true;
     this.settings = settings;
-    if (options?.resumeAccount) this.resumeAccountAfterRefresh = true;
     if (disabling) {
+      const resumePending = options?.resumeAccount === true || this.resumeAccountGeneration !== null;
       this.generation += 1;
+      this.resumeAccountGeneration = null;
       this.clearRefreshTimer();
       this.invalidateDetections();
+      if (resumePending) this.paused.delete('account');
       this.stopDisabled();
       return;
     }
-    this.scheduleRefresh();
+    this.scheduleRefresh(options?.resumeAccount === true);
   }
 
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
-    if (paused && reason === 'account') this.resumeAccountAfterRefresh = false;
+    if (paused && reason === 'account') {
+      this.resumeAccountGeneration = null;
+      this.generation += 1;
+      this.clearRefreshTimer();
+    }
     if (!changed || this.stopped) return;
     if (paused) this.paused.add(reason);
     this.syncCapture();
@@ -152,7 +163,10 @@ export class WakeWordService {
   captureFailed(message: string, epoch: number): void {
     if (epoch !== this.captureEpoch) return;
     if (this.paused.size > 0) {
-      log.info('wake word capture interrupted while paused', { message, paused: [...this.paused] });
+      log.info('wake word capture interrupted while paused', {
+        message: sanitizeDiagnostic(message),
+        paused: [...this.paused],
+      });
       return;
     }
     this.fail('microphone', message);
@@ -175,6 +189,7 @@ export class WakeWordService {
     this.stopped = true;
     this.clearRefreshTimer();
     this.generation += 1;
+    this.resumeAccountGeneration = null;
     this.invalidateDetections();
     this.engine.stop('quit');
     this.detachMainWindowLoadListener();
@@ -191,15 +206,20 @@ export class WakeWordService {
     this.refreshTimer = null;
   }
 
-  private scheduleRefresh(): void {
+  private scheduleRefresh(resumeAccount = false): void {
     this.clearRefreshTimer();
     if (this.stopped) return;
+    this.generation += 1;
+    const generation = this.generation;
+    if (resumeAccount || this.resumeAccountGeneration !== null) {
+      this.resumeAccountGeneration = generation;
+    }
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      const generation = ++this.generation;
+      if (generation !== this.generation) return;
       void this.refresh(generation).catch((error) => {
         if (generation === this.generation) {
-          this.fail('engine', error instanceof Error ? error.message : String(error));
+          this.fail('engine', describeErrorChain(error));
         }
       });
     }, REFRESH_DEBOUNCE_MS);
@@ -213,17 +233,18 @@ export class WakeWordService {
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
       this.stopDisabled();
+      this.finishAccountResume(generation);
       return;
     }
     if (!supported) {
       this.fail('unsupported');
-      this.finishAccountResume();
+      this.finishAccountResume(generation);
       return;
     }
     const spec = resolveWakeWordModelSpec();
     if (!spec) {
       this.fail('model_missing', wakeWordModelDir());
-      this.finishAccountResume();
+      this.finishAccountResume(generation);
       return;
     }
     const sources = await this.readTargets();
@@ -237,10 +258,9 @@ export class WakeWordService {
         phraseCount: 0,
         unresolved: [],
         error: null,
-        detail: undefined,
       });
       this.sendCapture(false);
-      this.finishAccountResume();
+      this.finishAccountResume(generation);
       return;
     }
     if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
@@ -257,7 +277,7 @@ export class WakeWordService {
         phraseCount: 0,
         unresolved: keywords.unresolved,
       });
-      this.finishAccountResume();
+      this.finishAccountResume(generation);
       return;
     }
     fs.mkdirSync(path.dirname(this.keywordsPath), { recursive: true });
@@ -272,8 +292,8 @@ export class WakeWordService {
       await this.engine.start(spec, this.keywordsPath, threshold);
     } catch (error) {
       if (generation === this.generation) {
-        this.fail('engine', error instanceof Error ? error.message : String(error));
-        this.finishAccountResume();
+        this.fail('engine', describeErrorChain(error));
+        this.finishAccountResume(generation);
       }
       return;
     }
@@ -283,9 +303,8 @@ export class WakeWordService {
       phraseCount: keywords.lines.length,
       unresolved: keywords.unresolved,
       error: null,
-      detail: keywords.unresolved.length > 0 ? keywords.unresolved.join(',') : undefined,
     });
-    this.finishAccountResume();
+    this.finishAccountResume(generation);
     this.syncCapture();
   }
 
@@ -298,15 +317,13 @@ export class WakeWordService {
       phraseCount: 0,
       unresolved: [],
       error: null,
-      detail: undefined,
     });
     this.sendCapture(false);
-    this.finishAccountResume();
   }
 
-  private finishAccountResume(): void {
-    if (!this.resumeAccountAfterRefresh) return;
-    this.resumeAccountAfterRefresh = false;
+  private finishAccountResume(generation: number): void {
+    if (generation !== this.generation || this.resumeAccountGeneration !== generation) return;
+    this.resumeAccountGeneration = null;
     this.paused.delete('account');
   }
 
@@ -484,7 +501,7 @@ export class WakeWordService {
 
   private fail(
     error: WakeWordStatus['error'],
-    detail?: string,
+    diagnostic?: string,
     patch?: Partial<WakeWordStatus>,
   ): void {
     this.invalidateDetections();
@@ -494,10 +511,12 @@ export class WakeWordService {
       enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true,
       listening: false,
       error,
-      detail,
     });
     this.sendCapture(false);
-    log.warn('wake word unavailable', { error, detail });
+    log.warn('wake word unavailable', {
+      error,
+      ...(diagnostic ? { detail: sanitizeDiagnostic(diagnostic) } : {}),
+    });
   }
 }
 
@@ -562,4 +581,14 @@ function parseAudioPayload(value: unknown): { pcm: unknown; epoch: number | null
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sanitizeDiagnostic(raw: string): string {
+  const redacted = redact(raw)
+    .replace(UNC_PATH_RE, '<path>')
+    .replace(WINDOWS_DRIVE_PATH_RE, '<path>')
+    .replace(POSIX_ABS_PATH_RE, '<path>');
+  const normalized = redacted.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= MAX_DIAGNOSTIC_CHARS) return normalized;
+  return `${normalized.slice(0, MAX_DIAGNOSTIC_CHARS - 1)}…`;
 }

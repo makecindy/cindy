@@ -26,7 +26,6 @@ export type WakeWordStatus = {
   phraseCount: number;
   unresolved: string[];
   error: WakeWordError | null;
-  detail?: string;
 };
 
 export type WakeWordDetection = {
