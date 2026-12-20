@@ -5986,16 +5986,21 @@ export class AgentInputCoordinator {
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
-    const wait = state.recovery?.kind === 'queue-head' && typeof this.queueHeadWaits.get(state.recovery) === 'string'
-      ? state.recovery.clientId : null;
+    const dispatchHead = this.queueDispatchHead(state);
+    const lease = state.remoteStartupLease;
+    const waitingForDevice = state.recovery?.kind === 'queue-head' && (
+      typeof this.queueHeadWaits.get(state.recovery) === 'string' ||
+      (lease && state.autoResumePending === lease.info && state.recovery.clientId === lease.clientId
+        && dispatchHead?.clientId === lease.clientId)
+    ) ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
       if (this.orcaBatchDispatch.has(item)) projected.pendingBatchDispatch = true;
-      if (wait === item.clientId) projected.waitingForRemoteAccount = true;
+      if (waitingForDevice === item.clientId) projected.waitingForRemoteAccount = true;
       return projected;
     });
     const groupSwitchHeld = isProviderGroupSwitchHoldLive(state);
-    const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
+    const head = dispatchHead ?? state.pendingQueue[0];
     const restoredRefusal = state.queuePausedByRestore && !state.recovery && head && this.queuedRemoteCompatRefusals.has(head)
       ? `[${REMOTE_COMPAT_QUEUE_REFUSAL}]` : null;
     const turnError = groupSwitchHeld || (state.autoResumePending?.reason === 'orca-report-preparation'
