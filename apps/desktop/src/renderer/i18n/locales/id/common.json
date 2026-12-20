@@ -24676,6 +24676,7 @@
       "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
       "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
+      "worktreeReservationConflict": "Ada file atau folder tambahan di ruang kerja yang dicadangkan. Semuanya tetap tersimpan. Di komputer yang menjalankan tugas, periksa juga item tersembunyi. Biarkan .git di tempatnya dan pindahkan item lain keluar dari folder sebelum mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
       "outputLimit": "Model mencapai batas keluaran sehingga jawaban mungkin belum lengkap. Kirim “Lanjutkan” atau minta jawaban dalam beberapa bagian.",
       "outputLimitReasoning": "Penalaran menghabiskan sebagian besar kuota keluaran sehingga jawaban mungkin belum lengkap. Bagi tugas menjadi beberapa langkah dan minta model menyelesaikan langkah pertama saja.",

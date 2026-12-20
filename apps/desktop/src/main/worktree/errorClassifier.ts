@@ -1,6 +1,13 @@
 import path from 'node:path';
+import { WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
+
+export class ReservationConflictError extends Error {
+  constructor() {
+    super(WORKTREE_RESERVATION_CONFLICT_MESSAGE);
+  }
+}
 
 export interface ClassifyInput {
   gitArgs?: readonly string[];
@@ -28,6 +35,9 @@ function summarize(stderr: string, max = 200): string {
 }
 
 export function classifyError(input: ClassifyInput): WorktreeError {
+  if (input.cause instanceof ReservationConflictError) {
+    return { kind: 'unknown', message: WORKTREE_RESERVATION_CONFLICT_MESSAGE };
+  }
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
 

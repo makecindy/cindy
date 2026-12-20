@@ -802,6 +802,7 @@
     "dismissNotice": "Fermer l'avis",
     "ignore": "Ignorer",
     "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
+    "worktreeReservationConflict": "L’espace de travail réservé contient des fichiers ou dossiers supplémentaires. Tout a été conservé. Sur l’ordinateur qui exécute la tâche, vérifiez aussi les éléments masqués. Laissez .git en place et déplacez les autres éléments hors du dossier avant de réessayer.",
     "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
     "codexReconnectStalled": "La connexion au modèle n’a pas été rétablie en 2 minutes.",
     "reconnectAutoResumeDisabled": "La reprise automatique est désactivée.",

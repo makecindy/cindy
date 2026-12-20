@@ -47,6 +47,15 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it('keeps a reserved workspace conflict actionable when restoring a task', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'worktree-reservation-conflict', message: 'Unable to continue in an isolated checkout.',
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
+    });
+  });
+
   it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,

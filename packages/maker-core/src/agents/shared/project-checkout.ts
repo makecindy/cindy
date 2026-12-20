@@ -1,3 +1,4 @@
+import { WORKTREE_RESERVATION_CONFLICT_MESSAGE, WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
   type AgentSessionHandle,
@@ -258,6 +259,8 @@ export function withProjectCheckout(
                 type: 'error',
                 source: event.source,
                 data: {
+                  ...(error instanceof Error && error.message === WORKTREE_RESERVATION_CONFLICT_MESSAGE
+                    ? { reason: WORKTREE_RESERVATION_CONFLICT_REASON } : {}),
                   message: 'Unable to continue in an isolated checkout. ' + (error instanceof Error ? error.message : String(error)),
                 },
               };

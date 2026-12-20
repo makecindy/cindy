@@ -24576,6 +24576,7 @@
       "registrationFailed": "建立失敗，請稍後重試",
       "silentStopExhausted": "偵測到空回應，自動續跑已暫停。",
       "executionResultUnavailable": "未能取得執行結果，已停止自動接續。可以請助手檢查既有的執行結果。",
+      "worktreeReservationConflict": "任務的預留工作區裡有額外檔案或資料夾，已全部保留。請在執行任務的電腦上檢查隱藏項目，保留 .git，確認並移出其他項目後重試。",
       "unexecutedToolMarkup": "模型把工具呼叫寫成了文字，無法確認執行結果，本輪未完成。",
       "outputLimit": "模型已達輸出長度上限，回覆可能不完整。可以傳送「繼續」，或請模型分段回答。",
       "outputLimitReasoning": "模型將大部分輸出額度用於思考，回覆可能不完整。可以把任務拆成幾個步驟，請模型先完成第一步。",

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
+import { ReservationConflictError } from './errorClassifier.js';
 import { gitExec } from './gitExec.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { physicalWorktreeKey } from './resourceLock.js';
@@ -103,7 +104,9 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
   };
   await checkReservation(meta);
   await checkDirectory();
-  if ((await fs.readdir(meta.path)).length !== 1) throw new Error('The reserved directory contains files');
+  const entries = await fs.readdir(meta.path);
+  if (!entries.includes('.git')) throw new Error('The project snapshot reservation changed');
+  if (entries.length !== 1) throw new ReservationConflictError();
   guard();
   const file = path.join(meta.path, '.git');
   await fs.unlink(file);
@@ -113,13 +116,14 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
         throw new Error('The project snapshot reservation changed');
       }
       await checkDirectory();
-      if ((await fs.readdir(meta.path)).length !== 0) throw new Error('The reserved directory contains files');
+      if ((await fs.readdir(meta.path)).length !== 0) throw new ReservationConflictError();
       guard();
       try {
         await fs.rmdir(meta.path);
         return;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOTEMPTY' || code === 'EEXIST') throw new ReservationConflictError();
         if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
         await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
       }
@@ -127,7 +131,9 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
   } catch (error) {
     await checkDirectory()
       .then(() => fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 }))
-      .catch(() => undefined);
+      .catch(() => {
+        if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
+      });
     throw error;
   }
 }

@@ -796,6 +796,7 @@
     "dismissNotice": "關閉提示",
     "ignore": "忽略",
     "executionResultUnavailable": "未能取得執行結果，已停止自動接續。可以請助手檢查既有的執行結果。",
+    "worktreeReservationConflict": "任務的預留工作區裡有額外檔案或資料夾，已全部保留。請在執行任務的電腦上檢查隱藏項目，保留 .git，確認並移出其他項目後重試。",
     "unexecutedToolMarkup": "模型把工具呼叫寫成了文字，無法確認執行結果，本輪未完成。",
     "codexReconnectStalled": "模型連線在 2 分鐘內未能恢復。",
     "reconnectAutoResumeDisabled": "自動續跑已關閉。",

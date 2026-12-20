@@ -24718,6 +24718,7 @@
       "silentStopExhausted": "Eine leere Antwort wurde erkannt. Die automatische Fortsetzung ist pausiert.",
       "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
       "malformedToolMarkup": "Das Modell hat einen fehlerhaften Werkzeugaufruf zurückgegeben, daher wurden in diesem Durchgang keine Werkzeuge ausgeführt. Sende deine Nachricht erneut, um es noch einmal zu versuchen.",
+      "worktreeReservationConflict": "Der reservierte Arbeitsbereich enthält weitere Dateien oder Ordner. Alles wurde beibehalten. Prüfe auf dem ausführenden Computer auch versteckte Einträge. Lass .git an Ort und Stelle, verschiebe die übrigen Einträge aus dem Ordner und versuche es erneut.",
       "unexecutedToolMarkup": "Das Modell hat einen Werkzeugaufruf als Text ausgegeben. Die Ausführung konnte nicht bestätigt werden, daher wurde dieser Durchgang nicht abgeschlossen.",
       "outputLimit": "Das Modell hat sein Ausgabelimit erreicht. Die Antwort ist vielleicht unvollständig. Sende „Weiter“ oder bitte um eine Antwort in mehreren Teilen.",
       "outputLimitReasoning": "Das Nachdenken hat fast das gesamte Ausgabebudget verbraucht. Die Antwort ist vielleicht unvollständig. Teile die Aufgabe in Schritte auf und bitte zunächst nur um den ersten Schritt.",

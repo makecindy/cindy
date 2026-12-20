@@ -129,6 +129,37 @@ it('preserves a blocked reservation and permits a later release', async () => {
   await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('preserves a replacement marker written after unlink without reporting an extra file', async () => {
+  await reserveCheckout(meta, guard);
+  const file = path.join(meta.path, '.git');
+  const unlink = fs.unlink.bind(fs);
+  const replace = vi.spyOn(fs, 'unlink').mockImplementationOnce(async target => {
+    await unlink(target);
+    await fs.writeFile(file, 'replacement');
+  });
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('reservation changed');
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement');
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    replace.mockRestore();
+  }
+});
+
+it('preserves a directory named like Finder metadata and a link to unrelated data', async () => {
+  await reserveCheckout(meta, guard);
+  const target = path.join(repo, 'outside');
+  const added = path.join(meta.path, '.DS_Store');
+  await fs.mkdir(target);
+  await fs.writeFile(path.join(target, 'keep.txt'), 'keep');
+  await fs.mkdir(added);
+  await fs.symlink(target, path.join(added, 'link'), 'junction');
+  await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+  await checkReservation(meta);
+  expect((await fs.lstat(path.join(added, 'link'), { bigint: true })).isSymbolicLink()).toBe(true);
+  expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('keep');
+});
+
 it('refuses release when the reservation contains another file', async () => {
   await reserveCheckout(meta, guard);
   const added = path.join(meta.path, 'keep.txt');

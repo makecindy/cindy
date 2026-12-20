@@ -24995,6 +24995,7 @@
       "silentStopExhausted": "Foi detectada uma resposta vazia. A continuação automática foi pausada.",
       "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
       "malformedToolMarkup": "O modelo retornou uma chamada de ferramenta malformada, então nenhuma ferramenta foi executada neste turno. Reenvie sua mensagem para tentar novamente.",
+      "worktreeReservationConflict": "Há arquivos ou pastas extras no espaço de trabalho reservado. Tudo foi mantido. No computador que executa a tarefa, confira também os itens ocultos. Deixe .git no lugar e mova os outros itens para fora da pasta antes de tentar novamente.",
       "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, por isso este turno não foi concluído.",
       "outputLimit": "O modelo atingiu o limite de saída e a resposta pode estar incompleta. Envie “Continue” ou peça uma resposta em partes.",
       "outputLimitReasoning": "O raciocínio consumiu a maior parte do limite de saída e a resposta pode estar incompleta. Divida a tarefa em etapas e peça apenas a primeira.",
