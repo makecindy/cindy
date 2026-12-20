@@ -351,10 +351,45 @@ describe('ProvidersSection — 深链定位', () => {
     }
 
     fireEvent.click(screen.getByRole('button', action));
-    expect(codexAuthActions.triggerLogin).toHaveBeenCalledExactlyOnceWith('local');
+    expect(codexAuthActions.triggerLogin).toHaveBeenCalledExactlyOnceWith('local-image');
     expect(command.mock.calls.every(([input]) => input.action === 'read')).toBe(true);
     expect(codexAuthActions.logout).not.toHaveBeenCalled();
     await waitFor(() => expect(providerRefetch).toHaveBeenCalled());
+  });
+
+  it('keeps the image sign-in visible until the request settles after a model update', async () => {
+    const imageModel = { id: 'openai/gpt-image-2', name: 'GPT Image Gen' };
+    const provider = makeProvider('openai', {
+      connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      imageModels: [imageModel],
+      availableMediaModelIds: [],
+    });
+    providersState.providers = [provider];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{
+        id: 'fixture-account', status: 'ready', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account',
+      }],
+    });
+    let finishLogin!: (result: string) => void;
+    codexAuthActions.triggerLogin.mockImplementationOnce(() => new Promise(resolve => { finishLogin = resolve; }));
+    const settings = () => (
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=openai']}>
+        <ProvidersSection />
+      </MemoryRouter>
+    );
+    const view = render(settings());
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.openai.connect' }));
+
+    providersState.providers = [{ ...provider, availableMediaModelIds: [imageModel.id] }];
+    view.rerender(settings());
+    const connecting = screen.getByRole('button', { name: 'settings.providers.pill.connecting' });
+    expect((connecting as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => finishLogin('authenticated'));
+    expect(connecting.isConnected).toBe(false);
+    expect(screen.queryByRole('button', { name: 'settings.providers.openai.connect' })).toBeNull();
+    expect(providerRefetch).toHaveBeenCalled();
   });
 
   it('keeps the pre-confirmation owner when disconnecting a pooled subscription', async () => {

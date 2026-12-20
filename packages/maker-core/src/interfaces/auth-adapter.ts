@@ -1,7 +1,7 @@
 import type { AuthState, Effort } from '../types/common.js';
 
 export type AgentCredentialMode = 'gateway-key' | 'oauth-bearer' | 'provider-oauth';
-export type AgentLoginMode = 'browser' | 'device-code' | 'local';
+export type AgentLoginMode = 'browser' | 'device-code' | 'local' | 'local-image';
 
 export interface AuthLoginOptions {
   mode?: AgentLoginMode;

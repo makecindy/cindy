@@ -13,7 +13,7 @@ const log = createLogger('maker-ipc:authHandlers');
 export type MakerIpcBroadcast = (channel: string, payload: unknown) => void;
 
 const AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const satisfies readonly AgentKind[];
-const AGENT_LOGIN_MODES = ['browser', 'device-code', 'local'] as const satisfies readonly AgentLoginMode[];
+const AGENT_LOGIN_MODES = ['browser', 'device-code', 'local', 'local-image'] as const satisfies readonly AgentLoginMode[];
 const MAX_LOGIN_PROGRESS_CHARS = 16_384;
 const LOGIN_OWNER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const ANSI_SEQUENCE = new RegExp(
@@ -304,7 +304,7 @@ export function registerMakerAuthHandlers(
       maker.cancelAgentLogin(kind);
 
       await operation.settled;
-      if (!isCurrent()) return;
+      if (!isCurrent() || operation.mode === 'local-image') return;
       if (kind === 'codex') {
         if (operation.requiresDurableDisconnect) {
           try {

@@ -70,6 +70,10 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 - **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
 - **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
 
+## Enable GPT Image Gen with a local Codex sign-in
+
+If the **OpenAI** subscription pool is connected and shows a GPT Image Gen prompt, choose **Use local Codex account** under **Settings → Model Providers → OpenAI**. Wait for the prompt to disappear, then select **GPT Image Gen** in the image model picker. This leaves the subscription pool membership intact. Connecting may interrupt running Codex tasks.
+
 ## Reuse an existing Codex login
 
 If Codex is already signed in on this computer, open **Settings → Model Providers**, select **OpenAI** in the provider list, then open **More ways to add an account** beside the subscription account add button and choose **Connect an existing login…**. Review the account and directory before connecting. If you want a different configuration directory, first select **Choose another folder…** and review the resulting account and directory. Select **Connect** only for the intended account; connecting closes the dialog.

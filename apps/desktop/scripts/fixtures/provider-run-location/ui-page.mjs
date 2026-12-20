@@ -10,7 +10,7 @@ export default {
   stubs: {
     ...base.stubs,
     'src/renderer/hooks/useProviders': 'import { useSyncExternalStore } from "react"; const sub = f => { window.addEventListener("repro-provider-change", f); return () => window.removeEventListener("repro-provider-change", f); }; export const useProviders = () => useSyncExternalStore(sub, () => window.providerSourcesFixture.snapshot);',
-    'src/renderer/hooks/useCodexAuth': 'export const useCodexAuth = () => (!window.providerSourcesFixture.snapshot.providers[0].connected ? { state: { kind: "unauthenticated" }, recoveryCheck: "idle" } : { state: { kind: "authenticated", identity: "chris@example.com", authSource: "oauth" }, recoveryCheck: "idle", triggerLogin: async (mode) => { const f = window.providerSourcesFixture; (window.fixtureNativeLoginModes ??= []).push(mode); f.snapshot = { ...f.snapshot, providers: f.snapshot.providers.map(p => p.id === "openai" ? { ...p, availableMediaModelIds: ["openai/gpt-image-2"] } : p) }; window.dispatchEvent(new Event("repro-provider-change")); return "authenticated"; } }); export const isChatGptConnectionConnected = () => window.providerSourcesFixture.snapshot.providers[0].connected;',
+    'src/renderer/hooks/useCodexAuth': 'export const useCodexAuth = () => (!window.providerSourcesFixture.snapshot.providers[0].connected ? { state: { kind: "unauthenticated" }, recoveryCheck: "idle" } : { state: { kind: "authenticated", identity: "chris@example.com", authSource: "oauth" }, recoveryCheck: "idle", triggerLogin: async (mode) => { const f = window.providerSourcesFixture; (window.fixtureNativeLoginModes ??= []).push(mode); f.snapshot = { ...f.snapshot, providers: f.snapshot.providers.map(p => p.id === "openai" ? { ...p, availableMediaModelIds: ["openai/gpt-image-2"] } : p) }; window.dispatchEvent(new Event("repro-provider-change")); await new Promise(resolve => { window.finishFixtureImageLogin = resolve; }); return "authenticated"; } }); export const isChatGptConnectionConnected = () => window.providerSourcesFixture.snapshot.providers[0].connected;',
   },
   cases: {
     'image-login': { about: 'Recover image authorization without changing the connected OpenAI pool' },
@@ -39,13 +39,19 @@ export default {
       await accounts.waitFor();
       await ui.capture('image-login-available');
       await action.click();
-      await action.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => typeof window.finishFixtureImageLogin === 'function');
+      const connecting = page.getByRole('button', { name: await ui.t('settings.providers.pill.connecting'), exact: true });
+      await connecting.waitFor();
+      assert.equal(await connecting.isDisabled(), true);
+      await ui.capture('image-login-finishing');
+      await page.evaluate(() => window.finishFixtureImageLogin());
+      await connecting.waitFor({ state: 'hidden' });
       await accounts.waitFor();
       const fixture = await page.evaluate(() => ({
         nativeModes: window.fixtureNativeLoginModes,
         poolWrites: window.providerSourcesFixture.subscriptionControl.commands.filter(c => c.action !== 'read'),
       }));
-      assert.deepEqual(fixture, { nativeModes: ['local'], poolWrites: [] });
+      assert.deepEqual(fixture, { nativeModes: ['local-image'], poolWrites: [] });
       await ui.capture('image-login-restored');
       return;
     }

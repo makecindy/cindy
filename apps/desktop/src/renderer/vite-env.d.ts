@@ -8255,7 +8255,7 @@ interface ElectronAPI {
       getState: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<CodexAuthState>;
       triggerLogin: (
         agentKind: 'claude-code' | 'codex' | 'pi',
-        options?: { mode?: 'browser' | 'device-code' | 'local'; ownerId?: string },
+        options?: { mode?: 'browser' | 'device-code' | 'local' | 'local-image'; ownerId?: string },
       ) => Promise<CodexAuthState>;
       cancelLogin: (
         agentKind: 'claude-code' | 'codex' | 'pi',
@@ -8272,7 +8272,7 @@ interface ElectronAPI {
         cb: (p: {
           agentKind: 'claude-code' | 'codex' | 'pi';
           phase: string;
-          mode?: 'browser' | 'device-code' | 'local';
+          mode?: 'browser' | 'device-code' | 'local' | 'local-image';
           detail?: string;
           verificationUrl?: string;
           userCode?: string;
