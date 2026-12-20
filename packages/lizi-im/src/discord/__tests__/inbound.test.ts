@@ -1463,29 +1463,93 @@ describe('DiscordIM inbound pipeline', () => {
       expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
     });
 
-    it('goes back to silent after a manual notice even when another notice was still sending', async () => {
+    it('keeps a gateway resume silent when the preference is toggled while the manual notice is still sending', async () => {
       const { host, im, sent, channel, resume } = setup({ preference: 'true', automatic: false });
       let releaseManual!: (value: { id: string }) => void;
-      let releaseResume!: (value: { id: string }) => void;
-      channel.send
-        .mockImplementationOnce(() => new Promise((resolve) => { releaseManual = resolve; }))
-        .mockImplementationOnce(() => new Promise((resolve) => { releaseResume = resolve; }));
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseManual = resolve; }));
 
       await im.init();
       await im.reconnect(undefined, { announce: true });
       await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online']);
       expect(im.setLifecycleAnnouncement(false)).toBe(true);
       expect(im.setLifecycleAnnouncement(true)).toBe(true);
       await resume();
+      expect(sent()).toEqual(['localized:online']);
       releaseManual({ id: 'm-manual' });
       await flushMicrotasks();
-      releaseResume({ id: 'm-resume' });
+      await resume();
+
+      expect(sent()).toEqual(['localized:online']);
+      expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
+    });
+
+    it('keeps the manual permission for a reconnect still connecting when the earlier notice finishes', async () => {
+      const { im, sent, channel, gateway } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      let finishConnect!: () => void;
+      gateway.connect.mockImplementationOnce(async () => {
+        gateway.emitStatus({ kind: 'connecting' });
+        await new Promise<void>((resolve) => { finishConnect = resolve; });
+        gateway.emitStatus({ kind: 'connected', appId: 'bot#0000' });
+      });
+      const reconnecting = im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      releaseFirst({ id: 'm-first' });
+      await flushMicrotasks();
+      finishConnect();
+      await reconnecting;
       await flushMicrotasks();
 
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+    });
+
+    it('waits for an earlier online notice that is still sending before a manual stop sends offline', async () => {
+      const { host, im, sent, channel } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      const stopping = im.dispose({ announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      releaseFirst({ id: 'm-first' });
+      await stopping;
+
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:offline']);
       expect(host.readSecret('discord-bot-runtime-active')).toBeNull();
-      const count = sent().length;
-      await resume();
-      expect(sent()).toHaveLength(count);
+    });
+
+    it('waits for an earlier online notice that is still sending before unbinding sends disconnected', async () => {
+      const { im, sent, channel } = setup({ preference: 'true', automatic: false });
+      let releaseFirst!: (value: { id: string }) => void;
+      channel.send.mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+      await im.init();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      await im.reconnect(undefined, { announce: true });
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+
+      const unbinding = im.disconnect();
+      await flushMicrotasks();
+      expect(sent()).toEqual(['localized:online', 'localized:online']);
+      releaseFirst({ id: 'm-first' });
+      await unbinding;
+
+      expect(sent()).toEqual(['localized:online', 'localized:online', 'localized:disconnected']);
     });
 
     it('drops a manual permission when the manual reconnect fails before it connects', async () => {

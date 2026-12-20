@@ -154,9 +154,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   private pendingOfflineNotice = false;
   private runtimeOnlineAnnounced = false;
   private runtimeOnlineNotice: Promise<void> | null = null;
+  private readonly runtimeOnlineNotices = new Set<Promise<void>>();
   private lifecycleAnnouncementEnabled = true;
   private lifecycleNoticesAllowed = true;
   private manualLifecycleNotice = false;
+  private manualLifecycleNoticeSpent = false;
+  private lifecycleSourceGeneration = 0;
   private lifecycleNoticeVersion = 0;
   private disposing = false;
   private readonly connectionRetry = new ConnectionRetry();
@@ -799,24 +802,27 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   private acceptLifecycleSource(source?: boolean | DiscordLifecycleSource): boolean {
     const announce = source && typeof source === 'object' ? source.announce : undefined;
     const automatic = this.opts.automaticLifecycleNotices ?? true;
+    this.lifecycleSourceGeneration += 1;
+    this.manualLifecycleNoticeSpent = false;
     this.manualLifecycleNotice = announce === true && !automatic;
     return announce ?? automatic;
   }
 
   private finishManualLifecycleNotice(): void {
     this.manualLifecycleNotice = false;
-    const notice = this.runtimeOnlineNotice;
+    const automatic = this.opts.automaticLifecycleNotices ?? true;
+    if (this.lifecycleNoticesAllowed === automatic) return;
+    this.manualLifecycleNoticeSpent = true;
+    const generation = this.lifecycleSourceGeneration;
     const revert = (): void => {
-      if (this.manualLifecycleNotice) return;
-      const pending = this.runtimeOnlineNotice;
-      if (pending && pending !== notice) {
-        void pending.finally(revert);
+      if (generation !== this.lifecycleSourceGeneration) return;
+      if (this.runtimeOnlineNotices.size > 0) {
+        void Promise.all(this.runtimeOnlineNotices).then(revert);
         return;
       }
-      this.allowLifecycleNotices(this.opts.automaticLifecycleNotices ?? true);
+      this.allowLifecycleNotices(automatic);
     };
-    if (notice) void notice.finally(revert);
-    else revert();
+    revert();
   }
 
   private get lifecycleNoticesActive(): boolean {
@@ -931,7 +937,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   }
 
   private shouldQueueRuntimeOnlineNotice(): boolean {
-    if (!this.lifecycleNoticesActive) return false;
+    if (!this.lifecycleNoticesActive || this.manualLifecycleNoticeSpent) return false;
     if (this.runtimeOnlineNotice) return false;
     return this.suppressNextOnlineNotice || this.pendingOfflineNotice || !this.runtimeOnlineAnnounced;
   }
@@ -949,7 +955,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.log.warn(`discord runtime online notice failed: ${msg}`);
     });
     this.runtimeOnlineNotice = notice;
+    this.runtimeOnlineNotices.add(notice);
     void notice.finally(() => {
+      this.runtimeOnlineNotices.delete(notice);
       if (this.runtimeOnlineNotice === notice) {
         this.runtimeOnlineNotice = null;
       }
@@ -960,8 +968,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     deadlineMs: number,
     maxWaitMs = RUNTIME_ONLINE_NOTICE_WAIT_TIMEOUT_MS,
   ): Promise<void> {
-    const notice = this.runtimeOnlineNotice;
-    if (!notice) return;
+    if (this.runtimeOnlineNotices.size === 0) return;
+    const notice = Promise.all(this.runtimeOnlineNotices);
     const remainingBudgetMs = Math.max(0, deadlineMs - Date.now());
     const timeoutMs = Math.min(maxWaitMs, remainingBudgetMs);
     if (timeoutMs <= 0) {
