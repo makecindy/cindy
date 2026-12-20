@@ -156,6 +156,38 @@ function isClaudeSubagentSegmentId(segmentId: string | undefined): boolean {
   );
 }
 
+function autoUsageModelAlias(
+  modelDeltas: readonly ModelUsageDeltaEntry[],
+  usageSegments: readonly TurnUsageSegment[],
+  selectedModel: string | undefined,
+  usageSegmentsComplete: boolean,
+): { from: string; to: string } | undefined {
+  if (
+    !usageSegmentsComplete ||
+    !selectedModel ||
+    (selectedModel !== 'auto' && !selectedModel.startsWith('auto/'))
+  ) return undefined;
+  const observedModels = new Set(usageSegments.map(segment => normalizeModelIdForPricing(segment.model)));
+  if (observedModels.size !== 1 || observedModels.has(selectedModel) || observedModels.has('unknown')) return undefined;
+  if (usageSegments.some(segment => isClaudeSubagentSegmentId(segment.id))) return undefined;
+  const missingDeltas = modelDeltas.filter(
+    delta => !observedModels.has(normalizeModelIdForPricing(delta.model)),
+  );
+  if (
+    missingDeltas.length !== 1 ||
+    normalizeModelIdForPricing(missingDeltas[0]!.model) !== selectedModel
+  ) return undefined;
+  const observed = sumTurnUsageSegments(usageSegments);
+  const delta = missingDeltas[0]!;
+  const overlaps = [
+    [observed.inputTokens, delta.inputTokensDelta],
+    [observed.outputTokens, delta.outputTokensDelta],
+    [observed.cacheReadTokens, delta.cacheReadTokensDelta],
+    [observed.cacheCreateTokens, delta.cacheCreateTokensDelta],
+  ].some(([observedTokens, cumulativeTokens]) => observedTokens > 0 && cumulativeTokens > 0);
+  if (!overlaps) return undefined;
+  return { from: [...observedModels][0]!, to: selectedModel };
+}
 function defaultWireProtocolForAgent(agent: AgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return 'openai-chat';
@@ -626,6 +658,9 @@ export function resolveClaudeTurnCostSinks(
     segments?: TurnUsageSegment[];
     isMainRequest: boolean;
   };
+  const autoModelAlias = usageSegments === undefined
+    ? undefined
+    : autoUsageModelAlias(modelDeltas, usageSegments, selectedModel, usageSegmentsComplete);
   const effectiveDeltas: ScopedDelta[] =
     usageSegments === undefined
       ? (() => {
@@ -648,7 +683,8 @@ export function resolveClaudeTurnCostSinks(
           let hasExplicitClaudeMain = false;
           let hasExplicitClaudeSubagent = false;
           for (const segment of usageSegments) {
-            const model = normalizeModelIdForPricing(segment.model);
+            const rawModel = normalizeModelIdForPricing(segment.model);
+            const model = autoModelAlias?.from === rawModel ? autoModelAlias.to : rawModel;
             const group = observedByModel.get(model) ?? {
               main: { all: [], priceable: [] },
               subagent: { all: [], priceable: [] },
@@ -667,7 +703,9 @@ export function resolveClaudeTurnCostSinks(
             observedByModel.set(model, group);
           }
           const cumulativeByModel = new Map(
-            modelDeltas.map((delta) => [normalizeModelIdForPricing(delta.model), delta]),
+            modelDeltas
+              .filter(delta => autoModelAlias?.from !== normalizeModelIdForPricing(delta.model))
+              .map((delta) => [normalizeModelIdForPricing(delta.model), delta]),
           );
           const models = new Set([...observedByModel.keys(), ...cumulativeByModel.keys()]);
           const hasSelectedModelInTurn = selectedModel !== undefined && models.has(selectedModel);

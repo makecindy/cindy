@@ -115,4 +115,88 @@ describe('turn cost routing regression', () => {
       __resetActiveLedgerCurrencyForTesting();
     }
   });
+  it('deduplicates a complete auto request when SDK and proxy use different model keys', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 367_849,
+        outputTokensDelta: 5_303,
+        cacheReadTokensDelta: 611_840,
+      })],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 367_849,
+        outputTokens: 5_303,
+        cacheReadTokens: 611_840,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: {
+        inputTokens: 367_849,
+        outputTokens: 5_303,
+        cacheReadTokens: 611_840,
+        cacheCreateTokens: 0,
+      },
+    });
+  });
+
+  it('deduplicates aggregate auto usage across independent main requests', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 200,
+        outputTokensDelta: 20,
+      })],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [
+        {
+          id: 'claude:1:__main__',
+          model: 'group/auto-deepseek-v4-1-flash',
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          complete: true,
+        },
+        {
+          id: 'claude:2:__main__',
+          model: 'group/auto-deepseek-v4-1-flash',
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          complete: true,
+        },
+      ],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]?.deltas).toEqual({
+      inputTokens: 200,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    });
+  });
 });
