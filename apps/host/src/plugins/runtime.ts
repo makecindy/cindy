@@ -1,6 +1,7 @@
 import { createPluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
@@ -157,7 +158,7 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
-  pluginWindowPrompts?: HostPluginWindowPrompts;
+  pluginWindowPrompts?: HostPluginWindowPrompts & { readonly windowOpens?: HostPluginWindowOpens };
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -725,6 +726,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
   });
+  const documentFocus = new Map<string, string | null>();
+  const noteDocumentFocus = (document: string, sessionId: string | null) => {
+    if (!document || closed || !current()) return;
+    documentFocus.delete(document);
+    if (documentFocus.size >= 128) documentFocus.delete(documentFocus.keys().next().value!);
+    documentFocus.set(document, sessionId);
+  };
   const pluginPipe = createHostPluginPipeCore({
     ownerId: options.ownerId,
     signal: () => delivery.signal,
@@ -801,6 +809,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     hasModelRegistry: options.hasModelRegistry,
     catalogServicesForCapabilities: options.catalogServicesForCapabilities,
     pluginWindowPrompts: options.pluginWindowPrompts,
+    windowOpens: options.pluginWindowPrompts?.windowOpens,
+    focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,
     handleNotify: (id, payload) => notify.handleNotify(id, payload),
     handleBadge: (id, payload) => badge.handleBadge(id, payload),
@@ -1895,6 +1905,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   return {
+    noteDocumentFocus,
     nativeUi: { subscribe: nativeUi.subscribe },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,

@@ -489,6 +489,18 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     ...(record.supportsSlowmode === true ? { supportsSlowmode: true } : {}),
     ...(record.supportsTopicLock === true ? { supportsTopicLock: true } : {}),
     ...(record.supportsTopicLock === true && record.supportsTopicLockManagement === true ? { supportsTopicLockManagement: true } : {}),
+    ...(record.supportsJoinControl === true ? { supportsJoinControl: true } : {}),
+    ...(record.joinScope === 'any' || record.joinScope === 'org_only' ? { joinScope: record.joinScope } : {}),
+    ...(record.joinVerification === 'open' || record.joinVerification === 'external_approval' || record.joinVerification === 'approval_required' || record.joinVerification === 'closed'
+      ? { joinVerification: record.joinVerification } : {}),
+    ...(record.memberInvitePermission === 'managers_only' || record.memberInvitePermission === 'org_members' || record.memberInvitePermission === 'all_members'
+      ? { memberInvitePermission: record.memberInvitePermission } : {}),
+    ...(record.botInvitePermission === 'managers_only' || record.botInvitePermission === 'org_members' || record.botInvitePermission === 'all_members'
+      ? { botInvitePermission: record.botInvitePermission } : {}),
+    ...(typeof record.canInviteBots === 'boolean' ? { canInviteBots: record.canInviteBots } : {}),
+    ...(typeof record.pendingJoinRequestCount === 'number' && Number.isSafeInteger(record.pendingJoinRequestCount) && record.pendingJoinRequestCount >= 0
+      ? { pendingJoinRequestCount: record.pendingJoinRequestCount } : {}),
+    ...(recordOf(record.orgPolicyLocks) ? { orgPolicyLocks: record.orgPolicyLocks as BotGroupRemoteChatData['orgPolicyLocks'] } : {}),
     ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
     ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
     ...(typeof record.chatModeChangedSeq === 'string' && /^\d{1,30}$/.test(record.chatModeChangedSeq) ? { chatModeChangedSeq: record.chatModeChangedSeq } : {}),

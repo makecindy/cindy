@@ -1303,7 +1303,7 @@ export function registerHostIpcProxies(input: {
   readonly nativeControls?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
-  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender'], event?: IpcMainInvokeEvent) => CallerDocument) => void;
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
   readonly aliases?: readonly HostIpcChannelAlias[];
@@ -1369,8 +1369,10 @@ export function registerHostIpcProxies(input: {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
   }
-  input.trackWebContents?.(sender => {
-    const { id, abort } = currentDocument(sender);
+  input.trackWebContents?.((sender, event) => {
+    const document = currentDocument(sender);
+    if (event && event.sender === sender) input.proxy.captureWindow?.(event, document);
+    const { id, abort } = document;
     return { id, signal: abort.signal };
   });
   input.trackCaptureDocument?.((event, captureInput) => {
