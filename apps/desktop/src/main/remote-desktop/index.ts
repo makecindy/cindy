@@ -272,6 +272,7 @@ async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof 
     accessibility: access ? access.control ? 'granted' : 'missing' : 'unknown',
     ...(appBundlePath ? { appBundlePath } : {}),
     permissionAppName: standbyAppName(permissionLanguages(), resources),
+    macSystemVersion: process.getSystemVersion?.() ?? osRelease(),
     separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
   } as const;
 }

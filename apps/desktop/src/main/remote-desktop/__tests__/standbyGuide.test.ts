@@ -50,6 +50,13 @@ it('tracks only the requested missing permission and closes only on a real grant
   host.options.onDragEnded('screenRecording', 0);
   expect(host.update).toHaveBeenLastCalledWith(expect.objectContaining({ draggedScreenRecording: false }));
   await vi.advanceTimersByTimeAsync(1);
+  const filePickerSelection = 4;
+  host.options.onDragEnded('screenRecording', filePickerSelection);
+  expect(host.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    draggedScreenRecording: false, screenRecordingGranted: false,
+  }));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(host.dismiss).not.toHaveBeenCalled();
   host.options.onDragEnded('screenRecording', 1);
   expect(host.update).toHaveBeenLastCalledWith(expect.objectContaining({ draggedScreenRecording: true, screenRecordingGranted: false }));
   await vi.advanceTimersByTimeAsync(2200);
