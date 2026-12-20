@@ -26,6 +26,7 @@ import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
@@ -1722,9 +1723,19 @@ export function ChatInput({
   >(() => {});
 
   const planModeSupported = !pluginEngineActive && activeAgentCapabilities?.planMode?.supported === true;
+  const requestPlanModeChange = useCallback(
+    (next: boolean) => {
+      void Promise.resolve(onPlanModeChange?.(next)).catch((err: unknown) => {
+        const fallback = t(mapIpcErrorToI18nKey(err, { fallback: 'ipcError.INTERNAL' }));
+        const remoteCode = parseAgentErrorCode(err instanceof Error ? err.message : String(err))?.code;
+        toast.error(remoteCode ? t(`chat.remoteError.${remoteCode}`, { defaultValue: fallback }) : fallback);
+      });
+    },
+    [onPlanModeChange, t],
+  );
   const planModeEntry =
     !sharedGuest && !settingsLocked && planModeSupported && onPlanModeChange
-      ? { enabled: planModeEnabled, onToggle: (next: boolean) => void onPlanModeChange(next) }
+      ? { enabled: planModeEnabled, onToggle: requestPlanModeChange }
       : undefined;
   const currentModelAgentKind: AgentKind | null = useMemo(() => {
     if (pluginEngineActive && !agentSwitchIntent) return null;
@@ -8704,7 +8715,7 @@ export function ChatInput({
       {planModeEntry && planModeEnabled && (
         <div className="-mb-2 w-full">
           <PlanModeIndicator
-            onExit={() => void onPlanModeChange?.(false)}
+            onExit={() => requestPlanModeChange(false)}
             disabled={planModeIndicatorDisabled}
           />
         </div>
