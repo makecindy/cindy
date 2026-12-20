@@ -424,8 +424,6 @@ export function useBrowserWebview(
     navigationFuseTrippedRef.current = false;
     setCrash(null);
     setResourceAlert(null);
-    const wv = interruptNavigation();
-    if (!wv) return;
     const operation = beginNavigation({ kind: 'reload' });
     callWebviewSafely(() => wv.reload(), () => finishNavigation(operation));
   }, [beginNavigation, finishNavigation, interruptNavigation]);
