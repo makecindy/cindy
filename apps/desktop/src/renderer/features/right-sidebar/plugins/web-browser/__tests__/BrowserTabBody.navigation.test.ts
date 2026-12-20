@@ -1277,6 +1277,26 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
     expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
   });
 
+  it('keeps a manual address navigation when the older preview write finishes', async () => {
+    const previous = 'http://localhost:8792/single';
+    const preview = 'http://localhost:8792/wall';
+    const manual = 'http://localhost:8792/manual';
+    browserState = makeBrowserState({ url: previous });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(previous, patchState, true));
+    const pending = queueBrowserTabNavigation('tab-browser', preview, { deferred: true });
+    view.rerender(renderBrowserTab(preview, patchState, true));
+
+    fireEvent.click(screen.getByRole('button', { name: preview }));
+    const address = screen.getByRole('textbox');
+    fireEvent.change(address, { target: { value: manual } });
+    fireEvent.keyDown(address, { key: 'Enter' });
+    act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(manual);
+    expect(patchState).toHaveBeenLastCalledWith(expect.objectContaining({ url: manual }));
+  });
+
   it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
     const patchState = vi.fn();
     browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });

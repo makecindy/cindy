@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import {
+  clearBrowserTabNavigation,
   consumeBrowserTabNavigation,
   peekBrowserTabNavigation,
   subscribeBrowserTabNavigation,
@@ -178,19 +179,33 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     });
   }, [isNativePopup, nativeBrowser.closed, sessionId, tabId]);
 
+  const { goBack, goForward, stop } = browser;
+  const handleGoBack = useCallback(() => {
+    clearBrowserTabNavigation(tabId);
+    goBack();
+  }, [goBack, tabId]);
+  const handleGoForward = useCallback(() => {
+    clearBrowserTabNavigation(tabId);
+    goForward();
+  }, [goForward, tabId]);
+  const handleStop = useCallback(() => {
+    clearBrowserTabNavigation(tabId);
+    stop();
+  }, [stop, tabId]);
   const reloadRef = useRef(browser.reload);
-  const goBackRef = useRef(browser.goBack);
-  const goForwardRef = useRef(browser.goForward);
+  const goBackRef = useRef(handleGoBack);
+  const goForwardRef = useRef(handleGoForward);
   const canGoBackRef = useRef(browser.canGoBack);
   const canGoForwardRef = useRef(browser.canGoForward);
   reloadRef.current = browser.reload;
-  goBackRef.current = browser.goBack;
-  goForwardRef.current = browser.goForward;
+  goBackRef.current = handleGoBack;
+  goForwardRef.current = handleGoForward;
   canGoBackRef.current = browser.canGoBack;
   canGoForwardRef.current = browser.canGoForward;
 
   const handleNavigate = useCallback(
     (nextUrl: string) => {
+      clearBrowserTabNavigation(tabId);
       if (browser.url && !isSameNavigationUrl(browser.url, nextUrl)) {
         suppressStaleUrlRef.current = {
           targetUrl: nextUrl,
@@ -205,7 +220,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         isAudible: false,
       });
     },
-    [browser.url, ctx],
+    [browser.url, ctx, tabId],
   );
   const handleNavigateRef = useRef(handleNavigate);
   handleNavigateRef.current = handleNavigate;
@@ -390,8 +405,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     enabled: tabVisible && comment.mode === 'off',
     canGoBack: browser.canGoBack,
     canGoForward: browser.canGoForward,
-    goBack: browser.goBack,
-    goForward: browser.goForward,
+    goBack: handleGoBack,
+    goForward: handleGoForward,
   });
   const commentSupported = !isSidebarWindow() && Boolean(sessionId) && Boolean(browser.webview);
 
@@ -464,9 +479,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         canGoForward={browser.canGoForward}
         onNavigate={handleNavigate}
         onReload={browser.reload}
-        onStop={browser.stop}
-        onGoBack={browser.goBack}
-        onGoForward={browser.goForward}
+        onStop={handleStop}
+        onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
         onCaptureScreenshot={handleCaptureScreenshot}
         commentActive={comment.mode !== 'off'}
         onToggleComment={comment.toggle}

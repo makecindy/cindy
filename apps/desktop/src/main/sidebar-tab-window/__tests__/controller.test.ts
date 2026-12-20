@@ -349,6 +349,42 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it('delivers each hosted preview update after renderer readiness and preserves the pending focus', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    const targetWindowId = h.controller.getState()['tab-a'].windowId;
+    for (const tabId of ['tab-b', 'tab-removed']) {
+      h.controller.open({ ...request(tabId), targetWindowId });
+    }
+    const navigate = (tabId: string, url: string) => h.controller.focus(tabId, {
+      userInitiated: false,
+      statePatch: { pluginPreviewNavigation: {
+        sessionId: 's1', url,
+        pluginPreview: {
+          instanceId: '_root__taptap-play', slot: 'studio',
+          ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+        },
+      } },
+    });
+    expect(navigate('tab-a', 'http://localhost/old')).toBe(true);
+    h.controller.focus('tab-b', { statePatch: { focusMessageId: 'focus' } });
+    expect(navigate('tab-b', 'http://localhost/b')).toBe(true);
+    expect(navigate('tab-a', 'http://localhost/a')).toBe(true);
+    expect(navigate('tab-removed', 'http://localhost/removed')).toBe(true);
+    h.controller.closeForTab('tab-removed');
+
+    expect(h.controller.getAssignment(h.wc(win))?.revealTabId).toBeUndefined();
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markRendererReady(h.wc(win));
+    const assignments = h.sends.filter(({ channel }) => channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL);
+    expect(assignments).toMatchObject([
+      { payload: { revealTabId: 'tab-b', revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/b' } } } },
+      { payload: { revealTabId: 'tab-a', revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/a' } } } },
+      { payload: { revealTabId: 'tab-b', revealStatePatch: { focusMessageId: 'focus' } } },
+    ]);
+  });
+
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

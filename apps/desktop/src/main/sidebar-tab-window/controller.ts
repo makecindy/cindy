@@ -54,7 +54,7 @@ export interface WindowSlot {
   pendingOpen: boolean;
   adoptedSnapshots: Map<string, SidebarTabReturnSnapshot>;
   pendingPosition: { x: number; y: number } | null;
-  pendingReveal: { tabId: string; statePatch?: Record<string, unknown> } | null;
+  pendingReveals: Map<string | null, { tabId: string; statePatch: SidebarTabWindowFocusOptions['statePatch'] }>;
   destroyingWindow: boolean;
   tearingDown: boolean;
   openTimeout: NodeJS.Timeout | null;
@@ -150,7 +150,7 @@ export class SidebarTabWindowsController {
     slot.presentationReady = false;
     slot.pendingOpen = true;
     slot.pendingPosition = request.position ?? null;
-    slot.pendingReveal = null;
+    slot.pendingReveals.clear();
     this.slots.set(windowId, slot);
     this.tabToWindow.set(request.tabId, windowId);
     if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
@@ -199,7 +199,8 @@ export class SidebarTabWindowsController {
     if (this.tabToWindow.get(tabId) === slot.assignment.windowId) this.tabToWindow.delete(tabId);
     this.tabTopicKeys.delete(tabId);
     slot.adoptedSnapshots.delete(tabId);
-    if (slot.pendingReveal?.tabId === tabId) slot.pendingReveal = null;
+    slot.pendingReveals.delete(tabId);
+    if (slot.pendingReveals.get(null)?.tabId === tabId) slot.pendingReveals.delete(null);
     if (!slot.assignment.tabs.some((tab) => tab.sessionId !== null)) {
       slot.assignment = { ...slot.assignment, sessionId: null };
     }
@@ -223,15 +224,13 @@ export class SidebarTabWindowsController {
       if (slot.rendererReady) {
         this.deliverAssignment(slot, tabId, options.statePatch);
       } else {
-        slot.pendingReveal = {
-          tabId,
-          ...(options.statePatch ? { statePatch: options.statePatch } : {}),
-        };
+        const key = navigation ? tabId : null;
+        slot.pendingReveals.delete(key);
+        slot.pendingReveals.set(key, { tabId, statePatch: options.statePatch });
       }
       return true;
     }
     if (!slot.visible && options.userInitiated === false) return false;
-    slot.pendingReveal = null;
     this.deliverAssignment(slot, tabId, options.statePatch);
     if (options.userInitiated === false) return true;
     if (slot.win.isMinimized()) slot.win.restore();
@@ -346,13 +345,9 @@ export class SidebarTabWindowsController {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return null;
     slot.assignmentDelivered = true;
-    const pending = slot.pendingReveal;
-    slot.pendingReveal = null;
     return {
       ...slot.assignment,
       handoff: slot.handoff,
-      ...(pending ? { revealTabId: pending.tabId } : {}),
-      ...(pending?.statePatch ? { revealStatePatch: pending.statePatch } : {}),
     };
   }
 
@@ -366,11 +361,13 @@ export class SidebarTabWindowsController {
       } catch {
       }
     }
-    if (slot.assignment && (!slot.assignmentDelivered || slot.pendingReveal)) {
-      const pending = slot.pendingReveal;
-      slot.pendingReveal = null;
-      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch);
+    const focus = slot.pendingReveals.get(null);
+    slot.pendingReveals.delete(null);
+    for (const [key, pending] of slot.pendingReveals) {
+      this.deliverAssignment(slot, pending.tabId, pending.statePatch);
+      slot.pendingReveals.delete(key);
     }
+    if (focus || !slot.assignmentDelivered) this.deliverAssignment(slot, focus?.tabId, focus?.statePatch);
   }
 
   markPresentationReady(sender: WebContents): void {
@@ -504,7 +501,7 @@ export class SidebarTabWindowsController {
       pendingOpen: false,
       adoptedSnapshots: new Map(),
       pendingPosition: null,
-      pendingReveal: null,
+      pendingReveals: new Map(),
       destroyingWindow: false,
       tearingDown: false,
       openTimeout: null,
@@ -556,7 +553,6 @@ export class SidebarTabWindowsController {
 
   private showAndFocus(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
     slot.pendingOpen = false;
     if (slot.win.isDestroyed()) return;
     if (slot.pendingPosition) {
@@ -662,7 +658,6 @@ export class SidebarTabWindowsController {
 
   private scheduleOpenFallback(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
     slot.openTimeout = setTimeout(() => {
       slot.openTimeout = null;
       if (slot.win.isDestroyed() || !slot.pendingOpen) return;
@@ -758,7 +753,7 @@ export class SidebarTabWindowsController {
 
   private detachSlotFromTracking(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
+    slot.pendingReveals.clear();
     if (this.spare === slot) this.spare = null;
     const assignment = slot.assignment;
     if (assignment && this.slots.get(assignment.windowId) === slot) {
@@ -829,7 +824,7 @@ export class SidebarTabWindowsController {
 
   private clearTimeouts(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
+    slot.pendingReveals.clear();
     this.clearTeardownTimeout(slot);
   }
 
