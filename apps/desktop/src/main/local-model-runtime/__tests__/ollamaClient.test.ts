@@ -7,6 +7,9 @@ import { classifyOllamaPullError } from '../../../shared/localModelRuntime.js';
 
 import { fetchOllamaShow, fetchOllamaVersion, OllamaHttpError, streamOllamaPull } from '../ollamaClient.js';
 
+const mocks = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => mocks }));
+
 it.each([
   [{ values: ['low', 'high'], default: 'high' }, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }],
   [{ values: [false, true] }, { kind: 'toggle' }],
@@ -43,7 +46,10 @@ describe('fetchOllamaVersion', () => {
 });
 
 describe('streamOllamaPull regression contract', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mocks.warn.mockReset();
+  });
 
   function mockPull(chunks: string[] | null, statusCode = 200, stream?: PassThrough) {
     const response = Object.assign(new EventEmitter(), {
@@ -176,6 +182,29 @@ describe('streamOllamaPull regression contract', () => {
     response.emit(event, new Error('private content'));
     response.emit('end');
     await expect(result).rejects.toMatchObject({ message: 'ollama pull interrupted' });
+  });
+
+  it.each([
+    ['aborted', undefined, 'unknown'],
+    ['close', undefined, 'unknown'],
+    ['error', Object.assign(new Error('private content'), { code: 'ECONNRESET' }), 'ECONNRESET'],
+    ['error', Object.assign(new Error('private content'), { code: 'PRIVATE_ERROR' }), 'unknown'],
+  ] as const)('records only controlled diagnostics for %s stream failures', async (event, error, code) => {
+    const { response } = mockPull(null);
+    const result = streamOllamaPull('test', vi.fn());
+    await Promise.resolve();
+    response.emit('data', '{"status":"pulling"}\n');
+    response.emit(event, error);
+    await expect(result).rejects.toMatchObject({ message: 'ollama pull interrupted' });
+
+    expect(mocks.warn).toHaveBeenCalledOnce();
+    expect(mocks.warn).toHaveBeenCalledWith('ollama pull progress stream interrupted', {
+      operation: 'pull',
+      stage: 'progress-stream',
+      event,
+      code,
+    });
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('private content');
   });
 
   it('decodes split UTF-8 at the byte limit and resets the limit for the next line', async () => {

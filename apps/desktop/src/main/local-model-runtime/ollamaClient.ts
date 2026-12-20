@@ -1,6 +1,7 @@
 import http from 'node:http';
 
 import { classifyOllamaPullError, OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
+import { createLogger } from '../logger.js';
 
 export const OLLAMA_PROBE_TIMEOUT_MS = 1_500;
 
@@ -265,6 +266,23 @@ function readPullFailure(response: http.IncomingMessage, finish: (error: Error) 
 }
 
 const MAX_PULL_EVENT_BYTES = 64 * 1024;
+const log = createLogger('local-model-runtime');
+const OLLAMA_PULL_STREAM_DIAGNOSTIC_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNRESET',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+
+function getOllamaPullStreamDiagnosticCode(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return typeof code === 'string' && OLLAMA_PULL_STREAM_DIAGNOSTIC_CODES.has(code)
+    ? code
+    : 'unknown';
+}
 
 export function streamOllamaPull(
   name: string,
@@ -348,14 +366,20 @@ export function streamOllamaPull(
           }
           finish();
         });
-        const interrupted = () => {
+        const interrupted = (event: 'aborted' | 'error' | 'close', error?: unknown) => {
           if (settled) return;
+          log.warn('ollama pull progress stream interrupted', {
+            operation: 'pull',
+            stage: 'progress-stream',
+            event,
+            code: getOllamaPullStreamDiagnosticCode(error),
+          });
           finish(new OllamaHttpError('refused', 'ollama pull interrupted'));
           req.destroy();
         };
-        response.on('aborted', interrupted);
-        response.on('error', interrupted);
-        response.on('close', interrupted);
+        response.on('aborted', (error) => interrupted('aborted', error));
+        response.on('error', (error) => interrupted('error', error));
+        response.on('close', (error) => interrupted('close', error));
       },
     );
     req.on('error', (error) => {
