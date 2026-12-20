@@ -66,12 +66,14 @@ export interface AgentTodayUsage {
 }
 
 export interface RateLimitWindow {
+  observedAtMs?: number | null;
   usedPercent: number;
   windowMinutes?: number | null;
   resetsAt?: number | null;
 }
 
 export interface CreditsSnapshot {
+  observedAtMs?: number | null;
   hasCredits: boolean;
   unlimited: boolean;
   balance?: string | null;
@@ -354,17 +356,24 @@ function mergeCodexAccountUsageSnapshot(
     && incoming.source !== 'openai-web'
     && !hasCodexRateLimitReached(incoming);
 
+  const previousAt = previous.updatedAt;
+  function retained<T extends RateLimitWindow | CreditsSnapshot>(reading: T | null | undefined) {
+    if (!reading || reading.observedAtMs !== undefined) return reading;
+    return { ...reading, observedAtMs: previousAt && Number.isSafeInteger(previousAt) && previousAt > 0 ? previousAt : null };
+  }
+
   const incomingCredits = incoming.credits;
-  const previousCredits = previous.credits ?? null;
+  const previousCredits = retained(previous.credits) ?? null;
   let credits: CreditsSnapshot | null;
   if (keepPreviousWebFields) {
     credits = previousCredits;
   } else if (incomingCredits) {
+    const fallbackBalance = incomingCredits.hasCredits ? previousCredits?.balance : undefined;
+    const retainedBalance = !incomingCredits.unlimited && incomingCredits.balance == null && fallbackBalance != null;
     credits = {
       ...incomingCredits,
-      balance: incomingCredits.balance ?? (
-        incomingCredits.hasCredits ? previousCredits?.balance : undefined
-      ),
+      balance: incomingCredits.balance ?? fallbackBalance,
+      ...(retainedBalance ? { observedAtMs: previousCredits?.observedAtMs } : {}),
     };
   } else {
     credits = previousCredits;
@@ -373,10 +382,10 @@ function mergeCodexAccountUsageSnapshot(
   return {
     ...incoming,
     primary: keepPreviousWindows || (preserveMissingAppServerWindows && !incomingHasPrimary)
-      ? previous.primary
+      ? retained(previous.primary)
       : incoming.primary,
     secondary: keepPreviousWindows || (preserveMissingAppServerWindows && !incomingHasSecondary)
-      ? previous.secondary
+      ? retained(previous.secondary)
       : incoming.secondary,
     planType: keepPreviousWebFields ? previous.planType : incoming.planType ?? previous.planType,
     credits,

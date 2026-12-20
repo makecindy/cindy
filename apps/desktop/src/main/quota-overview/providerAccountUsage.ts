@@ -65,7 +65,8 @@ export function projectProviderAccountUsage(
     const times = quotaObservationTimes(source, liveWindows);
     const observed = times.filter((at): at is number => at !== null && Number.isSafeInteger(at) && at > 0);
     const updatedAtMs = observed.reduce<number | null>((latest, at) => Math.max(latest ?? 0, at), null);
-    const oldReading = observed.some(at => nowMs - at >= maxAgeMs)
+    const oldReading = liveWindows.some(window => window.observationUnconfirmed)
+      || observed.some(at => nowMs - at >= maxAgeMs)
       || (source.pooled && source.quotaObservedAtMs !== undefined && observed.length < times.length);
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))

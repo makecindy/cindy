@@ -1,3 +1,6 @@
+import type { ProviderView } from '@cindy/model-providers';
+import { codexSource } from '../menubar/collect.js';
+import { projectProviderAccountUsage } from '../quota-overview/providerAccountUsage.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 let testOwner = 0;
 function legacyProjection(value: Record<string, any>) { return value.legacySnapshot ?? value; }
@@ -266,6 +269,40 @@ describe('codex app-server limit buckets', () => {
     const payload = await broadcaster.readCodexAccountUsageSnapshot();
     expect(payload?.appServerBuckets?.codex?.primary?.usedPercent).toBe(91);
     expect(payload?.appServerBuckets?.codex?.secondary?.usedPercent).toBe(55);
+  });
+
+  async function projectedUsage(now: number) {
+    const broadcaster = await import('../usageBroadcaster');
+    const provider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth' } } as ProviderView;
+    const payload = await broadcaster.readCodexAccountUsageSnapshot();
+    return projectProviderAccountUsage([codexSource(provider, payload, now)], provider.id, now).accounts[0];
+  }
+
+  it.each([180_000, null])('does not refresh retained Codex windows after partial updates (age: %s)', async age => {
+    const broadcaster = await import('../usageBroadcaster');
+    const now = Date.now();
+    const primary = { usedPercent: 20, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 600 };
+    const secondary = { usedPercent: 45, windowMinutes: 10080, resetsAt: primary.resetsAt + 300 };
+    await broadcaster.recordCodexAccountUsageSnapshot({ primary, secondary, updatedAt: age === null ? null : now - age });
+    await broadcaster.recordCodexAccountUsageSnapshot({ primary, updatedAt: now - 1 });
+    await broadcaster.recordCodexAccountUsageSnapshot({ primary, updatedAt: now });
+    expect(await projectedUsage(now)).toMatchObject({
+      status: 'stale', windows: [{ usedPercent: 20 }, { usedPercent: 45 }],
+    });
+    await broadcaster.recordCodexAccountUsageSnapshot({ secondary, updatedAt: now });
+    expect(await projectedUsage(now)).toMatchObject({ status: 'available', updatedAtMs: now });
+  });
+
+  it('keeps retained credit balances stale until the amount is observed again', async () => {
+    const broadcaster = await import('../usageBroadcaster');
+    const now = Date.now();
+    const credits = { hasCredits: true, unlimited: false, balance: '12' };
+    await broadcaster.recordCodexAccountUsageSnapshot({ credits, updatedAt: now - 180_000 });
+    await broadcaster.recordCodexAccountUsageSnapshot({ primary: { usedPercent: 5 }, updatedAt: now });
+    await broadcaster.recordCodexAccountUsageSnapshot({ credits: { ...credits, balance: null }, updatedAt: now });
+    expect(await projectedUsage(now)).toMatchObject({ status: 'stale', credits: 12 });
+    await broadcaster.recordCodexAccountUsageSnapshot({ credits, updatedAt: now });
+    expect(await projectedUsage(now)).toMatchObject({ status: 'available', credits: 12 });
   });
 
   it('clears an explicitly null window while preserving an omitted sibling', async () => {

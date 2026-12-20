@@ -570,9 +570,12 @@ function windowFromCodex(window: RateLimitWindow | null | undefined, nowMs: numb
 
 function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number, observedAtMs: number | null): MenubarWindowInput[] {
   return [bucket?.primary, bucket?.secondary]
-    .map((window) => windowFromCodex(window, nowMs))
-    .filter((window): window is MenubarWindowInput => window !== null)
-    .map(window => ({ ...window, observedAtMs }))
+    .flatMap(reading => {
+      const window = windowFromCodex(reading, nowMs);
+      if (!window) return [];
+      if (reading?.observedAtMs === undefined) return [{ ...window, observedAtMs }];
+      return [{ ...window, observedAtMs: reading.observedAtMs, observationUnconfirmed: reading.observedAtMs === null }];
+    })
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
@@ -612,8 +615,9 @@ function codexQuotaProjection(
   const creditsSource = bucket?.credits ? bucket : full;
   const credits = codexCreditReading(creditsSource?.credits);
   const updatedAtMs = bucket?.updatedAt ?? full?.updatedAt ?? null;
+  const creditObservation = poolReadAt === undefined ? creditsSource?.credits?.observedAtMs : poolReadAt;
   const quotaObservedAtMs = credits
-    ? (poolReadAt === undefined ? creditsSource?.updatedAt ?? null : poolReadAt)
+    ? (creditObservation === undefined ? creditsSource?.updatedAt ?? null : creditObservation)
     : bucketObservation(updatedAtMs);
   const hasScopedWindows = Object.entries(codexBuckets ?? {}).some(([key, item]) =>
     !GENERIC_BUCKET_KEYS.has(key) && !!item.windows?.length);
@@ -621,7 +625,8 @@ function codexQuotaProjection(
     && [bucket, ...Object.values(appBuckets ?? {})].some(candidate =>
       [candidate?.primary, candidate?.secondary].some(window =>
         Number.isFinite(window?.usedPercent) && liveResetMs(window?.resetsAt, nowMs) === undefined));
-  return { bucket, windows, codexBuckets, credits, updatedAtMs, quotaObservedAtMs, onlyExpired };
+  const stale = onlyExpired || (!!credits && creditObservation === null);
+  return { bucket, windows, codexBuckets, credits, updatedAtMs, quotaObservedAtMs, stale };
 }
 
 export function codexSource(
@@ -632,7 +637,7 @@ export function codexSource(
   poolReadAt?: number | null,
 ): MenubarSubscriptionInput {
   const full = payload as CodexAccountUsagePayload | null;
-  const { bucket, windows, codexBuckets, credits, updatedAtMs, quotaObservedAtMs, onlyExpired } =
+  const { bucket, windows, codexBuckets, credits, updatedAtMs, quotaObservedAtMs, stale } =
     codexQuotaProjection(full, nowMs, modelId, poolReadAt);
   const customName = customSubscriptionProviderName(provider);
   return {
@@ -647,7 +652,7 @@ export function codexSource(
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
     ...(codexBuckets ? { codexBuckets } : {}),
-    ...(onlyExpired ? { quotaReadStatus: 'stale' as const } : {}),
+    ...(stale ? { quotaReadStatus: 'stale' as const } : {}),
     credits: credits?.remaining ?? null,
     creditsUnlimited: credits?.unlimited === true,
     quotaObservedAtMs,

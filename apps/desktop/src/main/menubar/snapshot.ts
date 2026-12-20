@@ -86,6 +86,7 @@ export interface MenubarWindowInput {
   claudeScopeId?: string;
   usedPercent: number;
   observedAtMs?: number | null;
+  observationUnconfirmed?: boolean;
   resetsAtMs: number | null;
   expiresAtMs?: number;
   bucketRef?: string;
