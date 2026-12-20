@@ -74,6 +74,12 @@ interface MacImportantCapacityNative {
 }
 
 let macImportantCapacityNative: MacImportantCapacityNative | null | undefined;
+let macImportantCapacityNativePath: string | null | undefined;
+
+export function configureMacImportantCapacityNativePath(next: string | null): void {
+  macImportantCapacityNativePath = next;
+  macImportantCapacityNative = undefined;
+}
 
 function macNativeErrorCode(error: unknown): string | null {
   const code = (error as { code?: unknown } | null)?.code;
@@ -92,6 +98,7 @@ function macNativeFailureReason(error: unknown, modulePath?: string): string {
     return 'optional-module-missing';
   }
   if (code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') return 'native-dependency-missing';
+  if (code === 'CINDY_MACOS_DISK_SPACE_QUERY_FAILED') return 'capacity-query-failed';
   if (code === 'ERR_DLOPEN_FAILED') {
     if (/(?:wrong|invalid|unsupported).*(?:arch|architecture)|mach-o/.test(message)) return 'architecture-mismatch';
     if (/sign|library validation/.test(message)) return 'code-signature-validation';
@@ -104,11 +111,14 @@ function macNativeFailureReason(error: unknown, modulePath?: string): string {
 function readMacImportantCapacity(pathname: string): number | null {
   if (process.platform !== 'darwin') return null;
   if (macImportantCapacityNative === undefined) {
-    const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : null;
-    if (!resourcesPath) {
+    const modulePath = macImportantCapacityNativePath !== undefined
+      ? macImportantCapacityNativePath
+      : typeof process.resourcesPath === 'string'
+        ? path.join(process.resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node')
+        : null;
+    if (!modulePath) {
       macImportantCapacityNative = null;
     } else {
-      const modulePath = path.join(resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node');
       try {
         const native = createRequire(__filename)(modulePath) as Partial<MacImportantCapacityNative>;
         if (typeof native.volumeAvailableCapacityForImportantUsage !== 'function') {

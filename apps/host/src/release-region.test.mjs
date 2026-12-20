@@ -51,6 +51,7 @@ test('release layout reads built-in plugin seeds staged by the packager', async 
   const { builtinGhostsDir } = layout;
   assert.equal(layout.packaged, true);
   assert.equal(bundled.hostSavedTeamsToolsEnabled(layout, '1'), false);
+  assert.equal(layout.macosDiskSpaceBinary, path.join(releaseResources, 'tools', 'macos-disk-space', 'cindy-macos-disk-space.node'));
   assert.equal(builtinGhostsDir, path.join(releaseResources, 'builtin-ghosts'));
   assert.equal(fs.readFileSync(path.join(builtinGhostsDir, 'official', 'demo', 'ghost.json'), 'utf8'), manifest);
 });

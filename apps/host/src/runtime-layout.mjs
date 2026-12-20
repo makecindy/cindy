@@ -83,6 +83,8 @@ export function hostRuntimeLayout() {
       : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
+    macosDiskSpaceBinary: release ? resource('tools', 'macos-disk-space', 'cindy-macos-disk-space.node')
+      : path.join(desktop, 'resources/tools/macos-disk-space/cindy-macos-disk-space.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
     atomicRenameSource: release ? null : path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
     nodeWorker: release ? path.join(root, 'bin', 'node-worker.cjs') : null,

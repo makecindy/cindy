@@ -33,6 +33,10 @@ static napi_value ReadImportantCapacity(napi_env env, napi_callback_info info) {
                         forKey:NSURLVolumeAvailableCapacityForImportantUsageKey
                          error:&error]
         || !capacity) {
+      if (error) {
+        napi_throw_error(env, "CINDY_MACOS_DISK_SPACE_QUERY_FAILED", "macOS capacity query failed");
+        return nullptr;
+      }
       napi_get_null(env, &result);
       return result;
     }
