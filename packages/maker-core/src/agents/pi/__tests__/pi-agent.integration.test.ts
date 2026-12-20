@@ -1324,6 +1324,34 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('retains native tool declarations when request control returns a partial payload', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-tools-'));
+    let handle: AgentSessionHandle | undefined;
+    const before = seenRequests.length;
+    try {
+      scriptedResponses.push(anthropicStreamBody('done'));
+      handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-control-tools', workingDir,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const done = (async () => { for await (const event of handle!.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'done') return event;
+      } })();
+      await handle.send({ type: 'user', content: 'Reply briefly.' }, {
+        [MODEL_REQUEST_CONTROL]: async input => input.phase === 'select'
+          ? {}
+          : { request: { model: input.request!.model, messages: input.request!.messages } },
+      });
+      expect((await done)?.data).toMatchObject({ status: 'completed' });
+      const body = JSON.parse(seenRequests[before]!.body);
+      expect(body.tools).toEqual(expect.any(Array));
+      expect(body.tools.length).toBeGreaterThan(0);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves current thinking preferences across selected and unselected requests', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-thinking-'));
     const deps = buildDeps();
