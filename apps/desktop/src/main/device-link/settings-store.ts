@@ -67,7 +67,9 @@ const maxControllerRevocationVersions =
 const log = createLogger('device-link-settings');
 
 function inspectDeviceLinkSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
+  const inspection = inspectSettingsFile({
+    filePath: settingsFilePath, defaults: { ...DEFAULTS, keepAwakeOnBattery: undefined },
+    normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
       keepAwakeOnBattery: isSettingBoolean,
@@ -86,6 +88,12 @@ function inspectDeviceLinkSettings() {
         Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
+  if (inspection.status !== 'ready' || inspection.value.keepAwakeOnBattery !== undefined) return inspection;
+  return {
+    ...inspection,
+    value: { ...inspection.value, keepAwakeOnBattery: inspection.value.keepAwake },
+    sources: { ...inspection.sources, keepAwakeOnBattery: inspection.sources.keepAwake },
+  };
 }
 
 const DEFAULTS: DeviceLinkSettings = {

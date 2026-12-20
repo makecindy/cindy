@@ -200,7 +200,7 @@ export function AwayFromComputerSection() {
   const batterySetting = awayFromComputerSettings.keepAwakeOnBattery;
   const batteryRow = hasBattery && (
     <BehaviorRow
-      id={batterySetting.targetId}
+      id={awayFromComputerSettings.keepAwakeOnBattery.targetId}
       data-setting-id={batterySetting.id}
       label={t(batterySetting.titleKey)}
       hint={t(privacyOn ? 'settings.awayFromComputer.batteryPrivacyHint' : batterySetting.descriptionKey)}
