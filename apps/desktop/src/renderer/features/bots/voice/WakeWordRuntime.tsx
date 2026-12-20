@@ -152,6 +152,7 @@ export function WakeWordRuntime() {
     });
     void api.getStatus().then((status) => {
       if (!disposed && status.listening) {
+        captureEpoch = status.epoch;
         desiredRef.current = true;
         sync();
       }

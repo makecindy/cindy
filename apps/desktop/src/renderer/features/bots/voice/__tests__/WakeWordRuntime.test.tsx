@@ -125,6 +125,7 @@ beforeEach(() => {
       getStatus: async () => ({
         enabled: true,
         listening: false,
+        epoch: 0,
         supported: true,
         phraseCount: 1,
         unresolved: [],
@@ -313,6 +314,28 @@ describe('WakeWordRuntime', () => {
     const fresh = new ArrayBuffer(4);
     wake.engines[1].emitPcm(fresh);
     expect(wake.sendAudio).toHaveBeenLastCalledWith(fresh, 9);
+  });
+
+  it('restores an active listener with the capture epoch from status', async () => {
+    (window as unknown as { electronAPI: { wakeWord: { getStatus: () => Promise<unknown> } } })
+      .electronAPI.wakeWord.getStatus = async () => ({
+        enabled: true,
+        listening: true,
+        epoch: 7,
+        supported: true,
+        phraseCount: 1,
+        unresolved: [],
+        error: null,
+      });
+    renderRuntime();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(wake.engines).toHaveLength(1);
+
+    const chunk = new ArrayBuffer(4);
+    wake.engines[0].emitPcm(chunk);
+    expect(wake.sendAudio).toHaveBeenCalledWith(chunk, 7);
   });
 
   it('stops an in-flight microphone start when capture is disabled', async () => {

@@ -20,6 +20,7 @@ export type WakeWordError =
 export type WakeWordStatus = {
   enabled: boolean;
   listening: boolean;
+  epoch: number;
   supported: boolean;
   phraseCount: number;
   unresolved: string[];

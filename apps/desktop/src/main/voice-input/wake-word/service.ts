@@ -10,6 +10,8 @@ import { isHostClientMode } from '../../host-client-mode.js';
 import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../../deepLink.js';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
 import { isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
+import { redact } from '../../log-upload/redact.js';
+import { describeErrorChain } from '../../utils/errorChain.js';
 import { hasVoiceConversationLease } from '../../voice-conversation/lease.js';
 import {
   getDefaultVoiceInputSettings,
@@ -65,6 +67,7 @@ type BotRow = {
 const INITIAL_STATUS: WakeWordStatus = {
   enabled: false,
   listening: false,
+  epoch: 0,
   supported: SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`),
   phraseCount: 0,
   unresolved: [],
@@ -80,9 +83,10 @@ export class WakeWordService {
   private readonly keywordsPath = path.join(app.getPath('userData'), 'wake-word', 'keywords.txt');
   private readonly engine = new WakeWordEngine(
     (keyword) => {
-      void this.handleDetection(keyword).catch((error) =>
-        log.warn('wake word trigger failed', { error: String(error) }),
-      );
+      void this.handleDetection(keyword).catch((error) => {
+        const summary = redact(describeErrorChain(error));
+        log.warn('wake word trigger failed', { error: summary });
+      });
     },
     (message) => this.fail('engine', message),
   );
@@ -106,7 +110,7 @@ export class WakeWordService {
   }
 
   getStatus(): WakeWordStatus {
-    return { ...this.status, supported: this.isSupported() };
+    return { ...this.status, epoch: this.captureEpoch, supported: this.isSupported() };
   }
 
   onListeningChanged(listener: (listening: boolean) => void): void {
@@ -445,7 +449,7 @@ export class WakeWordService {
 
   private updateStatus(patch: Partial<WakeWordStatus>): void {
     const wasListening = this.status.listening;
-    this.status = { ...this.status, ...patch };
+    this.status = { ...this.status, ...patch, epoch: this.captureEpoch };
     if (this.status.listening !== wasListening) this.listeningListener?.(this.status.listening);
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(WAKE_WORD_CHANNELS.status, this.status);

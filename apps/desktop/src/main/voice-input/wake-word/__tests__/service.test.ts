@@ -593,6 +593,49 @@ describe('WakeWordService', () => {
     expect(m.fedPcm).toHaveLength(1);
   });
 
+  it('publishes the current capture epoch in the listener status', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const initialCapture = m.sent
+      .filter((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)
+      .at(-1)?.payload as { enabled: boolean; epoch: number };
+    expect(service.getStatus()).toMatchObject({ listening: true, epoch: initialCapture.epoch });
+
+    service.setPaused('dictation', true);
+    service.setPaused('dictation', false);
+    const resumedCapture = m.sent
+      .filter((entry) => entry.channel === WAKE_WORD_CHANNELS.capture)
+      .at(-1)?.payload as { enabled: boolean; epoch: number };
+    expect(service.getStatus()).toMatchObject({ listening: true, epoch: resumedCapture.epoch });
+    expect(resumedCapture.epoch).toBeGreaterThan(initialCapture.epoch);
+  });
+
+  it('logs a redacted error chain when canonical-session lookup rejects', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const cause = Object.assign(new Error('socket closed token=secret-value'), {
+      code: 'ECONNRESET',
+      errno: -54,
+    });
+    m.ensure = async () => {
+      throw new Error('canonical lookup failed', { cause });
+    };
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.logWarn.mockClear();
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const warning = m.logWarn.mock.calls.find(([message]) => message === 'wake word trigger failed');
+    const logged = (warning?.[1] as { error?: string } | undefined)?.error ?? '';
+    expect(logged).toContain('canonical lookup failed <- socket closed');
+    expect(logged).toContain('(ECONNRESET) (-54)');
+    expect(logged).not.toContain('secret-value');
+  });
+
   it('clears pending account resumes when account invalidates again', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);
