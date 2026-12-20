@@ -872,6 +872,17 @@ test('companion-entry serves the remote create form and creates one buddy per re
   failure = new Error('[PRECONDITION_FAILED] Companion database is not ready');
   await assert.rejects(submit({ ...input, requestId: 'request-db-not-ready-1' }), /PRECONDITION_FAILED/);
   assert.equal(created.length, 1);
+  failure = undefined;
+
+  const fetchedBeforeBlock = await entry.get(context, { ref, client });
+  entry.setIdentityBlocked(true);
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client, collectionId: 'teammates', actionId: fetchedBeforeBlock.actions[0].id, resourceRef: ref,
+    input: { ...input, requestId: 'request-identity-blocked' },
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+  assert.equal(created.length, 1);
+  await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+  entry.setIdentityBlocked(false);
 
   held = true;
   await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');

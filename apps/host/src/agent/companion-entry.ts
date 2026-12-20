@@ -334,7 +334,8 @@ export function createHostCompanionEntry(ports: {
       ] }],
     };
     const assertScope = () => {
-      if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+      const current = readScope();
+      if (!sameScope(scope, current) || isBlocked(current)) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
     };
     return actions.bind(context, resource, async () => assertScope(), async (invoke, assertAccess) => {
       const input = invoke.input ?? {};
