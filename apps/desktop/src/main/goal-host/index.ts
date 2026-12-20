@@ -124,7 +124,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       const row = await getSessionRowSnapshot(sessionId);
       const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
       const provider = providerId && getActiveCatalog().providers.find(p => p.id === providerId);
-      if (turnError !== undefined && providerId && provider) {
+      if (turnError !== undefined && providerId && provider && row && !sessionUsesOtherMachineAccount(row)) {
         const plan = await readZhipuLimitAfterError(sessionId, agentKind, providerId, modelId);
         if (plan?.limited) return plan;
       }

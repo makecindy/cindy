@@ -2336,9 +2336,7 @@ async function resolveSessionUsageResetAt(
     now: () => Date.now(),
     scopeKey: activeOwnerScopeKey,
     localFamilyOf: subscriptionFamilyOf,
-    readLocalPlanLimit: route => route.remoteHostId || route.agentDeviceId
-      ? undefined
-      : readZhipuLimitAfterError(route.sessionId, route.agentKind, route.providerId!, route.modelId),
+    readLocalPlanLimit: route => readZhipuLimitAfterError(route.sessionId, route.agentKind, route.providerId, route.modelId),
     readRemoteProviders: (deviceId) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteLimit: async (route, family) => {
       const scope = activeOwnerScopeKey();

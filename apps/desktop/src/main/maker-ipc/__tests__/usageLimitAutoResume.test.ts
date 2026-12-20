@@ -219,16 +219,18 @@ describe('UsageLimitAutoResume', () => {
     },
   );
 
-  it('uses the local plan reset before native subscription lookup', async () => {
+  it.each(['local', 'remote-device', 'ssh'] as const)('reads the plan reset only for local routes: %s', async location => {
     const route: SessionUsageRoute = { sessionId: 'zhipu', agentKind: 'claude-code', providerId: 'plan',
-      modelId: 'glm-5.3-flash', agentDeviceId: null, remoteHostId: null, sdkSessionId: null };
+      modelId: 'glm-5.3-flash', agentDeviceId: location === 'remote-device' ? 'target' : null,
+      remoteHostId: location === 'ssh' ? 'ssh-host' : null, sdkSessionId: null };
     const readLocalPlanLimit = vi.fn(async () => ({ limited: true, resetAtMs: RESET_AT }));
     const deps = {
-      now: () => NOW, scopeKey: () => 'owner', localFamilyOf: vi.fn(() => null), readRemoteProviders: vi.fn(),
+      now: () => NOW, scopeKey: () => 'owner', localFamilyOf: vi.fn(() => null), readRemoteProviders: vi.fn(async () => []),
       readLocalPlanLimit, readLocalLimit: vi.fn(), readRemoteLimit: vi.fn(), unavailable: vi.fn(),
     } satisfies SessionUsageResetDeps;
-    await expect(resolveSessionUsageReset(route, LIMIT, deps)).resolves.toBe(RESET_AT);
-    expect(readLocalPlanLimit).toHaveBeenCalledWith(route);
+    await expect(resolveSessionUsageReset(route, LIMIT, deps)).resolves.toBe(location === 'local' ? RESET_AT : null);
+    if (location === 'local') expect(readLocalPlanLimit).toHaveBeenCalledWith(route);
+    else expect(readLocalPlanLimit).not.toHaveBeenCalled();
     expect(deps.readLocalLimit).not.toHaveBeenCalled();
   });
 
