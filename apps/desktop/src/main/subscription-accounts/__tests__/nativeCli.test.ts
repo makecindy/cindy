@@ -591,6 +591,26 @@ describe('official Codex profiles', () => {
     expect(isAccountServiceUnreachable(await pending)).toBe(true);
   });
 
+  it('classifies the merged account read as unreachable after both Codex connections close', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      const write = child.stdin.write.getMockImplementation()!;
+      child.stdin.write.mockImplementation((line: string) => {
+        if (JSON.parse(line).method !== 'account/read') return write(line);
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const merged = readNativeCodexAccountAndUsage('/fixture/second');
+    const pending = merged.auth.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(isAccountServiceUnreachable(await pending)).toBe(true);
+    expect(children.every((child) => child.kill.mock.calls.length === 1)).toBe(true);
+  });
+
   it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {
     vi.useFakeTimers();
     const baseSpawn = h.spawn.getMockImplementation()!;

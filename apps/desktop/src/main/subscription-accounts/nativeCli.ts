@@ -139,10 +139,7 @@ export async function readNativeAccount(
   try {
     return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
   } catch (error) {
-    if (error instanceof CodexAccountConnectionClosedError) {
-      throw new AccountServiceUnreachableError('Codex account connection closed', { cause: error });
-    }
-    throw error;
+    throw accountReadFailure(error);
   }
 }
 
@@ -260,7 +257,7 @@ export function readNativeCodexAccountAndUsage(directory: string): {
       onResult: (value) => auth.resolve(parseNativeCodexAccount(value)) },
     { method: 'account/rateLimits/read', params: {}, beforeDispatch: () => usageGate.promise },
   ], {});
-  void read.catch(auth.reject);
+  void read.catch((error) => auth.reject(accountReadFailure(error)));
   return {
     auth: auth.promise,
     usage: read.then(([, rateLimits]) => codexUsageFromRateLimits(rateLimits), () => undefined),
@@ -393,6 +390,12 @@ class CodexAccountConnectionClosedError extends Error {
     super('Codex account connection closed');
     this.name = 'CodexAccountConnectionClosedError';
   }
+}
+
+function accountReadFailure(error: unknown): unknown {
+  return error instanceof CodexAccountConnectionClosedError
+    ? new AccountServiceUnreachableError('Codex account connection closed', { cause: error })
+    : error;
 }
 
 function isReadOnlyCodexAccountRpc(
