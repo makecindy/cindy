@@ -26,7 +26,7 @@ vi.mock('../detachedSidebarRouting', () => ({
   routeSidebarCommand: vi.fn(async () => 'attached'),
 }));
 
-import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState } from '../../store';
+import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState, reorderTabs, setActiveTab } from '../../store';
 import { __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeBrowserTabNavigation, peekBrowserTabNavigation } from '../browserTabNavigation';
@@ -369,6 +369,32 @@ describe('openUrlInSidebarBrowser', () => {
       { id: legacy.id, state: { url: start } },
       { state: { url: 'https://example.com/beta-next', pluginPreview: { slot: 'beta' } } },
     ]);
+  });
+
+  it('matches the published popup claim even after another unslotted tab is selected and reordered', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const oldUrl = 'https://example.com/legacy';
+    const sessionId = 's1';
+    await openUrlInSidebarBrowser(sessionId, oldUrl, options);
+    await openUrlInSidebarBrowser(sessionId, 'https://example.com/legacy-popup', options);
+    const [other, popped] = getBucket(sessionId).tabs;
+    const entry = { windowId: 'popup', sessionId, open: true };
+    __setSidebarTabWindowsStateForTest({ [popped.id]: entry });
+    const { instanceId, ownerStamp } = options.pluginPreview;
+    const previewSlot = { instanceId, ownerStamp, slot: 'alpha' };
+    const focus = vi.fn(async (_tabId: string) => {
+      __setSidebarTabWindowsStateForTest({ [popped.id]: { ...entry, previewSlot } });
+      return true;
+    });
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    const open = (url: string) => openUrlInSidebarBrowser(sessionId, url, { pluginPreview: previewSlot });
+    await expect(open('https://example.com/first')).resolves.toBe('routed');
+
+    await setActiveTab(sessionId, other.id);
+    await reorderTabs(sessionId, [popped.id, other.id]);
+    await expect(open('https://example.com/latest')).resolves.toBe('routed');
+    expect(focus.mock.calls.map(([tabId]) => tabId)).toEqual([popped.id, popped.id]);
+    expect(getBucket(sessionId).tabs).toEqual([popped, other]);
   });
 
   it('keeps one tab for concurrent slot preview requests in the same session', async () => {

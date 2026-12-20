@@ -78,7 +78,10 @@ export interface SidebarTabWindowEntryState {
   sessionId: string | null;
   open: boolean;
   topicKey?: string;
+  previewSlot?: SidebarTabPreviewSlot;
 }
+
+export type SidebarTabPreviewSlot = Pick<RsbPluginPreview, 'instanceId' | 'ownerStamp'> & { slot: string };
 
 export type SidebarTabWindowsState = Record<string, SidebarTabWindowEntryState>;
 

@@ -477,7 +477,7 @@ function tabsEqual(a: readonly TabState[], b: readonly TabState[]): boolean {
 
 export async function refreshSessionFromDb(
   sessionId: string,
-  opts: { forceTabIds?: readonly string[] } = {},
+  opts: { forceTabIds?: readonly string[] | (() => readonly string[]) } = {},
 ): Promise<void> {
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) return;
@@ -498,7 +498,7 @@ export async function refreshSessionFromDb(
     markMemoryOnlySession(sessionId);
     return;
   }
-  const force = new Set(opts.forceTabIds ?? []);
+  const force = new Set(typeof opts.forceTabIds === 'function' ? opts.forceTabIds() : opts.forceTabIds);
   const keepLocal = (tabId: string) => !force.has(tabId) && isTabHostedHere(tabId);
   const localById = new Map(current.tabs.map((tab) => [tab.id, tab]));
   const dbTabs: TabState[] = result.tabs.map((row) => ({

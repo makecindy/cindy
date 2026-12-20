@@ -401,8 +401,14 @@ describe('SidebarTabWindowsController', () => {
       } },
     });
     expect(send('alpha', 'http://localhost/first')).toBe(true);
+    expect(h.broadcasts.at(-1)?.['tab-legacy']?.previewSlot).toEqual({
+      instanceId: '_root__taptap-play', slot: 'alpha',
+      ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+    });
+    const published = h.broadcasts.length;
     expect(send('beta', 'http://localhost/other')).toBe('preview-slot-conflict');
     expect(send('alpha', 'http://localhost/latest')).toBe(true);
+    expect(h.broadcasts).toHaveLength(published);
     if (!ready) h.controller.markRendererReady(h.wc(win));
     const previews = h.sends.filter(({ payload }) =>
       (payload as SidebarTabWindowAssignmentPayload | undefined)?.revealStatePatch?.pluginPreviewNavigation,

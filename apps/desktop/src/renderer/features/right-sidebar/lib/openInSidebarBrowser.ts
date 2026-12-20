@@ -1,5 +1,6 @@
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { ensureSidebarTabWindowsStateReady, getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
@@ -171,15 +172,24 @@ export async function openUrlInSidebarBrowser(
   const slotKey = pluginPreview?.slot;
   const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
   if (pluginPreview && (slotKey || urlKey)) {
+    await ensureSidebarTabWindowsStateReady();
+    if (!isCurrent()) return 'stale-context';
     const conflictingTabIds = new Set<string>();
     while (true) {
       const bucket = getBucket(hostSessionId);
+      const windows = getSidebarTabWindowsState();
       const previews = bucket.tabs.filter((tab) => !conflictingTabIds.has(tab.id) && matchesPluginPreview(tab, pluginPreview));
       const getPreviewState = (tab: (typeof previews)[number]) => tab.state as PluginPreviewTabState;
-      const legacy = previews.filter((tab) => typeof getPreviewState(tab).pluginPreview?.slot !== 'string');
+      const getSlot = (tab: (typeof previews)[number]) => {
+        const window = windows[tab.id];
+        const claim = window?.previewSlot;
+        if (window?.sessionId === hostSessionId && claim?.instanceId === pluginPreview.instanceId &&
+            isDataOwnerPushStampCurrent(claim.ownerStamp)) return claim.slot;
+        return getPreviewState(tab).pluginPreview?.slot;
+      };
+      const legacy = previews.filter((tab) => typeof getSlot(tab) !== 'string');
       const match = slotKey
-        ? previews.find((tab) => getPreviewState(tab).pluginPreview?.slot === slotKey) ??
-          legacy.find((tab) => tab.id === bucket.activeTabId) ?? legacy.at(-1)
+        ? previews.find((tab) => getSlot(tab) === slotKey) ?? legacy.at(-1)
         : legacy.find((tab) => {
           const candidateUrl = getPreviewState(tab).url;
           return typeof candidateUrl === 'string' && previewUrlKey(candidateUrl) === urlKey;

@@ -39,7 +39,7 @@ vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost:
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
-import { getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
+import { ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   clearAllBrowserTabNavigations, consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation,
@@ -295,5 +295,72 @@ it('drops work from the old host when a preview leaves and rejoins a multi-tab p
   } finally {
     release.mockRestore();
     clearAllBrowserTabNavigations();
+  }
+});
+
+it('applies a forwarded preview after the moved-in tab has read its newer saved URL', async () => {
+  const sessionId = 'persisted-preview-session';
+  const tabId = 'persisted-preview';
+  const siblingId = 'persisted-sibling';
+  const cached = 'http://localhost:8792/cached';
+  const saved = 'http://localhost:8792/saved';
+  const ownerStamp = { dataOwnerId: 'preview-owner', ownerGeneration: 8 };
+  const pluginPreview = { instanceId: '_root__taptap-play', slot: 'studio', ownerStamp };
+  const rows = (url: string) => ({
+    activeTabId: siblingId,
+    tabs: [
+      { id: tabId, kind: 'web-browser', state: {
+        url, pluginPreview: { instanceId: pluginPreview.instanceId, slot: pluginPreview.slot, dataOwnerId: ownerStamp.dataOwnerId },
+      } },
+      { id: siblingId, kind: 'web-browser', state: { url: 'about:blank' } },
+    ],
+  });
+  const tabs = [{ sessionId, tabId }, { sessionId, tabId: siblingId }];
+  const assignment: SidebarTabWindowAssignmentPayload = {
+    windowId: 'popup', sessionId, tabs, handoff: null,
+    context: { workdir: null, remoteHostId: null },
+  };
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  let finishRefresh!: (value: ReturnType<typeof rows>) => void;
+  const pending = new Promise<ReturnType<typeof rows>>((resolve) => { finishRefresh = resolve; });
+  const list = vi.fn().mockResolvedValueOnce(rows(cached)).mockReturnValueOnce(pending);
+  const upsert = vi.fn(async () => {});
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    localDb: { rightSidebarTabs: { list, upsert } },
+    sidebarTabWindow: {
+      getAssignment: async () => assignment,
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
+  try {
+    await ensureHydrated(sessionId);
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    await act(async () => {
+      assign({ ...assignment, tabs: [tabs[1]] });
+      assign(assignment);
+      assign({
+        ...assignment, revealTabId: tabId,
+        revealStatePatch: { pluginPreviewNavigation: { sessionId, url: cached, pluginPreview } },
+      });
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(consumeBrowserTabNavigation(tabId)).toBeUndefined();
+
+    await act(async () => { finishRefresh(rows(saved)); });
+    expect(upsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: tabId, sessionId, state: expect.objectContaining({ url: cached }),
+    }));
+    expect(consumeBrowserTabNavigation(tabId)).toMatchObject({ url: cached, reloadIfSame: false });
+    expect(getBucket(sessionId).tabs.find((tab) => tab.id === tabId)?.state).toMatchObject({ url: cached });
+  } finally {
+    clearAllBrowserTabNavigations();
+    setDataOwnerGeneration(null, 0);
   }
 });

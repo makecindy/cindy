@@ -1,10 +1,11 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import { broadcastWindowHiddenState } from '../windowHiddenBroadcast.js';
 
-import type { RsbPluginPreview, RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
+import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
   SidebarTabReturnSnapshot,
   SidebarTabReturnedPayload,
+  SidebarTabPreviewSlot,
   SidebarTabWindowAssignment,
   SidebarTabWindowAssignmentPayload,
   SidebarTabWindowFocusOptions,
@@ -73,7 +74,7 @@ function snapshotBoundTo(
 
 export class SidebarTabWindowsController {
   private readonly slots = new Map<string, WindowSlot>();
-  private readonly tabToWindow = new Map<string, { windowId: string; preview?: RsbPluginPreview }>();
+  private readonly tabToWindow = new Map<string, { windowId: string; previewSlot?: SidebarTabPreviewSlot }>();
   private readonly tabTopicKeys = new Map<string, string>();
   private readonly tearingDownSlots = new Set<WindowSlot>();
   private windowSeq = 0;
@@ -91,11 +92,13 @@ export class SidebarTabWindowsController {
       if (!slot.assignment || slot.win.isDestroyed()) continue;
       for (const tab of slot.assignment.tabs) {
         const topicKey = this.tabTopicKeys.get(tab.tabId);
+        const previewSlot = this.tabToWindow.get(tab.tabId)?.previewSlot;
         out[tab.tabId] = {
           windowId: slot.assignment.windowId,
           sessionId: tab.sessionId,
           open: slot.visible || slot.pendingOpen,
           ...(topicKey ? { topicKey } : {}),
+          ...(previewSlot ? { previewSlot } : {}),
         };
       }
     }
@@ -224,14 +227,15 @@ export class SidebarTabWindowsController {
       (tab) => tab.tabId === tabId && tab.sessionId === navigation.sessionId,
     ))) return false;
     if (navigation) {
-      const preview = navigation.pluginPreview;
-      const claimed = binding.preview;
-      if (claimed && claimed.ownerStamp.dataOwnerId === preview.ownerStamp.dataOwnerId &&
-          claimed.ownerStamp.ownerGeneration === preview.ownerStamp.ownerGeneration &&
-          (claimed.instanceId !== preview.instanceId || claimed.slot !== preview.slot)) {
-        return 'preview-slot-conflict';
+      const { ownerStamp, instanceId, slot: previewSlot } = navigation.pluginPreview;
+      const claimed = binding.previewSlot;
+      if (claimed && claimed.ownerStamp.dataOwnerId === ownerStamp.dataOwnerId &&
+          claimed.ownerStamp.ownerGeneration === ownerStamp.ownerGeneration) {
+        if (claimed.instanceId !== instanceId || claimed.slot !== previewSlot) return 'preview-slot-conflict';
+      } else if (claimed || previewSlot) {
+        binding.previewSlot = previewSlot ? { ownerStamp, instanceId, slot: previewSlot } : undefined;
+        this.broadcast();
       }
-      binding.preview = preview.slot ? preview : undefined;
     }
     if (navigation || (!slot.visible && slot.pendingOpen)) {
       if (slot.rendererReady) {
