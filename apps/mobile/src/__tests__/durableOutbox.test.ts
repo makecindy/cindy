@@ -637,24 +637,17 @@ describe('resending a missing remote input after explicit confirmation', () => {
   });
   const empty = () => ({ ...projection(), sessionId: 'session-a' });
 
-  it('returns to ordinary failure, then retries exactly once with the same ID', async () => {
+  it('retries exactly once with the same ID during the requested check', async () => {
     const { store, deps, runner } = await setup();
     await store.add(waiting());
     deps.history.mockRejectedValue(missing());
     deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    const failed = store.getSnapshot()[0]!;
-    expect(failed).toMatchObject({ state: 'failed', item: waiting().item });
-    expect(failed.historyConfirmation).toBeUndefined();
-    expect(deps.enqueue).not.toHaveBeenCalled();
-    runner.wake();
-    await runner.run();
-    expect(deps.projection).toHaveBeenCalledOnce();
-
-    await store.update(failed, { state: 'queued' });
     deps.enqueue.mockResolvedValue(projection('id-1', 'pending'));
-    runner.wake();
     await runner.run();
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: waiting().item }), true);
+    expect(deps.projection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: waiting().item }), true);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', item: waiting().item });
+    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
     expect(deps.enqueue.mock.calls[0]?.[0].prepared?.clientId).toBe('id-1');
     deps.history.mockResolvedValue(true);
@@ -663,6 +656,59 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['accepted', 'read interrupted', 'retry lost', 'legacy', 'expired', 'unproven', 'already pending', 'restart'] as const)(
+    'recovers a lost direct enqueue once, only for a live, proven durable miss (%s)', async outcome => {
+      const { store, deps, storage } = await setup();
+      await store.add({ ...message(), clearBoundaryMs: null });
+      const delivery = createDurableOutboxDelivery({ ...deps, canSkipPreSendProjection: () => true });
+      const timeout = new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost');
+      deps.enqueue.mockRejectedValueOnce(timeout);
+      if (outcome === 'retry lost') deps.enqueue.mockRejectedValueOnce(timeout);
+      if (outcome !== 'unproven') deps.history.mockRejectedValue(missing());
+      const remote = outcome === 'already pending' ? { ...empty(), ...projection('id-1', 'pending') }
+        : outcome === 'legacy' ? { ...empty(), inputDeliveryVersion: undefined } : empty();
+      deps.projection.mockResolvedValue(remote);
+      await delivery.run();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', retrySafe: false });
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      if (outcome === 'restart') {
+        const restarted = createDurableOutbox(storage);
+        await restarted.activate('alice');
+        await createDurableOutboxDelivery({ ...deps, store: restarted }).run();
+        expect(restarted.getSnapshot()[0]?.historyConfirmation).toBe('unconfirmed');
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+        return;
+      }
+      if (outcome === 'read interrupted') {
+        deps.projection.mockRejectedValueOnce(timeout);
+        delivery.wake();
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+      }
+      const clock = outcome === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000) : undefined;
+      try {
+        delivery.wake();
+        await delivery.run();
+        const retried = outcome === 'accepted' || outcome === 'read interrupted' || outcome === 'retry lost';
+        if (retried) {
+          expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }), true);
+          expect(deps.projection).toHaveBeenLastCalledWith(expect.objectContaining({ item: message().item }), true);
+          expect(deps.enqueue.mock.calls[1]?.[0].prepared).toEqual(deps.enqueue.mock.calls[0]?.[0].prepared);
+        }
+        if (outcome === 'accepted' || outcome === 'read interrupted' || outcome === 'already pending') {
+          expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+        } else {
+          expect(store.getSnapshot()[0]?.historyConfirmation).toBe('unconfirmed');
+        }
+        delivery.wake();
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledTimes(retried ? 2 : 1);
+      } finally {
+        clock?.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ['legacy channel', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable')],
@@ -680,9 +726,25 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
 
+  it.each(['pending', 'accepted', 'removed'] as const)('uses a fresh durable %s receipt without resending', async state => {
+    const { store, deps, runner } = await setup();
+    await store.add(waiting());
+    deps.history.mockRejectedValue(missing());
+    deps.projection.mockResolvedValue({ ...empty(), ...projection('id-1', state) });
+    await runner.run();
+    if (state === 'removed') expect(store.getSnapshot()).toEqual([]);
+    else {
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', retrySafe: true });
+      expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+    }
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(deps.projection).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['pending queue', { pendingQueue: [{ clientId: 'id-1' } as QueuedRemoteMessage] }],
-    ['durable receipt', { deliveryReceipts: [{ clientId: 'id-1', state: 'pending' as const }] }],
+    ['legacy receipt', { inputDeliveryVersion: undefined, deliveryReceipts: [{ clientId: 'id-1', state: 'pending' as const }] }],
     ['being dispatched', { queueSnapshot: { dispatchClientId: 'id-1' } }],
     ['another task', { sessionId: 'another-task' }],
   ] as const)('keeps a precisely missing input unconfirmed without a matching empty projection (%s)', async (_name, patch) => {
@@ -710,17 +772,16 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
 
-  it('accepts late delivery evidence before the Retry tap can resend', async () => {
-    const { store, deps, runner } = await setup();
+  it('accepts late delivery evidence arriving during the retry check', async () => {
+    const { store, deps } = await setup();
     await store.add(waiting());
+    let observed = false;
     deps.history.mockRejectedValue(missing());
-    deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
-    await store.update(store.getSnapshot()[0]!, { state: 'queued' });
-    deps.history.mockResolvedValue(true);
-    runner.wake();
-    await runner.run();
+    deps.projection.mockImplementationOnce(async () => {
+      observed = true;
+      return empty();
+    });
+    await createDurableOutboxDelivery({ ...deps, observedHistory: () => observed }).run();
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
@@ -730,8 +791,6 @@ describe('resending a missing remote input after explicit confirmation', () => {
     await store.add(waiting());
     deps.history.mockRejectedValue(missing());
     deps.projection.mockResolvedValue(empty());
-    await runner.run();
-    await store.update(store.getSnapshot()[0]!, { state: 'queued' });
     const restarted = createDurableOutbox(storage);
     deps.enqueue.mockImplementationOnce(async () => {
       await restarted.activate('alice');
