@@ -138,19 +138,24 @@ describe('Bot compact runtime refresh coordinator', () => {
         return replacement ? 'refreshed' : 'not-bot';
       },
     });
+    let activeAtDone: boolean | undefined;
     const refreshed = new Promise<string>(resolve => {
       session.onEvent(event => {
         seen.push(event);
-        if (event.type === 'done') resolve(coordinator.attempt(session));
+        if (event.type === 'done') {
+          activeAtDone = session.getTurnControlSnapshot().active;
+          resolve(coordinator.attempt(session));
+        }
       });
     });
     try {
       await session.send('edit once');
       running = false;
       expect(session.isTurnRunning()).toBe(false);
+      expect(session.getTurnControlSnapshot().active).toBe(true);
       coordinator.noteBoundary(session);
       const result = await coordinator.attempt(session);
-      expect(preflight).toHaveBeenCalledOnce();
+      expect(preflight).not.toHaveBeenCalled();
       expect(seen).toEqual([]);
       expect(result).toBe('deferred');
       expect(coordinator.hasPending(session.id, session)).toBe(true);
@@ -158,8 +163,11 @@ describe('Bot compact runtime refresh coordinator', () => {
       expect(startSession).toHaveBeenCalledOnce();
       queue.push({ type: 'text', data: { text: 'saved result', isFinal: true } });
       queue.push({ type: 'done', data: { status: 'completed', result: 'saved result' } });
+      const outcome = await refreshed;
+      expect(activeAtDone).toBe(false);
+      expect(preflight).toHaveBeenCalledOnce();
       if (retryClose) {
-        await expect(refreshed).resolves.toBe('deferred');
+        expect(outcome).toBe('deferred');
         expect(session.getStatus()).toBe('error');
         expect(maker.getSession(session.id)).toBe(session);
         expect(coordinator.hasPending(session.id, session)).toBe(true);
@@ -170,11 +178,12 @@ describe('Bot compact runtime refresh coordinator', () => {
           coordinator,
         })).resolves.toBe('refreshed');
       } else {
-        await expect(refreshed).resolves.toBe('refreshed');
+        expect(outcome).toBe('refreshed');
       }
       expect(seen.map(event => event.type)).toEqual(['text', 'done']);
       expect(seen[1].data).toMatchObject({ status: 'completed', result: 'saved result' });
       expect(coordinator.hasPending(session.id)).toBe(false);
+      expect(preflight).toHaveBeenCalledTimes(retryClose ? 2 : 1);
       expect(close).toHaveBeenCalledTimes(retryClose ? 2 : 1);
       expect(startSession).toHaveBeenCalledTimes(2);
       const next = maker.getSession(session.id)!;
