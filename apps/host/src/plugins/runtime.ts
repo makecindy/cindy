@@ -124,6 +124,7 @@ import { classifyGhostLocalUpdateSource } from '../../../desktop/src/main/cindy-
 import { throwHostPluginInstallError, throwHostPluginMutationError } from './remote-mutation-errors.js';
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
+import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -726,6 +727,22 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
   });
+  const changeChecks = createHostPluginChangeChecks({
+    owner: () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return current() && !pausedReason() && !isAppSessionBoundaryPending() && matchesHostIpcOwnerStamp(runtimeOwner, stamp)
+        ? stamp : null;
+    },
+    list: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
+    isDbOwnerCurrent: () => getCurrentDbClientUserId() === options.ownerId,
+    wake: async ghost => {
+      assertPluginAvailable();
+      return (await runtime.spawnForTool(ghost)).ok;
+    },
+    deliver: (id, payload) => sandbox.deliver(id, payload),
+    readTool: (providerId, tool, args, signal) => dispatcher.callGhostTool({ ghostId: providerId, tool, args, signal, timeoutMs: 4_000 }),
+  });
+
   const documentFocus = new Map<string, string | null>();
   const noteDocumentFocus = (document: string, sessionId: string | null) => {
     if (!document || closed || !current()) return;
@@ -812,6 +829,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     windowOpens: options.pluginWindowPrompts?.windowOpens,
     focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,
+    changeChecks,
     handleNotify: (id, payload) => notify.handleNotify(id, payload),
     handleBadge: (id, payload) => badge.handleBadge(id, payload),
     replaceRecommendations: (id, items) => replaceGhostRecommendations(id, items),
@@ -1204,6 +1222,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskOrigins.reset(false);
     track(marketInstalls.clear());
     clearDeferredRestarts();
+    changeChecks.dispose();
     pluginPipe.pause();
     delivery.abort();
     options.pluginWindowPrompts?.invalidateAll();
@@ -1801,6 +1820,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function dispose() {
     closed = true;
     taskOrigins.reset(false);
+    changeChecks.dispose();
     pluginPipe.close();
     nativeUi.close();
     unbindWindowPrompts?.();
@@ -1847,6 +1867,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => {
     options.pluginWindowPrompts?.invalidateAll();
+    changeChecks.dispose();
     track(marketInstalls.clear());
     void retirement.retireAllForAccountBoundary().catch(() => log.warn('plugin account-boundary retirement remains unknown'));
     void githubSetup.cancel();
