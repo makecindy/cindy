@@ -63,14 +63,14 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &
 
 const H264_BASELINE_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 const H264_HIGH_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032";
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 const H264_CONSTRAINED_HIGH_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c32";
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn preferred_h264_high_fmtp(description: &RTCSessionDescription) -> Option<&'static str> {
     let sdp = description.unmarshal().ok()?;
     let video = sdp
@@ -131,7 +131,7 @@ fn preferred_h264_high_fmtp(description: &RTCSessionDescription) -> Option<&'sta
     constrained_high.then_some(H264_CONSTRAINED_HIGH_FMTP)
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn register_constrained_high_h264(media_engine: &mut MediaEngine) -> Result<()> {
     use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters;
     use webrtc::rtp_transceiver::RTCPFeedback;
@@ -805,9 +805,13 @@ impl MediaHost {
             .then(crate::windows_nvenc::is_available)
             .filter(|&ready| ready)
             .and_then(|_| preferred_h264_high_fmtp(&offer));
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        let high_h264_fmtp = matches!(video_source, Some(VideoSourceConfig::H264Command { .. }))
+            .then(|| preferred_h264_high_fmtp(&offer))
+            .flatten();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let high_h264_fmtp: Option<&'static str> = None;
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         if high_h264_fmtp == Some(H264_CONSTRAINED_HIGH_FMTP) {
             register_constrained_high_h264(&mut media_engine)?;
         }
@@ -1488,9 +1492,13 @@ impl MediaHost {
                     let stdin_slot = Arc::clone(&h264_stdin);
                     let failure_tx = self.failure_tx.clone();
                     let background = Arc::clone(&bg_flag);
+                    let mut args = args;
+                    #[cfg(target_os = "macos")]
+                    if high_h264_fmtp.is_some() {
+                        crate::mac_capture::enable_high_profile(&mut args);
+                    }
                     tasks.lock().await.push(tokio::spawn(async move {
                         let mut clock = CaptureClock::default();
-                        let mut args = args;
                         for retry in [false, true] {
                             if stopped_ref.load(Ordering::SeqCst) {
                                 return;

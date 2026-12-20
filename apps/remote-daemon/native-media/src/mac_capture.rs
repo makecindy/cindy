@@ -13,6 +13,12 @@ pub fn clear_unlock_delay(args: &mut Vec<String>) {
     }
 }
 
+pub fn enable_high_profile(args: &mut Vec<String>) {
+    if args.len() >= 4 && !args.iter().any(|arg| arg == "--high-profile") {
+        args.push("--high-profile".into());
+    }
+}
+
 pub struct FirstFrameTimeout {
     waiting_since: Option<Instant>,
     budget: Duration,
@@ -152,6 +158,18 @@ mod tests {
         );
         assert!(c.hold_for_send(6000, Some(1_600_000)).is_none());
         assert_eq!(c.update(false, true, false).unwrap(), "v4000000,60,0\n");
+    }
+
+    #[test]
+    fn enable_high_profile_appends_once_for_capture_helper_args() {
+        let mut short = vec!["1".into(), "30".into()];
+        enable_high_profile(&mut short);
+        assert_eq!(short, ["1", "30"]);
+
+        let mut args = vec!["1".into(), "60".into(), "4000000".into(), "2560".into()];
+        enable_high_profile(&mut args);
+        enable_high_profile(&mut args);
+        assert_eq!(args, ["1", "60", "4000000", "2560", "--high-profile"]);
     }
 
     #[test]
