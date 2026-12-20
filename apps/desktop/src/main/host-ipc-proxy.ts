@@ -138,6 +138,7 @@ export interface HostIpcProxy {
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
+  refreshOwner?(): Promise<boolean>;
   invalidate(): void;
 }
 
@@ -229,7 +230,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: { generation: number; instance: string | null; promise: Promise<boolean> } | null = null;
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
@@ -663,16 +664,31 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return load;
   }
 
-  function refreshOwner(targetInstance: string | null = instanceId): Promise<void> {
-    refreshing ??= (async () => {
+  function refreshOwner(targetInstance: string | null = instanceId): Promise<boolean> {
+    if (refreshing) return refreshing.promise;
+    const generation = connectionGeneration;
+    const entry = {
+      generation,
+      instance: targetInstance,
+      promise: Promise.resolve(false),
+    };
+    entry.promise = (async () => {
       try {
         const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: targetInstance });
-        if (reply.status === 200 && reply.body && typeof reply.body === 'object') deps.applyAuthState(reply.body);
+        if (reply.status === 200 && reply.body && typeof reply.body === 'object') {
+          deps.applyAuthState(reply.body);
+          return generation === connectionGeneration && targetInstance === instanceId;
+        }
+        return false;
       } catch (error) {
         deps.log?.('Host auth state refresh failed', { reason: error instanceof Error ? error.message : 'unknown' });
+        return false;
       }
-    })().finally(() => { refreshing = null; });
-    return refreshing;
+    })().finally(() => {
+      if (refreshing === entry) refreshing = null;
+    });
+    refreshing = entry;
+    return entry.promise;
   }
 
   function reattach(): Promise<string | null> {
@@ -1408,6 +1424,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           throw error;
         }
       };
+    },
+    async refreshOwner() {
+      const generation = connectionGeneration;
+      const targetInstance = instanceId;
+      while (refreshing && (refreshing.generation !== generation || refreshing.instance !== targetInstance)) {
+        await refreshing.promise;
+        if (connectionGeneration !== generation || instanceId !== targetInstance) return false;
+      }
+      return refreshOwner(targetInstance);
     },
     invalidate() {
       advanceConnection();
