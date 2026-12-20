@@ -37,6 +37,7 @@ function fixture() {
     queuedLoadEarlierRef: { current: false },
     userScrollForOlderRef: { current: false },
     listRevealed: true,
+    detachedReading: false,
     initialHistoryAutofillRemainingRef: { current: 3 },
     regroupedHistoryContinuationRef: { current: false },
     firstItemKey: 'local-notice',
@@ -69,6 +70,17 @@ describe('history autofill production callback', () => {
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
   });
+  it('leaves a detached reading window alone until the user scrolls toward older messages', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.detachedReading = true;
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+    expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
+    bindings.userScrollForOlderRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledOnce();
+  });
+
   it('continues through host pages behind an unchanged first rendered row, within the cold-open budget', () => {
     const { bindings, attempt, requestLoadEarlier } = fixture();
     attempt();

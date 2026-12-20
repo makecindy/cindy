@@ -781,6 +781,9 @@ export function MessageRenderer({
   topOverlayHeight,
   focusedItemKey,
   followLatestRequestKey,
+  detachedReading = false,
+  detachedReadingPosition,
+  onExitDetachedReading,
   items,
   itemsStructureKey,
   readingTail,
@@ -874,6 +877,13 @@ export function MessageRenderer({
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
   followLatestRequestKey?: number | string | null;
+  detachedReading?: boolean;
+  detachedReadingPosition?: {
+    read(): MessageReadingPosition | undefined;
+    write(position: MessageReadingPosition): void;
+    isHydrating(): boolean;
+  };
+  onExitDetachedReading?: () => void;
   items: readonly MobileMessageRenderItem[];
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
@@ -940,12 +950,21 @@ export function MessageRenderer({
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPositionStore = useMemo(() => scrollResetKey && bookmarkDeviceId
-    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
-  const readingPosition = useSyncExternalStore(
+  const detachedReadingRef = useRef(detachedReading);
+  detachedReadingRef.current = detachedReading;
+  const readingPositionStore = useMemo(() => !detachedReading && scrollResetKey && bookmarkDeviceId
+    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration, detachedReading]);
+  const liveReadingPosition = useSyncExternalStore(
     readingPositionStore?.subscribe ?? noReadingPositionSubscription,
     readingPositionStore?.getSnapshot ?? noReadingPosition, noReadingPosition,
   );
+  const guardedLiveReadingPosition = useMemo(() => liveReadingPosition && {
+    ...liveReadingPosition,
+    write: (position: MessageReadingPosition) => {
+      if (!detachedReadingRef.current) liveReadingPosition.write(position);
+    },
+  }, [liveReadingPosition]);
+  const readingPosition = detachedReading ? detachedReadingPosition : guardedLiveReadingPosition;
   const bookmarkHydrating = useSyncExternalStore(
     subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
     noReadingPositionHydration,
@@ -2675,11 +2694,22 @@ export function MessageRenderer({
     flushQueuedLoadEarlier();
   }, [flushQueuedLoadEarlier, historyPrependNativeMvcpDisabled]);
 
+  const detachedViewport = detachedReading ? detachedReadingPosition ?? true : null;
+  const previousDetachedViewportRef = useRef(detachedViewport);
+  useLayoutEffect(() => {
+    if (previousDetachedViewportRef.current === detachedViewport) return;
+    previousDetachedViewportRef.current = detachedViewport;
+    userScrollForOlderRef.current = false;
+    lastAutoLoadEarlierKeyRef.current = null;
+    cancelHistoryPrependTransaction();
+  }, [cancelHistoryPrependTransaction, detachedViewport]);
+
   const attemptAutoLoadEarlier = useCallback((nativeMetrics?: MessageScrollMetrics) => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
     if (readingOlderRef.current || queuedLoadEarlierRef.current) return;
     const userScrolledForOlder = userScrollForOlderRef.current;
     const initialAutoFillAllowed = listRevealed
+      && !detachedReading
       && !userScrolledForOlder
       && initialHistoryAutofillRemainingRef.current > 0;
     const continueAfterRegroup = userScrolledForOlder
@@ -2758,6 +2788,7 @@ export function MessageRenderer({
     if (initialAutoFillAllowed) initialHistoryAutofillRemainingRef.current -= 1;
     requestLoadEarlier();
   }, [
+    detachedReading,
     historyProgressKey,
     loadEarlierAction.disabled,
     loadEarlierAction.visible,
@@ -3934,10 +3965,11 @@ export function MessageRenderer({
           </View>
         </View>
       ) : null}
-      {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
-        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={handleJumpToBottom}
+      {inlineEditorCount === 0 && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+        <MessageScrollToBottomButton hasNewMessages={!detachedReading && hasNewMessages}
+          onPress={detachedReading ? onExitDetachedReading ?? handleJumpToBottom : handleJumpToBottom}
           style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
-          testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
+          testID={!detachedReading && hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
       {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet

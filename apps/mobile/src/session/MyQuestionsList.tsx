@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send } from 'lucide-react-native';
@@ -16,14 +16,16 @@ export interface MyQuestionsMenu {
   questions: readonly MyQuestion[];
   current(questions: readonly MyQuestion[]): string | undefined;
   hasOlder: boolean;
+  hasMoreCount?: boolean;
   loadingEarlier: boolean;
   onLoadEarlier(): void;
   onJump(clientId: string): void;
 }
 
-export function MyQuestionsCount({ count, mixed, filtered, onChange }: { count: number; mixed: boolean; filtered: boolean; onChange(value: boolean): void }) {
+export function MyQuestionsCount({ count, hasMoreCount, mixed, filtered, onChange }: { count: number; hasMoreCount?: boolean; mixed: boolean; filtered: boolean; onChange(value: boolean): void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const countLabel = t(hasMoreCount ? 'session.questions.countMore' : 'session.questions.count', { count });
   return <View>
     {mixed ? <FileBrowserSegmentedControl value={filtered ? 'mine' : 'all'} onChange={value => onChange(value === 'mine')}
       accessibilityLabel={t(filtered ? 'session.questions.onlyMine' : 'session.questions.showAll')}
@@ -31,7 +33,7 @@ export function MyQuestionsCount({ count, mixed, filtered, onChange }: { count: 
         { value: 'all', label: t('session.questions.all'), accessibilityLabel: t('session.questions.showAll') },
         { value: 'mine', label: t('session.questions.mine'), accessibilityLabel: t('session.questions.onlyMine') },
       ]} style={styles.filter} testID="session.myQuestions.filter" /> : null}
-    <Text style={styles.count}>{t('session.questions.count', { count })}</Text>
+    <Text style={styles.count} accessibilityLabel={countLabel}>{countLabel}</Text>
   </View>;
 }
 
@@ -47,7 +49,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { colors: bubble } = useUserBubbleAppearance();
-  const rows: readonly Row[] = model.hasOlder ? [EARLIER, ...model.questions] : model.questions;
+  const rows = useMemo<readonly Row[]>(() => model.hasOlder ? [EARLIER, ...model.questions] : model.questions, [model.hasOlder, model.questions]);
   const ref = useRef<LegendListRef>(null);
   const positionedHeight = useRef<number | undefined>(undefined);
   const hasInteracted = useRef(false);
@@ -69,7 +71,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     }}
     renderItem={({ item }) => {
       if ('earlier' in item) return (
-        <Pressable style={styles.earlier} accessibilityRole="button"
+        <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
           disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
           onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
           <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
