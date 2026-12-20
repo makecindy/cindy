@@ -4,6 +4,7 @@ const handoff = 'registerSessionHandoffHandlers';
 const catalog = 'registerHostUsageAndPluginChannels';
 
 const deviceChannels = [
+  { channel: 'desktop-cmd:run', file: deviceLink, registrar: deviceLinkHandler, method: 'register' },
   { channel: 'maker:session:handoff', file: 'apps/desktop/src/main/maker-ipc/sessionHandoffCore.ts',
     registrar: handoff, method: 'handle', port: 'sessionHandoff' },
   { channel: 'maker:session-in-turn', file: deviceLink, registrar: deviceLinkHandler, method: 'register' },

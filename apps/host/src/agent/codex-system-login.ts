@@ -3,9 +3,10 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  type CodexAuthLinkBackoff,
   codexAuthPathsShareEntry,
   inspectCodexAuthLink,
-  relinkSharedCodexAuth,
+  reconcileSharedCodexAuth,
   removeLegacyCodexAuthAlias,
 } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import {
@@ -91,8 +92,11 @@ export function createHostCodexSystemLogin(options: {
   const myAuth = path.join(options.codexHome, 'auth.json');
   let pending: Promise<void> | null = null;
   let sharedAuthLinkUnavailable = false;
+  let linkBackoff: CodexAuthLinkBackoff | undefined;
 
-  async function run(systemAuth: string, profileAllowsWrite: () => boolean): Promise<void> {
+  async function run(systemAuth: string, profileAllowsWrite: () => boolean, generation: number): Promise<void> {
+    const previous = linkBackoff;
+    linkBackoff = undefined;
     sharedAuthLinkUnavailable = false;
     if (restoreInvalidationStateOnStartup(options.codexHome, systemAuth, myAuth).suppressReconcile) {
       if (!options.loginActive() && profileAllowsWrite()) {
@@ -144,10 +148,13 @@ export function createHostCodexSystemLogin(options: {
     }
     await fsp.mkdir(options.codexHome, { recursive: true }).catch(() => undefined);
     if (!profileAllowsWrite()) return;
-    const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);
+    const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, generation, previous,
+    );
+    linkBackoff = backoff;
     if (kind === 'linked') log.info('codex auth.json linked with shared OpenAI login', { linkType });
     else if (kind === 'link-unsupported') {
-      log.warn('shared OpenAI auth link unavailable; use independent login', { error: error?.message });
+      if (!deferred) log.warn('shared OpenAI auth link unavailable; use independent login', { error: error?.message });
       sharedAuthLinkUnavailable = true;
     } else if (kind === 'swap-failed-intact') log.warn('reconcile swap failed, auth.json left intact', { error: error?.message });
     else if (kind === 'recovered') log.warn('reconcile swap failed but auth.json recovered from shared source', { error: error?.message });
@@ -202,7 +209,7 @@ export function createHostCodexSystemLogin(options: {
         sawProfileHold ||= options.isProfileHeld?.() === true;
         return !sawProfileHold;
       };
-      const current = run(systemAuth, profileAllowsWrite)
+      const current = run(systemAuth, profileAllowsWrite, sessionAtStart.generation)
         .then(() => { if (profileAllowsWrite()) claim(systemAuth, sessionAtStart); })
         .finally(() => { if (pending === current) pending = null; });
       pending = current;
@@ -211,6 +218,7 @@ export function createHostCodexSystemLogin(options: {
     async reconcileAfterLogin(): Promise<void> {
       const inflight = pending;
       if (inflight) await inflight.catch(() => undefined);
+      linkBackoff = undefined;
       await this.reconcile();
     },
   };
