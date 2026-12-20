@@ -373,6 +373,9 @@ export function createHostConfirmations(options: {
         },
       });
     },
+    captureDocuments() {
+      return { revision: sequence, complete: current(), documents: [...targets.keys()] };
+    },
     captureWindowSet(expected: ReadonlySet<DocumentRegistration>) {
       const generation = sequence;
       const check = () => {

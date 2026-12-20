@@ -45,7 +45,8 @@ export interface CleanupParticipants {
     complete: boolean;
     documents: readonly DocumentRegistration[];
   };
-  pause(document: DocumentRegistration, operation: string, signal: AbortSignal): MediaWindowPause;
+  pause?(document: DocumentRegistration, operation: string, signal: AbortSignal): MediaWindowPause;
+  recheck?(): Promise<void>;
 }
 
 function unavailable(): never {
@@ -201,9 +202,9 @@ export async function withMediaCleanupHandoff<T>(
   }
   let desktop: Awaited<ReturnType<typeof drainMediaDesktop>>;
   try {
-    for (const doc of windows) {
+    for (const doc of participants.pause ? windows : []) {
       roster();
-      const pause = participants.pause(doc, operation, cancelled);
+      const pause = participants.pause!(doc, operation, cancelled);
       if (!pause || typeof pause.release !== 'function') unavailable();
       pauses.set(doc, pause);
       void pause.drained.catch(() => undefined);
@@ -243,6 +244,10 @@ export async function withMediaCleanupHandoff<T>(
       try {
         await Promise.race([desktop.confirm(), aborted.promise]);
         verify();
+        if (participants.recheck) {
+          await Promise.race([participants.recheck(), aborted.promise]);
+          verify();
+        }
       } finally {
         cancelled.removeEventListener('abort', interrupt);
         clearTimeout(expiry);

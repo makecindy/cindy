@@ -36,13 +36,14 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createMediaProtectionInventory } from './mediaProtectionInventory.js';
 import { captureSenderOutbox } from './mediaDraftProtector.js';
 import { createMediaRemoteCleanup } from './mediaRemoteCleanup.js';
+import { captureMediaCleanupParticipants } from './mediaCleanupParticipantsCore.js';
 
 const remote = 'remote-media';
 const entry: HostIpcEntry = {
   channel: 'media-test:cleanup', audience: ['local'], nativeOnly: true, documentScope: 'connection',
   access: 'write', contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
 };
-async function fixture(t: TestContext, separate = false) {
+async function fixture(t: TestContext, separate = false, production = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-cleanup-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   const cleanup: Array<() => unknown> = [];
@@ -158,7 +159,7 @@ async function fixture(t: TestContext, separate = false) {
     profile, authority, admission: () => lease, captureDocument: ctx => roster().find(d => d.documentId === ctx.callerDocument) ?? null,
     activeDocuments: () => ({ revision: witnesses.revision, documents: roster() }),
   });
-  const run = createMediaRemoteCleanup({ authority, admission: () => lease, captureDocument: controllers.captureDocument,
+  const ports: Parameters<typeof createMediaRemoteCleanup>[0] = { authority, admission: () => lease, captureDocument: controllers.captureDocument,
     participants: {
       captureWindowSet: controllers.captureWindowSet,
       captureProfiles() {
@@ -259,7 +260,10 @@ async function fixture(t: TestContext, separate = false) {
           if (!current.isCurrent()) throw Error('window');
         } };
     },
-  });
+  };
+  const run = createMediaRemoteCleanup(ports);
+  const fake = ports.participants;
+  const scans: number[][] = [];
   const instanceId = randomUUID(), token = randomUUID();
   const route = createHostIpcRoute({ instanceId, entries: [entry], readOwnerStamp, assertWritable: authority.assertWritable,
     bindings: { [entry.channel]: async ([input], ctx) => {
@@ -268,6 +272,8 @@ async function fixture(t: TestContext, separate = false) {
         return true;
       }
       state.request = ctx.signal;
+      ports.participants = production ? await captureMediaCleanupParticipants({ profile, ledger: db.name, owner: { ...state.owner },
+        windows: controllers, admission: () => lease, scanWriters: async () => scans.shift() ?? [] }) : fake;
       const result = await run(input as Parameters<typeof run>[0], ctx).finally(state.settled);
       await state.beforeReply();
       return result;
@@ -410,7 +416,7 @@ async function fixture(t: TestContext, separate = false) {
     } };
   }
   const identity = { id: 'peer', pid: peer?.pid ?? process.pid };
-  return { bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { scans, bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
@@ -914,3 +920,46 @@ test('media upgrade waits for a matching release receipt and retries only the or
   assert.equal(await f.send('probe'), 'available');
   f.item.exists(true);
 });
+
+test('production participants replace window pauses with the signed Desktop drain and still delete', async t => {
+  const f = await fixture(t, false, true);
+  const reply = await f.a.call();
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.cacheEvicted.deleted, 1);
+  assert.equal(f.witnesses.pauses, 0);
+  f.item.exists(false);
+});
+
+test('a Desktop writer found after the hold is confirmed keeps every file until a clean retry', async t => {
+  const f = await fixture(t, false, true);
+  f.scans.push([], [4242]);
+  const refused = await f.a.call();
+  assert.notEqual(refused.body.result?.protectionComplete, true);
+  assert.equal(f.events.includes('delete'), false);
+  f.item.exists(true);
+  f.scans.length = 0;
+  assert.equal((await f.a.call()).body.result.protectionComplete, true);
+  f.item.exists(false);
+});
+
+for (const signal of ['instance record', 'singleton lock']) {
+  test('a Desktop that starts between confirmation and removal is refused: ' + signal, async t => {
+    const f = await fixture(t, false, true);
+    let started = false;
+    f.state.verify = () => {
+      if (started) return;
+      started = true;
+      if (signal === 'singleton lock') fs.symlinkSync('host-4242', path.join(f.profile, 'SingletonLock'));
+      else {
+        fs.mkdirSync(path.join(f.profile, '.dev-instances'), { recursive: true });
+        fs.writeFileSync(path.join(f.profile, '.dev-instances', '4242.json'), '{}');
+      }
+    };
+    const reply = await f.a.call();
+    assert.ok(started);
+    assert.notEqual(reply.body.result?.protectionComplete, true);
+    assert.equal(f.events.includes('delete'), false);
+    f.item.exists(true);
+  });
+}

@@ -110,7 +110,7 @@ export interface SharedWiringServices extends LivePorts {
     ReturnType<typeof createHostConfirmations>,
     'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };

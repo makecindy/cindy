@@ -46,6 +46,7 @@ import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../../../desktop/src/share
 
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
+const cleanup = 'cindy-media:storage-cleanup';
 const entries = HOST_IPC_FAMILIES['wave4-media'];
 
 async function fixture(context: TestContext) {
@@ -62,7 +63,7 @@ async function fixture(context: TestContext) {
   const importSource = path.join(root, 'previous');
   await fs.mkdir(profile, { recursive: true });
   await fs.mkdir(importSource);
-  const state = { held: false, generation: 0, cutover: true, pending: false,
+  const state = { held: false, generation: 0, cutover: true, pending: false, roster: false,
     beforeSend: async () => {}, writing: () => {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.cutover); },
@@ -106,6 +107,7 @@ async function fixture(context: TestContext) {
   const services = {
     eventHub, account: { realm: 'global' }, layout: { configDir: root },
     captureWave4: owners.capture, registerWave4Media: owners.registerMedia,
+    get targetedConfirmations() { return state.roster ? confirmations : null; },
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
     taskWriteAdmission: authority,
     assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration },
@@ -1214,4 +1216,26 @@ test('attachment cleanup keeps only the files still referenced by the other wind
   await f.kept();
   assert.equal((await b.send([])).status, 200);
   await f.removed();
+});
+
+test('storage cleanup is a Host write that keeps every file without the window roster, from a remote device or without a signed Desktop drain', async t => {
+  const f = await scanFixture(t);
+  assert.ok(entries.some(entry => entry.channel === cleanup && entry.access === 'write'));
+  const a = await f.open();
+  const blob = hostBlobStore.resolveSafe(f.image.url).absPath;
+  const params = { draftUrls: [], zeroRefHashes: [f.image.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false };
+  const kept = async () => {
+    await fs.access(blob);
+    assert.ok(f.raw.prepare('SELECT 1 FROM media_blobs WHERE hash=?').get(f.image.hash));
+  };
+  assert.notEqual((await a.invoke(cleanup, params)).status, 200);
+  await kept();
+  f.state.roster = true;
+  f.transport.remote = true;
+  assert.notEqual((await a.invoke(cleanup, params)).status, 200);
+  await kept();
+  f.transport.remote = false;
+  const reply = await a.invoke(cleanup, params);
+  assert.notEqual(reply.status, 200, JSON.stringify(reply.body));
+  await kept();
 });

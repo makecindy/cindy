@@ -197,6 +197,13 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   return stamped;
 }
 
+let persistRevision = 0;
+let pendingPersists = 0;
+
+export function inputQueuePersistence() {
+  return { revision: persistRevision, pending: pendingPersists };
+}
+
 export function createInputQueue(deps) {
   let profileHold = null;
   let drainingHold = null;
@@ -447,6 +454,8 @@ export function createInputQueue(deps) {
       } : snapshotWriter;
       if (requestWriter) state.pendingRequestWrites = (state.pendingRequestWrites ?? 0) + 1;
       state.pendingSnapshotWrites = (state.pendingSnapshotWrites ?? 0) + 1;
+      persistRevision++;
+      pendingPersists++;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
@@ -476,8 +485,9 @@ export function createInputQueue(deps) {
       if (requestWriter) void writing.then(() => state.pendingRequestWrites--, () => state.pendingRequestWrites--);
       state.writing = writing;
       const finished = trackWork(id);
-      void writing.then(() => { state.pendingSnapshotWrites--; finished(); }, error => {
+      void writing.then(() => { state.pendingSnapshotWrites--; pendingPersists--; finished(); }, error => {
         state.pendingSnapshotWrites--;
+        pendingPersists--;
         finished();
         persistenceFailed(id, error);
       });

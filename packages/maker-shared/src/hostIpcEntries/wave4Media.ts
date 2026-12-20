@@ -13,6 +13,8 @@ const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
 const urls = { type: 'array', items: text, maxItems: 1000 } as const;
+const hashes = { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 10_000 } as const;
+const removal = object({ deleted: number, freedBytes: number, skipped: number });
 const windowScope = {
   contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', documentScope: 'connection',
 } as const;
@@ -73,6 +75,18 @@ export const WAVE4_MEDIA_IPC = [
       deadDirs: { type: 'array', maxItems: 3, items: object({
         name: text, exists: boolean, bytes: number, fileCount: number, newestMtimeMs: number, eligible: boolean,
       }) },
+    }),
+  },
+  {
+    ...write, channel: 'cindy-media:storage-cleanup', awaitsAcceptedWork: 'write', timeoutMs: 120_000,
+    params: [object({
+      draftUrls: urls, scope: { ...text, enum: ['remote-media'], optional: true }, zeroRefHashes: hashes, evictCacheHashes: hashes,
+      deadDirNames: { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 8 }, cleanTmpFiles: boolean,
+    })],
+    result: object({
+      protectionComplete: { ...boolean, optional: true }, zeroRef: removal, cacheEvicted: removal,
+      deadDirs: object({ removed: { type: 'array', items: text }, skipped: { type: 'array', items: text }, freedBytes: number }),
+      tmpFilesRemoved: number, tmpFilesSkipped: number, freedBytes: number,
     }),
   },
   { ...write, channel: 'companion-wallpapers:delete-entry', params: [key], result: { type: 'void' } },

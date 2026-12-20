@@ -301,6 +301,12 @@ export function createAttachmentCleanup(ports: Ports) {
       const { inventory, current } = capture(scope, request);
       inventory.reportDraftUrls(current(scope, request), value);
     },
+    captureOutbox(request: Request, root: string, owner: Parameters<ReturnType<typeof createMediaProtectionInventory>['captureOutbox']>[1]) {
+      const scope = ports.capture(request);
+      const { inventory, current } = capture(scope, request);
+      current(scope, request);
+      return inventory.captureOutbox(root, owner);
+    },
     published(scope: Wave4Scope, file: string, stat: fs.BigIntStats) {
       const receipts = staged.get(scope.registration) ?? new Map<string, string>();
       if (receipts.size >= 1024) receipts.delete(receipts.keys().next().value!);
