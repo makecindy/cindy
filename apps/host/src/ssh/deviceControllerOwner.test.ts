@@ -719,3 +719,54 @@ for (const verify of ['read', 'refresh']) {
     }
   });
 }
+
+test('saved tunnel retries startup capture without another peer event', async t => {
+  const f = await savedTunnel(t);
+  let arm = true, fail = false, failures = 0;
+  f.instance.controlDisabled = () => {
+    if (arm) { arm = false; fail = true; }
+    return false;
+  };
+  f.instance.selfDeviceId = () => {
+    if (!fail) return 'self';
+    fail = false;
+    failures++;
+    return null;
+  };
+  const response = await f.one.call(read);
+  assert.equal(failures, 1);
+  assert.equal(response.ok, true);
+  await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+});
+
+test('saved tunnel key repair survives a synchronous microtask capture failure', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  saved.targets.other = { ...saved.targets.desktop, alias: 'cindy-other', displayName: 'Other', enrolledFingerprint: 'SHA256:' + 'A'.repeat(43),
+    endpoint: { ...saved.targets.desktop.endpoint, transport: 'direct', hostname: '192.0.2.2', port: 22 } };
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  let fail = false, failures = 0;
+  f.instance.log.info = message => {
+    if (message.includes('created its dedicated key')) queueMicrotask(() => { fail = true; });
+  };
+  f.instance.selfDeviceId = () => {
+    if (!fail) return 'self';
+    failures++;
+    fail = false;
+    return null;
+  };
+  f.instance.peer = id => ({ desktop: true, name: id === 'desktop' ? 'Studio' : 'Other' });
+  const invoke = f.instance.invoke;
+  const repaired: string[] = [];
+  f.instance.invoke = async (id, request, check) => {
+    if (id === 'other') repaired.push(request.action);
+    return invoke('desktop', request, check);
+  };
+  const response = await f.one.call(read);
+  assert.equal(failures, 1);
+  assert.equal(response.ok, true);
+  await t.waitFor(() => assert.deepEqual(repaired, ['status', 'enroll']), { timeout: 10_000 });
+  assert.equal((await f.two.call(read)).ok, true);
+});

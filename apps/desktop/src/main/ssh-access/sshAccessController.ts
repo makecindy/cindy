@@ -268,10 +268,22 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return ready;
   }
 
+  function refreshInBackground(deviceId: string, epoch: number): void {
+    const refresh = () => {
+      if (active && generation === epoch) schedule(deviceId, { kind: 'refresh' });
+    };
+    try { refresh(); }
+    catch {
+      if (ports.enqueueRetry) ports.enqueueRetry(refresh);
+      else scheduleRetry(deviceId);
+    }
+  }
+
   function repairAfterNewKey(except: string): void {
+    const epoch = generation;
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
       if (deviceId !== except && target.hostAdded && !target.userDeleted) {
-        queueMicrotask(() => schedule(deviceId, { kind: 'refresh' }));
+        queueMicrotask(() => refreshInBackground(deviceId, epoch));
       }
     }
   }
@@ -372,7 +384,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     ports.tunnels.retain(tunnelWanted);
   }
 
-  function restoreTunnels(): void {
+  function restoreTunnels(startup?: Captured): void {
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
       if (ports.peer(deviceId)?.desktop && ports.controlDisabled(deviceId)) {
         if (!controlOff.has(deviceId)) { controlOff.add(deviceId); changed(); }
@@ -380,7 +392,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       }
       if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !running.has(deviceId)
         && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
-        schedule(deviceId, { kind: 'refresh' });
+        if (startup) refreshInBackground(deviceId, startup.generation);
+        else schedule(deviceId, { kind: 'refresh' });
       }
     }
   }
@@ -530,7 +543,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       if (file && file !== key.privateKeyPath && !(await ports.keyFileExists(file))) {
         ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} names a key that is gone; writing this computer's key`);
         keyRepairs.add(deviceId);
-        schedule(deviceId, { kind: 'refresh' });
+        refreshInBackground(deviceId, captured.generation);
       }
     }
   }
@@ -678,7 +691,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       background(async (captured) => {
         changed();
         await recheckHostKeys(captured);
-        restoreTunnels();
+        restoreTunnels(captured);
       });
     },
     deactivate(): void {
