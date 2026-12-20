@@ -159,7 +159,6 @@ describe('queue and streaming edge cases across densities', () => {
   it('minimal: reload of a finished history keeps the same rows as the live tail', async () => {
     const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
     const items: RenderItem[] = [question, reply, internal, receipt];
-    // History reload is the non-streaming pass over the same rows.
     expect(projectAnswersOnly(items, false)).toEqual([question, reply]);
     expect(projectAnswersOnly(items, true)).toEqual([question, reply]);
   });
@@ -183,8 +182,40 @@ describe('queue and streaming edge cases across densities', () => {
   it('detailed tier is the untouched timeline by construction', async () => {
     const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
     const items: RenderItem[] = [question, reply, internal, receipt];
-    // detailed never enters either projection — this pins the minimal/standard difference.
     expect(projectDensityStandard(items, false)).not.toEqual(items);
     expect(projectAnswersOnly(items, false)).not.toEqual(items);
+  });
+
+  it('preserves owner IM requests and voice handoffs while hiding non-owner IM turns', async () => {
+    const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const imQuestion = row('im-q', 'user', { hookSource: { im: 'feishu', origin: { sender: { isOwner: true } } } });
+    const imAnswer = row('im-a', 'assistant', { replyToClientId: 'im-q', turnCompleted: true });
+    const voiceQuestion = row('voice-q', 'user', { systemCardType: 'voice-call-task' });
+    const voiceAnswer = row('voice-a', 'assistant', { replyToClientId: 'voice-q', turnCompleted: true });
+    const guestQuestion = row('guest-q', 'user', { hookSource: { im: 'feishu', origin: { sender: { isOwner: false } } } });
+    const guestAnswer = row('guest-a', 'assistant', { replyToClientId: 'guest-q', turnCompleted: true });
+    const items: RenderItem[] = [imQuestion, imAnswer, voiceQuestion, voiceAnswer, guestQuestion, guestAnswer];
+    expect(projectDensityStandard(items, false)).toEqual([imQuestion, imAnswer, voiceQuestion, voiceAnswer]);
+    expect(projectAnswersOnly(items, false)).toEqual([imQuestion, imAnswer, voiceQuestion, voiceAnswer]);
+  });
+
+  it('preserves personal turn answers after bot-authorization-resume continuations', async () => {
+    const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const authCard = row('auth-card', 'assistant', { systemCardType: 'bot-authorization' });
+    const authResume = row('bot-authorization-resume:card-1', 'user', { isSyntheticTrigger: true });
+    const resumedAnswer = row('resumed-a', 'assistant', { replyToClientId: 'bot-authorization-resume:card-1', turnCompleted: true });
+    const items: RenderItem[] = [question, authCard, authResume, resumedAnswer];
+    expect(projectDensityStandard(items, false)).toEqual([question, authCard, resumedAnswer]);
+    expect(projectAnswersOnly(items, false)).toEqual([question, authCard, resumedAnswer]);
+  });
+
+  it('retains explicitly requested command-result cards in minimal density', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const helpCard = row('help-1', 'assistant', { systemCardType: 'help' });
+    const contextCard = row('ctx-1', 'assistant', { systemCardType: 'context' });
+    const cmdCard = row('cmd-1', 'assistant', { systemCardType: 'cmd' });
+    const autoResume = row('ar-1', 'assistant', { systemCardType: 'auto-resume' });
+    const items: RenderItem[] = [question, helpCard, contextCard, cmdCard, autoResume];
+    expect(projectAnswersOnly(items, false)).toEqual([question, helpCard, contextCard, cmdCard]);
   });
 });

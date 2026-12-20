@@ -1,9 +1,28 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { MessageRenderItem, RenderItem } from './messageWorkGroups';
 
+const MINIMAL_ALLOWED_SYSTEM_CARDS = new Set<NonNullable<ChatMessage['systemCardType']>>([
+  'mcp-app',
+  'help',
+  'cost',
+  'context',
+  'pwd',
+  'status',
+  'compact',
+  'cmd',
+]);
+
 function isPersonalInput(message: ChatMessage): boolean {
-  return !message.automationOrigin && !message.hookSource && !message.sourcePlugin &&
-    !message.sourceGroup && !message.isSyntheticTrigger && !message.systemCardType;
+  if (message.automationOrigin || message.sourcePlugin || message.sourceGroup || message.isSyntheticTrigger) {
+    return false;
+  }
+  if (message.hookSource?.origin?.sender?.isOwner === false) return false;
+  if (message.systemCardType && message.systemCardType !== 'voice-call-task') return false;
+  return true;
+}
+
+function isTurnContinuation(message: ChatMessage): boolean {
+  return message.isContinuationTrigger === true || message.clientId.startsWith('bot-authorization-resume:');
 }
 
 function answerRow(item: MessageRenderItem): MessageRenderItem {
@@ -23,14 +42,7 @@ function answerRow(item: MessageRenderItem): MessageRenderItem {
 
 export function projectAnswersOnly(items: readonly RenderItem[], isSessionStreaming: boolean): RenderItem[] {
   const result: RenderItem[] = [];
-  // Visibility of a reply stamped on an input id: personal inputs are visible,
-  // machine letters are not. A machine-injected steer/continuation inside an
-  // ongoing personal turn inherits visibility so the user's final reply
-  // stamped on that injected id still survives.
   const visibleByInput = new Map<string, 'personal' | 'inherited' | 'hidden'>();
-  // Whether a reply stamped on an input id is a machine-turn receipt. Turn
-  // heads decide; steers (human or injected) never re-head a turn. Receipts of
-  // machine turns stay hidden unless a human steered that turn.
   const receiptByInput = new Map<string, boolean>();
   let turnIsMachine = false;
   let personalTurn = true;
@@ -47,7 +59,6 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       if (item.type === 'bot_started_tasks' && item.replyAccess?.length) {
         result.push({ ...item, tasks: [] });
       } else if ((item.type === 'generated_files' || item.type === 'tool_media') && personalTurn) {
-        // Finished deliverables of a personal turn are part of the answer, not work in progress.
         result.push(item);
       }
       continue;
@@ -56,7 +67,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     if (message.role === 'user') {
       const personal = isPersonalInput(message);
       if (!item.pending) {
-        if (message.delivery !== 'steer' && !message.isContinuationTrigger) {
+        const continuation = isTurnContinuation(message);
+        if (message.delivery !== 'steer' && !continuation) {
           finishTurn();
           turnHead = message.clientId;
           humanSteered = false;
@@ -70,10 +82,10 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
             fallback = undefined;
             personalTurn = true;
           }
-          // An injected machine steer inside a personal turn inherits the turn,
-          // but weakly: only final answers stamped on it count as the user's
-          // reply, ordinary receipts of the machine letter stay hidden.
-          visibleByInput.set(message.clientId, personal ? 'personal' : personalTurn ? 'inherited' : 'hidden');
+          visibleByInput.set(
+            message.clientId,
+            personal || (continuation && personalTurn) ? 'personal' : personalTurn ? 'inherited' : 'hidden',
+          );
           receiptByInput.set(message.clientId, turnIsMachine);
         }
       }
@@ -95,8 +107,6 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       : turnIsMachine;
     if (message.botPrivateReply || message.parentToolUseId) continue;
     if (!visible || (receipt && !humanSteered)) {
-      // Machine-turn noise is hidden, except a final answer may still surface as
-      // the fallback once a human steered that turn.
       if (humanSteered && message.replyToClientId === turnHead && message.role === 'assistant' &&
         message.assistantPhase === 'final_answer' && !message.systemCardType && !message.failedSamplingAttempt) {
         fallback = { item, index: result.length };
@@ -111,9 +121,10 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     }
     if (message.role !== 'assistant' || message.failedSamplingAttempt ||
       message.assistantPhase === 'commentary') continue;
-    if (message.systemCardType && message.systemCardType !== 'mcp-app') continue;
+    if (message.systemCardType && !MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType)) continue;
     if (inherited && message.assistantPhase !== 'final_answer') continue;
-    if (message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery) {
+    if (message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery ||
+      (message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType))) {
       fallback = undefined;
       result.push(answerRow(item));
     } else if (!message.isStreaming && message.turnCompleted !== false) {
@@ -124,12 +135,6 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   return result;
 }
 
-/**
- * Standard density: tasks fold into their collapsible work-group status rows.
- * Internal (machine) letters and their receipts are hidden, but unlike the
- * minimal tier the work rows stay visible so progress remains glanceable and
- * expandable. Personal messages, confirmations and risk prompts are untouched.
- */
 export function projectDensityStandard(items: readonly RenderItem[], isSessionStreaming: boolean): RenderItem[] {
   const result: RenderItem[] = [];
   const personalByInput = new Map<string, boolean>();
@@ -144,10 +149,7 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
     if (message.role === 'user') {
       const personal = isPersonalInput(message);
       if (!item.pending) {
-        // Same personal-turn inheritance as the minimal tier: only steers and
-        // continuations inherit an ongoing turn; a machine turn head always
-        // starts hidden regardless of what came before it.
-        const steerLike = message.delivery === 'steer' || message.isContinuationTrigger === true;
+        const steerLike = message.delivery === 'steer' || isTurnContinuation(message);
         personalByInput.set(message.clientId,
           personal || (steerLike && personalTurn));
         if (!steerLike) personalTurn = personal;
@@ -165,7 +167,6 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
       ? personalByInput.get(message.replyToClientId) ?? personalTurn
       : personalTurn;
     if (!personal) {
-      // Machine turns live inside their work rows; drop the receipt bubbles.
       continue;
     }
     result.push(item);

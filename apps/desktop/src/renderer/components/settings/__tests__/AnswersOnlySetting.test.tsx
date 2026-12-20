@@ -46,7 +46,6 @@ describe('AnswersOnlySetting (display density)', () => {
     });
     const { result } = renderHook(() => useDisplayDensity());
     expect(result.current).toBe('minimal');
-    // Legacy boolean hook still maps minimal → true.
     expect(renderHook(() => useAnswersOnly()).result.current).toBe(true);
     act(() => setDisplayDensity('standard'));
     expect(localStorage.getItem('chat.answersOnly')).toBeNull();

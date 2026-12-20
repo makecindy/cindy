@@ -10,8 +10,6 @@ let fallback: DisplayDensity | undefined;
 
 function readStored(): DisplayDensity {
   try {
-    // Migrate the legacy answers-only boolean: on → minimal. The legacy key
-    // wins while present so the first read after upgrading keeps the old choice.
     if (window.localStorage.getItem(LEGACY_ANSWERS_ONLY_KEY) === 'true') return 'minimal';
     const stored = window.localStorage.getItem(DENSITY_STORAGE_KEY);
     if (stored === 'minimal' || stored === 'standard' || stored === 'detailed') return stored;
@@ -55,7 +53,6 @@ export function useDisplayDensity(): DisplayDensity {
   return useSyncExternalStore(subscribe, getSnapshot, () => 'standard');
 }
 
-// Backwards-compatible boolean view: answers-only maps to the minimal density.
 export function setAnswersOnly(enabled: boolean) {
   setDisplayDensity(enabled ? 'minimal' : 'standard');
 }

@@ -16,7 +16,6 @@ const reply = row('reply', 'assistant', '已整理好一页发布说明。', { r
 const steer = row('steer', 'user', '补一句：截图用浅色模式。', { delivery: 'steer' });
 const confirm = row('confirm', 'ask_user', '确认覆盖现有草稿？', { askUserStatus: 'pending' });
 
-// #21053 shape: one question, then machine letters with work rows and receipt bubbles.
 const items: RenderItem[] = [question, reply];
 for (let i = 0; i < 3; i++) {
   items.push(
