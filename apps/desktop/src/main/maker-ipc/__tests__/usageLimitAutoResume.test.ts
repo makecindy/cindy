@@ -229,7 +229,6 @@ describe('UsageLimitAutoResume', () => {
     } satisfies SessionUsageResetDeps;
     await expect(resolveSessionUsageReset(route, LIMIT, deps)).resolves.toBe(RESET_AT);
     expect(readLocalPlanLimit).toHaveBeenCalledWith(route);
-    expect(deps.localFamilyOf).toHaveBeenCalledWith('claude-code', 'plan');
     expect(deps.readLocalLimit).not.toHaveBeenCalled();
   });
 

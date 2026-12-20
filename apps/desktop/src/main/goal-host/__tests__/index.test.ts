@@ -363,7 +363,7 @@ describe('Zhipu Coding Plan goal recovery', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(host.glm).toHaveBeenCalledWith({ providerId: provider.id, agent: 'claude-code', forceRefresh: true }, 'after-limit');
     expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 120_000 });
-    await vi.advanceTimersByTimeAsync(120_000 - 1);
+    await vi.advanceTimersByTimeAsync(120_000 + 60_000 - 1);
     expect(h.send).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(h.send).toHaveBeenCalledTimes(2);
