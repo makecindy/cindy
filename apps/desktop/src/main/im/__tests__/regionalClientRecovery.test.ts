@@ -394,6 +394,27 @@ describe('attached Desktop regional IM recovery after interrupted handovers', ()
     expect(f.state.overlaps).toBe(0);
   });
 
+  it('serializes a local-serve request with a concurrent window handover so the two sides never both serve', async () => {
+    for (const localFirst of [false, true]) {
+      const f = setup();
+      const a = f.openWindow('a');
+      const serveLocally = f.coordinator.serveLocally as unknown as (sender?: unknown) => Promise<boolean>;
+      const handover = () => f.coordinator.ensureServed(a.sender as never, a.document);
+      const local = () => serveLocally(a.sender);
+      const results = await Promise.allSettled(localFirst ? [local(), handover()] : [handover(), local()]);
+      expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(f.state.overlaps).toBe(0);
+      expect(f.servedBy()).not.toBe('none');
+      expect(f.gate.phase()).toBe(f.servedBy() === 'host' ? 'remote' : 'local');
+      expect(f.coordinator.isHostServing()).toBe(f.servedBy() === 'host');
+
+      await a.invoke();
+      expect(f.servedBy()).toBe('host');
+      expect(f.state.desktopLive).toBe(0);
+      expect(f.state.overlaps).toBe(0);
+    }
+  });
+
   it('serves locally right away when the last window closes after the Host released, without any retry', async () => {
     const f = setup();
     const a = f.openWindow('a');

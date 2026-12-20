@@ -2467,6 +2467,14 @@ test('real production factories: attached Desktop drains local writers before Ho
   assert.equal(winB.delivered.some(d => d.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL), false);
   await assert.rejects(() => winB.invoke('wechatBot:authorize'), /PERMISSION_DENIED/);
   await assert.rejects(() => winB.invoke('wechatBot:cancel-authorization'), /PERMISSION_DENIED/);
+  const chosenDir = fs.realpathSync.native(await mkdtemp(path.join(tmpdir(), 'wx-prod-chosen-')));
+  t.after(() => rm(chosenDir, { recursive: true, force: true }));
+  await assert.rejects(() => winA.invoke('wechatBot:set-working-directory', [chosenDir]), /PERMISSION_DENIED/);
+  const chosen = await f.gate.chooseDirectory(winA.contents, async () => chosenDir, () => {
+    throw new Error('local Desktop WeChat directory choice must yield in remote phase');
+  }) as { canceled: boolean; state?: { workingDir: string | null } };
+  assert.equal(chosen.canceled, false);
+  assert.equal(chosen.state?.workingDir, chosenDir);
 
   const wxCancel = await winA.invoke<{ ok: true }>('wechatBot:cancel-authorization', []);
   assert.deepEqual(wxCancel, { ok: true });

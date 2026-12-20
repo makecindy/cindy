@@ -677,6 +677,9 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
     args: readonly unknown[],
     document: RegionalClientDocumentRef,
   ): Promise<unknown> {
+    if (channel === 'wechatBot:set-working-directory') {
+      throw createIpcError('PERMISSION_DENIED', 'WeChat working directory requires the directory chooser');
+    }
     await ensureHandoverForWindow(event.sender, document);
     if (channel === 'wechatBot:authorize') {
       return ports.wechatAuthorization.invokeAuthorize(
@@ -700,17 +703,14 @@ export function createDesktopRegionalClientCoordinator(ports: DesktopRegionalCli
       await handoverFlight?.catch(() => undefined);
       await recoveryFlight?.catch(() => undefined);
     }
-    if (isHostServing()) return false;
-    const phase = ports.gate.phase();
-    if (phase === 'local') {
-      await ports.startLocal?.();
-      return true;
-    }
-    if (phase === 'booting') return false;
-    const ctx = snapshotContext();
+    if (isHostServing() || ports.gate.phase() === 'booting') return false;
     const job = (async () => {
       if (isHostServing()) return;
-      await recoverLocally(ctx);
+      if (ports.gate.phase() === 'local') {
+        await ports.startLocal?.();
+        return;
+      }
+      await recoverLocally(snapshotContext());
     })();
     handoverFlight = job;
     try {
