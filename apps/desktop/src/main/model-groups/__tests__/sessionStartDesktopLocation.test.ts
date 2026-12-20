@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { recoveryFailure } from '../../handoverFailureCore.js';
 
+const { readLastKnownDeviceNames, warn } = vi.hoisted(() => ({
+  readLastKnownDeviceNames: vi.fn<() => Record<string, string>>(),
+  warn: vi.fn(),
+}));
 const state = {
   selfDeviceId: 'self-dev',
-  lastKnownDeviceNames: {} as Record<string, string>,
   shares: new Map<string, { owner?: { displayName?: string } }>(),
 };
 
@@ -14,7 +18,7 @@ vi.mock('../../device-link/providerShareGuest.js', () => ({
   findReceivedShare: (shareId: string) => state.shares.get(shareId) ?? null,
 }));
 vi.mock('../../device-link/settings-store.desktop.js', () => ({
-  readLastKnownDeviceNames: () => state.lastKnownDeviceNames,
+  readLastKnownDeviceNames,
   isPlaceholderDeviceName: (name: string) => {
     const normalized = name.trim().toLowerCase();
     return normalized === 'unknown' || normalized === 'no';
@@ -26,7 +30,7 @@ vi.mock('../../i18n.desktop.js', () => ({
     key === 'providerShare.received.fromOwner' ? `来自 ${values?.name} 的分享` : key,
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => ({ warn }),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
@@ -48,7 +52,7 @@ import { resolveDesktopModelGroupLocationName } from '../sessionStart.desktop';
 
 describe('resolveDesktopModelGroupLocationName', () => {
   it('resolves sharer display names, cached own device names, self device, and clean fallback', () => {
-    state.lastKnownDeviceNames = { 'dev-workstation': 'Workstation', 'dev-bad': 'unknown' };
+    readLastKnownDeviceNames.mockReturnValue({ 'dev-workstation': 'Workstation', 'dev-bad': 'unknown' });
     state.shares.set('s1', { owner: { displayName: 'Alice' } });
 
     expect(resolveDesktopModelGroupLocationName('share:s1')).toBe('来自 Alice 的分享');
@@ -57,5 +61,28 @@ describe('resolveDesktopModelGroupLocationName', () => {
     expect(resolveDesktopModelGroupLocationName('dev-bad')).toBe('bots.cloud.unknownDevice');
     expect(resolveDesktopModelGroupLocationName('self-dev')).toBe('bots.cloud.thisComputer');
     expect(resolveDesktopModelGroupLocationName('dev-unknown')).toBe('bots.cloud.unknownDevice');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the fallback and throttles controlled diagnostics when device names cannot be read', () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const unavailableProfile = recoveryFailure('DIRECTORY');
+    readLastKnownDeviceNames.mockImplementation(() => {
+      throw unavailableProfile;
+    });
+
+    try {
+      expect(resolveDesktopModelGroupLocationName('dev-unavailable')).toBe('bots.cloud.unknownDevice');
+      expect(resolveDesktopModelGroupLocationName('dev-other')).toBe('bots.cloud.unknownDevice');
+      expect(warn.mock.calls).toEqual([
+        ['model group route device name resolution failed', { code: 'DIRECTORY' }],
+      ]);
+
+      clock.mockReturnValue(60_000);
+      expect(resolveDesktopModelGroupLocationName('dev-unavailable')).toBe('bots.cloud.unknownDevice');
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

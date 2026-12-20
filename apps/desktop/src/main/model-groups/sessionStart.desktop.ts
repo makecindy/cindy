@@ -5,6 +5,7 @@ import { and, eq } from 'drizzle-orm';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { findReceivedShare, parseProviderShareAgentDeviceId } from '../device-link/providerShareGuest.js';
 import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { recoveryStage } from '../handoverFailureCore.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -22,6 +23,8 @@ import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 
 const log = createLogger('model-groups:session-start');
+const LOCATION_NAME_WARNING_INTERVAL_MS = 60_000;
+let lastLocationNameWarningAt = Number.NEGATIVE_INFINITY;
 
 async function userMessageAt(sessionId: string, clientId: string): Promise<number | null> {
   const [row] = await getDbClient().drizzle.select({ createdAt: messages.createdAt }).from(messages)
@@ -51,7 +54,14 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
     if (agentDeviceId === getSelfDeviceId()) {
       return t('bots.cloud.thisComputer' as never) as string;
     }
-  } catch {
+  } catch (error) {
+    const now = performance.now();
+    if (now - lastLocationNameWarningAt >= LOCATION_NAME_WARNING_INTERVAL_MS) {
+      lastLocationNameWarningAt = now;
+      log.warn('model group route device name resolution failed', {
+        code: recoveryStage(error) ?? 'DEVICE_NAME_LOOKUP_FAILED',
+      });
+    }
   }
   return t('bots.cloud.unknownDevice' as never) as string;
 }
