@@ -171,6 +171,14 @@ export function createHostTelegram(ports: HostTelegramPorts) {
           case 'offline':
             await transport.goOffline(undefined, check);
             break;
+          case 'sync-profile': {
+            if (typeof input.name !== 'string') {
+              throwIpcError('INVALID_PARAMS', 'Invalid Telegram bot name');
+            }
+            const synced = await transport.syncBotProfileName(input.name);
+            check();
+            return { synced };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Telegram operation');
         }
