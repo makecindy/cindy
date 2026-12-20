@@ -52,13 +52,13 @@ export interface BotAuthorizationInputGuard {
   assertCurrent(): void;
 }
 
-export async function commitBotAuthorizationInput(
+export async function commitBotAuthorizationInput<T>(
   guard: BotAuthorizationInputGuard,
-  enqueue: () => void,
+  enqueue: () => T,
 ) {
   await guard.validate();
   guard.assertCurrent();
-  enqueue();
+  return enqueue();
 }
 
 export interface BotAuthorizationAdapter {

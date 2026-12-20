@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import type { IMAttachment, IMHostFileStaging } from '@cindy/im';
 
+import { loadAllQueueSnapshotPayloads } from '../../localDb/agentInputQueueSnapshots.js';
+import { isDbClientNotReadyError } from '../../localDb/client/current.js';
 import { createLogger } from '../../logger';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
@@ -65,14 +67,39 @@ async function sweepStaleStaging(dir: string, now: number, assertWritable?: () =
   } catch {
     return;
   }
+  let retained: Set<string> | undefined;
+  async function inboxFiles(): Promise<Set<string>> {
+    const paths = new Set<string>();
+    for (const payload of await loadAllQueueSnapshotPayloads(true)) {
+      for (const entry of JSON.parse(payload)) {
+        if (entry?.type !== 'task-inbox-ingress') continue;
+        const body = JSON.parse(entry.value);
+        for (const attachment of body.event?.attachments ?? []) {
+          if (typeof attachment.absPath === 'string') paths.add(path.resolve(attachment.absPath));
+        }
+      }
+    }
+    return paths;
+  }
+  let retainedRead: Promise<Set<string>> | undefined;
   await Promise.all(
     names.map(async (name) => {
       const candidate = path.join(dir, name);
       try {
         const stat = await fs.lstat(candidate);
         if (stat.isFile() && now - stat.mtimeMs > STAGING_MAX_AGE_MS) {
-          assertWritable?.();
-          await fs.rm(candidate, { force: true });
+          if (!retained) {
+            try {
+              retained = await (retainedRead ??= inboxFiles());
+            } catch (error) {
+              if (!isDbClientNotReadyError(error)) return;
+              retained = new Set();
+            }
+          }
+          if (isWithin(imAttachmentsRoot(), dir) && !retained.has(candidate)) {
+            assertWritable?.();
+            await fs.rm(candidate, { force: true });
+          }
         }
       } catch {
       }
@@ -117,6 +144,7 @@ export const inboundFileStaging: IMHostFileStaging = { stage: stageInboundFile }
 export async function adoptStagedInboundFiles(
   sessionId: string,
   attachments: readonly IMAttachment[],
+  retainStaging = false,
 ): Promise<void> {
   if (attachments.length === 0) return;
   const root = path.resolve(ownerScopedImUserDataPath(ROOT_DIR));
@@ -139,7 +167,7 @@ export async function adoptStagedInboundFiles(
     );
     try {
       await fs.mkdir(targetDir, { recursive: true });
-      if (fromStaging) {
+      if (fromStaging && !retainStaging) {
         try {
           await fs.rename(source, target);
         } catch {

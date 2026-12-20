@@ -117,6 +117,9 @@ test('a release only takes the renderer build of its own region', () => {
     const cn = web('cn', 'const e={MODE:"production",VITE_CINDY_AUTH_REGION:"cn"};', 'export const x=1;');
     assert.deepEqual(readWebRegions(cn), ['cn']);
     assert.doesNotThrow(() => assertWebRegion(cn, 'cn'));
+    const minified = web('minified', 'const e={MODE:`production`,VITE_CINDY_AUTH_REGION:`cn`};');
+    assert.deepEqual(readWebRegions(minified), ['cn']);
+    assert.doesNotThrow(() => assertWebRegion(minified, 'cn'));
     assert.throws(() => assertWebRegion(cn, 'global'), /is for cn, not global/);
     assert.throws(() => assertWebRegion(web('none', 'export const x=1;'), 'cn'), /Cannot read the region/);
     assert.throws(() => assertWebRegion(web('mixed', 'a={VITE_CINDY_AUTH_REGION:"cn"}', 'b={VITE_CINDY_AUTH_REGION:"global"}'), 'cn'),

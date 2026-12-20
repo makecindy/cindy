@@ -505,6 +505,14 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   }
   assert.equal(checks.steps.find(s=>s.name==='Check design inventory registration').run, 'pnpm check:design-inventory');
   assert.ok(checks.steps.some(s=>s.run==='pnpm test:runner:contracts'));
+  const migrationCheck = checks.steps.find(step => step.name === 'Validate SQLite migrations');
+  assert.equal(migrationCheck.if, "needs.changes.outputs.db_validate == 'true'");
+  const migrationCommands = migrationCheck.run.trim().split(/\r?\n/);
+  assert.deepEqual(migrationCommands, [
+    'git lfs pull --include="apps/desktop/native/sqlite-vec/linux-x64/vec0.so" --exclude=""',
+    'pnpm --filter desktop db:validate',
+    'pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts',
+  ]);
   assert.ok(workflow.jobs['linux-runner-tests'].steps.some(s=>s.run==='pnpm test:runner'));
   assert.ok(pkg.scripts['test:runner'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
   assert.ok(pkg.scripts['test:runner:contracts'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
@@ -550,6 +558,11 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   for (const [command, condition] of Object.entries(hostAcceptanceShards)) {
     assert.deepEqual(runs.filter(run => run.command === command).map(run => run.condition), [condition], command);
   }
+  const jobAddon = host.steps.findIndex(step => step.name === 'Build Windows process job addon for Host acceptance');
+  const schedulerAcceptance = host.steps.findIndex(step => step.run === 'pnpm --filter @cindy/host test:scheduler');
+  assert.ok(jobAddon >= 0 && jobAddon < schedulerAcceptance);
+  assert.equal(host.steps[jobAddon].if, `runner.os == 'Windows' && ${host.steps[schedulerAcceptance].if}`);
+  assert.match(host.steps[jobAddon].run, /node apps\/desktop\/native\/windows-process-job\/build\.mjs x64/);
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
   assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);

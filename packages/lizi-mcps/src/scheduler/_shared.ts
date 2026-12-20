@@ -1,16 +1,84 @@
 import {
+  normalizeScheduleResidentConfig,
   parseCron,
+  RESIDENT_CONFIG_DEFAULTS,
+  RESIDENT_CONFIG_KEYS,
+  RESIDENT_CONFIG_RANGES,
   SCHEDULER_RUN_ID_VENDOR_OPTION,
   type Scheduler,
   type ScheduleGroupDelivery,
+  type ScheduleResidentConfig,
+  type ScheduleResidentConfigKey,
 } from '@cindy/maker-scheduler';
 import { formatScheduleUnsupportedMessage, parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { projectResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
+import { z } from 'zod';
 
 import type { SchedulerToolResult } from '../cindy_schedulerToolRegistry.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import { classifySchedulerError } from './errors.js';
 
 type GroupDeliveryInput = Omit<ScheduleGroupDelivery, 'sender'> & Pick<Partial<ScheduleGroupDelivery>, 'sender'>;
+
+export const RESIDENT_CONFIG_KEYS_TEXT = RESIDENT_CONFIG_KEYS.join(' / ');
+
+export const RESIDENT_CONFIG_DEFAULTS_TEXT = RESIDENT_CONFIG_KEYS.map((key) => `${key}=${RESIDENT_CONFIG_DEFAULTS[key]}`).join(' / ');
+
+function residentNumberSchema(key: ScheduleResidentConfigKey) {
+  const range = RESIDENT_CONFIG_RANGES[key];
+  return z.number().int().min(range.min).max(range.max).optional();
+}
+
+export const residentConfigInputSchema = {
+  heartbeatIntervalMs: residentNumberSchema('heartbeatIntervalMs'),
+  heartbeatTimeoutMs: residentNumberSchema('heartbeatTimeoutMs'),
+  startTimeoutMs: residentNumberSchema('startTimeoutMs'),
+  eventHardCapMs: residentNumberSchema('eventHardCapMs'),
+  stopGraceMs: residentNumberSchema('stopGraceMs'),
+  maxRestartsPerHour: residentNumberSchema('maxRestartsPerHour'),
+  breakerCooldownMs: residentNumberSchema('breakerCooldownMs'),
+  memoryLimitMb: residentNumberSchema('memoryLimitMb'),
+} as const satisfies Record<ScheduleResidentConfigKey, z.ZodTypeAny>;
+
+export function resolveResidentAdmission(input: {
+  lifecycle?: 'oneshot' | 'resident' | undefined;
+  residentConfig?: ScheduleResidentConfig | null | undefined;
+  executionMode?: 'agent' | 'script' | undefined;
+  workingDir?: string | undefined;
+  preRunHook?: string | undefined;
+  script?: string | undefined;
+  target?: string | undefined;
+}): { lifecycle: 'oneshot' | 'resident'; residentConfig: ScheduleResidentConfig | null | undefined; preRunHook: string | undefined } {
+  const lifecycle = input.lifecycle === 'resident' ? 'resident' : 'oneshot';
+  if (lifecycle !== 'resident') {
+    return { lifecycle, residentConfig: input.residentConfig, preRunHook: input.preRunHook };
+  }
+  if (input.executionMode !== 'script') {
+    throw new Error('invalid request: lifecycle="resident" 需要 executionMode="script"（持续运行只支持脚本，Agent 派发按次执行）');
+  }
+  if (input.script === undefined || input.script.trim() === '') {
+    throw new Error('invalid request: lifecycle="resident" 需要提供 script');
+  }
+  if (input.workingDir === undefined || input.workingDir.trim() === '') {
+    throw new Error('invalid request: lifecycle="resident" 需要显式指定项目工作区 workingDir');
+  }
+  if (input.preRunHook !== undefined && input.preRunHook.trim() !== '') {
+    throw new Error('invalid request: lifecycle="resident" 不允许前置检查 preRunHook（常驻脚本自行决定何时就绪）');
+  }
+  const normalized = normalizeScheduleResidentConfig(input.residentConfig ?? null) ?? undefined;
+  const effective = { ...RESIDENT_CONFIG_DEFAULTS, ...(normalized ?? {}) };
+  if (effective.heartbeatTimeoutMs < effective.heartbeatIntervalMs) {
+    throw new Error(
+      `invalid request: heartbeatTimeoutMs(${effective.heartbeatTimeoutMs}) 必须 ≥ heartbeatIntervalMs(${effective.heartbeatIntervalMs})`,
+    );
+  }
+  if (effective.startTimeoutMs > effective.eventHardCapMs) {
+    throw new Error(
+      `invalid request: startTimeoutMs(${effective.startTimeoutMs}) 不得超过 eventHardCapMs(${effective.eventHardCapMs})`,
+    );
+  }
+  return { lifecycle, residentConfig: normalized, preRunHook: undefined };
+}
 
 export async function resolveGroupDeliveryInput(
   input: GroupDeliveryInput,
@@ -105,6 +173,37 @@ export function assertCronAndTimezoneValid(cronExpr?: string, timezone?: string)
       throw new Error(`invalid timezone: ${timezone}`);
     }
   }
+}
+
+export function buildResidentView(
+  schedule: Pick<import('@cindy/maker-scheduler').Schedule, 'id' | 'lifecycle'> & {
+    residentExecutor?: import('@cindy/maker-shared/resident-executor').ResidentExecutorStatusInput | null;
+  },
+  deps: SchedulerMcpDeps,
+  options: { local?: boolean } = {},
+): Record<string, unknown> | null {
+  if (schedule.lifecycle !== 'resident') return null;
+  const local = options.local ?? true;
+  const raw = (local ? deps.residentExecutor?.statusFor(schedule.id) : null)
+    ?? schedule.residentExecutor
+    ?? null;
+  if (!raw) {
+    return {
+      state: 'unknown',
+      startedAt: null,
+      uptimeMs: null,
+      restartCount: null,
+      lastError: null,
+    };
+  }
+  const status = projectResidentExecutorStatus(raw);
+  return {
+    state: status.state,
+    startedAt: status.startedAt,
+    uptimeMs: typeof status.startedAt === 'number' ? Date.now() - status.startedAt : null,
+    restartCount: status.restartCount,
+    lastError: status.lastError,
+  };
 }
 
 export function buildJsonResult(payload: unknown, isError = false): SchedulerToolResult {

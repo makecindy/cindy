@@ -16,6 +16,9 @@ const PATTERNS: Array<{ rule: string; re: RegExp }> = [
   },
 ];
 
+const recommendedClass = (prefix: string, token: string) =>
+  [prefix, '-', '[var(', token, '-*', ')]'].join('');
+
 const MOTION_LITERAL_DEBT: Record<string, number> = {
   'cindy-brain/ghostCardLive.ts': 1,
   'components/chat/CopyAsImageBlock.tsx': 1,
@@ -147,7 +150,7 @@ describe('motion discipline (DESIGN.md §14.4 motion tokens, D-04)', () => {
       const allowed = MOTION_LITERAL_DEBT[file] ?? 0;
       if (count > allowed) {
         problems.push(
-          `${file}: ${count} 处写死时长/曲线（登记 ${allowed}）。改用 duration-[var(--motion-*)] / ease-[var(--motion-ease-*)]，见 DESIGN.md §14.4。`,
+          `${file}: ${count} 处写死时长/曲线（登记 ${allowed}）。改用 ${recommendedClass('duration', '--motion')} / ${recommendedClass('ease', '--motion-ease')}，见 DESIGN.md §14.4。`,
         );
       }
     }

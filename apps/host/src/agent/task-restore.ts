@@ -7,7 +7,7 @@ import { recordTaskArchiveRestores } from '../../../desktop/src/main/task-manage
 import { restoreArchivedTaskForSend } from '../../../desktop/src/main/localDb/archivedTaskRestore.ts';
 
 type Publish = (event: Record<string, unknown>) => void;
-type RestoreAdmission = { signal?: AbortSignal; assertAdmitted?: () => void };
+type RestoreAdmission = { signal?: AbortSignal; assertAdmitted?: () => void; beforeWrite?: () => void; residentFence?: { scheduleId: string; generation: number } };
 
 export function bindTaskRestoreRetention(): () => void {
   setSessionRestoreObserver(recordTaskArchiveRestores);
@@ -29,11 +29,13 @@ export function createHostTaskRestore(deps: { getOwner(): unknown; publish: Publ
         throw Object.assign(new Error('Session send aborted'), { code: 'PRECONDITION_FAILED' });
       }
       options.assertAdmitted?.();
+      options.beforeWrite?.();
     };
     assertCurrent();
-    await noteSessionsRestoring([sessionId], database.drizzle);
+    await noteSessionsRestoring([sessionId], database.drizzle, options.residentFence ? assertCurrent : undefined);
     assertCurrent();
-    await database.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active' });
+    await database.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active',
+      ...(options.residentFence ? { residentFence: options.residentFence } : {}) });
     if (options.publish !== false && deps.getOwner() === owner) {
       deps.publish({ type: 'session_changed', action: 'update', sessionId,
         patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null }, status: 'active' });
@@ -53,7 +55,7 @@ export function createHostTaskRestore(deps: { getOwner(): unknown; publish: Publ
     restoreTaskToActive,
     async restoreArchivedSessionForSend(sessionId: string, options: RestoreAdmission = {}) {
       if (requireActiveDuringHold(sessionId)) return;
-      await restoreArchivedTaskForSend(sessionId, { signal: options.signal }, {
+      await restoreArchivedTaskForSend(sessionId, { signal: options.signal, beforeWrite: options.beforeWrite, residentFence: options.residentFence }, {
         async patchSessionMetaInDb(id) {
           if (!requireActiveDuringHold(id)) await restoreTaskToActive(id, options);
         },

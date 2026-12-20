@@ -138,6 +138,7 @@ export function ProjectChip({
   onChangeDestination,
   deviceScope,
   onRemoveRemoteProject,
+  allowDialogue = true,
 }: {
   value: string;
   workspaceKind: 'project' | 'dialogue';
@@ -148,6 +149,7 @@ export function ProjectChip({
   onChangeDestination?: (v: Destination) => void;
   deviceScope?: FolderPickerDeviceScope;
   onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
+  allowDialogue?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -180,6 +182,7 @@ export function ProjectChip({
       projectOptions={projectOptions}
       deviceScope={deviceScope}
       onRemoveRemoteProject={onRemoveRemoteProject}
+      allowDialogue={allowDialogue}
       align="start"
       sideOffset={6}
       collisionPadding={16}

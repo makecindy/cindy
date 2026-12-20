@@ -27,10 +27,12 @@ export function createImUserMessagePersistence(ports: {
     autoReviewOwnerTurn?: boolean;
     autoResumeInfo?: AutoResumeInfo;
     existingClientId?: string;
+    inputClientId?: string;
+    acceptInboxInput?: boolean;
     claimIsNew?: boolean;
   }): Promise<{ clientId: string } | null> {
     const { sessionId, text, attachments = [] } = args;
-    const clientId = args.existingClientId ?? createId();
+    const clientId = args.existingClientId ?? args.inputClientId ?? createId();
     const content = buildPersistedUserContent(text, attachments);
     const ownerReviewMeta =
       args.autoReviewOwnerTurn === true && !args.autoResume
@@ -67,7 +69,7 @@ export function createImUserMessagePersistence(ports: {
         role: 'user',
         content,
         ...(agentMeta ? { agentMeta } : {}),
-      });
+      }, ...(args.acceptInboxInput ? [{ acceptInboxInput: true }] as const : [] as const));
       return args.claimIsNew && ports.rejected?.(sessionId, clientId) ? null : { clientId };
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'OWNER_SCOPE_SUPERSEDED') {

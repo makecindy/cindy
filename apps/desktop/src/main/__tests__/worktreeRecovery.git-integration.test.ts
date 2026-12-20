@@ -3,13 +3,15 @@ vi.mock('../worktree/recoveryArchiveWorkerClient', async () => {
   return { runRecoveryArchiveTask: executeRecoveryArchiveTask };
 });
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { resolveResidentConfig, type Schedule } from '@cindy/maker-scheduler';
 import { piSubagentRunRoot } from '@cindy/maker-core/pi-subagent-runs';
 import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core/src/agents/pi/cindy-subagent-runner-source';
 
@@ -42,9 +44,9 @@ vi.mock('../worktree/runtimeLeases', async (original) => {
   const actual = await original<typeof import('../worktree/runtimeLeases')>();
   return {
     ...actual,
-    readWorktreeRuntimePaths: async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
+    readWorktreeRuntimePaths: vi.fn(async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
       state.realRuntimeLeases ? actual.readWorktreeRuntimePaths(options) : state.runtimePaths
-    ),
+    )),
   };
 });
 vi.mock('../worktree/gitExec', async (original) => {
@@ -87,6 +89,10 @@ import { commitVolatileAppSession } from '../appSessionState';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
 import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import * as runtimeLeases from '../worktree/runtimeLeases';
+import { ResidentSupervisor } from '../scheduler-host/resident-supervisor';
+import { ResidentScriptExecutor } from '../scheduler-host/resident-script-runner';
+import { canTakeoverLease, type ResidentLease, type ResidentLeaseStore } from '../scheduler-host/resident-lease-store';
 import { seedLegacySharedRuntimeLease } from './fixtures/legacySharedRuntimeLease';
 
 const exec = promisify(execFile);
@@ -118,6 +124,81 @@ describe('worktree recovery with real Git', () => {
     state.refs.push({ id: name, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: worktree, worktreePath: worktree });
     return meta;
   };
+
+  it.skipIf(process.platform !== 'linux')('preserves a managed worktree used by a live resident executor', async () => {
+    execFileSync(process.execPath, [fileURLToPath(new URL('../../../native/posix-resident-owner/build.mjs', import.meta.url))]);
+    const ownerPath = fileURLToPath(new URL(`../../../native/posix-resident-owner/dist/${process.platform}-${process.arch}/cindy-resident-owner`, import.meta.url));
+    const actualRuntimeLeases = await vi.importActual<typeof import('../worktree/runtimeLeases')>('../worktree/runtimeLeases');
+    const readPaths = vi.mocked(runtimeLeases.readWorktreeRuntimePaths);
+    const previousRead = readPaths.getMockImplementation();
+    const previousRefs = [...state.refs];
+    await fs.mkdir(path.join(state.root, '.dev-instances'), { recursive: true });
+    readPaths.mockImplementation(actualRuntimeLeases.readWorktreeRuntimePaths);
+    const meta = await createFixture('resident-recycle');
+    state.refs = [{ id: meta.sessionId, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: meta.path, worktreePath: meta.path }];
+    const scriptPath = path.join(state.root, 'resident-recycle.cjs');
+    await fs.writeFile(scriptPath, `
+const fs = require('node:fs');
+const readline = require('node:readline');
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 });
+  if (frame.type === 'event') {
+    let summary;
+    try { summary = fs.readFileSync('tracked.txt', 'utf8').trim(); } catch (error) { summary = 'ERROR:' + error.code; }
+    emit({ protocol: 'cindy-script/1', type: 'event_result', seq: frame.seq, ok: true, summary });
+  }
+});
+setInterval(() => {}, 1000);
+`);
+    let row: ResidentLease | null = null;
+    const leaseStore: ResidentLeaseStore & { list(): Promise<ResidentLease[]> } = {
+      read: async () => row,
+      list: async () => row ? [row] : [],
+      takeover: async scheduleId => {
+        if (row && !canTakeoverLease(row)) return null;
+        return row = { scheduleId, generation: (row?.generation ?? 0) + 1, state: 'starting', pid: null, startedAt: null, restartCount: 0, restartTimestamps: [] };
+      },
+      update: async (_id, generation, patch) => {
+        if (!row || row.generation !== generation) return false;
+        row = { ...row, ...patch };
+        return true;
+      },
+      deleteForSchedule: async () => { row = null; },
+    };
+    let executor: ResidentScriptExecutor | undefined;
+    const schedule = { id: 'resident-recycle', name: 'resident-recycle', status: 'active', lifecycle: 'resident', executionMode: 'script', manual: true, cronExpr: '* * * * *', timezone: 'UTC', workingDir: meta.path,
+      scriptConfig: { command: `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`, capabilities: [], timeoutMs: 30000 },
+      residentConfig: { heartbeatIntervalMs: 1000, heartbeatTimeoutMs: 30000, startTimeoutMs: 10000, eventHardCapMs: 5000, stopGraceMs: 1000 },
+    } as unknown as Schedule;
+    const supervisor = new ResidentSupervisor({ leaseStore, callCapability: async () => null,
+      createExecutor: options => executor = new ResidentScriptExecutor({ ...options, posixResidentOwner: ownerPath }) });
+    const signal = () => new AbortController().signal;
+    try {
+      await supervisor.ensure({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: signal() });
+      expect(executor).toBeDefined();
+      const first = await executor!.sendEvent(1, { trigger: 'manual' }, Date.now(), 'first');
+      expect(first.summary).toBe('base');
+      const recycled = await recycleManagedWorktree(meta, { canRemove: async () => true });
+      const second = await executor!.sendEvent(2, { trigger: 'manual' }, Date.now(), 'second');
+      const cwdExists = await fs.stat(meta.path).then(() => true, () => false);
+      expect({ recycled, cwdExists, exited: executor!.hasExited, summary: second.summary }).toEqual({
+        recycled: false, cwdExists: true, exited: false, summary: 'base',
+      });
+    } finally {
+      try {
+        await supervisor.release({ schedule, signal: signal() }).catch(() => {});
+        if (executor && !executor.hasExited) executor.kill();
+        if (executor) expect(await executor.waitForExit(10_000)).not.toBeNull();
+      } finally {
+        supervisor.dispose();
+        if (previousRead) readPaths.mockImplementation(previousRead);
+        state.refs = previousRefs;
+        state.registry.delete(meta.sessionId);
+      }
+    }
+  }, 90_000);
 
   it.each(['direct', 'registration', 'database'] as const)('explains worktree retention from Pi records via %s', async (source) => {
     const name = `pi-recycle-${source}`;

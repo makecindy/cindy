@@ -18,6 +18,7 @@ import {
   registerSchedulePauseTool,
   registerScheduleResumeTool,
   registerScheduleRunNowTool,
+  registerScheduleRestartResidentTool,
   registerScheduleSetPreRunHookTool,
   registerScheduleSilenceCurrentRunTool,
   registerScheduleUpdateTool,
@@ -183,21 +184,7 @@ function createSchedulerCore(
     if (cached) return cached;
     const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
-    registerScheduleListTool(registry, deps);
-    registerScheduleGetTool(registry, deps);
-    registerScheduleWebhookTools(registry, deps);
-    registerScheduleListEventSourcesTool(registry, deps);
-    registerScheduleListRunsTool(registry, deps);
-    registerScheduleListModelsTool(registry, deps);
-    registerScheduleCreateTool(registry, deps, getSessionContext);
-    registerScheduleUpdateTool(registry, deps, getSessionContext);
-    registerScheduleSetPreRunHookTool(registry, deps);
-    registerSchedulePauseTool(registry, deps, getSessionContext);
-    registerScheduleResumeTool(registry, deps);
-    registerScheduleRunNowTool(registry, deps);
-    registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
-    registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
-    registerScheduleDeleteTool(registry, deps, getSessionContext);
+    registerSchedulerTools(registry, deps, getSessionContext);
     cached = registry;
     return registry;
   };
@@ -209,6 +196,29 @@ function createSchedulerCore(
     deps.authorizeCall,
   );
   return { getRegistry, getSessionContext, call };
+}
+
+export function registerSchedulerTools(
+  registry: SchedulerToolRegistry,
+  deps: SchedulerMcpDeps,
+  getSessionContext: () => LiziMcpSessionContext,
+): void {
+  registerScheduleListTool(registry, deps);
+  registerScheduleGetTool(registry, deps);
+  registerScheduleWebhookTools(registry, deps);
+  registerScheduleListEventSourcesTool(registry, deps);
+  registerScheduleListRunsTool(registry, deps);
+  registerScheduleListModelsTool(registry, deps);
+  registerScheduleCreateTool(registry, deps, getSessionContext);
+  registerScheduleUpdateTool(registry, deps, getSessionContext);
+  registerScheduleSetPreRunHookTool(registry, deps);
+  registerSchedulePauseTool(registry, deps, getSessionContext);
+  registerScheduleResumeTool(registry, deps);
+  registerScheduleRunNowTool(registry, deps);
+  registerScheduleRestartResidentTool(registry, deps);
+  registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
+  registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
+  registerScheduleDeleteTool(registry, deps, getSessionContext);
 }
 
 function buildSchedulerHostTools(

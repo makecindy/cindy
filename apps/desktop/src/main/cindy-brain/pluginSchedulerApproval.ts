@@ -37,7 +37,7 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
       if (remote && !group) throw new Error('UNSUPPORTED_CAPABILITY');
       const data = record(remote ? group!.data : payload.data);
       if (!data || data.id !== args.id) throw new Error('UNSUPPORTED_CAPABILITY');
-      const { webhookStatus: _status, ...schedule } = data;
+      const { webhookStatus: _status, deferral: _deferral, resident: _resident, residentExecutor: _executor, ...schedule } = data;
       if (remote) for (const key of ['targetSessionId', 'sessionId']) {
         const value = schedule[key], prefix = `${args.device}::`;
         if (typeof value === 'string' && value.startsWith(prefix)) schedule[key] = value.slice(prefix.length);
@@ -47,7 +47,7 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
   };
   const check = async (server: string, tool: string, args: Record<string, unknown>, assertCurrent: () => void): Promise<ScheduleMutationGuard | undefined> => {
     if (server !== 'cindy_scheduler') return;
-    const isDirectShellMutation = tool === 'schedule_set_pre_run_hook'
+    const isDirectShellMutation = tool === 'schedule_set_pre_run_hook' || tool === 'schedule_restart'
       || ((tool === 'schedule_create' || tool === 'schedule_update') && hasShell(args));
     const needsStoredScheduleCheck = tool === 'schedule_update' || tool === 'schedule_run_now' || tool === 'schedule_resume';
     if (!isDirectShellMutation && !needsStoredScheduleCheck) return;
@@ -67,7 +67,7 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
       if (!runtime || server !== 'cindy_scheduler') return runtime;
       return { ...runtime, call: async (tool, args, signal) => {
         const input = args ?? {};
-        const isDirectShellMutation = tool === 'schedule_set_pre_run_hook'
+        const isDirectShellMutation = tool === 'schedule_set_pre_run_hook' || tool === 'schedule_restart'
           || ((tool === 'schedule_create' || tool === 'schedule_update') && hasShell(input));
         const needsStoredScheduleCheck = tool === 'schedule_update' || tool === 'schedule_run_now' || tool === 'schedule_resume';
         if (!isDirectShellMutation && !needsStoredScheduleCheck) return runtime.call(tool, args, signal);

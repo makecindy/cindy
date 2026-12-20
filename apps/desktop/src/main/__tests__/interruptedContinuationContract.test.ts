@@ -77,7 +77,7 @@ describe('interrupted continuation enqueue contract', () => {
     const itemLoop = coordinatorSource.lastIndexOf('for (const item of items) {', dispatchedCall);
     expect(itemLoop).toBeGreaterThan(dispatchedMark);
     expect(coordinatorSource.slice(itemLoop, dispatchedCall)).toMatch(
-      /^for \(const item of items\) \{\s*try \{\s*$/,
+      /^for \(const item of items\) \{\s*this\.dispatchReceipts\?\.settle\(sessionId, item\.clientId, true\);\s*try \{\s*$/,
     );
   });
 
@@ -105,7 +105,7 @@ describe('interrupted continuation enqueue contract', () => {
     expect(discardedHook).toMatch(
       /finalizeUndispatchedClaimedRetry\(sessionId, item, ['"]cancelled['"]\)/,
     );
-    expect(discardedHook).toMatch(/schedulerQueuedPromptDiscardWatchers/);
+    expect(discardedHook).toMatch(/schedulerQueueBridgeHolder\?\.takeQueueDiscarded/);
     const discardedSettleIndex = discardedHook.indexOf(
       'settleUndispatchedInterruptedAutoResume(sessionId, item)',
     );

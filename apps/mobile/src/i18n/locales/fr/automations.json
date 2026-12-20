@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} h"
   },
   "presentation": {
+    "executor": {
+      "title": "Exécuteur",
+      "unsupported": "Cet ordinateur ne peut pas afficher l’état de l’exécuteur",
+      "restarts": "{{count}} redémarrages",
+      "states": {
+        "starting": "Démarrage",
+        "running": "En cours",
+        "restarting": "Redémarrage",
+        "unresponsive": "Ne répond pas",
+        "circuit_open": "Arrêté après échecs",
+        "ended": "Terminé",
+        "stopping": "Arrêt en cours",
+        "stopped": "Arrêté",
+        "unknown": "Inconnu"
+      }
+    },
     "delete": {
       "noSessions": "Aucune tâche n’a été créée par cette automatisation.",
       "sessions": "Cette automatisation a créé {{count}} tâche(s). Les tâches existantes seront conservées.",

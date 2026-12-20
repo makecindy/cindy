@@ -216,6 +216,29 @@ describe('IM slash commands', () => {
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.slash.new, { threadTs: 'topic' });
   });
 
+  it('cancels pending inputs before rotating an authorized conversation', async () => {
+    const { handlers, repo } = makeHarness();
+    const cancelPendingInputs = vi.fn(async () => 2);
+    await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', cancelPendingInputs });
+    expect(cancelPendingInputs).toHaveBeenCalledOnce();
+    expect(cancelPendingInputs.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(repo.createFreshSession!).mock.invocationCallOrder[0]);
+  });
+
+  it('keeps pending inputs if conversation reset is not authorized', async () => {
+    const { handlers, repo } = makeHarness({ turnRunner: makeTurnRunner({ hasAuthForRoute: vi.fn(async () => false) }) });
+    const cancelPendingInputs = vi.fn(async () => 2);
+    await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', cancelPendingInputs });
+    expect(cancelPendingInputs).not.toHaveBeenCalled();
+    expect(repo.createFreshSession).not.toHaveBeenCalled();
+  });
+
+  it('does not rotate a conversation when pending-input cancellation fails', async () => {
+    const { handlers, repo } = makeHarness();
+    const cancelPendingInputs = vi.fn(async (): Promise<number> => { throw new Error('inbox unavailable'); });
+    await expect(handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', cancelPendingInputs })).rejects.toThrow('inbox unavailable');
+    expect(repo.createFreshSession).not.toHaveBeenCalled();
+  });
+
   it('stops only the originating topic for /stop', async () => {
     const stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
     const { handlers } = makeHarness({ turnRunner: makeTurnRunner({ stopActiveTurn }) });

@@ -32,7 +32,7 @@ it.each(cases)(
       CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
       CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
-      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);
       INSERT INTO sessions VALUES ('sender', 'bot', 'active', NULL, NULL), ('target', 'user', 'active', NULL, NULL);
       INSERT INTO bot_profiles VALUES ('bot', 'active');

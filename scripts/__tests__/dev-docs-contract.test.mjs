@@ -291,6 +291,9 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(targeted, /^    if: needs\.changes\.outputs\.desktop_unit_mode == 'targeted'$/m);
 	assert.match(targeted, /^    runs-on: windows-latest$/m);
 	assert.match(targeted, /^        run: pnpm run test:desktop:ci -- --mode targeted$/m);
+	for (const job of [shards, targeted]) {
+		assert.match(job, /rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc[\s\S]*node apps\/desktop\/native\/windows-process-job\/build\.mjs x64[\s\S]*run: pnpm run test:desktop:ci/);
+	}
 
 	const mobileUnit = workflowJob(workflow, "windows-mobile-unit");
 	assert.ok(mobileUnit, "client CI must define Windows mobile unit tests");

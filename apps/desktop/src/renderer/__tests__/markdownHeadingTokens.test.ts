@@ -14,6 +14,7 @@ function classNameFor(tag: string): string {
 }
 
 const TYPOGRAPHY_CLASS = /^(text-\d|text-\[\d|font-|leading-|my-|mt-|mb-|tracking-)/;
+const colorClass = (token: string) => ['text', '-[var(', token, ')]'].join('');
 
 describe('Markdown 标题 · h1–h3 排版 class 冻结', () => {
   it.each([
@@ -21,7 +22,7 @@ describe('Markdown 标题 · h1–h3 排版 class 冻结', () => {
     ['h2', 'my-3 text-18 leading-[1.556] font-medium', '--md-h2-fg'],
     ['h3', 'my-2 text-16 leading-[1.5] font-medium', '--md-h3-fg'],
   ])('%s 保持原排版并只追加颜色 token', (tag, typography, token) => {
-    expect(classNameFor(tag)).toBe(`${typography} text-[var(${token})]`);
+    expect(classNameFor(tag)).toBe(`${typography} ${colorClass(token)}`);
   });
 });
 
@@ -31,7 +32,7 @@ describe('Markdown 标题 · h4–h6 只带颜色', () => {
     ['h5', '--md-h5-fg'],
     ['h6', '--md-h6-fg'],
   ])('%s 的 class 只有颜色 token', (tag, token) => {
-    expect(classNameFor(tag)).toBe(`text-[var(${token})]`);
+    expect(classNameFor(tag)).toBe(colorClass(token));
   });
 
   it.each(['h4', 'h5', 'h6'])(

@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { Schedule } from '@cindy/maker-scheduler';
+import type { ResidentExecutorState } from '@cindy/maker-shared/resident-executor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +47,7 @@ interface Props {
   waitingForResources?: { inFlight: number; maxConcurrentRuns: number };
   queuedForSession?: boolean;
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
+  residentState?: ResidentExecutorState;
 }
 
 export function TaskListCell({
@@ -66,6 +68,7 @@ export function TaskListCell({
   waitingForResources,
   queuedForSession = false,
   deferredForSession,
+  residentState,
 }: Props) {
   const { t } = useTranslation();
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -111,6 +114,7 @@ export function TaskListCell({
   const isPaused = s.status === 'paused';
   const lastText = formatLastRun(s.lastFiredAt, Date.now(), t);
   const nextText = s.status === 'active' ? formatNextRun(s.nextFireAt, Date.now(), t) : null;
+  const isResident = s.lifecycle === 'resident';
   const prRule = schedulePrTriggers(s)[0];
   let subtitle: string | null;
   if (queuedForSession) {
@@ -127,6 +131,8 @@ export function TaskListCell({
     });
   } else if (s.status === 'paused') {
     subtitle = t('scheduler.cell.subtitlePaused');
+  } else if (isResident) {
+    subtitle = nextText;
   } else if (s.manual) {
     subtitle = lastText ?? (prRule ? t(`scheduler.prTrigger.${prRule.change}`) : s.webhookTrigger
       ? t(s.webhookTrigger.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title') : t('scheduler.cell.subtitleManual'));
@@ -285,6 +291,7 @@ export function TaskListCell({
           />
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {isResident && <ResidentListDot state={residentState ?? 'unknown'} />}
             {hasUnreadRuns && <AttentionDot size={6} className="shrink-0" />}
             <span className="min-w-0 truncate text-sm font-medium text-[var(--msg-assistant-text)]">
               {s.name}
@@ -425,5 +432,24 @@ export function TaskListCell({
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  );
+}
+
+function ResidentListDot({ state }: { state: ResidentExecutorState }) {
+  const { t } = useTranslation();
+  const label = t(`scheduler.resident.state.${state}`);
+  if (state === 'stopped') return null;
+  const tone = state === 'circuit_open' || state === 'unresponsive'
+    ? 'bg-[var(--card-status-error)]'
+    : state === 'running' || state === 'starting' || state === 'restarting'
+      ? 'bg-[var(--msg-assistant-text)] animate-pulse'
+      : 'bg-[var(--settings-section-desc)]';
+  return (
+    <span
+      role="img"
+      aria-label={t('scheduler.resident.stateAria', { status: label })}
+      title={label}
+      className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tone)}
+    />
   );
 }

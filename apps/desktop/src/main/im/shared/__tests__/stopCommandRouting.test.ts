@@ -3,12 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelIM, IMAttachment, IMMessageEvent } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  cancelPending: vi.fn(async () => 2),
   logger: {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
   },
+}));
+
+vi.mock('../durableImInbox', () => ({
+  durableImBinding: () => () => ({}),
+  createDurableImInbox: () => ({
+    cancelPending: mocks.cancelPending, admit: vi.fn(), retained: vi.fn(), restore: vi.fn(async () => {}), close: vi.fn(),
+  }),
 }));
 
 vi.mock('../../../logger', () => ({
@@ -21,6 +29,7 @@ vi.mock('../slashCommands', () => ({
 
 import { createMessageHandler, isStopCommand } from '../messageHandler';
 import { enterControl, exitControl } from '../controlState';
+import * as questionPresentation from '../questionPresentation';
 import {
   activateImAccountBoundary,
   captureImAccountGeneration,
@@ -96,6 +105,7 @@ describe('messageHandler !stop routing', () => {
       channel?: string;
       companionBotIdFor?: (botContextId: string) => string | null;
       companionLane?: ImChannelAdapter['companionLane'];
+      durable?: boolean;
       channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
     } = {},
   ): void {
@@ -116,6 +126,9 @@ describe('messageHandler !stop routing', () => {
       sendText,
       consumePendingOpenerCard,
       consumePendingOpenerAsCard,
+      ...(options.durable ? {
+        installInboundAdmission: () => () => {}, onStatusChange: () => () => {}, getStatus: () => ({ kind: 'disconnected' }),
+      } : {}),
     } as unknown as ChannelIM;
 
     const adapter = {
@@ -142,6 +155,7 @@ describe('messageHandler !stop routing', () => {
         runAgentTurn,
         ...(options.companionBotIdFor ? { companionBotIdFor: options.companionBotIdFor } : {}),
       } as unknown as ImTurnRunner,
+      options.durable ? { instanceKey: 'telegram' } : {},
     );
     attach(im);
   }
@@ -151,6 +165,45 @@ describe('messageHandler !stop routing', () => {
     exitControl('bot-ctx', 'U123456789');
     activateImAccountBoundary();
     wire(true);
+  });
+
+  it('cancels durable pending inputs when an owner sends plain /stop', async () => {
+    wire(false, undefined, undefined, undefined, { durable: true, channel: 'telegram' });
+    deliver(makeEvent({ channelName: 'telegram', text: '/stop', scopeKey: undefined }));
+    await vi.waitFor(() => expect(stopActiveTurn).toHaveBeenCalledTimes(1));
+    expect(mocks.cancelPending).toHaveBeenCalledTimes(1);
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sendMarkdownText).toHaveBeenCalledWith('U123456789', slackUi.agent.stopDone(2), expect.anything()));
+  });
+
+  it('does not let a guest cancel durable pending inputs', async () => {
+    wire(false, undefined, undefined, undefined, { durable: true, channel: 'telegram' });
+    deliver(makeEvent({ channelName: 'telegram', text: '/stop', speaker: { id: 'guest', name: 'Guest', isOwner: false } }));
+    await flushMicrotasks();
+    expect(mocks.cancelPending).not.toHaveBeenCalled();
+    expect(stopActiveTurn).not.toHaveBeenCalled();
+  });
+
+  it('consumes an explicit reply to an expired question without starting a model turn', async () => {
+    const accept = vi.fn();
+    deliver(makeEvent({ text: '[Qdeadbeef] yes', delivery: { accept, awaitPersistence: vi.fn(), defer: vi.fn() } }));
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+  });
+
+  it.each(['!stop', '！stop', '/help', 'yes'])('routes a known question quote according to its input kind: %s', async text => {
+    const quote = vi.spyOn(questionPresentation, 'isKnownImQuestionQuote').mockResolvedValue(true);
+    const accept = vi.fn();
+    try {
+      deliver(makeEvent({ text, replyContext: { messageId: 'question', author: 'bot', text: 'question' },
+        delivery: { accept, awaitPersistence: vi.fn(), defer: vi.fn() } }));
+      if (isStopCommand(text)) await vi.waitFor(() => expect(stopActiveTurn).toHaveBeenCalledTimes(1));
+      else if (text === '/help') await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+      else await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      if (text === 'yes') { expect(stopActiveTurn).not.toHaveBeenCalled(); expect(handleSlashCommand).not.toHaveBeenCalled(); }
+    } finally { quote.mockRestore(); }
   });
 
   it('routes topic !stop to the original session even while /ctr is open elsewhere', async () => {

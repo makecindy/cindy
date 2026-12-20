@@ -390,7 +390,7 @@ test('managed Linux handover resumes an unsealed pending ledger with accepted in
       INSERT INTO sessions(id,status) VALUES ('chat','active');
       CREATE TABLE messages(session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT);
       INSERT INTO messages VALUES ('chat',1,'user',NULL,'saved');
-      CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)`);
+      CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT)`);
   } finally { db.close(); }
   const main = readFileSync(source);
   const queue = ['first', 'second'].map((text, i) => ({
@@ -400,7 +400,7 @@ test('managed Linux handover resumes an unsealed pending ledger with accepted in
   const child = spawnSync(process.execPath, ['-e', `
     const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
     db.exec('PRAGMA wal_autocheckpoint=0');
-    db.prepare("INSERT INTO agent_input_queue_snapshots VALUES ('chat',?,102)").run(process.argv[2]);
+    db.prepare("INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('chat',?,102)").run(process.argv[2]);
     process.kill(process.pid, 'SIGKILL');
   `, source, JSON.stringify(queue)], { timeout: 10_000 });
   assert.equal(child.signal, 'SIGKILL', child.stderr.toString());

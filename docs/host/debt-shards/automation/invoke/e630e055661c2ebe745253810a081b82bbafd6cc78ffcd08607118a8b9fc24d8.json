@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:schedule:run-now:v2",
+  "row": "| `maker:schedule:run-now:v2` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

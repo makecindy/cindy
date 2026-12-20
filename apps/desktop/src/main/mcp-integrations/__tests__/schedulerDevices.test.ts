@@ -370,6 +370,28 @@ describe('desktop scheduler cross-device transport', () => {
     if (supported) expect(s.invoke.mock.calls[1].slice(0, 3)).toEqual(['mac', 'maker:schedule:update', ['s1', patch]]);
     else expect(result).toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
   });
+  it('uses the new channel for notes and never retries an unsupported target', async () => {
+    const s = setup();
+    s.invoke.mockResolvedValueOnce({ ok: true, result: { runId: 'r1' } });
+    expect(await s.remote.invoke('mac', 'run-now', ['s1', { note: 'check' }]))
+      .toEqual({ ok: true, data: { runId: 'r1' } });
+    expect(s.invoke.mock.calls[0].slice(0, 3)).toEqual(['mac', 'maker:schedule:run-now:v2', ['s1', { note: 'check' }]]);
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
+    expect(await s.remote.invoke('mac', 'run-now', ['s1', { note: 'check' }]))
+      .toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Capability maker:schedule:run-now:v2 is not supported in host client mode' } });
+    expect(await s.remote.invoke('mac', 'run-now', ['s1', { note: 'check' }]))
+      .toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    expect(s.invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not classify unrelated run-now failures as pre-execution conflicts', async () => {
+    const s = setup();
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] other failure' } });
+    expect(await s.remote.invoke('mac', 'run-now', ['s1', { note: 'check' }]))
+      .toMatchObject({ ok: false, code: 'REMOTE_RESULT_UNKNOWN' });
+  });
+
   it('reuses the existing remote-control schedule channels with their argument shapes', async () => {
     const s = setup();
     await s.remote.invoke('mac', 'list', [{ status: 'active' }]);

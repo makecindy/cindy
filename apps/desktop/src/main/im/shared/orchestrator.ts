@@ -353,6 +353,7 @@ export function createImOrchestrator(
   const dispatch = runtime.runInbound;
   const runInbound: typeof dispatch = dispatch && ((channel, operation) => dispatch(channel, operation, source));
   const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
+    instanceKey,
     runInbound,
     guestGate: chatChannel ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) : undefined,
   });

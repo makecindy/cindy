@@ -59,26 +59,23 @@ export function createAppMessageSender<Meta>(deps: AppMessageSenderDeps<Meta>) {
     const sourcePlugin = { pluginId: `mcp-app:${record.serverId}`,
       name: typeof plugin?.name === 'string' ? plugin.name : 'title' in record ? record.title : record.serverId };
     const clientId = `${MCP_APP_MESSAGE_CLIENT_PREFIX}${deps.createClientId()}`;
-    if (deps.queueOnly || deps.shouldQueue(sessionId)) {
-      const meta = await deps.getSessionMeta(sessionId);
-      if (!meta) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-      const item = await deps.buildQueueItem({
-        targetSessionId: sessionId, message: text, persistedContent, clientId, meta, sourcePlugin,
-        autoReviewUserText: { kind: 'delegated-continuation' },
-        ...(files?.length ? { files } : {}),
-      });
+    const shouldQueue = deps.queueOnly || deps.shouldQueue(sessionId);
+    const meta = await deps.getSessionMeta(sessionId);
+    if (!meta) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+    const buildItem = () => deps.buildQueueItem({
+      targetSessionId: sessionId, message: text, persistedContent, clientId, meta, sourcePlugin,
+      autoReviewUserText: { kind: 'delegated-continuation' },
+      ...(files?.length ? { files } : {}),
+    });
+    if (shouldQueue) {
+      const item = await buildItem();
       await assertDispatchCurrent();
       const guardedItem = { ...item, [MCP_APP_MESSAGE_GUARD]: assertDispatchCurrent };
       await deps.enqueue(sessionId, guardedItem);
       return;
     }
-    const meta = await deps.getSessionMeta(sessionId);
-    if (!meta) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     const createOpts = await deps.buildCreateOpts(sessionId, meta);
-    const prepared = files?.length ? await deps.buildQueueItem({
-      targetSessionId: sessionId, message: text, persistedContent, clientId, meta, sourcePlugin, files,
-      autoReviewUserText: { kind: 'delegated-continuation' },
-    }) : undefined;
+    const prepared = files?.length ? await buildItem() : undefined;
     await assertDispatchCurrent();
     const result = await deps.sendToAgentAccepted(sessionId, prepared ? buildMakerUserMessage(prepared) : { type: 'user', content: blocks }, createOpts, {
       sourcePlugin, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
