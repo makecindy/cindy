@@ -210,6 +210,15 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         rows = [];
       }
     }
+    if (ownEdition) {
+      for (const [id, candidate] of sessions) {
+        if (byThread.has(id)) candidate.conversationOnly = true;
+      }
+      for (const row of rows) {
+        const candidate = sessions.get(str(row.id).toLowerCase());
+        if (candidate) candidate.conversationOnly = true;
+      }
+    }
     const add = (thread: CodexThreadSummary, file: { file: string; size: number }, ranByCindy = false) => {
       const id = thread.threadId.toLowerCase();
       const existing = sessions.get(id);
@@ -446,7 +455,7 @@ function retagThreadProvider(dbPath: string | null, threadId: string, modelProvi
   }
 }
 
-async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
+async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization | null> {
   const loc = JSON.parse(session.locator) as CodexLocator;
   const runtime = await importRuntime();
   const { getDesktopCodexHome, findLatestStateDb, readRawThreadRow, dumpCodexThreadStateRows, importSharedCodexThread } = await runtime.codex();
@@ -454,14 +463,9 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const resolvePath = ctx.pathFor ?? ((file: string) => file);
   const foundDb = findLatestStateDb(desktopHome);
   const desktopDb = foundDb && resolvePath(foundDb);
-  const existing = desktopDb ? readRawThreadRow(desktopDb, loc.threadId) : null;
-  const existingRollout = existing ? str(existing.rollout_path) : '';
+  if (session.conversationOnly) return null;
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
-  if (existingRollout && fs.existsSync(existingRollout) && fs.statSync(existingRollout).size > 0) {
-    retagThreadProvider(desktopDb, loc.threadId, modelProvider, loc.peerEdition === true);
-    return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
-  }
   const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
   const headerPayload = header && isRecord(header.payload) ? header.payload : null;
   const rewriteHeader = !!headerPayload && headerPayload.history_mode !== 'paginated' &&
@@ -470,6 +474,8 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
   const filename = path.basename(loc.file).replace(/\.zst$/, '');
   ctx.assertCurrent?.();
+  if (desktopDb && readRawThreadRow(desktopDb, loc.threadId)) return null;
+  if (fs.existsSync(resolvePath(path.join(desktopHome, 'sessions', filename)))) return null;
   const result = await importSharedCodexThread({
     assertCurrent: ctx.assertCurrent, pathFor: ctx.pathFor,
     threadId: loc.threadId,

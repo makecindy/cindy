@@ -19,7 +19,7 @@ import type {
   VerifyOutcome,
 } from '../types.js';
 import { peerEditionPiSessionRoots } from '../peerEditions.js';
-import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { blocksText, cleanUserText, hasCindyInjection, hasCindyToolCall, isInjectedContextText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
@@ -97,7 +97,8 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   const createdAt = toMs(entry.raw.timestamp) || toMs(m.timestamp) || Date.now();
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
-    const text = piText(m.content).trim();
+    const cleaned = cleanUserText(piText(m.content)).trim();
+    const text = isInjectedContextText(cleaned) ? '' : cleaned;
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, images: images.length ? images : undefined, agentMeta: base, createdAt }];

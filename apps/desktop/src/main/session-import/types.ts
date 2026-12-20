@@ -94,6 +94,6 @@ export interface SourceAdapter {
   preferredPluginEngine?: 'antigravity' | 'deepseek';
   list(ctx: ScanContext): Promise<SourceListResult>;
   read(session: SourceSession, ctx: ReadContext): AsyncIterable<NormalizedMessage>;
-  materialize?(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization>;
+  materialize?(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization | null>;
   verify?(materialized: NativeMaterialization, session: SourceSession): Promise<VerifyOutcome>;
 }

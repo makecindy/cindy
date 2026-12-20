@@ -792,9 +792,9 @@ const scanContext = () => ({
   peerEditionUserDataDirs: peerEditionUserDataDirs(ownUserData()),
 });
 const piTask = (id: string, cwd: string, request: string) => [
-  { type: 'session', id, cwd, timestamp: '2026-12-01T10:00:00Z' },
-  { type: 'message', timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: request } },
-  { type: 'message', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: 'done' } },
+  { type: 'session', version: 3, id, cwd, timestamp: '2026-12-01T10:00:00Z' },
+  { type: 'message', id: 'u', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: request } },
+  { type: 'message', id: 'a', parentId: 'u', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
 ];
 
 describe('tasks run by the other Cindy edition on this computer', () => {
@@ -817,7 +817,11 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     const peer = listed.sessions.filter((s) => s.peerEdition);
     expect(peer.map((s) => s.sourceSessionId).sort()).toEqual(['peer-bot', 'peer-dialogue', 'peer-project']);
     expect(peer.every((s) => s.ranByCindy === undefined)).toBe(true);
-    expect(peer.find((s) => s.sourceSessionId === 'peer-project')?.title).toBe('ship the release');
+    const task = peer.find((s) => s.sourceSessionId === 'peer-project')!;
+    expect(task.title).toBe('ship the release');
+    const messages: NormalizedMessage[] = [];
+    for await (const message of piAdapter.read(task, { cindySessionId: 'x' })) messages.push(message);
+    expect(brief(messages)).toEqual(['user:ship the release', 'assistant:done']);
 
     const claudeTask = (sourceSessionId: string, cwd: string): SourceSession => ({
       source: 'claude', sourceSessionId, title: 'Claude task', cwd, createdAt: 1000, updatedAt: 2000,
@@ -885,13 +889,29 @@ describe('tasks run by the other Cindy edition on this computer', () => {
       const found = listed.sessions.find((s) => s.sourceSessionId === threadId)!;
       expect(found).toMatchObject({ peerEdition: true, cwd: project(), title: 'fix the login bug' });
       expect(found.ranByCindy).toBeUndefined();
+      expect(found.conversationOnly).toBe(true);
       const locator = JSON.parse(found.locator) as Record<string, unknown>;
       expect(locator).toMatchObject({ peerEdition: true, home: await realpath(peerHome) });
 
-      const sameEdition = { ...found, locator: JSON.stringify({ ...locator, peerEdition: undefined }) };
+      const stale = { ...found, conversationOnly: undefined };
+      expect(await codexAdapter.materialize!(stale, { cindySessionId: 'x' })).toBeNull();
+      expect(providerTag()).toBe('cindy_custom_peer');
+      ownDb.exec('DELETE FROM threads');
+      const fileOnly = await codexAdapter.list(scanContext());
+      expect(fileOnly.sessions.find((s) => s.sourceSessionId === threadId)?.conversationOnly).toBe(true);
+      await rm(ownRollout);
+      const fresh = (await codexAdapter.list(scanContext())).sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(fresh.conversationOnly).toBeUndefined();
+      const place = vi.spyOn(codexSessions, 'importSharedCodexThread').mockImplementation(async () => {
+        ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+        return { rolloutPath: ownRollout, rolloutWritten: true, stateWritten: true, previousState: null, statePresent: true };
+      });
+      onTestFinished(() => place.mockRestore());
+      const sameEdition = { ...fresh, locator: JSON.stringify({ ...locator, peerEdition: undefined }) };
       await codexAdapter.materialize!(sameEdition, { cindySessionId: 'x' });
       expect(providerTag()).toBe('cindy_custom_peer');
-      await codexAdapter.materialize!(found, { cindySessionId: 'x' });
+      ownDb.exec('DELETE FROM threads');
+      await codexAdapter.materialize!(fresh, { cindySessionId: 'x' });
       expect(providerTag()).toBe('cindy_gateway');
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -974,7 +994,7 @@ describe('tasks another identity ran in this Cindy edition', () => {
       const terminal = listed.sessions.find((s) => s.sourceSessionId === alsoExternal)!;
       expect(terminal).toMatchObject({ title: 'started in the terminal' });
       expect(terminal.ranByCindy).toBeUndefined();
-      expect(terminal.conversationOnly).toBeUndefined();
+      expect(terminal.conversationOnly).toBe(true);
       expect(JSON.parse(terminal.locator)).toMatchObject({ home: externalHome });
 
       const texts: unknown[] = [];
