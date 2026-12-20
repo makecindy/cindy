@@ -8012,7 +8012,7 @@
             "requireMention": "Wajib @menyebut Cindy di grup",
             "requireMentionHint": "Jika diaktifkan, Cindy hanya membalas pesan grup yang menyebutnya dengan @, termasuk pesan dalam utas dan balasan langsung kepada Cindy. Obrolan pribadi tidak terpengaruh.",
             "alwaysUseThread": "Selalu balas di utas",
-            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, Cindy membalas di tempat pesan dikirim tanpa membuka utas baru.",
+            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, secara default Cindy membalas di tempat pesan dikirim tanpa mewajibkan utas.",
             "overrides": "Balasan utas per grup",
             "overrideCount_other": "{{count}} grup disesuaikan",
             "default": "Bawaan",

@@ -8115,7 +8115,7 @@
             "requireMention": "Exiger une @mention dans les groupes",
             "requireMentionHint": "Si cette option est activée, Cindy répond uniquement aux messages de groupe qui la mentionnent avec @, y compris dans les fils et les réponses directes à Cindy. Les discussions privées ne sont pas concernées.",
             "alwaysUseThread": "Toujours répondre dans un fil",
-            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond là où le message a été envoyé, sans ouvrir de nouveau fil.",
+            "alwaysUseThreadHint": "Si cette option est activée, Cindy utilise un fil pour chaque réponse. Sinon, Cindy répond par défaut là où le message a été envoyé, sans imposer de fil.",
             "overrides": "Réponses en fil par groupe",
             "overrideCount_many": "{{count}} groupes configurés",
             "overrideCount_one": "{{count}} groupe configuré",

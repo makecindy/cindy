@@ -8115,7 +8115,7 @@
             "requireMention": "Exigir @menções em grupos",
             "requireMentionHint": "Quando esta opção está ativa, Cindy só responde a mensagens de grupo que a mencionem com @, incluindo mensagens em tópicos e respostas diretas à Cindy. As conversas privadas não são afetadas.",
             "alwaysUseThread": "Responder sempre num tópico",
-            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde onde a mensagem foi enviada, sem abrir um novo tópico.",
+            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde por predefinição onde a mensagem foi enviada, sem exigir um tópico.",
             "overrides": "Respostas em tópicos por grupo",
             "overrideCount_many": "{{count}} grupos configurados",
             "overrideCount_one": "{{count}} grupo configurado",

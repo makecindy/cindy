@@ -7965,7 +7965,7 @@
             "requireMention": "그룹 채팅에서 @ 멘션이 있어야 응답",
             "requireMentionHint": "켜면 그룹 채팅에서 Cindy를 @ 멘션한 메시지에만 응답합니다. 스레드 메시지와 Cindy에게 직접 답장한 메시지에도 적용됩니다. 개인 채팅에는 영향을 주지 않습니다.",
             "alwaysUseThread": "항상 스레드에서 답장",
-            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 새 스레드를 만들지 않고 메시지가 온 위치에서 답장합니다.",
+            "alwaysUseThreadHint": "켜면 항상 스레드에서 답장합니다. 끄면 기본적으로 메시지가 온 위치에서 답장하며 스레드 사용을 강제하지 않습니다.",
             "overrides": "그룹별 스레드 답장 설정",
             "overrideCount_other": "그룹 {{count}}개 설정됨",
             "default": "기본값",

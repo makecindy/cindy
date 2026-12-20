@@ -7965,7 +7965,7 @@
             "requireMention": "群中须 @ 始答",
             "requireMentionHint": "启之，群中须 @ Cindy 始答，题中之言、径答 Cindy 者亦然。私语如故。",
             "alwaysUseThread": "皆以话题答",
-            "alwaysUseThreadHint": "启之，答必入话题。闭之，随发处而答，不另启话题。",
+            "alwaysUseThreadHint": "启之，答必入话题。闭之，常随发处而答，不强启话题。",
             "overrides": "分群定话题应答",
             "overrideCount_other": "已设 {{count}} 群",
             "default": "默认",

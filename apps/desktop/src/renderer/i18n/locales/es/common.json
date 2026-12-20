@@ -8115,7 +8115,7 @@
             "requireMention": "Requerir menciones con @ en los grupos",
             "requireMentionHint": "Al activar esta opción, Cindy solo responde a los mensajes de grupo que la mencionen con @, incluidos los mensajes en hilos y las respuestas directas a Cindy. Los chats privados no se ven afectados.",
             "alwaysUseThread": "Responder siempre en un hilo",
-            "alwaysUseThreadHint": "Si lo activas, Cindy usa un hilo para cada respuesta. Si lo desactivas, responde donde se envió el mensaje sin abrir un hilo nuevo.",
+            "alwaysUseThreadHint": "Si lo activas, Cindy usa un hilo para cada respuesta. Si lo desactivas, responde de forma predeterminada donde se envió el mensaje, sin exigir un hilo.",
             "overrides": "Respuestas en hilos por grupo",
             "overrideCount_many": "{{count}} grupos configurados",
             "overrideCount_one": "{{count}} grupo configurado",
