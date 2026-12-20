@@ -66,14 +66,12 @@ export interface AgentTodayUsage {
 }
 
 export interface RateLimitWindow {
-  observedAtMs?: number | null;
   usedPercent: number;
   windowMinutes?: number | null;
   resetsAt?: number | null;
 }
 
 export interface CreditsSnapshot {
-  observedAtMs?: number | null;
   hasCredits: boolean;
   unlimited: boolean;
   balance?: string | null;
@@ -262,10 +260,18 @@ export async function readAgentTodayUsage(agentKind: AgentKind): Promise<AgentTo
   return { day: localDayKey() };
 }
 
-export interface CodexAccountUsagePayload extends RateLimitSnapshot {
+type Observed<T> = T & { observedAtMs?: number | null };
+
+export interface CodexUsageBucket extends RateLimitSnapshot {
+  primary?: Observed<RateLimitWindow> | null;
+  secondary?: Observed<RateLimitWindow> | null;
+  credits?: Observed<CreditsSnapshot> | null;
+}
+
+export interface CodexAccountUsagePayload extends CodexUsageBucket {
   nativeAccountPool?: boolean;
-  webSnapshot?: RateLimitSnapshot | null;
-  appServerBuckets?: Record<string, RateLimitSnapshot> | null;
+  webSnapshot?: CodexUsageBucket | null;
+  appServerBuckets?: Record<string, CodexUsageBucket> | null;
 }
 
 function currentAccountUsageOwner(): string | null {
@@ -276,7 +282,7 @@ function currentAccountUsageOwner(): string | null {
   }
 }
 
-function hasCodexSnapshotContent(snapshot: RateLimitSnapshot | null | undefined): boolean {
+function hasCodexSnapshotContent(snapshot: CodexUsageBucket | null | undefined): boolean {
   if (!snapshot) return false;
   return Boolean(
     snapshot.primary
@@ -289,9 +295,9 @@ function hasCodexSnapshotContent(snapshot: RateLimitSnapshot | null | undefined)
 }
 
 export function splitPersistedCodexAccountUsage(parsed: Record<string, unknown>): {
-  appServerBuckets: Record<string, RateLimitSnapshot>;
+  appServerBuckets: Record<string, CodexUsageBucket>;
   latestBucketKey: string | null;
-  web: RateLimitSnapshot | null;
+  web: CodexUsageBucket | null;
 } {
   if ('webSnapshot' in parsed) {
     const { webSnapshot, appServerBuckets, ...rest } = parsed as CodexAccountUsagePayload;
@@ -300,15 +306,15 @@ export function splitPersistedCodexAccountUsage(parsed: Record<string, unknown>)
       : {};
     const latestBucketKey = hasCodexSnapshotContent(rest) ? codexLimitBucketKey(rest) : null;
     if (latestBucketKey && !Object.prototype.hasOwnProperty.call(buckets, latestBucketKey)) {
-      buckets[latestBucketKey] = rest as RateLimitSnapshot;
+      buckets[latestBucketKey] = rest as CodexUsageBucket;
     }
     return {
       appServerBuckets: buckets,
       latestBucketKey,
-      web: isPlainRecord(webSnapshot) ? (webSnapshot as RateLimitSnapshot) : null,
+      web: isPlainRecord(webSnapshot) ? (webSnapshot as CodexUsageBucket) : null,
     };
   }
-  const legacy = parsed as RateLimitSnapshot;
+  const legacy = parsed as CodexUsageBucket;
   if (legacy.source === 'openai-web') {
     return { appServerBuckets: {}, latestBucketKey: null, web: legacy };
   }
@@ -324,19 +330,19 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function sanitizeCodexBuckets(raw: Record<string, unknown>): Record<string, RateLimitSnapshot> {
-  const out: Record<string, RateLimitSnapshot> = {};
+function sanitizeCodexBuckets(raw: Record<string, unknown>): Record<string, CodexUsageBucket> {
+  const out: Record<string, CodexUsageBucket> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (UNSAFE_BUCKET_KEYS.has(key)) continue;
-    if (isPlainRecord(value)) out[key] = value as RateLimitSnapshot;
+    if (isPlainRecord(value)) out[key] = value as CodexUsageBucket;
   }
   return out;
 }
 
 function mergeCodexAccountUsageSnapshot(
-  previous: RateLimitSnapshot | null,
-  incoming: RateLimitSnapshot,
-): RateLimitSnapshot {
+  previous: CodexUsageBucket | null,
+  incoming: CodexUsageBucket,
+): CodexUsageBucket {
   if (!previous) return incoming;
   const keepPreviousWebFields =
     previous.source === 'openai-web'
@@ -357,14 +363,14 @@ function mergeCodexAccountUsageSnapshot(
     && !hasCodexRateLimitReached(incoming);
 
   const previousAt = previous.updatedAt;
-  function retained<T extends RateLimitWindow | CreditsSnapshot>(reading: T | null | undefined) {
+  function retained<T extends RateLimitWindow | CreditsSnapshot>(reading: Observed<T> | null | undefined) {
     if (!reading || reading.observedAtMs !== undefined) return reading;
     return { ...reading, observedAtMs: previousAt && Number.isSafeInteger(previousAt) && previousAt > 0 ? previousAt : null };
   }
 
   const incomingCredits = incoming.credits;
   const previousCredits = retained(previous.credits) ?? null;
-  let credits: CreditsSnapshot | null;
+  let credits: Observed<CreditsSnapshot> | null;
   if (keepPreviousWebFields) {
     credits = previousCredits;
   } else if (incomingCredits) {
@@ -455,8 +461,30 @@ export function broadcastCodexAccountAuthStarted(providerId: string): void {
     if (!win.isDestroyed()) win.webContents.send(USAGE_CODEX_ACCOUNT_AUTH_STARTED, payload);
   }
 }
+
+function publicCodexBucket(bucket: CodexUsageBucket): RateLimitSnapshot {
+  const result = { ...bucket };
+  if (bucket.primary?.observedAtMs !== undefined) {
+    result.primary = { ...bucket.primary };
+    delete result.primary.observedAtMs;
+  }
+  if (bucket.secondary?.observedAtMs !== undefined) {
+    result.secondary = { ...bucket.secondary };
+    delete result.secondary.observedAtMs;
+  }
+  if (bucket.credits?.observedAtMs !== undefined) {
+    result.credits = { ...bucket.credits };
+    delete result.credits.observedAtMs;
+  }
+  return result;
+}
+
 export function readCodexAccountUsageSnapshot(providerId?: string): Promise<CodexAccountUsagePayload | null> {
-  return codexUsageStore(providerId).read();
+  return codexUsageStore(providerId).read('public');
+}
+
+export function readCodexQuotaSnapshot(providerId?: string): Promise<CodexAccountUsagePayload | null> {
+  return codexUsageStore(providerId).read('quota');
 }
 
 export function peekCodexAccountUsageSnapshot(providerId?: string): CodexAccountUsagePayload | null {
@@ -475,25 +503,17 @@ function createCodexUsageStore(providerId: string) {
   let codexAccountUsageOwner: string | null = null;
   let codexAccountUsageHydrated = false;
   let codexAccountUsageLoadPromise: Promise<void> | null = null;
-  let codexAppServerBuckets: Record<string, RateLimitSnapshot> = {};
+  let codexAppServerBuckets: Record<string, CodexUsageBucket> = {};
   let codexAppServerLatestBucketKey: string | null = null;
-  let codexWebAccountUsageSnapshot: RateLimitSnapshot | null = null;
+  let codexWebAccountUsageSnapshot: CodexUsageBucket | null = null;
 
   function pruneStaleCodexBuckets(nowMs: number): void {
-    const next: Record<string, RateLimitSnapshot> = {};
+    const next: Record<string, CodexUsageBucket> = {};
     for (const [key, bucket] of Object.entries(codexAppServerBuckets)) {
       if (key !== codexAppServerLatestBucketKey && isCodexBucketStale(bucket, nowMs)) continue;
       next[key] = bucket;
     }
     codexAppServerBuckets = next;
-  }
-
-  function currentCodexAppServerSnapshot(): RateLimitSnapshot | null {
-    if (codexAppServerLatestBucketKey) {
-      return codexAppServerBuckets[codexAppServerLatestBucketKey] ?? null;
-    }
-    const keys = Object.keys(codexAppServerBuckets);
-    return keys.length > 0 ? codexAppServerBuckets[keys[keys.length - 1]] ?? null : null;
   }
 
   function resetCodexAccountUsageCacheIfOwnerChanged(): void {
@@ -508,18 +528,20 @@ function createCodexUsageStore(providerId: string) {
     codexWebAccountUsageSnapshot = null;
   }
 
-  function buildCodexAccountUsagePayload(): CodexAccountUsagePayload | null {
-    const app = currentCodexAppServerSnapshot();
-    const web = codexWebAccountUsageSnapshot;
-    const buckets = Object.keys(codexAppServerBuckets).length > 0
-      ? codexAppServerBuckets
-      : null;
+  function buildCodexAccountUsagePayload(view: 'quota' | 'public'): CodexAccountUsagePayload | null {
+    const web = codexWebAccountUsageSnapshot && view === 'public'
+      ? publicCodexBucket(codexWebAccountUsageSnapshot) : codexWebAccountUsageSnapshot;
+    const buckets = view === 'public'
+      ? Object.fromEntries(Object.entries(codexAppServerBuckets).map(([key, bucket]) => [key, publicCodexBucket(bucket)]))
+      : codexAppServerBuckets;
+    const key = codexAppServerLatestBucketKey ?? Object.keys(buckets).at(-1);
+    const app = key === undefined ? null : buckets[key];
     if (!app && !web) return null;
     if (!app && web) {
       return { accountId: web.accountId, updatedAt: web.updatedAt, webSnapshot: web };
     }
     return {
-      ...(app as RateLimitSnapshot),
+      ...app,
       webSnapshot: web ?? null,
       appServerBuckets: buckets,
     };
@@ -541,7 +563,7 @@ function createCodexUsageStore(providerId: string) {
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const slots = splitPersistedCodexAccountUsage(parsed as Record<string, unknown>);
             const persistedBuckets = slots.appServerBuckets;
-            const mergedBuckets: Record<string, RateLimitSnapshot> = { ...persistedBuckets };
+            const mergedBuckets: Record<string, CodexUsageBucket> = { ...persistedBuckets };
             for (const [key, pending] of Object.entries(codexAppServerBuckets)) {
               mergedBuckets[key] = mergeCodexAccountUsageSnapshot(persistedBuckets[key] ?? null, pending);
             }
@@ -574,7 +596,7 @@ function createCodexUsageStore(providerId: string) {
     const owner = codexAccountUsageOwner;
     await ensureCodexAccountUsageLoaded();
     if (startedGeneration !== generation || owner !== currentAccountUsageOwner() || !accountPresent()) return;
-    const incoming = snapshot as RateLimitSnapshot;
+    const incoming = snapshot as CodexUsageBucket;
     if (incoming.source === 'openai-web') {
       codexWebAccountUsageSnapshot = mergeCodexAccountUsageSnapshot(
         codexWebAccountUsageSnapshot,
@@ -594,8 +616,8 @@ function createCodexUsageStore(providerId: string) {
       codexAppServerLatestBucketKey = bucketKey;
       pruneStaleCodexBuckets(Date.now());
     }
-    const payload = buildCodexAccountUsagePayload();
-    broadcastCodexAccountUsage(payload, providerId);
+    const payload = buildCodexAccountUsagePayload('quota');
+    broadcastCodexAccountUsage(buildCodexAccountUsagePayload('public'), providerId);
 
     if (!codexAccountUsageHydrated) {
       log.warn('skip persisting codex account usage snapshot: hydration unavailable');
@@ -633,18 +655,18 @@ function createCodexUsageStore(providerId: string) {
     }
   }
 
-  async function readCodexAccountUsageSnapshot(): Promise<CodexAccountUsagePayload | null> {
+  async function readCodexAccountUsageSnapshot(view: 'quota' | 'public'): Promise<CodexAccountUsagePayload | null> {
     resetCodexAccountUsageCacheIfOwnerChanged();
     const owner = codexAccountUsageOwner;
     const startedGeneration = generation;
     await ensureCodexAccountUsageLoaded();
     if (owner !== currentAccountUsageOwner() || startedGeneration !== generation || !accountPresent()) return null;
-    return buildCodexAccountUsagePayload();
+    return buildCodexAccountUsagePayload(view);
   }
 
   function peekCodexAccountUsageSnapshot(): CodexAccountUsagePayload | null {
     if (codexAccountUsageOwner !== currentAccountUsageOwner() || !accountPresent()) return null;
-    return buildCodexAccountUsagePayload();
+    return buildCodexAccountUsagePayload('public');
   }
 
   return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot, peek: peekCodexAccountUsageSnapshot };

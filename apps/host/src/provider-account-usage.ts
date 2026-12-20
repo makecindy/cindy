@@ -10,7 +10,7 @@ import { projectProviderAccountUsage } from '../../desktop/src/main/quota-overvi
 import { providerPlanUsageReaders } from '../../desktop/src/main/quota-overview/planReaders.js';
 import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../../desktop/src/main/subscription-accounts/placement.js';
 import { isReadableProviderQuotaSource } from '../../desktop/src/main/subscription-accounts/quotaEligibility.js';
-import { readCodexAccountUsageSnapshot } from '../../desktop/src/main/usageBroadcasterCore.js';
+import { readCodexQuotaSnapshot } from '../../desktop/src/main/usageBroadcasterCore.js';
 import type { HostUsageService } from './agent/usage-service.js';
 import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js';
 
@@ -52,7 +52,7 @@ export async function readHostProviderAccountUsage(
     readLocalPluginAccountQuotaModels,
     readSubscriptionPool: id => pools.get(id) ?? readDefaultSubscriptionPoolView(id),
     ...providerPlanUsageReaders(() => false),
-    readCodex: id => readCodexAccountUsageSnapshot(id),
+    readCodex: id => readCodexQuotaSnapshot(id),
     readClaude: async id => usage?.readClaudeSubscription(id) ?? null,
     readXai: async id => usage?.readXaiSubscription(id) ?? null,
     readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null, selfDeviceName: '',

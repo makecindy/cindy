@@ -274,9 +274,27 @@ describe('codex app-server limit buckets', () => {
   async function projectedUsage(now: number) {
     const broadcaster = await import('../usageBroadcaster');
     const provider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth' } } as ProviderView;
-    const payload = await broadcaster.readCodexAccountUsageSnapshot();
+    const payload = await broadcaster.readCodexQuotaSnapshot();
     return projectProviderAccountUsage([codexSource(provider, payload, now)], provider.id, now).accounts[0];
   }
+
+  it('keeps observation times out of legacy Codex reads and broadcasts', async () => {
+    const broadcaster = await import('../usageBroadcaster');
+    const credits = { hasCredits: true, unlimited: false, balance: '5' };
+    const secondary = { usedPercent: 22, windowMinutes: 10080 };
+    await broadcaster.recordCodexAccountUsageSnapshot({ limitId: 'codex', credits, secondary, updatedAt: 11 });
+    await broadcaster.recordCodexAccountUsageSnapshot({ primary: { usedPercent: 8 }, updatedAt: 22 });
+    expect((await broadcaster.readCodexQuotaSnapshot())?.appServerBuckets?.codex).toMatchObject({
+      secondary: { observedAtMs: 11 }, credits: { observedAtMs: 11 },
+    });
+    const stored = JSON.parse(String(mocks.exec.mock.calls.at(-1)?.[1]?.[1]));
+    expect(legacyProjection(stored).appServerBuckets.codex.secondary.observedAtMs).toBe(11);
+    const legacy = await broadcaster.readCodexAccountUsageSnapshot();
+    expect(legacy?.secondary).toEqual(secondary);
+    expect(legacy?.appServerBuckets?.codex?.credits).toEqual(credits);
+    expect(broadcaster.peekCodexAccountUsageSnapshot()).toEqual(legacy);
+    expect(mocks.broadcasts.at(-1)).toEqual(legacy);
+  });
 
   it.each([180_000, null])('does not refresh retained Codex windows after partial updates (age: %s)', async age => {
     const broadcaster = await import('../usageBroadcaster');

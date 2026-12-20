@@ -36,7 +36,7 @@ import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-sh
 import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
-import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
+import type { CodexAccountUsagePayload, CodexUsageBucket, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
 import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { usageModelResolver } from '../usage/usageModelCatalog.js';
@@ -568,7 +568,7 @@ function windowFromCodex(window: RateLimitWindow | null | undefined, nowMs: numb
   };
 }
 
-function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number, observedAtMs: number | null): MenubarWindowInput[] {
+function codexWindows(bucket: CodexUsageBucket | null, nowMs: number, observedAtMs: number | null): MenubarWindowInput[] {
   return [bucket?.primary, bucket?.secondary]
     .flatMap(reading => {
       const window = windowFromCodex(reading, nowMs);

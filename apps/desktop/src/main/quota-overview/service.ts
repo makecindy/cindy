@@ -64,7 +64,7 @@ import { isReadableProviderQuotaSource } from '../subscription-accounts/quotaEli
 import { codexAccountState } from '../maker-host/codex-account-auth.desktop.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
-import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
+import { observeUsageChanges, readCodexQuotaSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
 import {
   collectMenubarInputs,
@@ -654,7 +654,7 @@ export class QuotaOverviewService {
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       ...providerPlanUsageReaders(forceProvider),
-      readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
+      readCodex: (providerId) => readCodexQuotaSnapshot(providerId),
       readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
