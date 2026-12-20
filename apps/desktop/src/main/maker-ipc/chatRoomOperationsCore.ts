@@ -253,7 +253,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       return {};
     },
     async manage(i: Input<'manage'>) {
-      const e = effects('manage', i, i.groupId);
+      const e = effects('manage', i, i.action.type === 'withdrawJoinRequest' ? undefined : i.groupId);
       if (i.action.type === 'listJoinRequests') {
         return deliver(e, ports.manage(i, auth.requestId, e.read, e));
       }
