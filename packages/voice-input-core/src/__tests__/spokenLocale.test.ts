@@ -56,6 +56,16 @@ describe('spokenLocale', () => {
     expect(inferSpokenLocaleFromText('幫我整理進度', { appLanguage: 'zh-TW' })).toBe('zh-TW');
   });
 
+  it('detects Thai script and maps the Thai app language to th-TH', () => {
+    expect(inferSpokenLocaleFromText('ช่วยเปิดไฟล์ README ให้หน่อย')).toBe('th-TH');
+    expect(inferPreferredSpokenLocale({
+      recentTexts: ['สวัสดีครับ', 'รันเทสต์ให้หน่อย'],
+      appLanguage: 'en',
+      deviceLanguageTag: 'en-US',
+    })).toBe('th-TH');
+    expect(resolveFallbackSpeechLocale('th')).toBe('th-TH');
+  });
+
   it('respects explicit override, cn region default, and app language fallback', () => {
     expect(inferPreferredSpokenLocale({
       recentTexts: ['Hello world from tests'],

@@ -3967,7 +3967,8 @@
         "ariaLabel": "Sélection de la langue",
         "options": {
           "auto": "Auto",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "Laisser le service de reconnaissance la détecter",
@@ -3976,7 +3977,8 @@
           "en": "Anglais",
           "ja": "Japonais",
           "ko": "Coréen",
-          "es": "Espagnol"
+          "es": "Espagnol",
+          "th": "Thaï"
         }
       },
       "shortcut": {

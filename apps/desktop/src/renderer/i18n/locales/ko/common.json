@@ -3881,7 +3881,8 @@
         "ariaLabel": "언어 선택",
         "options": {
           "auto": "자동",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "인식 서비스가 자동 감지",
@@ -3890,7 +3891,8 @@
           "en": "영어",
           "ja": "일본어",
           "ko": "한국어",
-          "es": "스페인어"
+          "es": "스페인어",
+          "th": "태국어"
         }
       },
       "shortcut": {

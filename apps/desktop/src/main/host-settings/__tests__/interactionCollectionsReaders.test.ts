@@ -194,6 +194,10 @@ describe('actual interaction preference readers', () => {
     expect(value(unset, 'voice.customAsrConfigured')).toBe(false);
     expect(value(unset, 'voice.customAsr.protocol')).toBeNull();
   });
+  it.each(['es', 'th'])('reads a saved %s dictation language that is not a UI locale', (language) => {
+    write('voice-input-data.v1.json', { settings: { language } });
+    expect(noWrites(read).fields['voice.language']).toMatchObject({ value: language, source: 'unknown' });
+  });
   it('keeps corrupt bytes, isolates failures, rejects symlinks and marks unclaimed legacy migration', () => {
     const file = write('voice-input-data.v1.json', '{bad');
     write('telegram-bot-behavior.json', '[]');

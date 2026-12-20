@@ -3881,7 +3881,8 @@
         "ariaLabel": "语言选择",
         "options": {
           "auto": "自动",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "由识别服务自动判断",
@@ -3890,7 +3891,8 @@
           "en": "英语",
           "ja": "日语",
           "ko": "韩语",
-          "es": "西班牙语"
+          "es": "西班牙语",
+          "th": "泰语"
         }
       },
       "shortcut": {
