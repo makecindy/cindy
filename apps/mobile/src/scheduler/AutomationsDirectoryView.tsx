@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
+  Dimensions,
   FlatList,
   Platform,
   Pressable,
@@ -163,6 +164,7 @@ interface AutomationRowProps {
   isBusy: boolean;
   isRunning: boolean;
   selected: boolean;
+  androidTablet: boolean;
   showDeviceBadge: boolean;
   nowMs: number;
   offlineLabel: string;
@@ -183,6 +185,7 @@ const AutomationRow = memo(function AutomationRow({
   isBusy,
   isRunning,
   selected,
+  androidTablet,
   showDeviceBadge,
   nowMs,
   offlineLabel,
@@ -213,11 +216,13 @@ const AutomationRow = memo(function AutomationRow({
     .filter(Boolean)
     .join(' · ');
 
+  const deviceSuffix = androidTablet && showDeviceBadge && deviceName ? `, ${deviceName}` : '';
+  const actionTarget = androidTablet ? `, ${summary.title}${deviceSuffix}` : '';
   const actionDisabled = !online || isBusy;
 
   const renderLeadingRunAction = () => (
     <Pressable
-      accessibilityLabel={runNowLabel}
+      accessibilityLabel={`${runNowLabel}${actionTarget}`}
       accessibilityRole="button"
       accessibilityState={{ disabled: actionDisabled }}
       disabled={actionDisabled}
@@ -238,7 +243,7 @@ const AutomationRow = memo(function AutomationRow({
 
   const renderTrailingDeleteAction = () => (
     <Pressable
-      accessibilityLabel={deleteLabel}
+      accessibilityLabel={`${deleteLabel}${actionTarget}`}
       accessibilityRole="button"
       accessibilityState={{ disabled: actionDisabled }}
       disabled={actionDisabled}
@@ -277,7 +282,8 @@ const AutomationRow = memo(function AutomationRow({
         <View style={[styles.rowInner, selected && styles.rowSelected]}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${summary.title}, ${summary.statusLabel}`}
+            accessibilityLabel={`${summary.title}, ${summary.statusLabel}${deviceSuffix}`}
+            accessibilityState={androidTablet ? { selected } : undefined}
             onPress={() => {
               swipeRef.current?.close();
               onOpen(item);
@@ -307,7 +313,7 @@ const AutomationRow = memo(function AutomationRow({
                 <ActivityIndicator color={colors.textSecondary} size="small" />
               ) : (
                 <CompactAutomationSwitch
-                  accessibilityLabel={toggleA11yLabel}
+                  accessibilityLabel={`${toggleA11yLabel}${deviceSuffix}`}
                   disabled={!online || isBusy}
                   onValueChange={(next) => onToggle(item, next)}
                   testID={`automations.switch.${schedule.id}`}
@@ -370,6 +376,8 @@ export function AutomationsDirectoryView({
   const runNowLabel = t('automations.actions.runNow');
   const deleteLabel = t('automations.actions.delete');
   const nativeMenu = usesNativePullDownMenu();
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const androidTablet = !!screen && Math.min(screen.width, screen.height) >= 600;
 
   const handleWillOpenSwipe = useCallback((ref: ClassicSwipeableMethods | null) => {
     if (openSwipeRef.current && openSwipeRef.current !== ref) {
@@ -443,6 +451,7 @@ export function AutomationsDirectoryView({
         isBusy={busyKeys.has(item.key)}
         isRunning={runningKeys.has(item.key)}
         selected={wide && selectedKey === item.key}
+        androidTablet={androidTablet}
         showDeviceBadge={showDeviceBadge}
         nowMs={nowMs}
         offlineLabel={offlineLabel}
@@ -459,6 +468,7 @@ export function AutomationsDirectoryView({
       />
     ),
     [
+      androidTablet,
       busyKeys,
       deleteLabel,
       handleWillOpenSwipe,
