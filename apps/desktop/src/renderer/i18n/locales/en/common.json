@@ -16240,6 +16240,7 @@
         "thinking": "Thinking…",
         "speaking": "Speaking…",
         "paused": "Paused · microphone off",
+        "notStarted": "Call didn’t start",
         "error": "Voice connection lost · microphone off",
         "question": "Choose an option · say its number or name",
         "confirmation": "Waiting for your confirmation · microphone off",
@@ -16257,6 +16258,7 @@
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out",
+        "companionSpeechUnsupported": "Your buddy’s current engine doesn’t support text-to-speech calls. Choose Realtime Audio in voice settings or switch the buddy’s engine and retry.",
         "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
         "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
         "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."

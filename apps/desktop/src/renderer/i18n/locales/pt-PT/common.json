@@ -16381,6 +16381,7 @@
         "thinking": "A raciocinar…",
         "speaking": "A falar…",
         "paused": "Em pausa · microfone desligado",
+        "notStarted": "Chamada não iniciada",
         "error": "Ligação de voz perdida · microfone desligado",
         "question": "Escolha uma opção · diga o número ou o nome",
         "confirmation": "A aguardar a sua confirmação · microfone desligado",
@@ -16398,6 +16399,7 @@
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
         "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido",
+        "companionSpeechUnsupported": "O motor atual do seu amigo não suporta chamadas com síntese de voz. Selecione Áudio em tempo real nas definições de voz ou mude de motor e tente novamente.",
         "modelUnavailable": "Nenhum modelo de voz está configurado no computador remoto. Verifique Definições → Voz nesse computador.",
         "unsupportedHost": "O computador remoto não suporta chamadas de voz remotas. Atualize a aplicação nesse computador e tente novamente.",
         "hostOffline": "O computador remoto está offline ou desligado. Volte a ligar e tente novamente."

@@ -27,6 +27,8 @@ sources:
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
@@ -53,7 +55,7 @@ sources:
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-20
-verifiedRevision: c89b4bb7b4093e574b1228fcb79601933f3a0632
+verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -113,7 +115,7 @@ verifiedRevision: c89b4bb7b4093e574b1228fcb79601933f3a0632
 
 在手机上，切换智能路由失败时，可以留在选择器里展开错误详情，查看各个来源不可用的原因。自动继续期间，如果后续消息已暂停，点 **继续发送队列** 可以恢复排队消息的发送。
 
-- 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。如果还在确认是否送达，先重新确认，避免重复发送。
+- 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。短暂断线后，Cindy 会尝试自动恢复发送。如果仍显示「发送结果未确认」，点一次 **重试**。Cindy 会核对送达状态，必要时补发原消息。
 - 输入 `/` 或 `@` 时，列表只加载了一部分也可以选择已有选项。点 **重试** 可重新加载。附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 

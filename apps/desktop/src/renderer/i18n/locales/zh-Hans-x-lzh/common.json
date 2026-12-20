@@ -16166,6 +16166,7 @@
         "thinking": "容吾思之…",
         "speaking": "方朗读…",
         "paused": "已暂停 · 麦克风已阖",
+        "notStarted": "通话未启",
         "error": "语音连接已断 · 麦克风已阖",
         "question": "待择 · 可言选项编号或名",
         "confirmation": "待君确认 · 麦克风已阖",
@@ -16183,6 +16184,7 @@
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
         "speechTimeout": "声应逾时",
+        "companionSpeechUnsupported": "此同伴之引擎不支持语音合成通话。请于声语设置选实时声，或更换同伴引擎再试。",
         "modelUnavailable": "彼机尚未设可用语音模型，请赴彼机「设置 → 声语」查之。",
         "unsupportedHost": "彼机暂不支远程声谈，请升级彼机应用后再试。",
         "hostOffline": "彼机已离网或断连，俟复连再启。"
