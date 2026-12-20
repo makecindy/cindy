@@ -440,6 +440,53 @@ it.each([
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+it.each(['deferred', 'automatic'] as const)(
+  'starts the selected model on return to the task computer after group switching (%s)',
+  async mode => {
+    const {
+      acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearSessionRuntimeControlState,
+      getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation,
+    } = await import('../sessionRuntimeControl.js');
+    const sessionId = `group-return-${mode}`;
+    const local = { agentKind: 'codex' as const, model: 'selected', providerId: 'openai', agentDeviceId: null };
+    const remote = { ...local, agentDeviceId: 'other-computer' };
+    const fallback = { ...local, model: 'fallback', providerId: 'byok', effort: 'high' as const, fastMode: true };
+    let row = makeRow({ id: sessionId, ...(mode === 'deferred' ? fallback : remote), sdkSessionId: null });
+    const { deps } = makeDeps({
+      getSessionRow: async () => ({ ...row }),
+      applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+    });
+    try {
+      acceptSessionRuntimeMutation({ sessionId, source: 'fallback', profile: fallback, deferred: false });
+      if (mode === 'deferred') {
+        recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
+        await expect(performSessionAgentSwitch(deps, {
+          sessionId, targetAgentKind: remote.agentKind, ...remote, applyNow: true, skipBootstrap: true,
+          configStaged: true, preserveModelGroupBinding: true,
+          modelChoiceCommit: {
+            expected: 'saved-choice',
+            binding: { selection: { type: 'route', id: 'group' }, pickedKey: ['codex', remote.providerId, remote.model, remote.agentDeviceId].join('\0') },
+          },
+        })).resolves.toMatchObject({ switched: true });
+        expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toBeNull();
+      }
+      await expect(performSessionAgentSwitch(deps, {
+        sessionId, targetAgentKind: local.agentKind, ...local, applyNow: true, skipBootstrap: true,
+        configStaged: true, preserveModelGroupBinding: true,
+        routeChangeAttribution: { by: 'model-group', reason: 'preflight-unavailable' },
+      })).resolves.toMatchObject({ switched: true });
+      const start = {
+        id: sessionId, agentKind: local.agentKind, agentDeviceId: row.agentDeviceId,
+        model: row.model ?? undefined, providerId: row.providerId, fastMode: false,
+      };
+      applySessionRuntimeOverrideForStart(start, false);
+      expect(start).toMatchObject({ ...local, fastMode: false });
+    } finally {
+      clearSessionRuntimeControlState(sessionId);
+    }
+  },
+);
+
 it.each(['applied', 'guarded', 'pending', 'write-failed', 'newer-selection'] as const)(
   'uses the committed Claude source on the next send after a deferred local account switch (%s)',
   async outcome => {
