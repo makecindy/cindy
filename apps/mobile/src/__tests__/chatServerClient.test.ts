@@ -2561,6 +2561,80 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
   });
 
+  it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {
+    const adminId = id(10);
+    const extId = id(12);
+    const reqId = id(30);
+    let caps: Record<string, number> = {};
+    const request = vi.fn(async (route: string, _method = 'GET', _body?: unknown) => {
+      if (route === '/me') return { actor: { id: adminId, kind: 'human' }, capabilities: caps };
+      if (route === '/invite-links/request') return { groupId: id(1), status: 'pending', requestId: reqId, expiresAt: '2026-12-23T09:00:00.000Z' };
+      if (route.startsWith(`/conversations/${id(1)}/join-requests?`)) {
+        return {
+          requests: [{
+            id: reqId,
+            groupId: id(1),
+            status: 'pending',
+            actorId: extId,
+            displayName: 'External User',
+            external: true,
+            sourceKind: 'invite_link',
+            note: 'Hello',
+            createdAt: '2026-12-16T09:00:00.000Z',
+          }],
+          hasMore: false,
+          nextBefore: null,
+        };
+      }
+      if (route === `/conversations/${id(1)}/join-requests/${reqId}/decide`) return { status: 'approved' };
+      if (route === `/conversations/${id(1)}/join-requests/mine`) return { status: 'withdrawn' };
+      return {};
+    });
+
+    const oldClient = createChatServerClient(request as never);
+    await expect(oldClient.manageGroup(id(1), adminId, { type: 'update', expectedRevision: 1, joinScope: 'org_only' }, 'op-jc-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+
+    caps = { groupJoinControl: 1 };
+    const newClient = createChatServerClient(request as never);
+    await newClient.manageGroup(id(1), adminId, { type: 'update', expectedRevision: 1, joinScope: 'org_only', disablePublicAddress: true, joinVerification: 'external_approval' }, 'op-jc-2');
+    expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsJoinControl: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({
+      joinScope: 'org_only',
+      disablePublicAddress: true,
+      joinVerification: 'external_approval',
+    }), adminId);
+
+    const requested = await newClient.acceptInvite(`cindy://chat-invite/${'a'.repeat(43)}`, 'op-req-0001', undefined, { mode: 'request', note: 'Hello' });
+    expect(requested).toEqual({ groupId: id(1), status: 'pending', requestId: reqId, expiresAt: '2026-12-23T09:00:00.000Z' });
+    expect(request).toHaveBeenCalledWith('/invite-links/request', 'POST', { token: 'a'.repeat(43), operationId: 'op-req-0001', note: 'Hello' }, undefined, undefined);
+
+    const listed = await newClient.manageGroup(id(1), adminId, { type: 'listJoinRequests', status: 'pending', limit: 20 }, 'op-jc-3') as { requests: unknown[]; hasMore: boolean; nextBefore: string | null };
+    expect(listed.requests).toHaveLength(1);
+    await newClient.manageGroup(id(1), adminId, { type: 'decideJoinRequest', requestId: reqId, decision: 'approve' }, 'op-jc-4');
+    await newClient.withdrawJoinRequest(id(1), 'op-wd-0001');
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/join-requests/mine`, 'DELETE', { operationId: 'op-wd-0001' }, undefined, undefined);
+
+    const orgSnap: ChatSnapshot = {
+      ...snapshot(),
+      room: {
+        ...snapshot().room,
+        org_id: 'org-1',
+        bot_invite_permission: 'org_members',
+        member_invite_permission: 'org_members',
+      },
+      members: [
+        { id: adminId, kind: 'human', name: 'Admin', state: 'joined', role: 'owner', ownerActorId: adminId, ownerName: 'Admin', avatar: null },
+        { id: extId, kind: 'human', name: 'External', state: 'joined', role: 'member', ownerActorId: extId, ownerName: 'External', avatar: null, external: true },
+      ],
+    };
+    const extView = chatGroupView({ snapshot: orgSnap, messages: [], before: null }, extId, [], 'group');
+    expect(extView.canInvite).toBe(false);
+    expect(extView.canInviteBots).toBe(false);
+    const adminView = chatGroupView({ snapshot: orgSnap, messages: [], before: null }, adminId, [], 'group');
+    expect(adminView.canInvite).toBe(true);
+    expect(adminView.canInviteBots).toBe(true);
+  });
+
   it('reads companion.session-clear.v1 with X-Chat-Actor and validates clearedAtMs', async () => {
     const actorId = id(90);
     const request = vi.fn()

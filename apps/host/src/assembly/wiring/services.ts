@@ -3,6 +3,7 @@ import { inArray } from 'drizzle-orm';
 import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
 import { getDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
+import type { GatewayMediaServices } from '../../agent/wave4/modelServicesCore.js';
 import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoints';
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
@@ -36,6 +37,7 @@ import { homedir, tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { loadCatalogWithSource } from '@cindy/model-providers';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
@@ -66,6 +68,7 @@ import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
 import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
@@ -111,6 +114,7 @@ export interface SharedWiringServices extends LivePorts {
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
+  readonly gatewayMedia?: GatewayMediaServices;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -1273,6 +1277,19 @@ export function batchThreeSources(s: BatchSource, source: {
       onTransfers(transfers) {
         setPluginTransferRoutes(s, transfers);
       },
+    },
+    contributionHandoff: {
+      windowKey: hostWindowKey,
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers, 'contribution');
+      },
+    },
+    contributionAccount: {
+      boundaryPending: isAppSessionBoundaryPending,
+      session: id => s.agentGraph?.maker.getSession(id),
+      accountScoped: id => s.inputQueue.isActiveInputAccountScoped(id) === true,
+      database: getCurrentDbClientSnapshot,
+      helperSurface: resolveHelperSurface,
     },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),

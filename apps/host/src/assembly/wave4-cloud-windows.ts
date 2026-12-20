@@ -1,4 +1,7 @@
-import type { ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal, ChatMaskSettings, ChatMaskState, ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+import type {
+  ChatJoinRequestItem, ChatJoinRequestPage, ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal,
+  ChatMaskSettings, ChatMaskState, ChatServerApi,
+} from '@cindy/maker-shared/botGroupChat';
 import { CLOUD_CLIENT_CHANNELS } from '../../../desktop/src/shared/cloudSettingsChannels.js';
 import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../../desktop/src/shared/cloudLoginWindow.js';
 import type { CloudUpgradeOperation } from '../../../desktop/src/shared/cloudInstanceControl.js';
@@ -86,6 +89,16 @@ const maskMention = {
   reply: 'optional',
 } as const satisfies ResultFields<ChatMaskMention>;
 
+const joinRequestItem = {
+  id: 'required', groupId: 'required', status: 'required', actorId: 'required', displayName: 'required',
+  avatarUrl: 'optional', orgName: 'optional', department: 'optional', external: 'optional',
+  sourceKind: 'required', inviterName: 'optional', note: 'optional', createdAt: 'required', expiresAt: 'optional',
+} as const satisfies ResultFields<ChatJoinRequestItem>;
+
+const joinRequestPage = {
+  requests: 'required', hasMore: 'required', nextBefore: 'required',
+} as const satisfies ResultFields<ChatJoinRequestPage>;
+
 const maskOriginal = {
   messageId: 'required', authorName: 'required', text: 'required', deleted: 'required',
 } as const satisfies ResultFields<ChatMaskOriginal>;
@@ -105,7 +118,9 @@ export const wave4CloudWindowsAssembly = {
     [CLOUD_CLIENT_CHANNELS.open]: { result: opened },
     [CLOUD_CLIENT_CHANNELS.instanceUpgrade]: { result: upgradeOperation },
     'maker:chat-server:acceptInvite': {
-      'result|0': { ok: 'required', groupId: 'required' } satisfies Success<'acceptInvite'>,
+      'result|0': {
+        ok: 'required', groupId: 'required', status: 'optional', requestId: 'optional', expiresAt: 'optional',
+      } satisfies Success<'acceptInvite'>,
       'result|1': chatFailure,
     },
     'maker:chat-server:createInvite': {
@@ -115,8 +130,12 @@ export const wave4CloudWindowsAssembly = {
       'result|1': chatFailure,
     },
     'maker:chat-server:manage': {
-      'result|0': { ok: 'required', listState: 'optional' } satisfies Success<'manage'>,
+      'result|0': {
+        ok: 'required', listState: 'optional', joinRequests: 'optional', decidedBy: 'optional', finalStatus: 'optional',
+      } satisfies Success<'manage'>,
       'result|0.listState': { conversationId: 'required', hidden: 'required', revision: 'required' },
+      'result|0.joinRequests': joinRequestPage,
+      'result|0.joinRequests.requests[]': joinRequestItem,
       'result|1': chatFailure,
     },
     'maker:chat-server:mask': {

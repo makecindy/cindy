@@ -387,12 +387,12 @@ async function setupRouteFixture(t: TestContext, options: { systemLocale?: Suppo
   };
 }
 
-test('contract registry mounts generate-draft and create:v2 with native connection scope and keeps group detail in the read-only rooms contract', () => {
+test('contract registry mounts generate-draft, generate-avatar and create:v2 with native connection scope and keeps group detail in the read-only rooms contract', () => {
   assert.deepEqual(
     HOST_IPC_FAMILIES['bot-creation-draft'].map((entry) => entry.channel),
-    ['local-db:bots:create:v2', 'local-db:bots:generate-draft'],
+    ['local-db:bots:create:v2', 'local-db:bots:generate-avatar', 'local-db:bots:generate-draft'],
   );
-  for (const ch of ['local-db:bots:generate-draft', 'local-db:bots:create:v2']) {
+  for (const ch of ['local-db:bots:generate-draft', 'local-db:bots:generate-avatar', 'local-db:bots:create:v2']) {
     const entry = findHostIpcEntry(ch)!;
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
@@ -401,7 +401,6 @@ test('contract registry mounts generate-draft and create:v2 with native connecti
   const ordinaryCreate = findHostIpcEntry('local-db:bots:create')!;
   assert.equal(ordinaryCreate.nativeOnly, undefined);
   assert.equal(ordinaryCreate.documentScope, undefined);
-  assert.equal(findHostIpcEntry('local-db:bots:generate-avatar'), undefined);
   const lifecycle = findHostIpcEntry('maker:bot-lifecycle:action');
   assert.ok(lifecycle);
   assert.ok(HOST_IPC_FAMILIES['wave4-bot-records'].some(entry => entry.channel === lifecycle.channel));

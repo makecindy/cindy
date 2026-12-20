@@ -75,6 +75,7 @@ import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-rem
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
+import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
@@ -401,6 +402,7 @@ export interface HostDeviceLinkPorts {
   remotePlugins?: {
     runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
     transfer?: Pick<Parameters<typeof createHostPackageFilePeer>[0], 'executablePath' | 'iceServers'>;
+    publication?: Parameters<typeof createHostRemotePluginManagement>[0]['publication'];
   };
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
@@ -509,7 +511,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   function releaseAppsInBackground(ids?: Iterable<string>) {
     const targets = [...(ids ?? appCallers)];
     if (!targets.length) return;
-    const work = releaseApps(targets).catch(() => { log.warn('MCP App controller cleanup failed'); });
+    const work = releaseApps(targets).catch(() => { log.warn('Interactive view controller cleanup failed'); });
     pending.add(work); void work.finally(() => pending.delete(work));
   }
   let closed = false;
@@ -2146,6 +2148,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       captureLink: capturePluginLink,
       captureReceipt: capturePluginReceipt,
       takePackage: packagePeer?.take,
+      publication: remotePlugins.publication ?? liveDevicePublication,
     });
     resources.register(pluginManagement.provider);
   }

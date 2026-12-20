@@ -262,6 +262,70 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     }
   });
 
+  describe.each(['desktop', 'host'] as const)('%s automatic Windows auth linking', (side) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    afterEach(() => { Object.defineProperty(process, 'platform', platform); });
+
+    function deniedLink(code = 'EPERM', syscall = 'symlink') {
+      const f = fixture({ local: 'missing', binding: 'none' });
+      f.enter();
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const symlink = vi.spyOn(fs.promises, 'symlink').mockRejectedValue(
+        Object.assign(new Error('denied'), { code, syscall }),
+      );
+      let adapter = side === 'desktop' ? new DesktopCodexAuthAdapter() : createHostAuth(f.codexHome, f.systemAuth);
+      const nextSession = () => {
+        h.generation++;
+        if (side === 'host') adapter = createHostAuth(f.codexHome, f.systemAuth);
+      };
+      return { f, symlink, read: () => adapter.getState(), nextSession };
+    }
+
+    it('backs off repeated symlink denial without losing independent login or extending the retry window', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      for (const elapsed of [0, 1_000, 9 * 60_000]) {
+        clock.mockReturnValue(start + elapsed);
+        expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      }
+      expect(symlink).toHaveBeenCalledTimes(1);
+      expect(f.systemUntouched()).toBe(true);
+      expect(fs.existsSync(f.authPath)).toBe(false);
+      expect(isNativeProviderAuthBound('openai')).toBe(false);
+      clock.mockReturnValue(start + 10 * 60_000);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries after system login changes, session changes or a local login appears and goes away', async () => {
+      const { f, symlink, read, nextSession } = deniedLink();
+      await read();
+      const changed = new Date(fs.statSync(f.systemAuth).mtimeMs + 5_000);
+      f.systemRelogin();
+      fs.utimesSync(f.systemAuth, changed, changed);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+      nextSession();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      fs.writeFileSync(f.authPath, authJson('independent', 'workspace-b'), { mode: 0o600 });
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      expect(fs.readFileSync(f.authPath, 'utf8')).toBe(authJson('independent', 'workspace-b'));
+      fs.unlinkSync(f.authPath);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([['EBUSY', 'symlink'], ['EPERM', 'stat']])('does not delay %s from %s', async (code, syscall) => {
+      const { symlink, read } = deniedLink(code, syscall);
+      await read();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('a healthy hardlink is migrated without copying the system login', async () => {
     const [open] = await both({ local: 'hardlink', binding: 'shared' });
     expect(open!.desktop).toMatchObject(canLinkFile
