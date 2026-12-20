@@ -351,6 +351,7 @@ describe('applyMacOsPkillGuardEnv (cross-platform pure unit tests)', () => {
   });
 });
 
+// symlink-platform-skip: The guard and stub execute /bin/sh scripts directly through a colon-separated POSIX PATH.
 describe.skipIf(process.platform === 'win32')('materialized pkill guard script with stub executor', () => {
   it('matches the shared table with PATH strictly limited to guard and stub directories', () => {
     const root = createTempDir('cindy-pkill-script-');
