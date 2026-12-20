@@ -1266,4 +1266,76 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     h.devices = devices;
   });
+
+  it('skips rebuilding the watch transcript when a store emit changes only the level', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const events: PhoneToWatchEvent[] = [];
+    bus.onWatchEvent((event) => { events.push(event); });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} />
+      </>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    const callId = lastStartedCallId();
+    expect(callId).toBeTruthy();
+    const transcriptEvents = () =>
+      events.filter((event): event is Extract<PhoneToWatchEvent, { type: 'transcript' }> => event.type === 'transcript');
+
+    await emitDesktopPush('pc', {
+      callId,
+      event: {
+        type: 'call-record',
+        record: {
+          callId,
+          startedAt: 1_000,
+          turns: [
+            { id: 'turn-user-1', role: 'user', text: 'Hello from the watch', at: 1_000 },
+            { id: 'turn-assistant-1', role: 'assistant', text: 'Hi, how can I help?', at: 2_000 },
+          ],
+          handoffs: [],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(transcriptEvents().at(-1)).toMatchObject({
+        callId,
+        liveDraft: '',
+        items: [
+          { id: 'turn-assistant-1', kind: 'assistant', text: 'Hi, how can I help?' },
+          { id: 'turn-user-1', kind: 'user', text: 'Hello from the watch' },
+        ],
+      }),
+    );
+    const transcriptCountAfterPush = transcriptEvents().length;
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    stringifySpy.mockClear();
+    const { target, snapshot } = mobileVoiceCallStore.getState();
+    const nextLevel = snapshot.level + 0.5;
+    await act(async () => {
+      mobileVoiceCallStore.setTargetAndSnapshot(target, { ...snapshot, level: nextLevel });
+      await Promise.resolve();
+    });
+    const transcriptSigStringifies = stringifySpy.mock.calls.filter(
+      ([value]) =>
+        Boolean(value) && typeof value === 'object' && 'liveDraft' in (value as object) && 'items' in (value as object),
+    ).length;
+    stringifySpy.mockRestore();
+    expect(transcriptSigStringifies).toBe(0);
+    expect(transcriptEvents().length).toBe(transcriptCountAfterPush);
+    expect(events.filter((event) => event.type === 'call_state').at(-1)).toMatchObject({
+      call: { callId, level: nextLevel },
+    });
+    watch.dispose();
+  });
 });
