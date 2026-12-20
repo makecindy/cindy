@@ -8,12 +8,12 @@ import { createDelegation, createPrivateNetwork, generateIdentity, issueCertific
 import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { AgentNetClient, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
-const state = vi.hoisted(() => ({ owner: 'membership-a', pending: false, enabled: true, onlyEncrypted: false, removed: false, secrets: null as any, writes: [] as any[],
+const state = vi.hoisted(() => ({ owner: 'membership-a', generation: 0, pending: false, enabled: true, onlyEncrypted: false, removed: false, secrets: null as any, writes: [] as any[],
   official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostics, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { getAppPath: () => '/unit-only-app' } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.owner, getDeviceId: () => 'device-a' }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.owner, isAppSessionBoundaryPending: () => state.pending }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => `${state.owner}:${state.generation}`, isAppSessionBoundaryPending: () => state.pending }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.enabled, agentNetOnlyEncrypted: state.onlyEncrypted, agentNetRemoved: state.removed }) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.official ? null : ({
   relayId: '11111111-1111-4111-8111-111111111111', name: 'unit relay', baseUrl: 'http://127.0.0.1:1', role: 'owner',
@@ -71,6 +71,10 @@ it('runs on Device Link once Agent-Net refuses this identity, per account, and n
   expect(refusalChanges).toHaveBeenCalledTimes(1);
   await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe('device-link-socket');
   expect(state.officialEnsure).toHaveBeenCalledTimes(1);
+  state.generation += 1;
+  expect(isAgentNetActive()).toBe(false);
+  await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe('device-link-socket');
+  expect(state.officialEnsure).toHaveBeenCalledTimes(1);
   state.owner = 'other-account';
   expect(isAgentNetActive()).toBe(true);
   expect(agentNetIdentityRefused()).toBe(false);
@@ -89,7 +93,7 @@ it('runs on Device Link once Agent-Net refuses this identity, per account, and n
   state.officialEnsure.mockRejectedValueOnce(Object.assign(new Error('revoked'), { code: 'DEVICE_REVOKED' }));
   await expect(createAgentNetOrLegacySocket(legacy)).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
   expect(isAgentNetActive()).toBe(true);
-  expect(legacy).toHaveBeenCalledTimes(1);
+  expect(legacy).toHaveBeenCalledTimes(2);
   } finally {
     offRefusal();
   }

@@ -400,7 +400,11 @@ let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
-const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
+const agentNetRouteScope = () => JSON.stringify([
+  authManager.getCurrentUserId(),
+  authManager.getDeviceId(),
+  agentNetSelectionKey(),
+]);
 function notifyRefusalChanged(): void {
   for (const listener of [...refusalListeners]) {
     try { listener(); } catch (error) { agentNetLog.error('agent-net refusal listener threw', error); }
