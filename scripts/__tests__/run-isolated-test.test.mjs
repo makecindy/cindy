@@ -430,6 +430,7 @@ test("isolation leaves CI, nested tests, script arguments and invalid options to
     [{}, ["pnpm", "--test"]],
     [{}, ["node", "--test", "--watch"]],
     [{}, ["node", "--test", "--watch-path=tests"]],
+    [{}, ["node", "--test", "--eval=1"]],
     [{}, ["node", "--test", "--experimental-test-isolation", "none"]],
     [{}, ["node", "--test", "--test-concurrency=0"]],
     [{}, ["node", "--test", "--test-concurrency=1", "--test-concurrency=2"]],

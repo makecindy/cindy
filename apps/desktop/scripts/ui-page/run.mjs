@@ -434,11 +434,14 @@ export async function runPlan(plan, options, externalSignal) {
             const running = () => child.exitCode === null && child.signalCode === null;
             if (running()) {
               const exited = once(child, 'exit');
+              exited.catch(() => {});
               const force = setTimeout(() => {
                 if (running()) child.kill('SIGKILL');
               }, 4000);
+              const closing = app.close();
+              closing.catch(() => {});
               try {
-                await Promise.race([app.close(), exited]);
+                await Promise.race([closing, exited]);
               } finally {
                 if (running()) await exited;
                 clearTimeout(force);
@@ -594,7 +597,7 @@ export async function runPlan(plan, options, externalSignal) {
     const maxSessionPartitions = 16;
     let runtime = { windowsUsed: 0, retire: false };
     const freshElectronPage = async (size) => {
-      if (runtime.retire || runtime.windowsUsed >= maxSessionPartitions || electronPage?.isClosed()) {
+      if (runtime.retire || runtime.windowsUsed >= maxSessionPartitions || !electronPage || electronPage.isClosed()) {
         await measure('closeMs', stopRuntime);
         app = undefined;
         electronPage = undefined;
@@ -692,7 +695,7 @@ export async function runPlan(plan, options, externalSignal) {
         });
       const startupError = await page.evaluate(() => document.documentElement.dataset.uiPageError);
       if (startupError) throw new Error(`page failed to start: ${startupError}`);
-      if (app && options.mode === 'check') {
+      if (app && options.mode !== 'preview') {
         retireOnSharedContextAccess(page, runtime);
       }
       await definition.ready?.(page);

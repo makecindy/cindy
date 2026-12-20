@@ -133,7 +133,7 @@ app.whenReady().then(() => {
   app.on('ui-check:replace-window', (size) => {
     const previous = BrowserWindow.getAllWindows();
     createWindow(size);
-    for (const win of previous) win.destroy();
+    for (const win of previous) if (!win.isDestroyed()) win.destroy();
   });
   createWindow({
     width: Number(process.env.CINDY_UI_WIDTH),

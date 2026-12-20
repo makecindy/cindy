@@ -9,7 +9,7 @@ const valueFlags = new Set([
 ]);
 
 function testOptions(command) {
-  if (!/^node(?:\.exe)?$/i.test(path.basename(command[0]))) return;
+  if (!command?.length || !/^node(?:\.exe)?$/i.test(path.basename(command[0]))) return;
   let testIndex, concurrencyIndex, concurrencyLength;
   let requested = Math.max(1, os.availableParallelism() - 1);
   let i = 1;
@@ -17,7 +17,7 @@ function testOptions(command) {
     const arg = command[i];
     if (arg === "--" || !arg.startsWith("-")) break;
     if (arg === "--test") testIndex = i;
-    if (["-e", "--eval", "-p", "--print", "--watch"].includes(arg)) return;
+    if (["-e", "-p", "--watch"].includes(arg) || /^--(?:eval|print)(?:=|$)/.test(arg)) return;
     if (/^--watch-path(?:=|$)/.test(arg)) return;
     if (/^--(?:experimental-)?test-isolation(?:=none|$)/.test(arg)) return;
     if (valueFlags.has(arg)) {
