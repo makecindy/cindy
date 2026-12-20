@@ -4,13 +4,14 @@ import os from 'node:os';
 import { joinDecodedPieces, planDecodeSegments } from './localAsrSegments.js';
 import {
   localAsrModelSpecKey,
+  normalizeLanguageHint,
+  SENSE_VOICE_LANGUAGES,
   type LocalAsrModelSpec,
   type LocalAsrWorkerRequest,
   type LocalAsrWorkerResponse,
 } from './localAsrWorkerProtocol.js';
 
 const SAMPLE_RATE = 16_000;
-const SENSE_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
 
 type SherpaOfflineStream = {
   acceptWaveform(input: { sampleRate: number; samples: Float32Array }): void;
@@ -38,14 +39,6 @@ function loadSherpa(): SherpaModule {
     sherpa = createRequire(__filename)('sherpa-onnx-node') as SherpaModule;
   }
   return sherpa;
-}
-
-function normalizeLanguageHint(language: string | undefined): string {
-  if (!language) return '';
-  const lower = language.trim().toLowerCase();
-  if (!lower || lower === 'auto') return '';
-  const base = lower.split(/[-_]/)[0] ?? '';
-  return base;
 }
 
 function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Record<string, unknown> {
