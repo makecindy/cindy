@@ -1055,6 +1055,7 @@ import {
   BotCapabilityRefreshDeferredError,
   botRuntimeRefreshNeedsReplacement,
   createBotCompactRuntimeRefreshCoordinator,
+  isBotRuntimeTurnActive,
   prepareBotCapabilityEpochBeforeSend,
   refreshBotRuntimeAfterModelSelection,
   replaceBotRuntimeAfterPreflight,
@@ -12114,7 +12115,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (row.role === 'delegation') {
         return 'not-bot';
       }
-      const isRuntimeBusy = () => expectedSession.isTurnRunning() ||
+      const isRuntimeBusy = () => isBotRuntimeTurnActive(expectedSession) ||
         expectedSession.listBackgroundTasks().length > 0 ||
         expectedSession.countPendingWakeContinuations() > 0 ||
         hasPendingAgentInteractionForSession(expectedSession.id);
