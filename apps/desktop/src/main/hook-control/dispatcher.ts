@@ -139,6 +139,7 @@ export interface HookContinuationWatchRequest {
 export interface HookRunRequest {
   telegramDownload?: { requestId: string; read: NonNullable<AttachmentUpload['download']> };
   uploadAttachment?: AttachmentUpload;
+  feishuPlacementRequestId?: string;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -426,6 +427,7 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
 
   return {
     im: source.im,
+    ...(source.im === 'feishu' && source.feishuGroup ? { feishuGroup: { ...source.feishuGroup } } : {}),
     ...(source.xContext ? { xContext: {
       requesterId: source.xContext.requesterId.slice(0, SOURCE_THREAD_AUTHOR_MAX),
       ...(source.xContext.requesterName !== undefined ? { requesterName: source.xContext.requesterName.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
@@ -1876,11 +1878,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       sessionPersisted = true;
       try {
         const projectAccess = await accessFor(task.run, task.accountGeneration, runningEntry.cancelAbort.signal, onProgress);
+        const feishuGroup = task.run.source?.feishuGroup;
         const read = task.run.source?.im === 'telegram' ? uploads.get(task.connectionId)?.download : undefined;
         outcome = await runner.run({
           ...task.run,
           ...(read ? { telegramDownload: { requestId: task.requestId, read } } : {}),
           ...(projectAccess ? { projectAccess } : {}),
+          ...(feishuGroup?.replyInThread === true
+            ? { feishuPlacementRequestId: task.requestId } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
           uploadAttachment: liveUpload(task.connectionId),

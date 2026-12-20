@@ -207,7 +207,7 @@ describe('messageSourceIdEntries', () => {
     const meta = { sourcePlugin: { pluginId: 'mcp-app:reports', name: 'Reports' } };
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'mcpApp', id: 'reports' }]);
     expect(describeMessageSourceSender(messageSourceSenderFromMeta(meta)!)).toBe(
-      '由 MCP App「Reports」(mcp_server_id: reports) 发送',
+      '由交互视图「Reports」(mcp_server_id: reports) 发送',
     );
   });
 

@@ -68,6 +68,9 @@ private enum PermissionGuideHitTests {
         }
         let controlPanes: [(String, SettingsTarget.Pane)] = [
             ("辅助功能", .accessibility), ("System & App Protection Override", .protectionOverride),
+            ("设备控制和数据访问", .accessibility), ("设备控制和数据访问", .protectionOverride),
+            ("裝置控制與資料取用", .protectionOverride), ("Device Control & Data Access", .accessibility),
+            ("Device Control and Data Access", .protectionOverride),
         ]
         for (title, requested) in controlPanes {
             var control = SettingsTarget()
@@ -105,9 +108,18 @@ private enum PermissionGuideHitTests {
 
         let names = ["Cindy 远程桌面", "CindyRemoteDaemon", "claude"]
         check(matchListName("CindyRemoteDaemon", candidates: names) == 1, "legacy list name matches the service")
-        check(matchListName("Claude", candidates: ["claude"]) == 1, "case-insensitive match ranks after exact")
+        check(matchListName("Claude", candidates: ["claude"]) == 2, "case-insensitive match ranks after exact")
         check(matchListName("Claude", candidates: ["Claude", "claude"]) == 0, "exact case wins")
         check(matchListName("Cindy", candidates: names) == nil, "Cindy itself is never mistaken for the service")
+        check(matchListName("Cindy 远程桌面.app", candidates: names) == 3, "localized bundle matches without the extension")
+        check(matchListName("CindyRemoteDaemon.app", candidates: names) == 4, "unlocalized bundle matches without the extension")
+        check(matchListName("CuaDriver.app", candidates: ["CuaDriver"]) == 1, "computer use app matches without the extension")
+        check(matchListName("Cindy.APP", candidates: ["Cindy"]) == 1, "bundle extension is case-insensitive")
+        check(matchListName("Cindy.app", candidates: names) == nil, "Cindy.app does not match either service name")
+        check(matchListName("CuaDriver.app", candidates: ["CuaDriver", "CuaDriver.app"]) == 1, "original exact match precedes stripped exact")
+        check(matchListName("CuaDriver.app", candidates: ["cuadriver.app", "CuaDriver"]) == 3, "stripped exact precedes original folded")
+        check(matchListName("cuadriver.app", candidates: ["CuaDriver", "CuaDriver.app"]) == 5, "original folded precedes stripped folded")
+        check(matchListName("ＣｕａＤｒｉｖｅｒ.ＡＰＰ", candidates: ["CuaDriver"]) == 3, "stripped folded accepts full-width names")
         let tempBundle = FileManager.default.temporaryDirectory.appendingPathComponent("guide-\(UUID().uuidString)/CindyRemoteDaemon.app")
         let lproj = tempBundle.appendingPathComponent("Contents/Resources/zh-Hans.lproj")
         try? FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
@@ -231,9 +243,25 @@ private enum PermissionGuideHitTests {
                     check(shown.contains(where: { $0.contains("整台 Mac") || $0.contains("entire Mac") }) == modern, "whole Mac control")
                     control.present(.turnOn(located: true), listName: nil)
                     check(texts(control.view).contains(where: { $0.contains("ⓘ") }) == modern, "review the whole Mac scope after dropping")
+                    control.livePaneTitle = "隐私与安全性"
+                    if !modern {
+                        check(!texts(control.view).contains("隐私与安全性"), "legacy control does not use the transitional pane title")
+                    }
                     control.livePaneTitle = "设备控制和数据访问"
+                    check(texts(control.view).contains("设备控制和数据访问"), "control title updates while the card mode stays the same")
+                    check(texts(control.view).contains(where: { $0.contains("ⓘ") }) == modern, "new pane title does not enable the info button")
                     control.present(.dropping, listName: nil)
-                    check(texts(control.view).contains("设备控制和数据访问") == modern, "live pane title names the override pane")
+                    check(texts(control.view).contains("设备控制和数据访问"), "live pane title names the control pane")
+                    control.present(.drag, listName: nil)
+                    check(texts(control.view).contains(GuideCopy.resolve(language).wholeMac) == modern, "whole Mac control remains gated")
+                    control.update(accessibilityGranted: true, screenRecordingGranted: true,
+                                   draggedAccessibility: false, draggedScreenRecording: false)
+                    check(texts(control.view).contains(where: { $0.contains("设备控制和数据访问") }), "completion retains the live control title")
+                    let copy = GuideCopy.resolve(language)
+                    let completedTitle = copy.permission(copy.doneTitle, "设备控制和数据访问")
+                    control.livePaneTitle = language == .zhCN ? "蓝牙" : "Bluetooth"
+                    check(control.livePaneTitle == "设备控制和数据访问" && texts(control.view).contains(completedTitle),
+                          "completion keeps the granted pane name after navigation")
                 }
             }
         }

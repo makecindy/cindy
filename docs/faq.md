@@ -137,7 +137,7 @@ prove the feature is missing.
 - **Answers:** charts, tables and interactive controls rendered in the conversation,
   on desktop and mobile.
 - **Extensions:** Skills and SkillHub, sandboxed `.cindy` plugins, custom MCP servers
-  and an MCP Apps host.
+  and interactive views.
 - **Coming from other tools:** import companions from Hermes and OpenClaw.
 
 ## Which should I pick?

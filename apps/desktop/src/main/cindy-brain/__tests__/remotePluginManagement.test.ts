@@ -1511,14 +1511,15 @@ it('prepares on the target host and binds submission and status to the preparing
     .resolves.toEqual({ errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' });
   expect(prepare).not.toHaveBeenCalled();
   await expect(f.invoke('publish-prepare', input, 'desktop-a', target)).resolves.toMatchObject({ preview: prepared });
-  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval });
+  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval },
+    expect.objectContaining({ peer: 'desktop-a' }));
   await expect(f.invoke('publish-submit', handle, 'another-desktop')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(submit).not.toHaveBeenCalled();
   await expect(f.invoke('publish-submit', handle)).resolves.toEqual({ stage: 'pending' });
   f.disconnect();
   await expect(f.invoke('publish-status', handle)).resolves.toEqual({ stage: 'submitted' });
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(status).toHaveBeenCalledWith('host-transfer');
+  expect(status).toHaveBeenCalledWith('host-transfer', expect.objectContaining({ peer: 'desktop-a' }));
   status.mockImplementationOnce(() => {
     f.switchOwner();
     return { stage: 'complete', operation: { status: 'succeeded', receipt: {} } };

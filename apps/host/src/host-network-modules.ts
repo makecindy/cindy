@@ -1,7 +1,7 @@
 export type HostNetworkRoute = 'resolver' | 'injected' | 'loopback' | 'no-connection' | 'same-as-desktop';
 
 export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly string[]; route: HostNetworkRoute; reason: string }>> = {
-  'apps/desktop/scripts/mcp-apps-mock.mjs': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'A mock MCP app server on loopback for an acceptance script' },
+  'apps/desktop/scripts/mcp-apps-mock.mjs': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'A mock interactive view server on loopback for an acceptance script' },
   'apps/desktop/src/main/billing/billingCore.ts': { uses: ['fetch ×10'], route: 'injected', reason: 'Every billing request goes through the injected fetch; the Host billing binding passes the owner-scoped Host server API, wrapped by the credit usage rate limit' },
   'apps/desktop/src/main/browser-extension/bridge.ts': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The browser extension bridge listens on loopback (HTTP + WebSocket) for the local extension' },
   'apps/desktop/src/main/browser-extension/native-binding.ts': { uses: ['imports net', 'network API calls ×1'], route: 'loopback', reason: 'Connects to 127.0.0.1 only (the native messaging binding)' },
@@ -34,7 +34,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/maker-host/provider-account-usage.ts': { uses: ['fetch ×2'], route: 'injected', reason: 'readScopedProviderUsage receives the document-bound Host outbound fetch, including for the separate Command Code subscription request. The global defaults serve standalone desktop.' },
   'apps/desktop/src/main/maker-ipc/botSkillFiles.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Fetches a companion Skill file through the injected room media callback. agent/companion-media.ts supplies hostOutbound for the private media transfer.' },
   'apps/desktop/src/main/maker-ipc/chatServerReadsCore.ts': { uses: ['fetch ×2'], route: 'injected', reason: 'Both fetch calls in createThreadFailureCache use the callback passed to read. Neither uses ambient fetch. Host does not currently use this cache.' },
-  'apps/desktop/src/main/mcp-apps/connection.ts': { uses: ['fetch ×1'], route: 'same-as-desktop', reason: 'A remote (URL) MCP app connects with Node\'s fetch, without the resolver, as in the desktop main process; plugin MCP apps use the plugin transport' },
+  'apps/desktop/src/main/mcp-apps/connection.ts': { uses: ['fetch ×1'], route: 'same-as-desktop', reason: 'A remote (URL) interactive view connects with Node\'s fetch, without the resolver, as in the desktop main process; plugin views use the plugin transport' },
   'apps/desktop/src/main/mcp-integrations/androidRuntimeCore.ts': { uses: ['imports net', 'network API calls ×1'], route: 'loopback', reason: 'ADB probes only 127.0.0.1. Platform tools downloads use injected outboundFetch.' },
   'apps/desktop/src/main/mcp-integrations/browser-backend/external-link-handoff.ts': { uses: ['imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'loopback', reason: 'The managed browser\'s DevTools endpoint on loopback' },
   'apps/desktop/src/main/mcp-integrations/browser-backend/proxy-auth.ts': { uses: ['fetch ×2', 'imports net', 'imports ws', 'network API calls ×4', 'new WebSocket ×3'], route: 'loopback', reason: 'The managed browser\'s DevTools endpoint, checked to be loopback' },

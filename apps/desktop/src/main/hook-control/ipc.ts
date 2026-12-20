@@ -122,6 +122,8 @@ import {
   addOfficialBinding,
   addOfficialProject,
   changeCompanionBinding,
+  listOfficialFeishuGroups,
+  setOfficialFeishuGroupSettings,
   parseProviderCompanionChange,
   rebindOfficialTeam,
   requireNeutralProvider,
@@ -1212,6 +1214,22 @@ export function registerHookControlIpc(): void {
     if (hookControlAvailable()) ensureInstances();
     writeSharedProjectPref(payload);
     return { prefs: { prefs: listSharedProjectPrefs() } satisfies SharedProjectPrefsView };
+  });
+
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUPS_LIST, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    return listOfficialFeishuGroups(store, manager, payload, captureChannelAccount());
+  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUP_SETTINGS_SET, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    const assertAccount = captureChannelAccount();
+    return setOfficialFeishuGroupSettings(store, manager, payload, () => {
+      assertAccount();
+      requireHookControl();
+      if (ensureInstances().manager !== manager) throwIpcError('PRECONDITION_FAILED', 'Official IM settings changed');
+    });
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.TELEGRAM_BEHAVIOR_GET, async (_e, payload) => {
