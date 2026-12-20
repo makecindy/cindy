@@ -376,6 +376,8 @@ import {
   prepareImDefaultSettingsChange,
   registerBotImConnectionIpc,
   registerTelegramBotConfigIpc,
+  enableRegionalClientHandoff,
+  startRegionalLocal,
   startImOrchestrators,
   startImConnection,
   stopImConnection,
@@ -585,13 +587,17 @@ import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
-import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { openManagementAuthorization } from './host-settings/managementAuthorization.js';
+import { REGIONAL_PUSH_CHANNELS, WECHAT_AUTHORIZATION_PUSH_CHANNEL } from './im/regionalPushDelivery.js';
 import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
+import { createHostWechatAuthorizationDelivery } from './im/hostWechatAuthorization.js';
 import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { createDesktopRegionalClientCoordinator, isRegionalClientChannel } from './im/regionalClientProduction.js';
+import { createRegionalClientKeeper } from './im/regionalClientKeeperCore.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
-import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, nativeWindowPublicKey, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
@@ -2207,12 +2213,72 @@ function installHostClientMode(): boolean {
       return Boolean(win && isTrustedAppRendererWindow(win));
     },
   });
+  const hostWechatAuthorization = createHostWechatAuthorizationDelivery({
+    currentStream: () => modelConnection,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    owner: readMemberOwner,
+    isTrustedWindow: contents => {
+      const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+      return Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    openExternal: url => openManagementAuthorization(url, target => shell.openExternal(target)),
+  });
+  const regionalClient = createDesktopRegionalClientCoordinator({
+    gate: regionalClientGate,
+    profileDir: () => app.getPath('userData'),
+    publicKey: nativeWindowPublicKey,
+    readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
+    readRealm: () => authManager.getActiveAuthRealm(),
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    currentStream: () => modelConnection ?? null,
+    captureDocument: sender => capturePickerDocument?.(sender as Electron.WebContents) ?? null,
+    openWindow: sender => openRegionalClientWindow(sender as Electron.WebContents),
+    isTrusted: sender => {
+      const contents = sender as Electron.WebContents;
+      const win = BrowserWindow.fromWebContents(contents);
+      return !contents.isDestroyed() && Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    frameOf: sender => (sender as Electron.WebContents).mainFrame ?? null,
+    wechatAuthorization: hostWechatAuthorization,
+    invokeHost: (channel, args, document) => {
+      const target = findHostIpcEntry(channel);
+      if (!target) throwIpcError('UNSUPPORTED_CAPABILITY', `Unknown Host IPC channel: ${channel}`);
+      return ipcProxy.invoke(target, args, document);
+    },
+    receiveRegionalPush: (channel, payload, ownerStamp) => ipcProxy.receiveRegional?.(channel, payload, ownerStamp) === true,
+    enableHandoff: enableRegionalClientHandoff,
+    startLocal: startRegionalLocal,
+  });
   const selectMainShellWindow = () => {
     const windows = BrowserWindow.getAllWindows().filter(
       win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  const regionalKeeper = createRegionalClientKeeper({
+    ready: () => Boolean(modelConnection && !modelConnection.signal.aborted) && authManager.getAuthState().canEnterApp
+      && !isAppSessionBoundaryPending() && authManager.getAuthState().ownerBoundaryPending !== true,
+    driver: () => {
+      const win = selectMainShellWindow();
+      if (!win || !isTrustedAppRendererWindow(win)) return null;
+      const document = capturePickerDocument?.(win.webContents);
+      return document ? { sender: win.webContents, document } : null;
+    },
+    isHostServing: () => regionalClient.isHostServing(),
+    hostSignal: () => regionalClient.hostSignal(),
+    probeHost: () => regionalClient.probeHost(),
+    ensureServed: ({ sender, document }) => regionalClient.ensureServed(sender, document),
+    serveWithoutDriver: () => regionalClient.serveLocally(),
+    schedule: (run, delayMs) => {
+      const timer = setTimeout(run, delayMs);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+    warn: message => console.warn(`[host] ${message}`),
+  });
+  app.on('browser-window-created', (_event, win) => {
+    win.webContents.on('did-finish-load', () => regionalKeeper.kick());
+  });
   let captureTrafficDocument:
     | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
     | undefined;
@@ -2326,11 +2392,8 @@ function installHostClientMode(): boolean {
         return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
           ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
-      if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
-        && regionalClientGate.phase() === 'remote') {
-        const origin = await openRegionalClientWindow(event.sender);
-        document.signal.throwIfAborted();
-        origin.control.assertCurrent();
+      if (isRegionalClientChannel(entry.channel)) {
+        return regionalClient.invokeWindowCall(event, entry.channel, args, document);
       }
       if (isCloudDirectoryRead(entry.channel)) {
         return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
@@ -2987,6 +3050,8 @@ function installHostClientMode(): boolean {
     eventBridge.refreshOwner();
     if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) {
       resetHostAppearanceProjection();
+      regionalClient.onOwnerChanged();
+      regionalKeeper.reset();
       refreshWindowBindings();
     }
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
@@ -3011,6 +3076,7 @@ function installHostClientMode(): boolean {
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
+      if (stream) regionalKeeper.reset();
     },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
@@ -3068,6 +3134,7 @@ function installHostClientMode(): boolean {
         hostTerminalClient.recover();
       }
       if (state.status !== 'connected') {
+        regionalClient.onConnectionDisconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3086,8 +3153,15 @@ function installHostClientMode(): boolean {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
       }
+      if (channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL) {
+        if (regionalClient.isRemoteActive()) hostWechatAuthorization.receive(channel, payload, ownerStamp);
+        return;
+      }
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
-        if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
+        if (regionalClient.isRemoteActive()) {
+          if (channel === 'wechatBot:state-changed') hostWechatAuthorization.observeState(payload, ownerStamp);
+          regionalClient.receivePush(channel, payload, ownerStamp);
+        }
         return;
       }
       const currentOwner = () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
