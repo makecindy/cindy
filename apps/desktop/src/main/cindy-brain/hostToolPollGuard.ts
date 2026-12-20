@@ -15,6 +15,7 @@ export const READONLY_HISTORY_HELPER_TOOLS: ReadonlySet<string> = new Set([
 
 export const DEFAULT_POLL_WINDOW_MS = 10_000;
 export const DEFAULT_POLL_THRESHOLD = 6;
+export const DEFAULT_TASK_DIGEST_POLL_THRESHOLD = 2;
 export const DEFAULT_POLL_MIN_INTERVAL_MS = 2_500;
 export const DEFAULT_POLL_WARN_INTERVAL_MS = 60_000;
 export const DEFAULT_POLL_MAX_DELAY_MS = 30_000;
@@ -68,6 +69,7 @@ function hashArgs(argsJson: string): string {
 export class PluginHostToolPollGuard {
   private readonly windowMs: number;
   private readonly threshold: number;
+  private readonly useToolSpecificThreshold: boolean;
   private readonly minIntervalMs: number;
   private readonly maxDelayMs: number;
   private readonly warnIntervalMs: number;
@@ -79,6 +81,7 @@ export class PluginHostToolPollGuard {
   constructor(private readonly options: PluginHostToolPollGuardOptions = {}) {
     this.windowMs = Math.max(1_000, options.windowMs ?? DEFAULT_POLL_WINDOW_MS);
     this.threshold = Math.max(2, options.threshold ?? DEFAULT_POLL_THRESHOLD);
+    this.useToolSpecificThreshold = options.threshold === undefined;
     this.minIntervalMs = Math.max(100, options.minIntervalMs ?? DEFAULT_POLL_MIN_INTERVAL_MS);
     this.maxDelayMs = Math.max(this.minIntervalMs, options.maxDelayMs ?? DEFAULT_POLL_MAX_DELAY_MS);
     this.warnIntervalMs = Math.max(1_000, options.warnIntervalMs ?? DEFAULT_POLL_WARN_INTERVAL_MS);
@@ -111,7 +114,10 @@ export class PluginHostToolPollGuard {
     bucket.timestamps.push(nowMs);
     bucket.lastTouchedAt = nowMs;
 
-    if (!bucket.pollingActive && bucket.timestamps.length < this.threshold) {
+    const threshold = this.useToolSpecificThreshold && input.tool === 'get_task_digest'
+      ? DEFAULT_TASK_DIGEST_POLL_THRESHOLD
+      : this.threshold;
+    if (!bucket.pollingActive && bucket.timestamps.length < threshold) {
       bucket.nextExecAt = Math.max(bucket.nextExecAt, nowMs + this.minIntervalMs);
       bucket.nextWakeAt = Math.max(bucket.nextWakeAt, bucket.nextExecAt);
       return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };

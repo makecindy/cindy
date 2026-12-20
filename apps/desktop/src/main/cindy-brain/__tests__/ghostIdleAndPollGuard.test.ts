@@ -123,6 +123,69 @@ describe('GhostIdleReaper', () => {
 });
 
 describe('PluginHostToolPollGuard', () => {
+  it('paces repeated get_task_digest idle polls before the generic history threshold', async () => {
+    let now = 10_000;
+    const sleeps: number[] = [];
+    const guard = new PluginHostToolPollGuard({
+      minIntervalMs: 2_500,
+      now: () => now,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        now += ms;
+      },
+    });
+
+    const first = await guard.pace({
+      pluginId: 'conversation-map',
+      server: 'cindy_helper',
+      tool: 'get_task_digest',
+      argsJson: JSON.stringify({ session_id: 'task-1' }),
+      current: () => true,
+    });
+    expect(first.isIdlePoll).toBe(false);
+
+    now += 100;
+    const second = await guard.pace({
+      pluginId: 'conversation-map',
+      server: 'cindy_helper',
+      tool: 'get_task_digest',
+      argsJson: JSON.stringify({ session_id: 'task-1' }),
+      current: () => true,
+    });
+
+    expect(second).toMatchObject({ paced: true, delayMs: 2_400, isIdlePoll: true });
+    expect(sleeps).toEqual([2_400]);
+  });
+
+  it('staggers an initial burst of identical get_task_digest idle polls', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(20_000);
+    const guard = new PluginHostToolPollGuard();
+    const settled: Array<{ paced: boolean; delayMs: number }> = [];
+    const pending = Array.from({ length: 6 }, () => guard.pace({
+      pluginId: 'conversation-map',
+      server: 'cindy_helper',
+      tool: 'get_task_digest',
+      argsJson: JSON.stringify({ session_id: 'task-1' }),
+      current: () => true,
+    }).then((result) => {
+      settled.push({ paced: result.paced, delayMs: result.delayMs });
+    }));
+
+    await Promise.resolve();
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toEqual({ paced: false, delayMs: 0 });
+
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(settled).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveLength(2);
+    expect(settled[1]!.delayMs).toBe(2_500);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(pending);
+  });
+
   it('paces repeated identical idle history polls, warns throttled, and leaves pagination or foreground calls unpaced', async () => {
     let now = 10_000;
     const sleeps: number[] = [];
