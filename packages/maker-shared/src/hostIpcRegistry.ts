@@ -1,6 +1,5 @@
 import * as domains from './hostIpcDomains/index.js';
 import { createHostIpcDocumentPolicy, type HostIpcDocumentScope } from './hostIpcDocumentPolicy.js';
-import { SETUP_HOST_EXECUTION_IPC } from './hostIpcEntries/setupHostExecution.js';
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
@@ -8,10 +7,10 @@ export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
+export { SETUP_HOST_EXECUTION_CHANNEL, SETUP_HOST_EXECUTION_IPC } from './hostIpcEntries/setupHostExecution.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 export { CAPTURE_TRAFFIC_WINDOW_ROLES, captureTrafficOpenSigningMessage, captureTrafficRetireSigningMessage, isCaptureChannelAllowedForRole, isCaptureTrafficChannel, isCaptureTrafficWindowRole, validateCaptureTrafficStreams, type CaptureTrafficStreamSpec, type CaptureTrafficTransport, type CaptureTrafficWindowRole } from './hostIpcEntries/wave4DeviceTraffic.js';
 export { WALLPAPER_IMAGE_MAX_BYTES, WALLPAPER_VIDEO_MAX_BYTES, WALLPAPER_IMPORT_BODY_LIMIT, WALLPAPER_UPLOAD_CHANNELS } from './hostIpcEntries/wave4Media.js';
-export { SETUP_HOST_EXECUTION_CHANNEL, SETUP_HOST_EXECUTION_IPC } from './hostIpcEntries/setupHostExecution.js';
 export {
   createHostIpcDocumentPolicy, LEGACY_DOCUMENT_CONNECTION_CHANNELS, LEGACY_DOCUMENT_LIFETIME_CHANNELS,
   type HostIpcDocumentPolicy, type HostIpcDocumentScope,
@@ -165,12 +164,6 @@ const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ?
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
 
 export const HOST_IPC_DOCUMENT_POLICY = createHostIpcDocumentPolicy(HOST_IPC_ENTRIES);
-
-export const HOST_IPC_NATIVE_INTERNAL_ENTRIES: readonly HostIpcEntry[] = [SETUP_HOST_EXECUTION_IPC];
-
-export const HOST_IPC_ROUTE_ENTRIES: readonly HostIpcEntry[] = [...HOST_IPC_ENTRIES, ...HOST_IPC_NATIVE_INTERNAL_ENTRIES].sort(byChannel);
-
-export const HOST_IPC_ROUTE_DOCUMENT_POLICY = createHostIpcDocumentPolicy(HOST_IPC_ROUTE_ENTRIES);
 
 export function isSavedSettingsRead(channel: string): boolean {
   return HOST_IPC_FAMILIES['saved-settings'].some(entry => entry.channel === channel);

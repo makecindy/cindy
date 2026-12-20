@@ -11,8 +11,9 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_IPC_NATIVE_INTERNAL_ENTRIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';

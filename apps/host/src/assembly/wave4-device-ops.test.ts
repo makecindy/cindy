@@ -17,14 +17,16 @@ import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_ROUTE_DOCUMENT_POLICY, HOST_IPC_ROUTE_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_IPC_ROUTE_DOCUMENT_POLICY, HOST_IPC_ROUTE_ENTRIES,
-  hostIpcFingerprint, SETUP_HOST_EXECUTION_CHANNEL,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, hostIpcFingerprint, SETUP_HOST_EXECUTION_CHANNEL,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { isCindySkillEnabled, setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import { tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -49,7 +51,8 @@ import { resolveAttachedServiceProfile } from '../../../desktop/src/main/attache
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createSetupApplyFence, readSetupWriter } from '../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillLookup, setupTransferClient,
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup,
+  setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
 import { getSkillInstallLockOwner } from '../../../desktop/src/main/skillhub/installLock.js';
@@ -1816,6 +1819,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
   await fs.writeFile(path.join(sourceRoot, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Synthetic notes\n---\nBody\n');
   const unused = (): never => assert.fail('Unexpected migration effect');
   const effects = { host: 0, desktop: 0, archives: 0, confirms: 0, progress: [] as string[],
+    events: [] as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationProgress[],
     onConfirm: async () => {}, confirmAnswer: true, dropReply: false, onAnswer: async (_action: string) => {},
     onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {} };
   const listCustomizations = async () => {
@@ -1936,7 +1940,9 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       }),
       apply: {
         marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
-        findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
+        findGhost: () => null, setPluginEnabled: unused, pluginSetupMissing: unused,
+        setSkillEnabled: setupSkillEnabledSetter({ acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
+          setEnabled: setCindySkillEnabled, changed: () => { effects.onDesktop(++effects.desktop); } }),
         installSkill: unused, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
       },
     });
@@ -2002,7 +2008,10 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         return { planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] };
       },
       apply(raw: unknown) {
-        const emit = (item: { phase: string }) => { effects.progress.push(item.phase); };
+        const emit = (item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationProgress) => {
+          effects.progress.push(item.phase);
+          effects.events.push(item);
+        };
         return dispatchSetupApply(event, raw, emit, () => desktop.fence.admit(() =>
           desktop.service.applyWindowRequest(raw, id, unused, emit)));
       },
@@ -2027,7 +2036,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
     await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\n${text}\n`);
   }
-  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, restart: start, next, pair,
+  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair,
     async revoked() {
       for (let attempt = 0; attempt < 3000; attempt++) {
         try { admission!(); } catch { return; }
@@ -2050,12 +2059,48 @@ test('setup apply from the original window hands one local Skill to Host and rep
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.confirms], [1, 0, 1, 1]);
   assert.ok(f.installed());
   assert.ok(f.effects.progress.includes('running') && f.effects.progress.at(-1) === 'done', f.effects.progress.join());
+  assert.deepEqual([...new Set(f.effects.events.map(item => item.planId))], [request.planId]);
+  assert.ok(f.effects.events.some(item => typeof item.confirmCode === 'string' && item.confirmCode.length > 0));
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
   await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
   const again = await f.a.plan();
   assert.deepEqual(again.skills.map(item => item.state), ['present']);
   assert.equal(f.effects.host + f.effects.desktop, 1);
+});
+
+test('setup apply keeps a Skill that is disabled on the source disabled after Host imports it', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: false, catalogScope: null, origin: null }], transfer: 2 });
+  const answer = await f.a.apply(await f.a.request());
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.deepEqual([f.effects.desktop, f.effects.archives], [0, 1]);
+  assert.ok(f.installed());
+  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), false);
+  assert.equal(f.effects.host, 2);
+  assert.deepEqual((await f.a.plan()).skills.map(item => item.state), ['present']);
+});
+
+test('setup apply retries a Skill whose disable failed on Host without reimporting it or sticking in reconciliation', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: false, catalogScope: null, origin: null }], transfer: 2 });
+  const busy: { release?: (() => void) | null } = {};
+  f.effects.onInstalled = count => {
+    if (count === 1) busy.release = tryAcquireSkillInstallLock('notes', 'market-install');
+  };
+  const first = await f.a.apply(await f.a.request());
+  assert.equal(first.results[0].outcome, 'failed');
+  assert.ok(f.installed());
+  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), true);
+  assert.ok(busy.release);
+  busy.release();
+  const b = await f.window(2);
+  const plan = await b.plan();
+  const again = await b.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
+  assert.deepEqual(again.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.deepEqual([f.effects.desktop, f.effects.archives], [1, 1]);
+  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), false);
+  assert.deepEqual((await f.a.plan()).skills.map(item => item.state), ['present']);
 });
 
 test('setup apply keeps the standalone Desktop path when Host or its profile does not accept before sealing', async t => {

@@ -4,12 +4,13 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { builtInSkillDescriptors } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { runWithManagedSkillsRequestScope } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
-import { getSkillInstallLockOwner } from '../../../desktop/src/main/skillhub/installLock.js';
+import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../../../desktop/src/main/skillhub/scanner.js';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillLookup, setupTransferClient,
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -28,6 +29,7 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   return {
     platform: process.platform,
     userDataDir: getUserDataDir,
+    setSkillEnabled: setCindySkillEnabled,
     async scanSkills() {
       const maker = skills.maker() ?? unsupported();
       const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [] }, maker, skills.managedRoots(),
@@ -49,6 +51,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
+  setSkillEnabled: typeof setCindySkillEnabled;
   identity(): { userId: string | null; dataOwnerId: string | null };
   changed(): void;
 }
@@ -74,6 +77,11 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
   const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
+  const setSkillEnabled = setupSkillEnabledSetter({
+    acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
+    setEnabled: sources.setSkillEnabled,
+    changed: sources.changed,
+  });
   return (ports, { link, peer, owner }) => runSetupHostExecution({
     ...ports,
     service(writer) {
@@ -108,13 +116,14 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
               getCurrentDataOwnerId: () => sources.identity().dataOwnerId,
               getCurrentUserId: () => sources.identity().userId }, params),
           }),
+          setSkillEnabled,
           createProvider: unsupported, createMcpServer: unsupported, hasBuiltinKey: unsupported,
           storeBuiltinKey: unsupported, pluginInstanceKey: unsupported, storePluginSecrets: unsupported,
           generateSshKey: unsupported, addSshHost: unsupported,
         }),
         apply: {
           marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,
-          findGhost: () => null, setPluginEnabled: unsupported, installSkill: unsupported, setSkillEnabled: unsupported,
+          findGhost: () => null, setPluginEnabled: unsupported, installSkill: unsupported, setSkillEnabled,
           pluginSetupMissing: unsupported, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
         },
       });

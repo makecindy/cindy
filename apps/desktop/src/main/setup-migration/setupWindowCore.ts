@@ -82,7 +82,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
           throw createIpcError('PRECONDITION_FAILED', 'Host uses another profile directory');
         }
       },
-      progress: emit,
+      progress: item => emit({ ...item, planId: request.planId }),
     });
     const close = async () => {
       open = false;

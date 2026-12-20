@@ -1,4 +1,5 @@
-import { HOST_IPC_NATIVE_INTERNAL_ENTRIES, HOST_IPC_ROUTE_ENTRIES, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES, HOST_IPC_ROUTE_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
+import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 

@@ -39,6 +39,28 @@ export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill
   };
 }
 
+export function setupSkillEnabledSetter(ports: {
+  acquire(name: string): (() => void) | null;
+  setEnabled(absolutePath: string, enabled: boolean, canMutate: () => boolean, discoveryPaths: readonly string[],
+    publishLocked?: SetupWriter['publishLocked']): Promise<void>;
+  changed(): void;
+}) {
+  return async (absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void> => {
+    const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
+    const release = ports.acquire(name);
+    if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
+    try {
+      await ports.setEnabled(absolutePath, enabled, () => {
+        writer?.assertCurrent();
+        return true;
+      }, [], writer?.publishLocked);
+    } finally {
+      release();
+    }
+    ports.changed();
+  };
+}
+
 export function setupTransferClient(deviceId: string, call: (target: string, request: unknown) => Promise<RemoteReply>):
   SetupTransferApplyDeps['transfer'] {
   return (input) => requestSetupTransfer({

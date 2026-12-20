@@ -1,6 +1,7 @@
-import type { SetupWriter } from './setupExecutionCore.js';
 import { dispatchSetupApply, installSetupWindow } from './setupWindowCore.js';
-import { setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillLookup, setupTransferClient } from './setupLocalSkillPortsCore.js';
+import {
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+} from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
@@ -442,20 +443,11 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     return setupGlobalSkills(result.skills, requireUnique);
   };
 
-  const setSkillEnabled = async (absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void> => {
-    const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
-    const release = tryAcquireSkillInstallLock(name, 'market-uninstall');
-    if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
-    try {
-      await setCindySkillEnabled(absolutePath, enabled, () => {
-        writer?.assertCurrent();
-        return true;
-      }, [], writer?.publishLocked);
-    } finally {
-      release();
-    }
-    broadcastSkillsChanged();
-  };
+  const setSkillEnabled = setupSkillEnabledSetter({
+    acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
+    setEnabled: setCindySkillEnabled,
+    changed: broadcastSkillsChanged,
+  });
 
   const createChecklistDoneChecker = () => {
     let ghosts: ReturnType<typeof listGhosts> | null = null;

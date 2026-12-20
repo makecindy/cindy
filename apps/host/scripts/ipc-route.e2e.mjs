@@ -12,6 +12,7 @@ import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL,
   checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES, HOST_IPC_ROUTE_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { installSessionShareWindow, invokeSessionShareImport } from '../../desktop/src/main/session-share/sessionShareWindowCore.ts';
@@ -106,8 +107,16 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
-    entries: HOST_IPC_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+    entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
+  for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {
+    assert.ok(!HOST_IPC_ENTRIES.includes(entry) && entry.nativeOnly === true, entry.channel);
+    assert.deepEqual(entry.audience, ['local'], entry.channel);
+    const unattached = await post(hostIpcPath(entry.channel), {
+      'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+    }, { args: [{ ticket: 'e2e', planId: 'e2e', deviceId: 'e2e' }] });
+    assert.deepEqual(unattached, { status: 409, body: { error: 'owner_runtime_unavailable' } }, entry.channel);
+  }
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': 'host-old' }),
     { status: 409, body: { error: 'host_instance_changed' } });
