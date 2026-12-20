@@ -189,6 +189,7 @@ export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
   onCatalogId?: (id: string) => void,
+  discoverOpenRouterImages = true,
 ): DiscoveredModel[] | null {
   if (sourceUrl && isOpenHubsModelsUrl(sourceUrl)) {
     if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
@@ -347,7 +348,7 @@ export function parseModelsListResponse(
       : undefined;
     const outputs = isOpenRouter && Array.isArray(architecture?.output_modalities) ? architecture.output_modalities : [];
     const openRouterSpeech = outputs.includes('speech');
-    const openRouterImage = outputs.includes('image');
+    const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
@@ -460,7 +461,7 @@ export function parseModelsListResponse(
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,
-      ...(isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
+      ...(discoverOpenRouterImages && isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
         ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),
       ...(magpieCatalog ? { opaqueModelId: true as const } : {}),

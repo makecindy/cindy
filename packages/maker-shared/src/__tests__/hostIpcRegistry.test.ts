@@ -73,12 +73,15 @@ describe('host IPC registry', () => {
   });
 
   it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
-    const schema = findHostIpcEntry(channel)!.result;
-    const validate = (catalog: unknown) => checkHostIpcValue(schema, channel.endsWith(':detect')
+    const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
       ? { candidates: [], reason: 'matched', catalog } : catalog);
     const model = { id: 'sample', name: 'Sample' };
     expect(validate({ ok: true, models: [model] })).toBeNull();
     expect(validate({ ok: true, complete: false, models: [{ ...model, openRouterTextOnly: true }] })).toBeNull();
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: true }] }, channel)).toMatch(/openRouterTextOnly/);
+    const oldComplete = validate({ ok: true, complete: false }, channel);
+    if (channel.endsWith(':detect')) expect(oldComplete).toMatch(/complete/);
+    else expect(oldComplete).toBeNull();
     expect(validate({ ok: true, complete: 'false' })).toMatch(/complete/);
     expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: false }] })).toMatch(/openRouterTextOnly/);
   });

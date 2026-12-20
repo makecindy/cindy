@@ -56,7 +56,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
   deriveModelsDiscoveryUrl: OAuth['deriveModelsDiscoveryUrl'];
   readGenericOAuthAccessToken: OAuth['readGenericOAuthAccessToken'];
   getGenericOAuthLoginGeneration: OAuth['getGenericOAuthLoginGeneration'];
-}) {
+}, discoverOpenRouterImages = true) {
   const FETCH_TIMEOUT_MS = 10_000;
   const MAX_ERROR_BODY_BYTES = 16 * 1024;
   const INVALID_DISCOVERY_URL = 'model discovery requires HTTP(S) URLs without embedded credentials';
@@ -414,7 +414,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       const page = await fetchImpl(nextUrl, { ...init, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, Math.min(FETCH_TIMEOUT_MS, pageDeadline - Date.now()))) });
       if (!page.ok) { await page.body?.cancel(); throw new Error('catalog page failed'); }
       return parsePage(JSON.parse(await readLimitedBody(page, spec.responseByteLimit ?? 8 * 1024 * 1024)));
-    });
+    }, discoverOpenRouterImages);
     const emptyCatalogAllowed = url === 'https://ollama.com/v1/models'
       || url === 'https://inference.hinoki.security/v1/models';
     const catalogError = emptyCatalogAllowed && json !== null && typeof json === 'object'

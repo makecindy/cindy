@@ -73,6 +73,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   first: unknown,
   endpoint: string,
   fetchPage: (url: string) => Promise<unknown>,
+  discoverOpenRouterImages = true,
 ): Promise<CollectedModelDiscoveryPages> {
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
@@ -101,7 +102,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   let current = origin;
   let complete = false;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint, recordId);
+    const parsed = parseModelsListResponse(page, endpoint, recordId, discoverOpenRouterImages);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
     const collected = openRouterIds?.size ?? models.size;
@@ -130,11 +131,12 @@ export async function collectModelDiscoveryPagesWithStatus(
   }
   if (openRouterIds && !origin.search && !origin.username && !origin.password) {
     for (const modality of ['speech', 'image'] as const) {
+      if (modality === 'image' && !discoverOpenRouterImages) { complete = false; break; }
       const url = new URL(origin);
       url.searchParams.set('output_modalities', modality);
       let supplement: CollectedModelDiscoveryPages;
       try {
-        supplement = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage);
+        supplement = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage, discoverOpenRouterImages);
       } catch {
         complete = false;
         continue;
