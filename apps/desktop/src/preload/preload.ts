@@ -5562,7 +5562,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       id: string,
     ): Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }> => ipcRenderer.invoke('maker:remote-ssh:sync-codex-auth', { id }),
 
     listLocalKeys: (): Promise<{

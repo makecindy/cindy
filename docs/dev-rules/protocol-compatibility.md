@@ -272,6 +272,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `maker:remote-ssh:generate-key` 与 `maker:remote-ssh:add-key-to-agent` 在客户端模式下由 Desktop 原窗口执行，Host 只签发操作标识。Desktop 依次发送 `offer`、`begin`、`settle`：`begin` 在原生写入前核对当前账号、写者租约和 hold 代次，`settle` 结清这次操作。渲染端的调用和返回保持不变，也不能传入步骤参数。同一个标识只能开始一次、结清一次。回执丢失时 Desktop 报告结果未知，不会重做。旧 Desktop 维持原状：客户端模式下这两项不可用，独立模式照旧在本地执行。Host 不提供这两条通道时，新 Desktop 直接拒绝，不改由本地写入。口令、选定的文件和 SSH agent 都留在 Desktop，不发给 Host。
 
+### 设备主机读取与 Codex 登录同步
+
+`ssh-device-hosts:request` 仍由 Desktop 的设备钉选控制器处理，入参与返回不变。`read` 与 `restore` 在 `~/.cindy/.locks/ssh-directory-writer.lock` 内执行，与 Host 写 `~/.ssh` 互斥：锁被占用超过 12 秒时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，无法创建锁时返回 `SSH_CONFIG_IO_FAILED`，两种情况都不读写设备记录。
+
+`maker:remote-ssh:sync-codex-auth` 在客户端模式下由 Host 执行：读取本机 Codex 登录，经原 SSH 连接写入远端。推送前复核 hold、owner 和原窗口；推送发出后的回包按已提交写入交付。远程主机上有进行中的轮次时，Host 不中断它，返回 `daemonRestart: { ok: true, deferred: true }`，轮次结束后再重启远端 Codex 服务；没有轮次时立即重启。尚未开始的重复重启合并为一次。`deferred` 是新增的可选字段，界面据此提示「将在当前任务结束后生效」，不认识它的旧界面按「已同步」提示。Desktop 本地通道仍立即重启，不返回该字段。Host 尚未接管 SSH 运行时时返回 `UNSUPPORTED_CAPABILITY`。
+
 ## 远程插件预览的同源跳转
 
 `preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。

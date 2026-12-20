@@ -67,6 +67,15 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
     params: [{ type: 'object', properties: { pubkeyPath } }],
     result: { type: 'object', properties: { content: text } } },
   statPath,
+  { ...write, channel: 'maker:remote-ssh:sync-codex-auth', timeoutMs: 45_000,
+    params: [{ type: 'object', properties: { id } }],
+    result: { type: 'object', properties: {
+      ok: { ...bool, literal: true },
+      daemonRestart: { type: 'oneOf', variants: [
+        { type: 'object', properties: { ok: { ...bool, literal: true }, deferred: { ...bool, literal: true, optional: true } } },
+        { type: 'object', properties: { ok: { ...bool, literal: false }, reason: phase('pkill_failed') } },
+      ] },
+    } } },
   localSshAccessEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
