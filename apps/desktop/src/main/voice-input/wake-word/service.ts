@@ -100,6 +100,7 @@ export class WakeWordService {
     powerMonitor.on('unlock-screen', () => this.setPaused('screen-lock', false));
     powerMonitor.on('suspend', () => this.setPaused('suspend', true));
     powerMonitor.on('resume', () => this.setPaused('suspend', false));
+    if (isScreenLocked()) this.paused.add('screen-lock');
   }
 
   getStatus(): WakeWordStatus {
@@ -356,7 +357,6 @@ export class WakeWordService {
     }
     log.info('wake word detected', {
       botId: target.bot.id,
-      phrase: target.phrase,
       sessionId,
       elapsedMs: Date.now() - now,
     });
@@ -433,6 +433,14 @@ export function getWakeWordService(): WakeWordService {
 
 export function isWakeWordMainWindowSender(sender: Electron.WebContents): boolean {
   return getDeepLinkMainWindow()?.webContents === sender;
+}
+
+function isScreenLocked(): boolean {
+  try {
+    return powerMonitor.getSystemIdleState(1) === 'locked';
+  } catch {
+    return false;
+  }
 }
 
 function toArrayBuffer(value: unknown): ArrayBuffer | null {

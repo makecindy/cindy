@@ -15,10 +15,17 @@ const m = vi.hoisted(() => ({
   sendResults: [] as boolean[],
   detected: null as ((label: string) => void) | null,
   focus: vi.fn(),
+  logInfo: vi.fn(),
+  logWarn: vi.fn(),
 }));
 
 vi.mock('../../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => ({
+    info: m.logInfo,
+    warn: m.logWarn,
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
 }));
 vi.mock('drizzle-orm', () => ({ asc: (value: unknown) => value }));
 vi.mock('../../../localDb/client/current.js', () => ({
@@ -98,6 +105,7 @@ import { setHostClientMode } from '../../../host-client-mode.js';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { WAKE_WORD_CHANNELS } from '../../../../shared/wakeWordIpc';
 import { WakeWordService } from '../service.js';
+import { powerMonitor } from 'electron';
 
 const botRows = [
   {
@@ -133,11 +141,15 @@ describe('WakeWordService', () => {
     m.sendResults.length = 0;
     m.detected = null;
     m.focus.mockClear();
+    m.logInfo.mockClear();
+    m.logWarn.mockClear();
+    powerMonitor.removeAllListeners();
     setHostClientMode(false);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     setHostClientMode(false);
   });
 
@@ -323,5 +335,58 @@ describe('WakeWordService', () => {
     await vi.advanceTimersByTimeAsync(250);
 
     expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+  });
+
+  it('stays paused when the session starts with the screen locked', async () => {
+    vi.spyOn(powerMonitor, 'getSystemIdleState').mockReturnValue('locked');
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(service.getStatus()).toMatchObject({ enabled: true, listening: false });
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(false);
+
+    m.sent.length = 0;
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+
+    powerMonitor.emit('unlock-screen');
+    expect(service.getStatus().listening).toBe(true);
+    expect(
+      m.sent.some(
+        (entry) =>
+          entry.channel === WAKE_WORD_CHANNELS.capture &&
+          (entry.payload as { enabled?: boolean }).enabled === true,
+      ),
+    ).toBe(true);
+  });
+
+  it('omits user-configured wake phrases from detection logs', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const phrase = 'hi secret phrase';
+    service.applySettings({
+      ...getDefaultVoiceInputSettings(),
+      wakeWordEnabled: true,
+      wakeWordPhrases: { 'bot-1': phrase },
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    m.logInfo.mockClear();
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const detectedLog = m.logInfo.mock.calls.find(([message]) => message === 'wake word detected');
+    expect(detectedLog?.[1]).toMatchObject({ botId: 'bot-1' });
+    expect(detectedLog?.[1]).not.toHaveProperty('phrase');
+    expect(JSON.stringify(detectedLog?.[1])).not.toContain(phrase);
   });
 });
