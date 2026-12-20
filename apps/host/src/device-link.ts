@@ -81,6 +81,7 @@ import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageH
 import { captureMemberWrite, settlePublishedMemberPolicy } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
+import { guardHostSettingWrites, type SettingsOwnership } from './device-link/settingsOwnershipCore.ts';
 import {
   createAcceptedLinks, createGuardedReadFlights, guardedReadFlightPartition, sameAccountReadFlightKey, type GuardedDeviceRead,
 } from './device-link/guarded-read.ts';
@@ -99,7 +100,7 @@ import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerS
 import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
 import {
   DeviceLinkRevocationError, deviceLinkRevocationKey, recordAuthenticatedSharePeerClose, shareHostRevocationTarget,
-  type DeviceLinkCloseEpochs, type DeviceLinkRevocationEvidence,
+  type DeviceLinkCloseEpochs, type DeviceLinkReadTarget, type DeviceLinkRevocationCapture, type DeviceLinkRevocationEvidence,
 } from '@cindy/maker-shared/device-link-revocation';
 import {
   createWolService,
@@ -319,6 +320,7 @@ export interface HostDeviceLinkPorts {
   desktopSettings?(store: ReturnType<typeof createDeviceLinkSettingsStore>, closeEpochs: () => DeviceLinkCloseEpochs): {
     store: ReturnType<typeof createDeviceLinkSettingsStore>;
     settings: Pick<ReturnType<typeof createDesktopOwnedSettings>, 'capture' | 'assertCurrent'>;
+    ownership?: Pick<SettingsOwnership, 'state' | 'assertHostWritable' | 'hostWrite'>;
   };
   receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
@@ -471,15 +473,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
   let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
-  const observedSettings = desktopOwnsSettings ? deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs) : undefined;
-  const committedSettings = observedSettings ? { store: observedSettings.store, ...observedSettings.settings } : desktopOwnsSettings
-    ? createDesktopOwnedSettings(settingsStore, {
-      profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
-      evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
-    })
-    : null;
-  const settings = committedSettings?.store ?? settingsStore;
-  const refuseHostSettingWrite = () => { if (desktopOwnsSettings) refuseDesktopOwnedSetting(); };
+  const observedSettings = deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs);
+  const ownership = desktopOwnsSettings ? undefined : observedSettings?.ownership;
+  const observedCommitted = observedSettings && { store: observedSettings.store, ...observedSettings.settings };
+  const fixedSettings = !desktopOwnsSettings ? null : observedCommitted ?? createDesktopOwnedSettings(settingsStore, {
+    profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
+    evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
+  });
+  const hostOwnsSettings = () => !desktopOwnsSettings && (!ownership || ownership.state() === 'host');
+  const committedSettings = () => fixedSettings ?? (hostOwnsSettings() ? null : observedCommitted ?? null);
+  const settings = fixedSettings?.store ?? (ownership ? guardHostSettingWrites(settingsStore, ownership) : settingsStore);
+  const refuseHostSettingWrite = () => {
+    if (desktopOwnsSettings) refuseDesktopOwnedSetting();
+    ownership?.assertHostWritable();
+  };
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
   const resources = new RemoteResourceRegistry();
@@ -1133,10 +1140,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return result;
   }
   function sameAccountRevocation(peer: string): { stamp: string; assert(): void } {
-    if (!committedSettings) return { stamp: '', assert() {} };
-    const capture = committedSettings.capture(['device', peer]);
+    const committed = committedSettings();
+    if (!committed) {
+      if (!ownership) return { stamp: '', assert() {} };
+      return { stamp: '', assert() { if (committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' }); } };
+    }
+    const capture = committed.capture(['device', peer]);
     if (capture.state !== 'current') throw new DeviceLinkRevocationError(capture);
-    return { stamp: capture.stamp, assert: () => committedSettings.assertCurrent(capture) };
+    return { stamp: capture.stamp, assert: () => committed.assertCurrent(capture) };
   }
   async function invokeSameAccountRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard, requireLink?: () => void) {
     const revocation = sameAccountRevocation(peer);
@@ -3116,13 +3127,25 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   void sshAccess?.activate();
+  const settingsRevocation = fixedSettings ? { capture: fixedSettings.capture, assertCurrent: fixedSettings.assertCurrent } : ownership ? {
+    capture(target: DeviceLinkReadTarget): DeviceLinkRevocationCapture {
+      return committedSettings()?.capture(target) ?? { state: 'unknown', target, reason: 'evidence-unavailable' };
+    },
+    assertCurrent(capture: DeviceLinkRevocationCapture) {
+      const committed = committedSettings();
+      if (!committed) throw new DeviceLinkRevocationError({ state: 'unknown', target: capture.target, reason: 'evidence-unavailable' });
+      committed.assertCurrent(capture);
+    },
+  } : null;
   return {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
-      !desktopOwnsSettings && current() && deps.canRegister()),
+      hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
     bindSharedTaskHandler,
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
-    settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
+    get settingsRevocation() {
+      return ownership && hostOwnsSettings() ? null : settingsRevocation;
+    },
     readRelaySettings() {
       if (!current()) return null;
       const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
@@ -3235,7 +3258,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },
     async invokeGuardedAgentStatus(peer: string, agentKind: string, guard: DeviceDirectoryReadGuard) {
-      if (!committedSettings) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
+      if (!committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
       return invokeSameAccountRead(peer, 'maker:agent:status', [agentKind, { binaryOnly: true }], guard, () => {
         if (!acceptedLinks.declares(peer, DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1))
           throwIpcError('UNSUPPORTED_CAPABILITY', 'Read-only agent status is unknown for this link');
@@ -3265,7 +3288,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         },
         readCloseEpoch,
         captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
-          committedSettings,
+          committedSettings: committedSettings(),
           readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
           remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
           deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),

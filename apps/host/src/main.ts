@@ -323,6 +323,7 @@ import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
+import { settingsObservationRuntimeFor } from './assembly/device-link-settings-observation-runtime.js';
 import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -4030,6 +4031,7 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 
 function resumeCompanionInvitations(): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
@@ -5038,6 +5040,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
+  hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
@@ -6359,7 +6362,8 @@ function startDeviceLink(): void {
       return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
     },
   });
-  deviceLink = createHostDeviceLink({
+  deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
+    ...hook,
     maintenance,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
@@ -6600,7 +6604,7 @@ function startDeviceLink(): void {
       createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
         codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     }),
-  });
+  }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();

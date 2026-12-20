@@ -300,15 +300,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   };
   const documentLeases = new Map<string, DocumentLease>();
   const nativeObservations = new Map<string, Promise<{ epoch: string } | undefined>>();
-  function observeNativeSettings(id: string, signal: AbortSignal, stream: string) {
+  function observeNativeSettings(id: string, windowSignal: AbortSignal, stream: ModelPageConnection) {
     const source = deps.settingsObservation;
-    const key = id + '\0' + stream;
+    const key = id + '\0' + stream.id;
+    const signal = AbortSignal.any([windowSignal, stream.signal]);
     if (!source || signal.aborted || nativeObservations.has(key)) return;
     let commits: DesktopControlCommits | null = null;
     try { commits = source.commits(); } catch {}
     if (!commits) return;
     const opening = Promise.resolve().then(() => openSettingsObservation(proxy, commits, { id, signal }, () => {
       signal.throwIfAborted();
+      if (deps.modelConnection?.() !== stream) throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
       if (deps.isOwnerBoundaryPending?.()) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
     })).then(observation => ({ epoch: observation.epoch }), error => {
       if (nativeObservations.get(key) === opening) nativeObservations.delete(key);
@@ -462,7 +464,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
-      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream.id);
+      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {

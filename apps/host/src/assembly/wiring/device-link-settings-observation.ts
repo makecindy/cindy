@@ -24,10 +24,17 @@ export function createHostSettingsObservationLinksFor<Link extends object>(servi
   });
 }
 
+const registered = new WeakMap<object, HostSettingsObservationLinksPort>();
+
+export function registerSettingsObservationLinks(services: object, links: HostSettingsObservationLinksPort) {
+  registered.set(services, links);
+  return () => { if (registered.get(services) === links) registered.delete(services); };
+}
+
 export function wireDeviceLinkSettingsObservation(services: DeviceLinkSettingsObservationServices) {
   return {
     deviceLinkSettingsObservation(args: readonly unknown[], ctx: HostIpcHandlerContext): unknown {
-      const links = services.settingsObservationLinks;
+      const links = services.settingsObservationLinks ?? registered.get(services);
       if (!links?.enabled) return throwIpcError('PRECONDITION_FAILED', 'Desktop settings observation is not attached to a Device Link');
       return links.binding(args, ctx);
     },

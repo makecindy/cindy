@@ -10,7 +10,9 @@ import type { createDeviceLinkSettingsStore } from '../../../desktop/src/main/de
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createDesktopOwnedSettings, desktopProfileKey } from '../device-link/desktop-owned-settings.js';
 import { bindObservedSettings, createSettingsObservation } from '../device-link/settingsObservationCore.js';
-import { getHostDocumentLifetime, requireHostWindowBinding } from '../ipc/document-lifetime.js';
+import { createSettingsOwnership, type SettingsOwnership } from '../device-link/settingsOwnershipCore.js';
+import { getHostDocumentLifetime, hostDocumentEnding, requireHostWindowBinding } from '../ipc/document-lifetime.js';
+import { isProcessAliveStrict } from '../../../desktop/src/main/hostAttachConsistencyCore.js';
 
 function deny(): never {
   return throwIpcError('PERMISSION_DENIED', 'Desktop settings observation requires the native main window');
@@ -43,11 +45,42 @@ function withinTurn<T>(read: () => T) {
   };
 }
 
+function rereadSettings(store: SettingsStore, file: string) {
+  const version = controlFileVersion(file);
+  store.readDeviceLinkSettings(true);
+  const inspected = store.inspectDeviceLinkSettings();
+  if (!version || inspected.status !== 'ready' || !controlFileDigest(file, version) || controlFileVersion(file) !== version) {
+    throw new Error('Desktop settings are not readable yet');
+  }
+}
+
+export function createHostSettingsOwnership(profileDir: string, desktopGone = (pid: number) => !isProcessAliveStrict(pid)) {
+  const file = path.join(profileDir, DEVICE_LINK_SETTINGS_FILE);
+  let store: SettingsStore | undefined;
+  const ownership = createSettingsOwnership({
+    reread() {
+      if (!store) throw new Error('No Host settings store is attached');
+      rereadSettings(store, file);
+    },
+    desktopGone: witness => desktopGone(witness.pid),
+  });
+  return {
+    ownership,
+    adopt(next: SettingsStore) {
+      store = next;
+      return () => { if (store === next) store = undefined; };
+    },
+  };
+}
+
+export type HostSettingsOwnership = ReturnType<typeof createHostSettingsOwnership>;
+
 export function createHostSettingsObservation(ports: {
   instanceId: string;
   profileDir: string;
   holdGeneration(): number;
   held(): boolean;
+  ownership?: HostSettingsOwnership;
 }) {
   const file = path.join(ports.profileDir, DEVICE_LINK_SETTINGS_FILE);
   const ownerId = () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
@@ -56,6 +89,7 @@ export function createHostSettingsObservation(ports: {
     hostInstance: ports.instanceId, ownerId, profileKey,
     holdGeneration: ports.holdGeneration, held: ports.held, fileVersion: () => controlFileVersion(file),
     fileDigest: version => controlFileDigest(file, version),
+    ...ports.ownership ? { ownership: ports.ownership.ownership, pidAlive: isProcessAliveStrict } : {},
   });
   let attached = false;
   function attach(store: SettingsStore, closeEpochs?: () => DeviceLinkCloseEpochs) {
@@ -64,7 +98,11 @@ export function createHostSettingsObservation(ports: {
     const reader = createDesktopOwnedSettings(inspectByVersion(store, file), {
       profileDir: ports.profileDir, ownerId, evidence: observation.evidence, closeEpochs, profileKey,
     });
-    return { store: reader.store, settings: bindObservedSettings(reader, observation, ports.instanceId) };
+    ports.ownership?.adopt(store);
+    return {
+      store: reader.store, settings: bindObservedSettings(reader, observation, ports.instanceId),
+      ...ports.ownership ? { ownership: ports.ownership.ownership as SettingsOwnership } : {},
+    };
   }
   function connection(ctx: HostIpcHandlerContext) {
     const stamp = getActiveDataOwnerPushStamp();
@@ -73,11 +111,13 @@ export function createHostSettingsObservation(ports: {
         ctx.owner.dataOwnerId !== stamp.dataOwnerId || ctx.owner.ownerGeneration !== stamp.ownerGeneration) deny();
     const binding = requireHostWindowBinding(ctx);
     const lifetime = getHostDocumentLifetime(ctx);
+    const endedNormally = hostDocumentEnding(ctx);
     if (binding.windowRole !== 'main') deny();
     ctx.assertCallerAuthorized();
     return {
       key: JSON.stringify([ports.instanceId, ctx.nativeHostInstance, ctx.callerDocument, binding.connectionGeneration]),
       signal: lifetime,
+      endedNormally,
       current() {
         const now = getActiveDataOwnerPushStamp();
         return !isAppSessionBoundaryPending() && now.dataOwnerId === stamp.dataOwnerId && now.ownerGeneration === stamp.ownerGeneration;

@@ -4,11 +4,13 @@ import {
 } from '@cindy/maker-shared/device-link-revocation';
 import { randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { SettingsHandover, SettingsOwnership, SettingsRelease } from './settingsOwnershipCore.ts';
 
 export interface SettingsObservationConnection {
   readonly key: string;
   readonly signal: AbortSignal;
   current(): boolean;
+  endedNormally?(): boolean;
 }
 
 export interface SettingsObservationPorts {
@@ -19,6 +21,8 @@ export interface SettingsObservationPorts {
   held(): boolean;
   fileVersion(): string | undefined;
   fileDigest(version: string): string | undefined;
+  readonly ownership?: Pick<SettingsOwnership, 'begin' | 'handback'>;
+  pidAlive?(pid: number): boolean;
 }
 
 type Observed = Readonly<{
@@ -30,6 +34,8 @@ type Observed = Readonly<{
   hold: number;
   seq: number;
   attested: boolean;
+  pid?: number;
+  handover?: SettingsHandover;
   version?: string;
   counts: Readonly<Record<string, number>>;
 }>;
@@ -66,8 +72,9 @@ function parse(raw: unknown) {
       !Number.isSafeInteger(message.seq) || (message.seq as number) < 0) refuse();
   const seq = message.seq as number;
   if (operation === 'open') {
-    if (message.version !== undefined || message.counts !== undefined || message.digest !== undefined || message.epoch !== undefined) refuse();
-    return { operation, observer: message.observer, seq } as const;
+    if (message.version !== undefined || message.counts !== undefined || message.digest !== undefined || message.epoch !== undefined ||
+        (message.pid !== undefined && (!Number.isSafeInteger(message.pid) || (message.pid as number) < 2))) refuse();
+    return { operation, observer: message.observer, seq, pid: message.pid as number | undefined } as const;
   }
   const counts = parseCounts(message.counts);
   if (!counts || !text(message.version) || !text(message.epoch)) refuse();
@@ -86,8 +93,21 @@ function monotonic(previous: Readonly<Record<string, number>>, next: Readonly<Re
 export function createSettingsObservation(ports: SettingsObservationPorts) {
   let active: Observed | undefined;
 
-  function retire() {
+  function retire(how: SettingsRelease = 'abnormal') {
+    const observed = active;
     active = undefined;
+    if (!observed) return;
+    if (observed.handover) observed.handover.release(how);
+    else if (how === 'normal' && observed.pid !== undefined) ports.ownership?.handback({ pid: observed.pid });
+  }
+
+  function ended(observed: Observed): SettingsRelease {
+    try {
+      return observed.connection.signal.aborted && observed.connection.endedNormally?.() === true && ports.ownerId() === observed.owner &&
+        ports.profileKey() === observed.profileKey && !ports.held() && ports.holdGeneration() === observed.hold ? 'normal' : 'abnormal';
+    } catch {
+      return 'abnormal';
+    }
   }
 
   function current(): Observed | undefined {
@@ -97,7 +117,7 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       if (!observed.connection.signal.aborted && observed.connection.current() && ports.ownerId() === observed.owner &&
           ports.profileKey() === observed.profileKey && !ports.held() && ports.holdGeneration() === observed.hold) return observed;
     } catch {}
-    retire();
+    if (active === observed) retire(ended(observed));
   }
 
   function evidence(): DeviceLinkRevocationEvidence | undefined {
@@ -122,19 +142,22 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       throw error;
     }
     if (message.operation === 'close') {
-      if (active?.epoch === message.epoch && active.connection.key === connection.key) retire();
+      if (active?.epoch === message.epoch && active.connection.key === connection.key) retire('normal');
       return { epoch: message.epoch, closed: true };
     }
     if (message.operation === 'open') {
       retire();
       const owner = ports.ownerId();
       const profileKey = ports.profileKey();
-      if (!owner || !profileKey || ports.held() || connection.signal.aborted || !connection.current()) refuse();
+      const pid = message.pid;
+      if (!owner || !profileKey || ports.held() || connection.signal.aborted || !connection.current() ||
+          (ports.ownership && (pid === undefined || ports.pidAlive?.(pid) === false))) refuse();
       const epoch = randomUUID();
       active = Object.freeze({
         epoch, observer: message.observer, connection, owner, profileKey, hold: ports.holdGeneration(), seq: message.seq,
-        attested: false, counts: Object.freeze({}),
+        attested: false, counts: Object.freeze({}), ...(pid === undefined ? {} : { pid }),
       });
+      if (ports.ownership) connection.signal.addEventListener('abort', () => { if (active?.epoch === epoch) current(); }, { once: true });
       return { epoch, seq: message.seq };
     }
     const observed = current();
@@ -147,10 +170,38 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       refuse();
     }
     if (message.operation === 'attest') {
+      if (ports.ownership) return handOver(observed, message, ports.ownership);
       active = Object.freeze({ ...observed, attested: true, seq: message.seq, version: message.version, counts: message.counts });
       return { epoch: observed.epoch, seq: message.seq };
     }
     active = Object.freeze({ ...observed, seq: message.seq, version: message.version, counts: message.counts });
+    return { epoch: observed.epoch, seq: message.seq };
+  }
+
+  async function handOver(observed: Observed, message: Extract<ReturnType<typeof parse>, { operation: 'attest' }>,
+    ownership: Pick<SettingsOwnership, 'begin'>) {
+    let handover: SettingsHandover;
+    try {
+      handover = ownership.begin({ pid: observed.pid ?? 0 });
+    } catch (error) {
+      retire();
+      throw error;
+    }
+    const pending: Observed = Object.freeze({ ...observed, handover });
+    active = pending;
+    await handover.drained;
+    if (current() !== pending) refuse();
+    if (!proven(message.version, message.digest)) {
+      retire('normal');
+      refuse();
+    }
+    try {
+      handover.confirm();
+    } catch (error) {
+      retire('normal');
+      throw error;
+    }
+    active = Object.freeze({ ...pending, attested: true, seq: message.seq, version: message.version, counts: message.counts });
     return { epoch: observed.epoch, seq: message.seq };
   }
 

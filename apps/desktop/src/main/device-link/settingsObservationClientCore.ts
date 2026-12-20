@@ -66,7 +66,7 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
   const first = source.latest();
   try {
     if (!first || stopped) unavailable();
-    const reply = await send({ operation: 'open', observer: first.observer, seq: first.seq });
+    const reply = await send({ operation: 'open', observer: first.observer, seq: first.seq, pid: process.pid });
     if (!reply || typeof reply !== 'object' || !('epoch' in reply && 'seq' in reply) ||
         typeof reply.epoch !== 'string' || reply.seq !== first.seq) unavailable();
     if (stopped) {

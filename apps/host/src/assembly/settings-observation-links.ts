@@ -4,7 +4,7 @@ import { onAppSessionInvalidated } from '../../../desktop/src/main/appSessionSta
 import type { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { deviceLinkSettingsObservation } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
 import { createLinkSettingsObservations } from '../device-link/settingsObservationLinksCore.js';
-import { createHostSettingsObservation } from './settings-observation.js';
+import { createHostSettingsObservation, createHostSettingsOwnership } from './settings-observation.js';
 
 type SettingsStore = ReturnType<typeof createDeviceLinkSettingsStore>;
 type Attached = ReturnType<ReturnType<typeof createHostSettingsObservation>['attach']>;
@@ -12,12 +12,14 @@ type Attached = ReturnType<ReturnType<typeof createHostSettingsObservation>['att
 export function createHostLinkSettingsObservations<Link extends object>(ports: Parameters<typeof createHostSettingsObservation>[0] & {
   enabled?: boolean;
   onProfileHold?(listener: () => void): () => void;
+  desktopGone?(pid: number): boolean;
 }) {
   const enabled = ports.enabled === true;
+  const ownership = enabled ? createHostSettingsOwnership(ports.profileDir, ports.desktopGone) : undefined;
   const links = createLinkSettingsObservations<SettingsStore, DeviceLinkCloseEpochs, Attached, HostIpcHandlerContext, Link>({
     enabled,
     create() {
-      const host = createHostSettingsObservation(ports);
+      const host = createHostSettingsObservation({ ...ports, ownership });
       return { attach: host.attach, binding: host.binding, retire: host.observation.retire };
     },
     boundaries: [onAppSessionInvalidated, ...ports.onProfileHold ? [ports.onProfileHold] : []],
@@ -25,6 +27,7 @@ export function createHostLinkSettingsObservations<Link extends object>(ports: P
   return {
     entry: deviceLinkSettingsObservation,
     enabled,
+    ownership: ownership?.ownership,
     start: links.start,
     stop: links.stop,
     retire: links.retire,

@@ -1,6 +1,8 @@
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
@@ -8,6 +10,7 @@ import { DeviceLinkRevocationError, shareHostRevocationTarget, type DeviceLinkRe
 import { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
 import { createDesktopDeviceLinkSettingsStore, observeDesktopControlSettings } from '../../../desktop/src/main/device-link/settings-store.js';
 import { deviceLinkSettingsObservation, openSettingsObservation } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
 import { createDesktopSettingsObservationSource } from '../../../desktop/src/main/device-link/settingsObservationSourceCore.js';
@@ -17,7 +20,10 @@ import { owner } from '../test-support/provider-group-fixture.js';
 import { SHARE_CATALOG, shareDirectoryFixture, until } from '../test-support/share-directory-fixture.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { deviceLinkSettingsObservationFamily } from './device-link-settings-observation.js';
-import { createHostSettingsObservationLinksFor, wireDeviceLinkSettingsObservation } from './wiring/device-link-settings-observation.js';
+import { settingsObservationRuntimeFor } from './device-link-settings-observation-runtime.js';
+import {
+  createHostSettingsObservationLinksFor, wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices,
+} from './wiring/device-link-settings-observation.js';
 
 type HostLink = ReturnType<typeof createHostDeviceLink>;
 type LinkCreate = (hook: Partial<Pick<Parameters<typeof createHostDeviceLink>[0], 'settingsAuthority' | 'desktopSettings'>>) => HostLink;
@@ -36,7 +42,7 @@ function documentId() {
   return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15, 18)}-${random.slice(19, 23)}-${random.slice(24)}`;
 }
 
-async function linked(t: TestContext, options: { enabled?: boolean; authority?: 'desktop' | 'host' } = {}) {
+async function linked(t: TestContext, options: { enabled?: boolean; authority?: 'desktop' | 'host'; runtime?: boolean; clientMode?: boolean } = {}) {
   const enabled = options.enabled ?? true;
   const holds = new Set<() => void>();
   const state = {
@@ -45,9 +51,11 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
   };
   let readHold = () => 0;
   let links: ReturnType<typeof createHostSettingsObservationLinksFor<HostLink>> | undefined;
+  let services: Parameters<typeof createHostSettingsObservationLinksFor>[0] | undefined;
+  let runtime: ReturnType<typeof settingsObservationRuntimeFor> | undefined;
   const f = await shareDirectoryFixture(t, options.authority ?? 'host', [['a', 'desk']], {
     start(create, profile) {
-      links ??= createHostSettingsObservationLinksFor<HostLink>({
+      services ??= {
         profileDir: profile,
         inputQueue: { profileHoldGeneration: () => readHold(), isHeldForDesktop: () => state.held },
         profileHolds: {
@@ -56,8 +64,10 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
             return () => { holds.delete(listener); };
           },
         },
-      } as unknown as Parameters<typeof createHostSettingsObservationLinksFor>[0], { instanceId: HOST, enabled });
-      return links.start(hook => {
+      } as unknown as Parameters<typeof createHostSettingsObservationLinksFor>[0];
+      if (options.runtime) runtime = settingsObservationRuntimeFor(services, HOST);
+      links ??= runtime?.links ?? createHostSettingsObservationLinksFor<HostLink>(services, { instanceId: HOST, enabled });
+      return (runtime?.start ?? links.start)(hook => {
         state.starts++;
         const link = create('desktopSettings' in hook ? {
           ...hook,
@@ -94,7 +104,7 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
   const desktopProfile = { value: f.profile as string | null };
   const subscriptions = { live: 0, observed: 0 };
   const source = createDesktopSettingsObservationSource({
-    enabled: true,
+    enabled: options.clientMode ?? true,
     profile: () => desktopProfile.value,
     observe(profile) {
       subscriptions.observed++;
@@ -122,18 +132,19 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
   });
   t.after(source.dispose);
   const registry = createHostDocumentRegistry();
-  const family = deviceLinkSettingsObservationFamily.bind(testAssemblyContext(wireDeviceLinkSettingsObservation({
+  const family = deviceLinkSettingsObservationFamily.bind(testAssemblyContext(wireDeviceLinkSettingsObservation(options.runtime ? services! as DeviceLinkSettingsObservationServices : {
     get settingsObservationLinks() { return links; },
   })));
   const route = () => (links?.enabled ? family : links?.bindings as Record<string, typeof family[typeof DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL]> | undefined)?.[DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL];
   function openWindow(connectionGeneration = 1) {
     const stamp = getActiveDataOwnerPushStamp();
     const stream = new AbortController(), window = new AbortController();
+    let dropped = false;
     let binding: { windowRole: 'main'; connectionGeneration: number } | undefined = { windowRole: 'main', connectionGeneration };
     const scope = {
       instance: HOST, owner: stamp, document: documentId(),
       stream: {
-        id: randomUUID(), signal: stream.signal, windowSignal: window.signal,
+        id: randomUUID(), signal: stream.signal, windowSignal: window.signal, isTransportDisconnectOnly: () => dropped,
         takeWindowBinding() {
           const taken = binding;
           binding = undefined;
@@ -176,11 +187,20 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
         window.abort();
         stream.abort();
       },
+      drop() {
+        dropped = true;
+        stream.abort();
+        window.abort();
+      },
+      revoke() {
+        stream.abort();
+        window.abort();
+      },
     };
   }
   const reader = () => f.current()!.settingsRevocation!;
   return {
-    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!,
+    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!, runtime: () => runtime!,
     async stopLink() {
       const link = f.current();
       links!.stop(link);
@@ -230,7 +250,7 @@ test('each link start builds and attaches its own observation exactly once and t
   const first = f.current()!;
   assert.equal(f.state.hooks, 1);
   assert.equal(f.links().current(), first);
-  assert.deepEqual(f.reader().capture(target), unknown);
+  assert.equal(first.settingsRevocation, null);
   await assert.rejects(f.read(), DeviceLinkRevocationError);
   const win = f.openWindow();
   const observation = await win.observe();
@@ -428,17 +448,31 @@ async function remoteControl(f: Awaited<ReturnType<typeof linked>>, link: HostLi
   assert.equal(f.desk.readDeviceLinkSettings().remoteControlEnabled, before);
 }
 
-test('once enabled, a start after disposal is refused before the factory runs and never hands settings writes back to Host', { timeout: 30_000 }, async t => {
+async function hostWrites(f: Awaited<ReturnType<typeof linked>>, link: HostLink) {
+  const enabled = f.desk.readDeviceLinkSettings().remoteControlEnabled;
+  await link.setEnabled(enabled);
+  assert.equal(f.desk.readDeviceLinkSettings().remoteControlEnabled, enabled);
+}
+
+test('once enabled, Host writes as before until an observation is confirmed, an abnormal stop stays fenced and a start after disposal is refused', { timeout: 30_000 }, async t => {
   const f = await linked(t);
   const first = f.current()!;
-  await remoteControl(f, first);
+  await hostWrites(f, first);
   const win = f.openWindow();
   await f.stopLink();
   const restarted = await f.relink();
   assert.equal(f.links().current(), restarted);
   assert.equal(f.state.starts, 2);
-  await remoteControl(f, restarted);
-  await f.stopLink();
+  await hostWrites(f, restarted);
+  if (f.trusted) {
+    const observation = await win.observe();
+    assert.equal(f.links().ownership?.state(), 'desktop');
+    await remoteControl(f, restarted);
+    await f.stopLink();
+    await f.desk.setDeviceControlEnabled('unrelated-device', false);
+    await assert.rejects(observation.settled(), /PRECONDITION_FAILED/);
+  } else await f.stopLink();
+  assert.equal(f.links().ownership?.state(), f.trusted ? 'fenced' : 'host');
   f.links().dispose();
   f.links().dispose();
   await assert.rejects(f.relink(), /PRECONDITION_FAILED/);
@@ -461,13 +495,14 @@ test('a synchronous dispose during start leaves the new link fail-closed, untrac
   const orphan = await f.relink();
   assert.equal(f.state.hooks, 2);
   assert.equal(f.links().current(), undefined);
-  assert.deepEqual(orphan.settingsRevocation!.capture(target), f.trusted ? unknown : unavailable);
-  await remoteControl(f, orphan);
-  await assert.rejects(win.raw({ operation: 'open', observer: 'synthetic-observer', seq: 0 }), /PRECONDITION_FAILED/);
+  assert.equal(orphan.settingsRevocation, null);
+  await hostWrites(f, orphan);
+  await assert.rejects(win.raw({ operation: 'open', observer: 'synthetic-observer', seq: 0, pid: process.pid }), /PRECONDITION_FAILED/);
   await assert.rejects(f.relink(), /PRECONDITION_FAILED/);
   assert.equal(f.state.starts, 2);
   f.links().stop(orphan);
-  await remoteControl(f, orphan);
+  await hostWrites(f, orphan);
+  assert.equal(f.links().ownership?.state(), 'host');
 });
 
 test('a synchronous new start during start keeps the inner link current and a late stop of the outer link cannot retire it', { timeout: 30_000 }, async t => {
@@ -526,4 +561,113 @@ test('a retirement while the link is starting keeps the link tracked but unappro
   link.settingsRevocation!.assertCurrent(after);
   await remoteControl(f, link);
   await renewed.close();
+});
+
+function settingsFile(f: Awaited<ReturnType<typeof linked>>) {
+  return readFileSync(path.join(f.profile, DEVICE_LINK_SETTINGS_FILE), 'utf8');
+}
+
+test('Host writes racing an observation finish or abort before Desktop owns settings and none lands until a normal close hands back the latest file', { timeout: 30_000 }, async t => {
+  const f = await linked(t);
+  if (!f.trusted) return;
+  const link = f.current()!;
+  const enabled = f.desk.readDeviceLinkSettings().remoteControlEnabled;
+  const racing = Promise.allSettled([link.setEnabled(enabled), link.setEnabled(enabled), link.setEnabled(enabled)]);
+  const observation = await f.openWindow().observe();
+  for (const result of await racing) if (result.status === 'rejected') assert.match(String(result.reason), /PRECONDITION_FAILED/);
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  const frozen = settingsFile(f);
+  const late = await Promise.allSettled([link.setEnabled(enabled), link.setEnabled(!enabled), link.revoke('synthetic-controller')]);
+  for (const result of late) assert.equal(result.status, 'rejected');
+  assert.equal(settingsFile(f), frozen);
+
+  await f.desk.setDeviceControlEnabled('desktop-written', false);
+  await observation.settled();
+  f.captured();
+  await observation.close();
+  assert.equal(f.links().ownership?.state(), 'host');
+  assert.equal(link.sshDeviceControlDisabled('desktop-written'), true);
+  await hostWrites(f, link);
+  assert.ok(f.desk.readDeviceLinkSettings().disabledControlDeviceIds.includes('desktop-written'));
+  assert.equal(link.settingsRevocation, null);
+  await assert.rejects(f.read(), DeviceLinkRevocationError);
+});
+
+for (const brk of ['transport drop', 'Host stream revoke', 'link stop'] as const) {
+  test('after a ' + brk + ' Host stays refused while Desktop keeps writing until a new observation hands settings back normally', { timeout: 30_000 }, async t => {
+    const f = await linked(t);
+    if (!f.trusted) return;
+    const win = f.openWindow();
+    const observation = await win.observe();
+    if (brk === 'transport drop') win.drop();
+    else if (brk === 'Host stream revoke') win.revoke();
+    else await f.stopLink();
+    assert.equal(f.links().ownership?.state(), 'fenced');
+    const link = brk === 'link stop' ? await f.relink() : f.current()!;
+    await f.desk.setDeviceControlEnabled('desktop-after-break', false);
+    const frozen = settingsFile(f);
+    await remoteControl(f, link);
+    await assert.rejects(link.revoke('synthetic-controller'), /PRECONDITION_FAILED/);
+    assert.equal(settingsFile(f), frozen);
+    assert.equal(f.links().ownership?.state(), 'fenced');
+    await assert.rejects(observation.settled(), /PRECONDITION_FAILED|Abort/);
+
+    const renewed = await f.openWindow(2).observe();
+    assert.equal(f.links().ownership?.state(), 'desktop');
+    await f.desk.setDeviceControlEnabled('desktop-while-renewed', false);
+    await renewed.settled();
+    await renewed.close();
+    assert.equal(f.links().ownership?.state(), 'host');
+    assert.equal(link.sshDeviceControlDisabled('desktop-while-renewed'), true);
+    await hostWrites(f, link);
+    const disabled = f.desk.readDeviceLinkSettings().disabledControlDeviceIds;
+    assert.ok(disabled.includes('desktop-after-break') && disabled.includes('desktop-while-renewed'));
+  });
+}
+
+test('closing the original window normally hands settings back at once', { timeout: 30_000 }, async t => {
+  const f = await linked(t);
+  if (!f.trusted) return;
+  const win = f.openWindow();
+  const observation = await win.observe();
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  win.close();
+  assert.equal(f.links().ownership?.state(), 'host');
+  await assert.rejects(observation.settled(), /PRECONDITION_FAILED|Abort/);
+  await hostWrites(f, f.current()!);
+});
+
+test('the production assembly opens the observation in client mode, retires it when the link stops and refuses outside client mode', { timeout: 30_000 }, async t => {
+  const f = await linked(t, { runtime: true });
+  if (!f.trusted) return;
+  assert.equal(f.links().enabled, true);
+  const link = f.current()!;
+  assert.equal(f.links().current(), link);
+  assert.equal(link.settingsRevocation, null);
+  await hostWrites(f, link);
+  const win = f.openWindow();
+  const observation = await win.observe();
+  assert.equal(f.links().ownership?.state(), 'desktop');
+  f.captured();
+  await f.readOk();
+  f.runtime().retire();
+  assert.equal(f.links().current(), undefined);
+  assert.equal(f.links().ownership?.state(), 'fenced');
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  await assert.rejects(observation.settled(), /PRECONDITION_FAILED/);
+  await assert.rejects(win.raw({ operation: 'open', observer: 'synthetic-observer', seq: 0, pid: process.pid }), /PRECONDITION_FAILED/);
+  await remoteControl(f, link);
+});
+
+test('outside client mode the Desktop never opens an observation and the Host route stays PRECONDITION_FAILED', { timeout: 30_000 }, async t => {
+  const f = await linked(t, { runtime: true, clientMode: false });
+  const link = f.current()!;
+  assert.equal(f.source.commits(), null);
+  await assert.rejects(async () => f.openWindow().observe(), /PRECONDITION_FAILED/);
+  assert.equal(f.links().ownership?.state(), 'host');
+  assert.equal(link.settingsRevocation, null);
+  await hostWrites(f, link);
+  const bare = wireDeviceLinkSettingsObservation({});
+  assert.throws(() => bare.deviceLinkSettingsObservation([{ operation: 'open', observer: 'o', seq: 0, pid: process.pid }], {} as HostIpcHandlerContext),
+    /PRECONDITION_FAILED/);
 });

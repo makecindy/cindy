@@ -13,7 +13,6 @@ export interface LinkSettingsObservationPorts<Store, Epochs, Attached, Context> 
 }
 
 export type LinkSettingsHook<Store, Epochs, Attached> = {
-  settingsAuthority: 'desktop';
   desktopSettings(store: Store, closeEpochs: () => Epochs): Attached;
 };
 
@@ -68,7 +67,6 @@ export function createLinkSettingsObservations<Store, Epochs, Attached, Context,
     let link: Link;
     try {
       link = create({
-        settingsAuthority: 'desktop',
         desktopSettings(store, closeEpochs) {
           if (current !== slot || slot.attached || slot.link) throw new Error('Desktop settings observation hook is not current');
           slot.attached = true;
