@@ -376,12 +376,17 @@ describe('icon-only button tooltip coverage', () => {
     expect(automation).toContain('onFocusCapture={(event) => {');
     expect(automation).toContain('onBlurCapture={(event) => {');
     expect(automation.match(/^\s+data-automation-group-inline-action="true"/gm)).toHaveLength(4);
-    expect(sessionItem).toContain('const [rowTooltipOpen, setRowTooltipOpen] = useState(false)');
-    expect(sessionItem).toContain(
-      'setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget))',
-    );
+    const sessionCard = rendererSource('features/cc-agent/sidebar/SessionCard.tsx');
+    for (const row of [sessionItem, sessionCard]) {
+      expect(row).toContain('const [rowTooltipOpen, setRowTooltipOpen] = useState(false)');
+      expect(row.replace(/\s+/g, ' ')).toContain(
+        "const nextOpen = !(event.target instanceof Element && event.target.closest('[data-session-badge]')) && " +
+        '!isNestedSessionRowAction(event.target, event.currentTarget);',
+      );
+      expect(row).toContain('setRowTooltipOpen(nextOpen)');
+      expect(row).toContain('controlledOpen={rowTooltipOpen}');
+    }
     expect(sessionItem).toContain('onPointerLeave={() => setRowTooltipOpen(false)}');
-    expect(sessionItem).toContain('controlledOpen={rowTooltipOpen}');
   });
 
   it('keeps disabled icon actions hoverable and keyboard discoverable', () => {
