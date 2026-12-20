@@ -63,6 +63,16 @@ describe('mobile page package snapshot', () => {
     expect(files.map(file => file.path)).toContain('lib/data.json');
   });
 
+  it('keeps a legacy static asset referenced with percent encoding', async () => {
+    const ghost = await fixture();
+    for (const dir of ['mobile', 'images']) await fs.mkdir(path.join(ghost.dir, dir));
+    await fs.writeFile(path.join(ghost.dir, 'mobile', 'panel.html'), '<img src="/%69mages/logo.png">');
+    await fs.writeFile(path.join(ghost.dir, 'images', 'logo.png'), 'png');
+
+    const files = await listMobilePageFiles(ghost, 'mobile/panel.html');
+    expect(files.map(file => file.path)).toContain('images/logo.png');
+  });
+
   it('keeps shared assets readable from mobile and legacy entries without allowing traversal', async () => {
     const ghost = await fixture();
     await fs.mkdir(path.join(ghost.dir, 'mobile'));

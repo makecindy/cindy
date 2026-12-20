@@ -57,9 +57,15 @@ async function usesLegacyResources(
       const chunk = await readMobilePageChunk(ghost, file, offset);
       chunks.push(Buffer.from(chunk.base64, 'base64'));
     }
-    const source = Buffer.concat(chunks).toString('utf8');
+    const source = Buffer.concat(chunks).toString('utf8').replace(/(?:%[0-9a-f]{2})+/gi, match => {
+      try {
+        return decodeURIComponent(match);
+      } catch {
+        return match;
+      }
+    });
     if (/\.\.\/(?!(?:mobile|shared)\/)/.test(source)) return true;
-    for (const match of source.matchAll(/[/"'`]([\w.-]+)/g)) {
+    for (const match of source.matchAll(/[/"'`]([^/"'`\s?#\\)>]+)/g)) {
       if (outside.has(match[1])) return true;
     }
   }

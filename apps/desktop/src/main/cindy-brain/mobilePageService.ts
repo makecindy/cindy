@@ -141,7 +141,7 @@ const fail = (message = 'Plugin page is no longer available'): never => {
   throw new RemoteResourceRegistryError('NOT_FOUND', message);
 };
 
-const PAGE_REQUEST_TIMEOUT_MS = 12_000;
+const PAGE_REQUEST_TIMEOUT_MS = 30_000;
 
 async function withPageDeadline<T>(
   run: (expired: () => boolean) => Promise<T>,
@@ -859,7 +859,7 @@ export class MobilePluginPages {
             try {
               await this.deps.connect(ghost, page.id, mobile.channels);
             } catch (error) {
-              this.close(page);
+              if (!expired()) this.close(page);
               throw error;
             }
             if (expired()) {

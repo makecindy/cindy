@@ -248,3 +248,45 @@ it.each([
   view.unmount();
   expect(closed).toEqual(["1", "2"]);
 });
+
+it("restarts cleanly when backgrounded after assets load but before ready", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.appState = "active";
+  native.status = "online";
+  const closed: string[] = [];
+  let opened = 0;
+  const file = { path: legacyDocument.entry, size: 2, mime: "text/html" };
+  native.invoke.mockImplementation(async (_device, _channel, [request], options) => {
+    options?.preSend?.();
+    const action = request.actionId;
+    const pageId = action === "open:panel" ? String(++opened) : request.input.pageId;
+    if (action === "open:panel") return { result: { ...legacyDocument, pageId, files: [file] } };
+    if (action === "asset") return { result: { mime: file.mime, base64: btoa("ok") } };
+    if (action === "close") closed.push(pageId);
+    return { result: { events: [], confirms: [] } };
+  });
+  const appState = (value: string) => act(async () => {
+    native.appState = value;
+    native.listeners.forEach(listener => listener(value));
+  });
+  const view = render(
+    <PluginPage deviceId="device" pluginId={legacyDocument.pluginId} surface="panel" onTask={vi.fn()} />,
+  );
+  await act(async () => {});
+  expect(opened).toBe(1);
+  expect(view.getByTestId("legacy-webview")).toBeTruthy();
+  await appState("background");
+  expect(closed).toEqual(["1"]);
+  await act(() => vi.advanceTimersByTimeAsync(46_000));
+  expect(view.queryByText("plugins.pageUnconfirmed")).toBeNull();
+  await appState("active");
+  expect(opened).toBe(2);
+  await act(async () => {
+    native.onMessage?.({ nativeEvent: { data: JSON.stringify({ type: "ready", pageId: "2" }) } });
+  });
+  expect(view.queryByText("plugins.pageUnconfirmed")).toBeNull();
+  expect(view.queryByText("plugins.reopen")).toBeNull();
+  view.unmount();
+  expect(closed).toEqual(["1", "2"]);
+});

@@ -141,7 +141,7 @@ describe('mobile plugin pages', () => {
         const pending = first ? read(first.pageId) : h.open();
         const failed = vi.fn();
         const outcome = pending.catch(failed);
-        await vi.advanceTimersByTimeAsync(11_999);
+        await vi.advanceTimersByTimeAsync(29_999);
         expect(failed).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(failed).toHaveBeenCalledWith(expect.objectContaining({

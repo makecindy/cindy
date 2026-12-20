@@ -116,6 +116,14 @@ export function PluginPage({
     focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, () => setNativeIntent(undefined),
   );
   const waitingForPreview = useEffectEvent(() => reconnecting && status !== "online");
+  const failPage = useEffectEvent(() => {
+    registerBack?.(null);
+    setContent(undefined);
+    setNativeIntent(undefined);
+    setAnswering(false);
+    setOpening(false);
+    setError(true);
+  });
   const taskIntent = useRef<string | undefined>(undefined);
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
@@ -257,14 +265,9 @@ export function PluginPage({
       }
     };
     const failOpening = () => {
-      if (!current() || rendered.current) return;
+      if (!visible() || rendered.current) return;
       dispose();
-      registerBack?.(null);
-      setContent(undefined);
-      setNativeIntent(undefined);
-      setAnswering(false);
-      setOpening(false);
-      setError(true);
+      failPage();
     };
     const load = async () => {
       openingDeadline.current = setTimeout(failOpening, PAGE_OPEN_TIMEOUT_MS);
@@ -298,7 +301,7 @@ export function PluginPage({
         setModelPicker(undefined);
         if (focusedRef.current && hasPreview() && canPausePreview(AppState.currentState)) return;
         setNativeIntent(undefined);
-        if (documentRef.current) void call("suspend").catch(() => {});
+        if (documentRef.current && rendered.current) void call("suspend").catch(() => {});
         else if (started) {
           dispose();
           setAttempt((n) => n + 1);
@@ -619,12 +622,7 @@ export function PluginPage({
   const lose = () => {
     if (!content?.current()) return;
     content.dispose();
-    registerBack?.(null);
-    setContent(undefined);
-    setNativeIntent(undefined);
-    setAnswering(false);
-    setOpening(false);
-    setError(true);
+    failPage();
   };
   const unavailable = error || status !== "online";
   return (
