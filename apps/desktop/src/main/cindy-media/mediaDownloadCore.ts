@@ -21,6 +21,7 @@ export interface MediaDownloadContext {
   dispose?(): void;
   assertActive(): void;
   assertProfileWritable?(): void;
+  assertLedgerWritable?(): void;
   confirm(input: { source: string; reasons: MediaDownloadReason[] }): Promise<boolean>;
 }
 
