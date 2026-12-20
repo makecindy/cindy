@@ -177,6 +177,23 @@ test('teammate retirement drains all channels without reading retired credential
   assert.deepEqual(f.files(), []);
 });
 
+test('a teammate Discord bot restored by Host never announces going online or offline, even with the saved preference on', async t => {
+  const f = await fixture(t);
+  const { row, im } = await f.open('discord');
+  const prefix = secretKeyPrefixFor(row.id);
+  const marker = prefix + 'discord-bot-runtime-active';
+  const { secrets } = im.host;
+  assert.equal(secrets.write(prefix + 'discord-bot-lifecycle-announcement', 'true'), true);
+  assert.equal(secrets.write(marker, String(Date.now())), true);
+  await im.init();
+  assert.equal(secrets.read(marker), null);
+  assert.equal(secrets.write(marker, String(Date.now())), true);
+  await im.dispose();
+  assert.equal(secrets.read(marker), null);
+  assert.equal(secrets.read(prefix + 'discord-bot-lifecycle-announcement'), 'true');
+  assert.equal(f.state.requests + f.state.sockets, 0);
+});
+
 const ding = { appKey: 'fixture-app', appSecret: 'synthetic-ding' };
 test('DingTalk HTTP and WeCom sockets publish only inside their own secret prefixes', async t => {
   const f = await fixture(t);
