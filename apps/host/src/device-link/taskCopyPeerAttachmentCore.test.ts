@@ -482,6 +482,62 @@ test('cancellation, revocation mid-upload, pure hold, and owner-drain abort clea
   assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
 });
 
+test('a sender hold that lands while stream-open is in flight closes the granted lease for both upload and discard so the peer stays free', async t => {
+  let alphaHold: ProfileHold | null = null;
+  let alphaHoldGen = 0;
+  const env = await setupPair(t, 'owner-peer-hold-open', {
+    alphaExtra: { businessWriteHold: () => alphaHold, profileHoldGeneration: () => alphaHoldGen },
+  });
+  const committedRef = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  let opened = 0;
+  let closed = 0;
+  env.relay.onInvoke = async (_src, dst, payload) => {
+    if (dst === 'device-beta' && extractAttachmentOp(payload) === 'close') closed += 1;
+    return 'forward' as const;
+  };
+  env.relay.onInvokeResult = (src, _dst, reqPayload) => {
+    if (src === 'device-beta' && extractAttachmentOp(reqPayload) === 'stream-open') {
+      opened += 1;
+      alphaHold = { code: 'PRECONDITION_FAILED', reason: 'HOST_PROFILE_RELEASE_FAILED', message: 'Desktop holds profile' };
+      alphaHoldGen += 1;
+    }
+    return 'forward';
+  };
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+      preSend: () => {},
+      signal: new AbortController().signal,
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_HOST_NOT_READY' && err.uncertainRemote === false,
+  );
+  alphaHold = null;
+  alphaHoldGen += 1;
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', committedRef, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_HOST_NOT_READY' && err.retryable === true,
+  );
+  alphaHold = null;
+  alphaHoldGen += 1;
+  env.relay.onInvoke = undefined;
+  env.relay.onInvokeResult = undefined;
+  assert.equal(opened, 2);
+  assert.equal(closed, 2);
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  const ref = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  for (const item of [committedRef, ref]) {
+    const receipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', item, { preSend: () => {} });
+    assert.equal(receipt.status, 'deleted');
+  }
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
 test('mid-upload disconnect leaves 0 remnants while lost finish reply surfaces uncertainRemote ref for verified recovery discard', async t => {
   const env = await setupPair(t, 'owner-peer-disconnect');
   const bigBody = randomBytes(2 * 1024 * 1024 + 4096);

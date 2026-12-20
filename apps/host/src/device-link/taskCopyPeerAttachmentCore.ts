@@ -1575,9 +1575,12 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
           { action: 'stream-open', purpose: 'task-copy' },
           CONTROL_RPC_TIMEOUT_MS,
         );
-        scope.assertBeforeSend();
         const opened = openReply.ok ? (openReply.result as { connection?: unknown } | null) : null;
-        if (!opened || typeof opened.connection !== 'string' || !UUID_PATTERN.test(opened.connection)) {
+        if (opened && typeof opened.connection === 'string' && UUID_PATTERN.test(opened.connection)) {
+          remoteConnection = opened.connection;
+        }
+        scope.assertBeforeSend();
+        if (!remoteConnection) {
           const code = !openReply.ok && (openReply.error?.code === 'ACCESS_REVOKED' || openReply.error?.code === 'REMOTE_DISABLED')
             ? 'MIGRATION_ACCESS_REVOKED'
             : 'MIGRATION_TRANSFER_FAILED';
@@ -1592,7 +1595,6 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
             handoffId: options.handoffId,
           });
         }
-        remoteConnection = opened.connection;
 
         const callAttachment = async (
           request: Record<string, unknown>,
@@ -1886,9 +1888,12 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
           { action: 'stream-open', purpose: 'task-copy' },
           CONTROL_RPC_TIMEOUT_MS,
         );
-        scope.assertBeforeSend();
         const opened = openReply.ok ? (openReply.result as { connection?: unknown } | null) : null;
-        if (!opened || typeof opened.connection !== 'string' || !UUID_PATTERN.test(opened.connection)) {
+        if (opened && typeof opened.connection === 'string' && UUID_PATTERN.test(opened.connection)) {
+          remoteConnection = opened.connection;
+        }
+        scope.assertBeforeSend();
+        if (!remoteConnection) {
           const code = !openReply.ok && (openReply.error?.code === 'ACCESS_REVOKED' || openReply.error?.code === 'REMOTE_DISABLED')
             ? 'MIGRATION_ACCESS_REVOKED'
             : 'MIGRATION_CLEANUP_UNCONFIRMED';
@@ -1905,7 +1910,6 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
             handoffId: options.handoffId,
           });
         }
-        remoteConnection = opened.connection;
 
         const discardRequest: Record<string, unknown> = {
           op: 'discard',
