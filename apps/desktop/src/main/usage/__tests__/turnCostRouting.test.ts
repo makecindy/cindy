@@ -313,6 +313,80 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
     });
     expect(result.turnMoney).toBeNull();
   });
+  it('adds independent Auto and concrete-model SDK costs when observed segments cover both requests', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 2_000_000, costUsdDelta: 2 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 3_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: { inputTokens: 3_000_000 },
+      money: { amount: 3, kind: 'actual-cost' },
+      source: 'sdk',
+    });
+  });
+
+  it('marks a positive residual as unpriced after duplicate Auto snapshots are merged', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_500_000 }),
+      ],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+    const details = buildClaudeTurnUsageDetails(
+      undefined,
+      [delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000 })],
+      'fallback',
+      result.perModel,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      result.perModel.some(item => item.unpriced === true),
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+    expect(details?.hasUnpricedUsage).toBe(true);
+  });
   it('deduplicates aggregate auto usage across independent main requests', () => {
     const result = resolveClaudeTurnCostSinks(
       [delta({

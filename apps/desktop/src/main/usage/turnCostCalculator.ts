@@ -156,12 +156,50 @@ function isClaudeSubagentSegmentId(segmentId: string | undefined): boolean {
   );
 }
 
+type AutoUsageModelAlias = {
+  from: string;
+  to: string;
+  mode: 'duplicate' | 'aggregate';
+};
+
+function usageDeltaTokens(delta: ModelUsageDeltaEntry): TurnTokenDeltas {
+  return {
+    inputTokens: delta.inputTokensDelta,
+    outputTokens: delta.outputTokensDelta,
+    cacheReadTokens: delta.cacheReadTokensDelta,
+    cacheCreateTokens: delta.cacheCreateTokensDelta,
+  };
+}
+
+function addUsageTokenDeltas(left: TurnTokenDeltas, right: TurnTokenDeltas): TurnTokenDeltas {
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    cacheReadTokens: left.cacheReadTokens + right.cacheReadTokens,
+    cacheCreateTokens: left.cacheCreateTokens + right.cacheCreateTokens,
+  };
+}
+
+function usageTokenDeltasEqual(left: TurnTokenDeltas, right: TurnTokenDeltas): boolean {
+  return left.inputTokens === right.inputTokens &&
+    left.outputTokens === right.outputTokens &&
+    left.cacheReadTokens === right.cacheReadTokens &&
+    left.cacheCreateTokens === right.cacheCreateTokens;
+}
+
+function usageTokenDeltasAtLeast(left: TurnTokenDeltas, right: TurnTokenDeltas): boolean {
+  return left.inputTokens >= right.inputTokens &&
+    left.outputTokens >= right.outputTokens &&
+    left.cacheReadTokens >= right.cacheReadTokens &&
+    left.cacheCreateTokens >= right.cacheCreateTokens;
+}
+
 function autoUsageModelAlias(
   modelDeltas: readonly ModelUsageDeltaEntry[],
   usageSegments: readonly TurnUsageSegment[],
   selectedModel: string | undefined,
   usageSegmentsComplete: boolean,
-): { from: string; to: string } | undefined {
+): AutoUsageModelAlias | undefined {
   if (
     !usageSegmentsComplete ||
     !selectedModel ||
@@ -170,23 +208,31 @@ function autoUsageModelAlias(
   const observedModels = new Set(usageSegments.map(segment => normalizeModelIdForPricing(segment.model)));
   if (observedModels.size !== 1 || observedModels.has(selectedModel) || observedModels.has('unknown')) return undefined;
   if (usageSegments.some(segment => isClaudeSubagentSegmentId(segment.id))) return undefined;
-  const missingDeltas = modelDeltas.filter(
-    delta => !observedModels.has(normalizeModelIdForPricing(delta.model)),
+  const observedModel = [...observedModels][0]!;
+  const selectedDelta = modelDeltas.find(
+    delta => normalizeModelIdForPricing(delta.model) === selectedModel,
   );
+  const observedDelta = modelDeltas.find(
+    delta => normalizeModelIdForPricing(delta.model) === observedModel,
+  );
+  if (!selectedDelta) return undefined;
+  const observedTokens = sumTurnUsageSegments(usageSegments);
+  const selectedTokens = usageDeltaTokens(selectedDelta);
+  if (usageTokenDeltasEqual(observedTokens, selectedTokens)) {
+    return { from: observedModel, to: selectedModel, mode: 'duplicate' };
+  }
+  if (!observedDelta) return undefined;
+  const concreteTokens = usageDeltaTokens(observedDelta);
   if (
-    missingDeltas.length !== 1 ||
-    normalizeModelIdForPricing(missingDeltas[0]!.model) !== selectedModel
-  ) return undefined;
-  const observed = sumTurnUsageSegments(usageSegments);
-  const delta = missingDeltas[0]!;
-  const overlaps = [
-    [observed.inputTokens, delta.inputTokensDelta],
-    [observed.outputTokens, delta.outputTokensDelta],
-    [observed.cacheReadTokens, delta.cacheReadTokensDelta],
-    [observed.cacheCreateTokens, delta.cacheCreateTokensDelta],
-  ].some(([observedTokens, cumulativeTokens]) => observedTokens > 0 && cumulativeTokens > 0);
-  if (!overlaps) return undefined;
-  return { from: [...observedModels][0]!, to: selectedModel };
+    usageTokenDeltasEqual(selectedTokens, concreteTokens) &&
+    usageTokenDeltasAtLeast(selectedTokens, observedTokens)
+  ) {
+    return { from: observedModel, to: selectedModel, mode: 'duplicate' };
+  }
+  if (usageTokenDeltasEqual(observedTokens, addUsageTokenDeltas(selectedTokens, concreteTokens))) {
+    return { from: observedModel, to: selectedModel, mode: 'aggregate' };
+  }
+  return undefined;
 }
 function defaultWireProtocolForAgent(agent: AgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
@@ -629,6 +675,7 @@ export function resolveTurnCost(args: {
 export interface ResolvedModelCost {
   model: string;
   pricingModel?: string;
+  unpriced?: boolean;
   money: RegionalMoney | null;
   source: TurnCostSource;
   deltas: TurnTokenDeltas;
@@ -678,6 +725,7 @@ export function resolveClaudeTurnCostSinks(
     segments?: TurnUsageSegment[];
     isMainRequest: boolean;
     pricingModel?: string;
+    unpriced?: boolean;
   };
   const autoModelAlias = usageSegments === undefined
     ? undefined
@@ -732,6 +780,21 @@ export function resolveClaudeTurnCostSinks(
                   delta => normalizeModelIdForPricing(delta.model) === autoModelAlias.to,
                 );
                 if (!selectedDelta) return modelDeltas;
+                const observedTokens = observedDelta ? usageDeltaTokens(observedDelta) : {
+                  inputTokens: 0,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                };
+                const selectedTokens = usageDeltaTokens(selectedDelta);
+                const mergedTokens = autoModelAlias.mode === 'aggregate'
+                  ? addUsageTokenDeltas(selectedTokens, observedTokens)
+                  : {
+                      inputTokens: Math.max(selectedTokens.inputTokens, observedTokens.inputTokens),
+                      outputTokens: Math.max(selectedTokens.outputTokens, observedTokens.outputTokens),
+                      cacheReadTokens: Math.max(selectedTokens.cacheReadTokens, observedTokens.cacheReadTokens),
+                      cacheCreateTokens: Math.max(selectedTokens.cacheCreateTokens, observedTokens.cacheCreateTokens),
+                    };
                 return [
                   ...modelDeltas.filter(delta => {
                     const model = normalizeModelIdForPricing(delta.model);
@@ -739,11 +802,13 @@ export function resolveClaudeTurnCostSinks(
                   }),
                   {
                     ...selectedDelta,
-                    costUsdDelta: Math.max(selectedDelta.costUsdDelta, observedDelta?.costUsdDelta ?? 0),
-                    inputTokensDelta: Math.max(selectedDelta.inputTokensDelta, observedDelta?.inputTokensDelta ?? 0),
-                    outputTokensDelta: Math.max(selectedDelta.outputTokensDelta, observedDelta?.outputTokensDelta ?? 0),
-                    cacheReadTokensDelta: Math.max(selectedDelta.cacheReadTokensDelta, observedDelta?.cacheReadTokensDelta ?? 0),
-                    cacheCreateTokensDelta: Math.max(selectedDelta.cacheCreateTokensDelta, observedDelta?.cacheCreateTokensDelta ?? 0),
+                    costUsdDelta: autoModelAlias.mode === 'aggregate'
+                      ? selectedDelta.costUsdDelta + (observedDelta?.costUsdDelta ?? 0)
+                      : Math.max(selectedDelta.costUsdDelta, observedDelta?.costUsdDelta ?? 0),
+                    inputTokensDelta: mergedTokens.inputTokens,
+                    outputTokensDelta: mergedTokens.outputTokens,
+                    cacheReadTokensDelta: mergedTokens.cacheReadTokens,
+                    cacheCreateTokensDelta: mergedTokens.cacheCreateTokens,
                   },
                 ];
               })()
@@ -803,6 +868,7 @@ export function resolveClaudeTurnCostSinks(
                 ...residual,
                 segments: [],
                 isMainRequest,
+                unpriced: true,
                 ...(pricingModel ? { pricingModel } : {}),
               });
             }
@@ -923,6 +989,7 @@ export function resolveClaudeTurnCostSinks(
     perModel.push({
       model: resolved.model,
       ...(delta.pricingModel ? { pricingModel: delta.pricingModel } : {}),
+      ...(delta.unpriced ? { unpriced: true } : {}),
       money: resolved.money,
       source: resolved.source,
       deltas: tokens,
