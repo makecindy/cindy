@@ -2249,8 +2249,6 @@ private func attachedAppPicker(
     }
 }
 
-/// Before the guide has bound a Settings window, an already-open file picker can be the
-/// largest window. Find the window it is attached to so that one is bound instead.
 private func inferredPickerParent(
     windows: [(id: CGWindowID, frame: CGRect)], pickerID: CGWindowID
 ) -> CGWindowID? {
