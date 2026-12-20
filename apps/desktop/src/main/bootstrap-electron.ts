@@ -595,6 +595,7 @@ import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWin
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
+import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -934,7 +935,8 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
 import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
@@ -2093,8 +2095,15 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  const settingsObservation = createDesktopSettingsObservationSource({
+    enabled: true,
+    profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    observe: observeDesktopDeviceControl,
+  });
+  app.once('will-quit', settingsObservation.dispose);
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    settingsObservation,
     contributionHandoff: contributionHandoffClient,
     documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
@@ -2213,6 +2222,26 @@ function installHostClientMode(): boolean {
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+  });
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
+    },
+    isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    findDocumentWindow: documentId => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+        const doc = capturePickerDocument?.(win.webContents);
+        if (doc && !doc.signal.aborted && doc.id === documentId) return { window: win, signal: doc.signal };
+      }
+      return undefined;
+    },
+    isMainWindow: win => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+      && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+    dialogText: ({ fileAccess }) => ({ title: t('settings.ghosts.pick.dialogTitle'),
+      message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') }),
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2934,6 +2963,7 @@ function installHostClientMode(): boolean {
           applySessionPreference,
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+          pluginPickDialog,
         ); platformOwner = owner;
       }
     });

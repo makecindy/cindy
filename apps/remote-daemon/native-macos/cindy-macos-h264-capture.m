@@ -121,6 +121,12 @@ static BOOL dirtyRectArrayHasChanges(NSArray *dirtyRects) {
 
 // ─── VideoToolbox Hardware H.264 Encoder ──────────────────────────────────────
 
+typedef NS_ENUM(NSInteger, CindyH264Profile) {
+  CindyH264ProfileBaseline = 0,
+  CindyH264ProfileConstrainedHigh = 1,
+  CindyH264ProfileHigh = 2,
+};
+
 @interface CindyVTH264Encoder : NSObject
 @property(nonatomic, assign, readonly) int32_t width;
 @property(nonatomic, assign, readonly) int32_t height;
@@ -128,12 +134,13 @@ static BOOL dirtyRectArrayHasChanges(NSArray *dirtyRects) {
 @property(nonatomic, assign, readonly) int32_t bitrateBps;
 @property(nonatomic, assign, readonly) BOOL lowLatency;
 @property(nonatomic, assign, readonly) BOOL hardware;
+@property(nonatomic, assign, readonly) CindyH264Profile activeProfile;
 @property(nonatomic, assign, readonly) BOOL highProfile;
 - (nullable instancetype)initWithWidth:(int32_t)width
                                 height:(int32_t)height
                                    fps:(int32_t)fps
                             bitrateBps:(int32_t)bitrateBps
-                           highProfile:(BOOL)highProfile
+                               profile:(CindyH264Profile)profile
                               callback:(H264PacketCallback)callback;
 - (void)applyBitrate:(int32_t)bitrate fps:(int32_t)fps;
 - (void)requestKeyframe;
@@ -238,8 +245,8 @@ static BOOL isRecoverableEncodeStatus(OSStatus status) {
   CMTime _lastPTS;
   BOOL _lowLatency;
   BOOL _hardware;
-  BOOL _preferHighProfile;
-  BOOL _highProfile;
+  CindyH264Profile _preferredProfile;
+  CindyH264Profile _activeProfile;
 }
 
 static void vtOutputCallback(void *outputCallbackRefCon,
@@ -281,11 +288,15 @@ static void vtOutputCallback(void *outputCallbackRefCon,
   self->_callback(annexB, flags, durMs);
 }
 
+- (BOOL)highProfile {
+  return _activeProfile == CindyH264ProfileHigh;
+}
+
 - (nullable instancetype)initWithWidth:(int32_t)width
                                 height:(int32_t)height
                                    fps:(int32_t)fps
                             bitrateBps:(int32_t)bitrateBps
-                           highProfile:(BOOL)highProfile
+                               profile:(CindyH264Profile)profile
                               callback:(H264PacketCallback)callback {
   if ((self = [super init])) {
     _width = (width & ~1);
@@ -296,7 +307,7 @@ static void vtOutputCallback(void *outputCallbackRefCon,
     _defaultDurationMs = 1000 / fps;
     _callback = [callback copy];
     _lastPTS = kCMTimeInvalid;
-    _preferHighProfile = highProfile;
+    _preferredProfile = profile;
     atomic_init(&_forceKeyframe, true);
     if ([self startSession:YES bitrate:bitrateBps fps:fps]) return self;
     if ([self startSession:NO bitrate:bitrateBps fps:fps]) return self;
@@ -358,12 +369,28 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
                        (__bridge CFTypeRef)@(kInfiniteKeyFrameInterval));
   configureFrameRate(session, fps);
-  BOOL highProfile = _preferHighProfile &&
-      VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
-                           kVTProfileLevel_H264_High_AutoLevel) == noErr;
-  BOOL profileOk = highProfile ||
-      VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
-                           kVTProfileLevel_H264_Baseline_AutoLevel) == noErr;
+  CindyH264Profile activeProfile = CindyH264ProfileBaseline;
+  BOOL profileOk = NO;
+  if (_preferredProfile == CindyH264ProfileHigh) {
+    if (VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
+                             kVTProfileLevel_H264_High_AutoLevel) == noErr) {
+      activeProfile = CindyH264ProfileHigh;
+      profileOk = YES;
+    }
+  } else if (_preferredProfile == CindyH264ProfileConstrainedHigh) {
+    if (@available(macOS 12.0, *)) {
+      if (VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
+                               kVTProfileLevel_H264_ConstrainedHigh_AutoLevel) == noErr) {
+        activeProfile = CindyH264ProfileConstrainedHigh;
+        profileOk = YES;
+      }
+    }
+  }
+  if (!profileOk) {
+    profileOk = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
+                                     kVTProfileLevel_H264_Baseline_AutoLevel) == noErr;
+    activeProfile = CindyH264ProfileBaseline;
+  }
   if ((requireHardware && !hardware) || !profileOk ||
       !configureBitrate(session, bitrate) || VTCompressionSessionPrepareToEncodeFrames(session) != noErr) {
     VTCompressionSessionInvalidate(session);
@@ -376,7 +403,7 @@ static BOOL configureBitrate(VTCompressionSessionRef session, int32_t bitrate) {
   _bitrateBps = bitrate;
   _hardware = hardware;
   _lowLatency = lowLatency;
-  _highProfile = highProfile;
+  _activeProfile = activeProfile;
   [self requestKeyframe];
   return YES;
 }
@@ -1075,7 +1102,7 @@ static int runSelfTest(void) {
              height:180
                 fps:30
          bitrateBps:1500000
-        highProfile:NO
+            profile:CindyH264ProfileBaseline
            callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
              elapsedMs += durationMs;
              packetCount += 1;
@@ -1229,7 +1256,7 @@ static int runSelfTest(void) {
              height:180
                 fps:30
          bitrateBps:4000000
-        highProfile:YES
+            profile:CindyH264ProfileHigh
            callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
              (void)durationMs;
              highPackets += 1;
@@ -1286,9 +1313,70 @@ static int runSelfTest(void) {
     return 21;
   }
 
-  printf("{\"ok\":true,\"encoder\":\"VideoToolbox\",\"hardware\":%s,\"lowLatency\":%s,\"highProfile\":%s,\"packets\":%lu,\"keyframes\":%lu,\"cursorCacheEncodes\":%lu,\"dirtyRectSkipVerified\":true}\n",
+  __block NSUInteger constrainedPackets = 0;
+  __block BOOL sawConstrainedHighSps = NO;
+  __block BOOL sawBaselineSps = NO;
+  __block BOOL sawUnconstrainedHighSps = NO;
+  CindyVTH264Encoder *constrainedEnc = [[CindyVTH264Encoder alloc]
+      initWithWidth:320
+             height:180
+                fps:30
+         bitrateBps:4000000
+            profile:CindyH264ProfileConstrainedHigh
+           callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
+             (void)flags;
+             (void)durationMs;
+             constrainedPackets += 1;
+             const uint8_t *bytes = annexB.bytes;
+             for (size_t i = 0; i + 6 < annexB.length; i++) {
+               if (bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 &&
+                   (bytes[i + 4] & 0x1F) == 7) {
+                 uint8_t profileIdc = bytes[i + 5];
+                 uint8_t profileIop = bytes[i + 6];
+                 if (profileIdc == 0x64 && (profileIop & 0x0C) == 0x0C) {
+                   sawConstrainedHighSps = YES;
+                 } else if (profileIdc == 0x42) {
+                   sawBaselineSps = YES;
+                 } else if (profileIdc == 0x64) {
+                   sawUnconstrainedHighSps = YES;
+                 }
+               }
+             }
+           }];
+  if (!constrainedEnc || constrainedEnc.activeProfile == CindyH264ProfileHigh) return 22;
+  {
+    CVPixelBufferRef pb = NULL;
+    NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    if (CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA,
+                            (__bridge CFDictionaryRef)attrs, &pb) != kCVReturnSuccess || !pb) {
+      [constrainedEnc flushAndInvalidate];
+      return 23;
+    }
+    CVPixelBufferLockBaseAddress(pb, 0);
+    memset(CVPixelBufferGetBaseAddress(pb), 128, CVPixelBufferGetBytesPerRow(pb) * 180);
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    BOOL ok = [constrainedEnc encodePixelBuffer:pb pts:CMTimeMake(0, 30) duration:CMTimeMake(1, 30)];
+    CVPixelBufferRelease(pb);
+    [constrainedEnc flushAndInvalidate];
+    if (!ok || constrainedPackets == 0 || sawUnconstrainedHighSps) {
+      fprintf(stderr, "ConstrainedHigh self-test failed: packets=%lu constrained=%d baseline=%d unconstrainedHigh=%d\n",
+              (unsigned long)constrainedPackets, sawConstrainedHighSps, sawBaselineSps, sawUnconstrainedHighSps);
+      return 24;
+    }
+    if (constrainedEnc.activeProfile == CindyH264ProfileConstrainedHigh && !sawConstrainedHighSps) {
+      fprintf(stderr, "ConstrainedHigh active but SPS lacked constraint flags\n");
+      return 25;
+    }
+    if (constrainedEnc.activeProfile == CindyH264ProfileBaseline && !sawBaselineSps) {
+      fprintf(stderr, "ConstrainedHigh fallback active but SPS was not Baseline\n");
+      return 26;
+    }
+  }
+
+  printf("{\"ok\":true,\"encoder\":\"VideoToolbox\",\"hardware\":%s,\"lowLatency\":%s,\"highProfile\":%s,\"constrainedHighProfile\":%s,\"packets\":%lu,\"keyframes\":%lu,\"cursorCacheEncodes\":%lu,\"dirtyRectSkipVerified\":true}\n",
          enc.hardware ? "true" : "false", enc.lowLatency ? "true" : "false",
          highEnc.highProfile ? "true" : "false",
+         constrainedEnc.activeProfile == CindyH264ProfileConstrainedHigh ? "true" : "false",
          (unsigned long)packetCount, (unsigned long)keyframeCount, (unsigned long)cursorCache.encodeCount);
   return 0;
 }
@@ -1330,7 +1418,7 @@ int main(int argc, const char *argv[]) {
     }
     BOOL snapshot = argc == 3 && strcmp(argv[1], "--snapshot") == 0;
     if (!snapshot && argc < 5) {
-      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--post-unlock-delay-ms <ms>]\n");
+      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--high-profile|--constrained-high-profile] [--post-unlock-delay-ms <ms>]\n");
       return 2;
     }
 
@@ -1348,14 +1436,16 @@ int main(int argc, const char *argv[]) {
     int32_t maxEdge = snapshot ? 960 : atoi(argv[4]);
     NSString *excluded = @"";
     BOOL cursorOverlay = NO;
-    BOOL highProfile = NO;
+    CindyH264Profile requestedProfile = CindyH264ProfileBaseline;
     int postUnlockDelayMs = 0;
 
     for (int i = 5; i < argc; i++) {
       if (strcmp(argv[i], "--cursor-overlay") == 0) {
         cursorOverlay = YES;
       } else if (strcmp(argv[i], "--high-profile") == 0) {
-        highProfile = YES;
+        requestedProfile = CindyH264ProfileHigh;
+      } else if (strcmp(argv[i], "--constrained-high-profile") == 0) {
+        requestedProfile = CindyH264ProfileConstrainedHigh;
       } else if (strcmp(argv[i], "--post-unlock-delay-ms") == 0 && i + 1 < argc) {
         int val = atoi(argv[++i]);
         postUnlockDelayMs = val < 0 ? 0 : (val > 3000 ? 3000 : val);
@@ -1474,7 +1564,7 @@ int main(int argc, const char *argv[]) {
                  height:(int32_t)height
                     fps:fps
              bitrateBps:bitrate
-            highProfile:highProfile
+                profile:requestedProfile
                callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
                  if (atomic_load(&stopping)) return;
                  emitPacket(annexB, flags, durationMs);
