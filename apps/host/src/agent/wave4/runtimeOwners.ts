@@ -127,6 +127,7 @@ import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
+import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -162,13 +163,22 @@ export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Pr
 
 export function createHostWindowKeyBinding(initial?: KeyObject) {
   let current = initial;
+  const listeners = new Set<() => void>();
   return shareHostWindowKey({
     read: () => current,
     bind(key: KeyObject) {
-      if (current?.equals(key)) return true;
-      if (initial) return false;
-      current = key;
+      if (!current?.equals(key)) {
+        if (initial) return false;
+        current = key;
+      }
+      for (const listener of [...listeners]) {
+        try { listener(); } catch {}
+      }
       return true;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   });
 }
@@ -957,6 +967,7 @@ export interface BatchTwoPorts {
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
   setupExecution?: SetupHostExecutor;
+  taskLink?(): TaskCopyReceiverLink | null;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -2333,6 +2344,20 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
         recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
+      if (binding && originalOwner.dataOwnerId && sources?.second) {
+        attachTaskCopyReceiver({
+          owner: originalOwner.dataOwnerId, profile: originalLease.profile, signal: life.signal, source: sources.second, verify,
+          captureWritable() {
+            const generation = ports.profileHoldGeneration();
+            return () => {
+              if (generation !== ports.profileHoldGeneration() || ports.heldReason()) retired();
+              ports.assertWritable();
+              originalLease.assertCurrent();
+            };
+          },
+          track(job) { calls.add(job); void job.finally(() => calls.delete(job)).catch(() => {}); },
+        });
+      }
       supplied = true;
       extra.regional?.bindStartup?.((term, input) => {
         verify();

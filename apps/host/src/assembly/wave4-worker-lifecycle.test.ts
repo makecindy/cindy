@@ -39,7 +39,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
+import { readRegisteredProcessIdentity, registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -427,18 +427,43 @@ test('Git discards selected file, hunk and remainder and refuses push without a 
 test('termination verifies the registered process identity and only stops the disposable direct child', async t => {
   const f = await fixture(t);
   const a = await f.openWindow();
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)', '--', '--type=utility', 'node.mojom.NodeService'],
-    { stdio: 'ignore' });
+  const child = spawn(process.execPath,
+    ['-e', "process.stdout.write('ready\\n'); setInterval(() => {}, 10000)", '--', '--type=utility', 'node.mojom.NodeService'],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  await once(child, 'spawn');
+  let output = '';
+  const ready = new Promise<void>((resolve, reject) => {
+    // real-wait: bounds how long a stalled CI runner may take to start the disposable child
+    const timer = setTimeout(() => reject(new Error('disposable child never reported ready: ' + output)), 15_000);
+    const settle = (error?: Error) => { clearTimeout(timer); if (error) reject(error); else resolve(); };
+    for (const stream of [child.stdout!, child.stderr!]) stream.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk;
+      if (output.includes('ready\n')) settle();
+    });
+    child.once('error', settle);
+    child.once('exit', (code, signal) => settle(new Error(`disposable child exited before ready: ${code} ${signal} ${output}`)));
+  });
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill();
+    await exited;
+  });
+  await ready;
   const pid = child.pid!;
   const unregister = registerAgentProcess(pid, 'acp', 'task-host', 'lead');
   t.after(unregister);
-  const processInstanceId = resolveAgentProcessRegistration(pid)!.instanceId;
+  const diagnose = () => JSON.stringify({
+    exitCode: child.exitCode, signalCode: child.signalCode, output,
+    registered: resolveAgentProcessRegistration(pid)?.osIdentity ?? null, current: readRegisteredProcessIdentity(pid),
+  });
+  const registration = resolveAgentProcessRegistration(pid);
+  if (!registration?.osIdentity) assert.fail('registration captured no OS identity: ' + diagnose());
+  const processInstanceId = registration.instanceId;
   const wrong = await a.send(terminate, [{ pid, processInstanceId: randomUUID() }]);
   assert.equal(wrong.error?.code, 'NOT_FOUND', JSON.stringify(wrong));
-  assert.deepEqual(await a.invoke(terminate, { pid, processInstanceId }), { pid, kind: 'acp' });
+  const stopped = await a.send(terminate, [{ pid, processInstanceId }]);
+  if (stopped.status !== 200) assert.fail(JSON.stringify(stopped) + ' ' + diagnose());
+  assert.deepEqual(stopped.result, { pid, kind: 'acp' });
   await exited;
 });
 

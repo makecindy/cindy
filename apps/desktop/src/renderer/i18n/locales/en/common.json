@@ -28083,6 +28083,8 @@
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
     "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
     "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
+    "pluginLoginFailed": "The plugin couldn’t complete sign-in. Try again.",
+    "pluginLoginUnconfirmed": "The plugin reported a successful sign-in, but the account status is still unconfirmed. Try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",
